@@ -522,6 +522,35 @@ fn nested_operator_callbacks_read_each_body_once() {
     }
 }
 
+/// GEN-34, EXPR-5 (#1466): the cost of leaving a `map` callback's input
+/// types out, in readings of anonymous bodies. A candidate whose `requires`
+/// its inferred types do not meet reads no body, so nested callbacks cost
+/// at most twice what the same ones cost with their types written.
+#[test]
+fn inferred_map_callbacks_read_no_more_than_twice_the_written_ones() {
+    let reads = |depth: usize, annotation: &str| {
+        let nested = (2..=depth).rev().fold("1".to_string(), |inner, level| {
+            format!("map(fn(x{level}{annotation}) => x{level} + {inner}, values)[0]")
+        });
+        let (diagnostics, _, _, reads) = check_with_read_counts(&format!(
+            "fn d(values: list<i64, 2>) -> list<i64, 2> => \
+             map(fn(x1{annotation}) => x1 + {nested}, values)\n"
+        ));
+        assert!(
+            diagnostics.as_slice().is_empty(),
+            "d={depth}{annotation}: {diagnostics:?}"
+        );
+        reads
+    };
+    let counts = [1usize, 2, 4, 8].map(|depth| (depth, reads(depth, ": i64"), reads(depth, "")));
+    assert!(
+        counts
+            .iter()
+            .all(|(_, written, inferred)| *inferred <= 2 * written),
+        "(depth, written, inferred): {counts:?}"
+    );
+}
+
 /// FN-4: a non-callback block operand that discards a temporal pair call
 /// and yields an ordinary tail value still selects the outer value overload.
 #[test]

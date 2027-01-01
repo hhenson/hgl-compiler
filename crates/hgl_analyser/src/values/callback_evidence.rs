@@ -35,8 +35,9 @@ use super::shared_packs::open_callback_places;
 use super::unification::{infer, infer_equations, same_argument, tuple_pack_bindings, type_pack};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
-    weight,
+    types_may_meet, weight,
 };
+use std::borrow::Cow;
 
 /// Selection evidence only. The enclosing call still receives the original argument.
 #[derive(Default)]
@@ -373,6 +374,70 @@ impl CallbackEvidence {
         ordered.sort_by_key(|(preceding, _)| *preceding);
         ordered.into_iter().map(|(_, reading)| reading).collect()
     }
+
+    /// GEN-34.8: whether an alternative that does not fit `actual` as it is
+    /// written may fit a type its generic parameters stand for.
+    fn may_fit_later(&self, name: &str, actual: &Type, possible: impl Fn(&Type) -> bool) -> bool {
+        self.arguments
+            .iter()
+            .filter(|rule| rule.applies(Some(name), None))
+            .any(|rule| {
+                rule.patterns
+                    .iter()
+                    .any(|pattern| rule.fit(pattern, actual).is_none() && possible(pattern))
+            })
+    }
+}
+
+/// The parameter of an anonymous function that each argument of its pack
+/// reaches, as a call of the function gives it (FN-8). `inputs` are the
+/// function's parameters in order, and `names` the arguments' names.
+fn anonymous_places<'n>(
+    inputs: &[&str],
+    excluded: &[&str],
+    names: impl IntoIterator<Item = Option<&'n str>>,
+) -> Vec<Option<usize>> {
+    let mut positional = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| !excluded.contains(input))
+        .map(|(index, _)| index);
+    names
+        .into_iter()
+        .map(|name| match name {
+            Some(name) => inputs.iter().position(|input| *input == name),
+            None => positional.next(),
+        })
+        .collect()
+}
+
+/// FN-17, GEN-34: whether the anonymous `function` leaves an input beyond
+/// the template's `fixed` ones without a type, and an argument of its pack
+/// reaches each such input. Nothing else gives one of them a type.
+pub(super) fn arguments_reach_unwritten<'n>(
+    function: &SourceUse,
+    fixed: usize,
+    excluded: &[&str],
+    names: impl IntoIterator<Item = Option<&'n str>>,
+) -> bool {
+    let Term::Lambda { params, .. } = function.term() else {
+        return false;
+    };
+    let Some(inputs) = params
+        .iter()
+        .map(|parameter| parameter.name.as_ref().map(|name| &*name.text))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let places = anonymous_places(&inputs, excluded, names);
+    let mut unwritten = params
+        .iter()
+        .enumerate()
+        .skip(fixed)
+        .filter(|(_, parameter)| parameter.annotation.is_none())
+        .peekable();
+    unwritten.peek().is_some() && unwritten.all(|(index, _)| places.contains(&Some(index)))
 }
 
 struct EnclosingBindings {
@@ -1002,6 +1067,134 @@ impl CallbackInputs<'_> {
 }
 
 impl<'a> Typer<'a> {
+    /// FN-17, GEN-34: the template an anonymous `function` takes its
+    /// parameter types from. A reflected pack writes none. Where the
+    /// `requires` relates the pack's arguments to its members, as in
+    /// `As[arg] in {Ps[arg], list<Ps[arg], N>}`, the arguments resolve
+    /// those members, and they follow the template's own parameters here.
+    /// It ends before the first input that stays unresolved, which the
+    /// reading of the function then reports.
+    pub(super) fn reflected_template<'t>(
+        &mut self,
+        function: &SourceUse,
+        template: &'t FunctionType,
+        inputs: &CallbackInputs<'_>,
+    ) -> Cow<'t, FunctionType> {
+        let fixed = template.parameters.len();
+        let (Some(evidence), Some(supplied)) = (
+            inputs.evidence.filter(|evidence| !evidence.is_empty()),
+            inputs.supplied,
+        ) else {
+            return Cow::Borrowed(template);
+        };
+        let unwritten = matches!(function.term(), Term::Lambda { params, .. }
+            if params.iter().skip(fixed).any(|parameter| parameter.annotation.is_none()));
+        if template.named_pack.is_none() || !unwritten {
+            return Cow::Borrowed(template);
+        }
+        // The reading of the function reports what its written types do.
+        let mark = self.mark();
+        let parameters = self.anonymous_parameters(function);
+        self.take_back(mark, false);
+        let names: Vec<_> = parameters.iter().map(|(name, _)| &*name.text).collect();
+        let places = anonymous_places(
+            &names,
+            inputs.excluded,
+            supplied.iter().map(|(name, _)| *name),
+        );
+        let mut types: Vec<Option<Type>> = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, (_, written))| {
+                written
+                    .clone()
+                    .or_else(|| Some(template.parameters.get(index)?.ty().clone()))
+            })
+            .collect();
+        let choices: Vec<_> = supplied
+            .iter()
+            .zip(&places)
+            .map(|((_, value), place)| {
+                let readings = place.map_or_else(Vec::new, |index| {
+                    self.anonymous_readings(
+                        evidence,
+                        (names[index], types[index].as_ref()),
+                        &value.ty,
+                    )
+                });
+                if readings.is_empty() {
+                    vec![MemberReading {
+                        ty: None,
+                        patterns: Vec::new(),
+                    }]
+                } else {
+                    readings
+                }
+            })
+            .collect();
+        // GEN-34.3, GEN-34.6: one best interpretation of the whole call.
+        // The split arguments of one map share its size or its key type.
+        let Ok(readings) = select_readings(&choices, |_, _| true) else {
+            return Cow::Borrowed(template);
+        };
+        if let Some(inferred) = inputs.inferred {
+            inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+        }
+        for (reading, place) in readings.iter().zip(&places) {
+            if let Some(index) = *place
+                && types[index].is_none()
+            {
+                types[index] = reading.evidence_type().cloned();
+            }
+        }
+        let mut completed = template.clone();
+        completed
+            .parameters
+            .extend(names.iter().zip(types).skip(fixed).map_while(|(name, ty)| {
+                Some(FunctionParameter::Fixed {
+                    name: Some((*name).to_string()),
+                    ty: ty?,
+                })
+            }));
+        Cow::Owned(completed)
+    }
+
+    /// The types that the `requires` offers the input `name` of an
+    /// anonymous function for its argument of type `actual`, most specific
+    /// first. `known` is the type the input has already (GEN-34.3).
+    fn anonymous_readings<'e>(
+        &self,
+        evidence: &'e CallbackEvidence,
+        (name, known): (&str, Option<&Type>),
+        actual: &Type,
+    ) -> Vec<MemberReading<'e>> {
+        if !whole(actual) || open(actual) {
+            return Vec::new();
+        }
+        // GEN-34.8: a `V` of the enclosing declaration may stand for the
+        // list that another alternative splits.
+        let disjoint = |left: &Type, right: &Type| {
+            !types_may_meet(left, right, &|at| self.env.program.is_type_pack(at))
+        };
+        if known.is_none()
+            && names_parameter(actual)
+            && evidence.may_fit_later(name, actual, |pattern| {
+                !self.holds_as_listed([actual, pattern], disjoint)
+            })
+        {
+            return Vec::new();
+        }
+        let mut readings = evidence.readings(Some(name), None, actual);
+        if let Some(known) = known {
+            readings.retain(|reading| {
+                reading
+                    .evidence_type()
+                    .is_none_or(|ty| same_type(known, ty) != Some(false))
+            });
+        }
+        readings
+    }
+
     /// Read an argument the callee expects to be a function known at compile time.
     pub(super) fn function_argument(&mut self, node: &SourceUse, template: &FunctionType) -> Expr {
         self.function_argument_with_inputs(node, template, &CallbackInputs::default())

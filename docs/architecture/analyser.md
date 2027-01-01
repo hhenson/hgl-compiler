@@ -1035,6 +1035,13 @@ reported. A reused reading spends none of the construct's allowance of
 rereads (`reading.limit`). So a callback holding another such call is
 read once for each level, not twice (#821, #1039).
 
+An anonymous function given to a reflected pack takes the input types it
+does not write from the call's arguments, by the same evidence that types a
+bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
+They complete the template before the body is read, so a kept reading goes
+by them. An operator reads it under each candidate. One whose `requires` is
+false of those types is left out first, without reading the body.
+
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that
 every candidate gives, a comparison or `wrap<T>(values: T) -> i64`, is

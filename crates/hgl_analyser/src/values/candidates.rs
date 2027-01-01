@@ -908,6 +908,16 @@ impl<'a> Typer<'a> {
                 )
                 .failed;
         }
+        // ERR-9: the candidates that give an anonymous function the same
+        // input types find the same fault in its body, which is the report.
+        if given.iter().any(|argument| {
+            argument.dependent_callback.is_some()
+                && (argument.node.as_ref()).is_some_and(|node| node.ungrouped().lambda())
+        }) && let Some((first, rest)) = trials.failed.split_first()
+            && rest.iter().all(|failure| failure == first)
+        {
+            trials.failed.truncate(1);
+        }
         let errors = if trials.failed.len() == 1 {
             trials.failed.pop().unwrap_or_default()
         } else {
@@ -1729,7 +1739,10 @@ impl<'a> Typer<'a> {
             let Type::Function(mut template) = substitute_within(&parameter.ty, &map) else {
                 return None;
             };
-            if given.dependent_callback.is_none()
+            // An anonymous function that an instance selects with again has
+            // the body its own types were read with (GEN-7).
+            let anonymous = (given.node.as_ref()).is_some_and(|node| node.ungrouped().lambda());
+            if (given.dependent_callback.is_none() || anonymous)
                 && keeps_function_read(self.env.program, &given.value, &template)
             {
                 checking[position].value = given.value.clone();
@@ -1840,15 +1853,36 @@ impl<'a> Typer<'a> {
                     result_shapes: &result_shapes,
                     law_inputs: &law_inputs,
                 };
-                let value = self.ranking_callback(source, &template, &inputs);
+                let value = if anonymous {
+                    let completed =
+                        self.reflected_template(&source.ungrouped(), &template, &inputs);
+                    // GEN-3, GEN-34.3: a `requires` that is false of the
+                    // types resolved excludes the candidate. Its body is not
+                    // read, or each `map` would read one its form never takes.
+                    if let Cow::Owned(completed) = &completed
+                        && self.refuses_inputs(
+                            (module, declaration),
+                            (completed, source.at()),
+                            &supplied,
+                            (&found, &defaulted),
+                        )
+                    {
+                        self.take_back(mark, false);
+                        return None;
+                    }
+                    self.ranking_callback(source, &completed, &inputs)
+                } else {
+                    self.ranking_callback(source, &template, &inputs)
+                };
                 checking[position].dependent_callback.as_mut()?.inferred = inferred.into_inner();
                 value
             } else {
                 self.ranking_callback(source, &template, &CallbackInputs::default())
             };
-            // FN-17: only dependent callbacks reuse this trial's HIR.
-            // Other callbacks are typed again after selection.
+            // FN-17: only a dependent callback that is named reuses this
+            // trial's HIR. Others are typed again after selection.
             if given.dependent_callback.is_some()
+                && !anonymous
                 && let Some(sink) = self.results.reports()
             {
                 reports.extend(sink.since(mark.results.reports));
@@ -1913,6 +1947,30 @@ impl<'a> Typer<'a> {
             checking[position].value = value;
         }
         Some(Ok(checking))
+    }
+
+    /// GEN-3, GEN-34: whether the `requires` of the `candidate` is false
+    /// whatever its callback gives, where an anonymous function has the
+    /// inputs of `completed`. What is not known yet refuses nothing.
+    fn refuses_inputs(
+        &mut self,
+        candidate: (usize, usize),
+        (completed, at): (&FunctionType, Location),
+        supplied: &[(Option<&str>, &Expr)],
+        (found, defaulted): (&[Option<Argument>], &[usize]),
+    ) -> bool {
+        let function = FunctionType {
+            named_pack: None,
+            result: None,
+            ..completed.clone()
+        };
+        let callback = Expr::unsettled(ExprKind::Unread, Type::Function(Box::new(function)), at);
+        let requirement = super::call_terms::ResultRequirement {
+            declaration: candidate,
+            known: found.to_vec(),
+            defaulted: defaulted.to_vec(),
+        };
+        requirement.admits(self, &callback, supplied, &[]) == Some(false)
     }
 
     /// GEN-7 D2/D4, TYPE-18: when rereading a literal for one member,
