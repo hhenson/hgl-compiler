@@ -1427,7 +1427,7 @@ impl<'a> Typer<'a> {
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
         let misplaced = expected.is_some_and(|expected| !no_context(expected));
-        if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
+        if !misplaced && known.iter().flatten().any(is_signal) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
                 .iter()
@@ -1449,7 +1449,7 @@ impl<'a> Typer<'a> {
                 // wrapper. Keep the first independent input and real nulls.
                 entries
                     .iter()
-                    .position(|ty| whole(ty))
+                    .position(whole)
                     .or(tuple_source[side])
                     .or_else(|| {
                         read[side]
