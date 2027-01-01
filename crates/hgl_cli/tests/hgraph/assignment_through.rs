@@ -22,11 +22,12 @@ fn example(module: &str) -> String {
 #[test]
 fn the_composition_through_fixture_is_the_pinned_module() {
     let fixture = include_str!("fixtures/full/places/examples.composition_through.hgl");
-    let start = fixture.find("module ").expect("the module declaration");
-    assert_eq!(
-        fixture[start..].trim_end(),
-        example("examples.composition_through").trim_end()
-    );
+    let pinned = example("examples.composition_through");
+    // The comments above the module's declaration are the fixture's own.
+    let start = fixture
+        .find("module examples.composition_through\n")
+        .expect("the module declaration");
+    assert_eq!(fixture[start..].trim_end(), pinned.trim_end());
 }
 
 /// Execute the complete module from GEN-20g against the native runtime.
