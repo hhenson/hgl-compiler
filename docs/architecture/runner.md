@@ -288,7 +288,9 @@ it may print twice. In every text:
 
 - A value is written as the language writes it. An `f64` has the shortest
   digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
-  From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
+  From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`. A `date`, a
+  `time` and a `datetime` are literals, `@2026-11-22T09:30Z`, and not the text of
+  `convert<str>` (FMT-5). Left on hgl-rust: one inside a collection or a composite.
 - The members of a set and the entries of a dictionary are in the order of the
   bytes of their text, unsigned, at any depth, so 10 comes before 9. An entry's
   text is the whole of `KEY: VALUE`: `10: "a"` comes before `1: "b"`, as `0`

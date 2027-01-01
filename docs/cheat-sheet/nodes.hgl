@@ -590,6 +590,24 @@ fn saved_level(q: Level) -> Level {
 fn forwarded_level(q: Level) -> Level { when { return delta_value(q) } }
 # TIME-1, TIME-7. Both a matching return and a nullable field pass on the change.
 fn relay_level(q: Level) -> Level { when { return q } }
+# TYPE-14, TIME-7. A null leaves the optional atomic field out.
+struct Tagged {
+    lots: i64
+    tags: atomic<list<i64>>?
+}
+fn tagged(lots: i64, tags: list<i64>?) -> Tagged {
+    inject out
+    when {
+        out.lots = lots
+        out.tags = tags
+    }
+}
+fn has_tags(t: Tagged) -> bool { when modified(t) { return valid(t.tags) } }
+fn kept_tags(lots: i64, tags: list<i64>?) -> bool => has_tags(tagged(lots, tags))
+test a_null_withdraws_a_field {
+    assert eval kept_tags(lots: [1, 2], tags: [[7], null]) == [true, false]
+}
+
 struct LevelBook { quote: Level? }
 fn publish_level(q: Level) -> LevelBook {
     inject out

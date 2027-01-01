@@ -90,6 +90,7 @@ runner: planned
 hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs and tolerances remain unsupported.
+- A failure and a record write a `date`, a `time` and a `datetime` as its literal. Left: one inside a collection or a composite.
 
 ## TST-5
 
