@@ -16,17 +16,20 @@ use hgl_source::SourceMap;
 use crate::replace::Replacement;
 use crate::tree::{SourcePath, SourceTrees};
 
-/// The compiler's source limits supplied to a command.
+/// The compiler's limits supplied to a command: of its sources and of lowering.
 #[derive(Clone, Copy)]
 pub struct LimitArgs {
     /// Maximum nesting of expressions, types, and blocks.
     pub nesting_limit: usize,
     /// Maximum syntax tree depth.
     pub tree_depth_limit: usize,
+    /// How much lowering writes out (FN-17, CTRL-5). No option sets it yet,
+    /// and no command reads it yet.
+    pub lowering: hgl_lower::Limits,
 }
 
 impl LimitArgs {
-    /// The options as the parser takes them.
+    /// The source limits, as the parser takes them.
     pub fn limits(self) -> Limits {
         Limits {
             nesting: self.nesting_limit,

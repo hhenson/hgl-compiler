@@ -445,16 +445,6 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     }
 }
 
-/// True where an error inside `at` has been reported: it is not reported
-/// again in another rule's words (ERR-9).
-pub(crate) fn reported(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|report| {
-        report.primary.file == at.file
-            && at.span.start <= report.primary.span.start
-            && report.primary.span.end <= at.span.end
-    })
-}
-
 /// The shape of an interface (SVC-2 items 1 to 5 and 8, SVC-7 item 4,
 /// SVC-3 item 1) and the type of its parameter (SVC-42, SVC-54).
 fn interface(
@@ -511,7 +501,7 @@ pub(crate) struct Shape<'a> {
 impl<'a> Shape<'a> {
     /// Reports a form the kind does not have, at `at`.
     pub(crate) fn reject(&mut self, at: Location, message: String, rule: &'static str) {
-        if !reported(self.diagnostics, at) {
+        if !self.diagnostics.rejected_within(at) {
             self.diagnostics.emit(local_error(
                 Category::Type,
                 codes::local::INTERFACE_FORM,
@@ -556,7 +546,7 @@ impl<'a> Shape<'a> {
             .body
             .root(Slot::Result)
             .map_or(self.declaration.at, |ty| self.at(ty));
-        if !reported(self.diagnostics, at) {
+        if !self.diagnostics.rejected_within(at) {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::MESH_RESULT,
@@ -782,7 +772,7 @@ impl<'a> Shape<'a> {
         // ever uses this default.
         if let Ok(read) = crate::constant::computed((self.owner, default), Some(&duration), &scope)
             && let Ok(value) = crate::constant::fit(read, Some(&duration), self.program)
-            && !reported(self.diagnostics, at)
+            && !self.diagnostics.rejected_within(at)
             && let Some(report) = short_timeout(&value, at)
         {
             self.diagnostics.emit(report);
@@ -811,7 +801,7 @@ impl<'a> Shape<'a> {
         let Some(fault) = parameter_fault(self.program, self.kind, &parameter.ty) else {
             return;
         };
-        if !reported(self.diagnostics, at) {
+        if !self.diagnostics.rejected_within(at) {
             let at = if self.kind == InterfaceKind::Subscribe
                 && matches!(
                     fault.code,
@@ -1161,7 +1151,7 @@ fn served_generics(program: &Program, id: Id, served: &[Served], diagnostics: &m
         // An argument whose kind or type is reported is not told again.
         let end = each.arguments.last().map_or(each.at, |(last, _)| *last);
         let whole = Span::new(each.at.span.start, end.span.end);
-        if !reported(diagnostics, Location::new(each.at.file, whole)) {
+        if !diagnostics.rejected_within(Location::new(each.at.file, whole)) {
             diagnostics.emit(generics_report(at, message));
         }
     }
