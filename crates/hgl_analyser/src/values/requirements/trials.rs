@@ -10,8 +10,8 @@ use crate::declared::{substitute_with_members, weight};
 /// GEN-7c: what the caller's `requires` makes known of a callee's condition.
 #[derive(Clone, Copy)]
 struct StatedOfCallee<'s> {
-    /// The parts that hold, or that each instance answers.
-    parts: &'s [crate::body::Site],
+    /// The parts that it settles, and those that each instance answers.
+    parts: &'s [StatedPart],
     /// The quantifiers that hold for the entries of one pack of the caller's.
     entries: &'s [stated::StatedEntry],
 }
@@ -103,12 +103,12 @@ impl<'a> Typer<'a> {
         let entries = self.stated_entries_of(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
-        stated.extend(
+        stated.extend(stated_to_hold(
             self.conjuncts_of_operators(callee, (generics, type_packs))
                 .iter()
                 .map(SourceUse::site),
-        );
-        stated.extend(
+        ));
+        stated.extend(stated_to_hold(
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
                 .chain(&conjuncts_of_spreads(
@@ -118,8 +118,8 @@ impl<'a> Typer<'a> {
                 ))
                 .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
-        );
-        stated.extend(&self.left_to_instance);
+        ));
+        stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
         let stated = StatedOfCallee {
             parts: &stated,
             entries: &entries,

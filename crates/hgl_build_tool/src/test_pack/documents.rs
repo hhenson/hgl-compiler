@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +16,8 @@ use hgl_parser::HasSpan;
 use hgl_parser::ast::{AstNode, TestDecl};
 use serde::{Deserialize, Serialize};
 
-use super::{Result, changed};
+use super::Result;
+use super::changed::{self, Hunk};
 
 const PLAN: &str = "target/debug/changed-document-tests.json";
 const CHEAT_SHEET: &str = "docs/cheat-sheet.md";
@@ -28,7 +28,8 @@ const CHEAT_SHEET_SOURCES: &str = "docs/cheat-sheet";
 pub(super) struct Tests {
     /// The sources that hold them, by their paths in the document's folder.
     pub(super) files: BTreeSet<PathBuf>,
-    /// Their names, without the module.
+    /// Their identities, as `hgl test` prints them: `sheet.values::holds`. The
+    /// module tells two tests of one name apart.
     pub(super) names: BTreeSet<String>,
 }
 
@@ -57,8 +58,9 @@ pub(super) fn harness_test(document: &Path) -> Option<String> {
     Some(format!("documents::the_{example}_example_runs_as_shown"))
 }
 
-/// The names of the tests in `file` that have one of `lines`.
-fn tests_on(file: &Path, lines: &[RangeInclusive<usize>]) -> Result<BTreeSet<String>> {
+/// The identities of the tests in `file` that one of `hunks` changes: a line of
+/// the test is written, or one between its first and its last is deleted.
+fn tests_on(file: &Path, hunks: &[Hunk]) -> Result<BTreeSet<String>> {
     let parsed = parse_program_as_written(
         &[SourcePath::given(file.to_owned())],
         Default::default(),
@@ -68,7 +70,9 @@ fn tests_on(file: &Path, lines: &[RangeInclusive<usize>]) -> Result<BTreeSet<Str
     let mut names = BTreeSet::new();
     for parsed_file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
         let source = parsed.sources.file(parsed_file.file);
-        for test in parsed_file.root.descendants().filter_map(TestDecl::cast) {
+        let root = &parsed_file.root;
+        let module = hgl_runner::unit_path(root);
+        for test in root.descendants().filter_map(TestDecl::cast) {
             // Blank lines and comments before a test can be part of its node.
             let mut tokens = (test.syntax().descendants_with_tokens())
                 .filter_map(|part| part.into_token())
@@ -80,9 +84,9 @@ fn tests_on(file: &Path, lines: &[RangeInclusive<usize>]) -> Result<BTreeSet<Str
             let first = source.line_number(start.span().start);
             let last = source.line_number(end.span().start);
             if let Some(name) = test.name()
-                && (lines.iter()).any(|range| *range.start() <= last && first <= *range.end())
+                && hunks.iter().any(|hunk| hunk.changes(first, last))
             {
-                names.insert(name.text().to_owned());
+                names.insert(format!("{module}::{}", name.text()));
             }
         }
     }
@@ -107,7 +111,7 @@ pub(super) fn pack(
         if path.extension() != Some(OsStr::new("hgl")) || !written.is_file() {
             continue;
         }
-        let names = tests_on(&written, &changed::added_lines(&patch(path)?)?)?;
+        let names = tests_on(&written, &changed::hunks(&patch(path)?)?)?;
         if !names.is_empty() {
             let tests = documents.entry(document).or_default();
             tests.files.insert(file);
@@ -181,14 +185,52 @@ test added { assert true }
         let expected = Documents::from([
             (
                 "docs/cheat-sheet.md".into(),
-                tests("values.hgl", &["added", "edited"]),
+                tests("values.hgl", &["m::added", "m::edited"]),
             ),
             (
                 "examples/two-words/README.md".into(),
-                tests("src/main.hgl", &["kept"]),
+                tests("src/main.hgl", &["m::kept"]),
             ),
         ]);
         assert_eq!(read(root)?, expected);
+        Ok(())
+    }
+
+    /// A deletion leaves no line of its own. It changes the test that it was in,
+    /// and not one that it stood before or after.
+    #[test]
+    fn a_deleted_line_selects_the_test_that_it_was_in() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("m.hgl");
+        fs::write(&file, SOURCE)?;
+        let on = |patch: &str| tests_on(&file, &changed::hunks(patch.as_bytes())?);
+        for patch in ["@@ -7 +6,0 @@\n", "@@ -8,2 +7,0 @@\n"] {
+            assert_eq!(on(patch)?, ["m::edited".to_owned()].into(), "{patch}");
+        }
+        for patch in ["@@ -6 +5,0 @@\n", "@@ -9 +8,0 @@\n", "@@ -4 +3,0 @@\n"] {
+            assert!(on(patch)?.is_empty(), "{patch}");
+        }
+        Ok(())
+    }
+
+    /// Two modules of one document can each have a test of the same name.
+    #[test]
+    fn a_test_is_known_by_its_module_and_its_name() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        fs::create_dir_all(root.join("target/debug"))?;
+        fs::create_dir_all(root.join(CHEAT_SHEET_SOURCES))?;
+        let paths = ["docs/cheat-sheet/one.hgl", "docs/cheat-sheet/two.hgl"];
+        for (path, module) in paths.iter().zip(["sheet.one", "sheet.two"]) {
+            let source = format!("module {module}\ntest smoke {{ assert true }}\n");
+            fs::write(root.join(path), source)?;
+        }
+        pack(root, root, paths.join("\0").as_bytes(), |_| {
+            Ok(b"@@ -2 +2 @@\n".to_vec())
+        })?;
+        let changed = &read(root)?[Path::new(CHEAT_SHEET)];
+        let names = ["sheet.one::smoke", "sheet.two::smoke"].map(str::to_owned);
+        assert_eq!(changed.names, names.into());
         Ok(())
     }
 

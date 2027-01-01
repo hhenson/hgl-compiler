@@ -37,7 +37,7 @@ const FILES: &str = "HGL_FIXTURE_FILES";
 /// Where a batch reports fixtures that need separate harnesses.
 const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
 /// The variables by which a test of `hgraph/documents.rs` runs some tests of
-/// its document: a path list of sources, and names with commas between them.
+/// its document: a path list of sources, and identities with commas between them.
 const DOCUMENT_FILES: &str = "HGL_DOCUMENT_FILES";
 const DOCUMENT_TESTS: &str = "HGL_DOCUMENT_TESTS";
 
@@ -613,8 +613,8 @@ esac
         )?;
         fs::write(
             tree.join("target/debug/changed-document-tests.json"),
-            r#"{"docs/cheat-sheet.md":{"files":["values.hgl"],"names":["a","b"]},
-                "examples/two-words/README.md":{"files":["main.hgl"],"names":["c"]}}"#,
+            r#"{"docs/cheat-sheet.md":{"files":["values.hgl"],"names":["m::a","m::b"]},
+                "examples/two-words/README.md":{"files":["main.hgl"],"names":["m::c"]}}"#,
         )?;
         let chosen = selected(tree, false)?;
         assert_eq!(chosen.len(), 3);
@@ -625,7 +625,7 @@ esac
         assert_eq!(
             fs::read_to_string(tree.join("ran"))?,
             "fixtures::full_graph two.hgl\n\
-             documents::the_cheat_sheet_runs_as_shown values.hgl a,b\n"
+             documents::the_cheat_sheet_runs_as_shown values.hgl m::a,m::b\n"
         );
         let log = String::from_utf8_lossy(out);
         let missing = "error: examples/two-words/README.md has no test";

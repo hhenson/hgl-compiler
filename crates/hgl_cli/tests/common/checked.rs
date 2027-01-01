@@ -33,6 +33,7 @@
 //! for each document.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
@@ -1046,50 +1047,48 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// which the target declines: one that comes to run is a problem, so
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
-    copy_directory(&checked.sources, scratch);
-    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", ".", "--target", "hgraph"])
-        .current_dir(scratch)
-        .output()
-        .expect("the hgl binary runs");
-    let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let problems = unexpected_results(&output);
-    if problems.is_empty() {
-        return problems;
-    }
-    vec![format!(
-        "{}: {}\n{output}{}",
-        checked.name(),
-        problems.join("\n"),
-        String::from_utf8_lossy(&ran.stderr)
-    )]
+    hgraph_tests(checked, scratch, &[], unexpected_results)
 }
 
-/// Runs the tests called `names` in `files`, paths in the sources of
-/// `checked`, in a copy, and gives each that did not pass. The commands of
-/// the document are not run. One of a source that the release cannot run yet
-/// is to be declined.
+/// Runs the tests `names`, each `module::name`, in `files`, paths in the
+/// sources of `checked`, in a copy, and gives each that did not end as
+/// [`unmet_tests`] says. The commands of the document are not run.
 pub fn run_tests(
     checked: &Checked,
     scratch: &Path,
     files: &[PathBuf],
     names: &[&str],
 ) -> Vec<String> {
-    copy_directory(&checked.sources, scratch);
-    let mut command = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
-    command.args(["test", ".", "--target", "hgraph"]);
+    let mut selection: Vec<&OsStr> = Vec::new();
     for file in files {
-        command.arg("--test-path").arg(file);
+        selection.extend([OsStr::new("--test-path"), file.as_os_str()]);
     }
     for name in names {
-        command.args(["--test", name]);
+        selection.extend([OsStr::new("--test"), OsStr::new(name)]);
     }
-    let ran = command
+    hgraph_tests(checked, scratch, &selection, |output| {
+        unmet_tests(output, names)
+    })
+}
+
+/// Runs `hgl test` with the arguments `selection` on hgraph, in a copy of the
+/// sources of `checked` made in `scratch`. Where `judge` finds a problem in what
+/// it prints, the whole output follows.
+fn hgraph_tests(
+    checked: &Checked,
+    scratch: &Path,
+    selection: &[&OsStr],
+    judge: impl FnOnce(&str) -> Vec<String>,
+) -> Vec<String> {
+    copy_directory(&checked.sources, scratch);
+    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .args(["test", ".", "--target", "hgraph"])
+        .args(selection)
         .current_dir(scratch)
         .output()
         .expect("the hgl binary runs");
     let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let problems = unmet_tests(&output, names);
+    let problems = judge(&output);
     if problems.is_empty() {
         return problems;
     }
@@ -1101,24 +1100,40 @@ pub fn run_tests(
     )]
 }
 
-/// What `output`, which `hgl test --target hgraph` prints, lacks of a pass of
-/// each test in `names`, and each failure in it.
+/// The problem with `line`, of an executable test that passed in a source named
+/// `not_yet...`.
+fn runs_now(line: &str) -> String {
+    format!("`{line}`: it runs now, and the page says \"not yet\"")
+}
+
+/// What `output`, which `hgl test --target hgraph` prints, lacks of each test in
+/// `names`, each `module::name`, and each failure in it. A test is to pass. An
+/// executable one of a source named `not_yet...` is to be declined.
 pub fn unmet_tests(output: &str, names: &[&str]) -> Vec<String> {
-    let met = |name: &str| {
-        output.lines().any(|line| {
-            let declined = line.starts_with("not run  executable ");
-            (line.starts_with("passed ") || declined && line.contains(&format!(".{NOT_YET}")))
-                && line.ends_with(&format!("::{name}"))
-        })
-    };
     let failed = output.lines().filter(|line| line.starts_with("FAILED"));
-    failed
+    let mut problems: Vec<_> = failed
         .map(|line| format!("`{line}`: it is to pass"))
-        .chain(
-            (names.iter().filter(|name| !met(name)))
-                .map(|name| format!("the test `{name}` did not pass")),
-        )
-        .collect()
+        .collect();
+    for name in names {
+        let not_yet = name.contains(&format!(".{NOT_YET}"));
+        let printed = |result: &str| {
+            let line = format!("{result}{name}");
+            output
+                .lines()
+                .any(|printed| printed == line)
+                .then_some(line)
+        };
+        let ran = printed("passed   executable  ");
+        if let Some(line) = ran.as_ref().filter(|_| not_yet) {
+            problems.push(runs_now(line));
+        } else if ran.is_none()
+            && printed("passed   rejection   ").is_none()
+            && !(not_yet && printed("not run  executable  ").is_some())
+        {
+            problems.push(format!("the test `{name}` did not pass"));
+        }
+    }
+    problems
 }
 
 /// The lines of `output`, what `hgl test --target hgraph` prints, that
@@ -1134,9 +1149,7 @@ pub fn unexpected_results(output: &str) -> Vec<String> {
         if line.starts_with("FAILED") || declined && !not_yet {
             problems.push(format!("`{line}`: it is to pass"));
         } else if ran && not_yet {
-            problems.push(format!(
-                "`{line}`: it runs now, and the page says \"not yet\""
-            ));
+            problems.push(runs_now(line));
         }
     }
     if passed == 0 {

@@ -172,9 +172,36 @@ fn changed_files(
     Ok(files)
 }
 
-pub(super) fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
-    let mut lines = Vec::new();
-    // Zero-context hunks describe exactly the lines written on the HEAD side.
+/// The HEAD side of one hunk of a patch without context.
+pub(super) struct Hunk {
+    /// The first line written or, where none is, the line before the deletion.
+    start: usize,
+    /// How many lines are written. Zero for a deletion alone.
+    count: usize,
+}
+
+impl Hunk {
+    /// Whether it writes a line from `first` to `last`, or deletes one between.
+    pub(super) fn changes(&self, first: usize, last: usize) -> bool {
+        if self.count == 0 {
+            first <= self.start && self.start < last
+        } else {
+            self.start <= last && first < self.start + self.count
+        }
+    }
+}
+
+fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
+    let written = hunks(patch)?.into_iter().filter(|hunk| hunk.count != 0);
+    Ok(written
+        .map(|hunk| hunk.start..=hunk.start + (hunk.count - 1))
+        .collect())
+}
+
+/// The hunks of `patch`, which has no context: each describes exactly the
+/// lines written on the HEAD side.
+pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
+    let mut hunks = Vec::new();
     for header in patch
         .split(|&byte| byte == b'\n')
         .filter(|line| line.starts_with(b"@@ "))
@@ -188,11 +215,9 @@ pub(super) fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
         let (start, count) = range.split_once(',').unwrap_or((range, "1"));
         let start = start.parse::<usize>()?;
         let count = count.parse::<usize>()?;
-        if count != 0 {
-            lines.push(start..=start + (count - 1));
-        }
+        hunks.push(Hunk { start, count });
     }
-    Ok(lines)
+    Ok(hunks)
 }
 
 // Rust's libtest reports the span of the function name. Use that line to

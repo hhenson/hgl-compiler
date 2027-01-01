@@ -417,7 +417,8 @@ wrong output
 }
 
 /// #5295: each named test is to pass, a rejection among them. One in a source
-/// that the release cannot run is to be declined, and no other.
+/// that the release cannot run is to be declined, and no other. A test of the
+/// same name in another module says nothing of it.
 #[test]
 fn a_named_test_that_did_not_pass_is_a_problem() {
     let output = "\
@@ -425,12 +426,27 @@ passed   executable  sheet.values::holds
 passed   rejection   sheet.values::rejected
 not run  executable  sheet.not_yet_run::later
 not run  executable  sheet.values::declined
+passed   executable  sheet.not_yet_run::runs_now
+passed   executable  sheet.values::smoke
+not run  executable  sheet.units::smoke
 ";
     let problems = |names: &[&str]| unmet_tests(output, names);
-    assert_none(problems(&["holds", "rejected", "later"]));
-    for name in ["declined", "missing", "old"] {
-        assert_eq!(problems(&[name]).len(), 1, "{name}");
+    assert_none(problems(&[
+        "sheet.values::holds",
+        "sheet.values::rejected",
+        "sheet.not_yet_run::later",
+        "sheet.values::smoke",
+    ]));
+    for name in [
+        "sheet.values::declined",
+        "sheet.values::missing",
+        "sheet.values::old",
+        "sheet.units::smoke",
+        "holds",
+    ] {
+        rejects(&problems(&[name]), &format!("`{name}` did not pass"));
     }
+    rejects(&problems(&["sheet.not_yet_run::runs_now"]), "it runs now");
     let failed = "FAILED   executable  sheet.values::holds: 1 == 2\n";
-    assert_eq!(unmet_tests(failed, &["holds"]).len(), 2);
+    assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }

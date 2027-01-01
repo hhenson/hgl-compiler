@@ -59,6 +59,7 @@ use annotation::{MatchRegion, match_line};
 pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
+pub use owner::unit_path;
 
 /// Why no executable case is run when the run is given no
 /// [`Executor`].

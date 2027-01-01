@@ -16,7 +16,7 @@ use super::checked::{
 };
 use super::{scratch, sdk_named, write};
 
-/// The sources and the names of the tests to run of a document, in place of all
+/// The sources and the identities, `module::name`, of the tests to run of a document, in place of all
 /// that it shows. The packed runner sets both for the tests that a change adds
 /// or edits (#5295).
 const FILES: &str = "HGL_DOCUMENT_FILES";

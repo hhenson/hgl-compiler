@@ -15,12 +15,12 @@ use super::fields::FieldCondition;
 use super::options::written_options;
 use super::pack_predicates::quantified_type;
 use super::{
-    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
-    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
-    requires_holds, strip_null_where_resolved,
+    Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
+    field_view, forwarded_parameter, guaranteed_member, identity, named_operator, pack_view,
+    required, requires_holds, strip_null_where_resolved,
 };
+use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
-use crate::body::{Site, TokenSite};
 use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
 use crate::declared::MemberTypes;
@@ -120,17 +120,24 @@ pub(in crate::values) fn matching_condition(
         Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
         None | Some(Predicate::Call) => leaf(&left, &right),
         Some(relation) => {
-            let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
-            else {
-                return false;
-            };
-            let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
-            same(&a, &c) && same(&b, &d)
-                || matches!(relation, Predicate::Equal | Predicate::NotEqual)
-                    && same(&a, &d)
-                    && same(&b, &c)
+            let either_order = matches!(relation, Predicate::Equal | Predicate::NotEqual);
+            matching_sides(&left, &right, either_order, term)
         }
     }
+}
+
+/// Whether two relations have the same operands, an equality in either order.
+fn matching_sides(
+    left: &SourceUse,
+    right: &SourceUse,
+    either_order: bool,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair()) else {
+        return false;
+    };
+    let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
+    same(&a, &c) && same(&b, &d) || either_order && same(&a, &d) && same(&b, &c)
 }
 
 /// GEN-16, GEN-40: two requirements of one operator as they are written, with
@@ -680,14 +687,15 @@ impl Typer<'_> {
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's
-    /// own `requires` states as a conjunct, with `generics` in place.
-    /// GEN-7c: each holds for everything the body admits.
+    /// own `requires` settles, with `generics` in place. GEN-7c: one that it
+    /// states as a conjunct holds for everything the body admits, and one
+    /// whose opposite it states fails for everything.
     pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[TypePackArgument]),
         condition: &SourceUse,
-    ) -> Vec<Site> {
+    ) -> Vec<StatedPart> {
         let mut stated = Vec::new();
         self.against_own(callee, (generics, type_packs), |own, conjuncts, given| {
             let mut left = vec![condition.condition_term()];
@@ -704,7 +712,9 @@ impl Typer<'_> {
                         || self.stated_for_field(&part, own, given)
                         || self.stated_by_projection(&part, given))
                 {
-                    stated.push(part.site());
+                    stated.push((part.site(), true));
+                } else if !of_a_value && self.stated_to_fail(&part, own, given) {
+                    stated.push((part.site(), false));
                 } else if matches!(
                     part.predicate(),
                     Some(Predicate::Not | Predicate::And | Predicate::Or)
@@ -754,6 +764,35 @@ impl Typer<'_> {
             entry: None,
         };
         read(&own, &conjuncts, &given);
+    }
+
+    /// GEN-7b, GEN-7c: whether `own`, the body's condition, states the
+    /// opposite of `part`, a relation of the callee's: `N != 0` or
+    /// `!(N == 0)` of `N == 0`. Each side of an `||` has to state it.
+    fn stated_to_fail(&self, part: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        if !part.relation() {
+            return false;
+        }
+        // What only follows from the body's condition is not its opposite.
+        let given = Given {
+            follows: false,
+            ..given.clone()
+        };
+        let opposite = |term: &SourceUse| {
+            matches!(
+                (part.predicate(), term.predicate()),
+                (Some(Predicate::Equal), Some(Predicate::NotEqual))
+                    | (Some(Predicate::NotEqual), Some(Predicate::Equal))
+            ) && matching_sides(part, term, true, &|a, b| self.same_term(a, b, &given))
+        };
+        let said = said_by_sides(own, true, &|term, positive| {
+            if self.same_condition(part, term, &given) {
+                Some(positive)
+            } else {
+                opposite(term).then_some(!positive)
+            }
+        });
+        said == Some(false)
     }
 
     /// GEN-7a, GEN-7c: the equality used during inference must also hold at

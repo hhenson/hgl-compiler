@@ -18,9 +18,10 @@ pub(in crate::values) struct Condition<'c> {
     /// The value an option has at the call: what the call gives it, or
     /// its default. `None` when it is no constant this pass reads.
     pub(in crate::values) value_of: &'c dyn Fn(&str) -> Option<ConstantValue>,
-    /// GEN-7b: the parts of the condition that the declaration around the
-    /// call states too, which hold for every generic argument it admits.
-    pub(in crate::values) stated: &'c [crate::body::Site],
+    /// GEN-7b: the parts of the condition that the `requires` of the
+    /// declaration around the call settles for every generic argument it
+    /// admits.
+    pub(in crate::values) stated: &'c [StatedPart],
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
@@ -141,8 +142,8 @@ pub(in crate::values) type CandidateOption = (String, Type, ConstantValue);
 pub(in crate::values) struct GuardFacts {
     /// GEN-18 answers from the static callbacks.
     pub(in crate::values) laws: Vec<(crate::body::Site, Option<bool>)>,
-    /// GEN-7c parts supplied by the caller's requirements.
-    pub(in crate::values) stated: Vec<crate::body::Site>,
+    /// GEN-7c parts settled by the caller's requirements.
+    pub(in crate::values) stated: Vec<StatedPart>,
     /// GEN-6 option values, including defaults.
     pub(in crate::values) options: Vec<CandidateOption>,
 }
@@ -176,8 +177,8 @@ pub(super) struct Told<'t> {
     pub(super) reads: Option<&'t PredicateReads>,
     /// GEN-10h: try a selected field against its universal predicate.
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
-    /// GEN-7c: the parts of the condition the caller states too.
-    pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c: the parts of the condition the caller's `requires` settles.
+    pub(super) stated: &'t [StatedPart],
     /// GEN-7c.2: the quantifiers known for the entries of a pack of the caller's.
     pub(super) stated_entries: &'t [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
@@ -700,7 +701,7 @@ pub(super) struct PackScope<'a> {
     /// A written type that names a generic parameter of the caller.
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
-    pub(super) stated: &'a [crate::body::Site],
+    pub(super) stated: &'a [StatedPart],
     /// See [`Told::stated_entries`].
     pub(super) stated_entries: &'a [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
@@ -807,6 +808,46 @@ fn category_membership(
     category_holds(of.program, &raw, category).or_else(|| (of.field_category)(&raw, category))
 }
 
+/// GEN-3, GEN-7c: `node`, which asks whether `left` is in any of `categories`,
+/// with what the caller's `requires` settles of each membership in it. One
+/// that holds settles the whole. One that fails leaves the others, still
+/// asked together.
+fn category_disjunction_holds(
+    node: &SourceUse,
+    (left, categories): (&SourceUse, Categories),
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let mut terms = vec![node.condition_term()];
+    let mut open: Option<Categories> = None;
+    let mut fails = false;
+    while let Some(term) = terms.pop() {
+        match stated_in(&term, of, scope) {
+            Some(true) => return Some(true),
+            Some(false) => fails = true,
+            None if term.predicate() == Some(Predicate::Or) => {
+                terms.extend(term.parts().map(|side| side.condition_term()));
+            }
+            None => {
+                let (_, category) = term.predicate_pair()?;
+                let category = Categories::written(&category);
+                open = Some(open.map_or(category, |open| open.union(category)));
+            }
+        }
+    }
+    let within = |categories| category_membership(left, categories, of, scope, keys);
+    match open {
+        None => Some(false),
+        Some(open) => within(categories).or_else(|| within(open).filter(|_| fails)),
+    }
+}
+
+/// What the caller's `requires` settles of `node` (GEN-7b, GEN-7c).
+fn stated_in(node: &SourceUse, of: &Condition, scope: Option<&PackScope<'_>>) -> Option<bool> {
+    stated_answer(of.stated, node.site()).or_else(|| stated_answer(scope?.stated, node.site()))
+}
+
 /// The verdict for a condition with any resolved type packs in scope.
 pub(super) fn holds_with_packs(
     node: &SourceUse,
@@ -854,10 +895,9 @@ fn holds_subtree(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
-    if of.stated.contains(&node.site())
-        || scope.is_some_and(|scope| scope.stated.contains(&node.site()))
-    {
-        return Some(true);
+    let settled = stated_in(node, of, scope);
+    if settled.is_some() {
+        return settled;
     }
     // GEN-10a: only this pass knows which side the bound entry
     // selects. Record leaves so a skipped subtree contributes no read.
@@ -906,7 +946,7 @@ fn holds_subtree(
                 if let Some(reads) = scope.and_then(|scope| scope.reads) {
                     reads.record(&left, keys);
                 }
-                return category_membership(&left, categories, of, scope, keys);
+                return category_disjunction_holds(node, (&left, categories), of, scope, keys);
             }
             // Recovery can leave either side missing. The first written
             // operand can still settle the connective on its own.

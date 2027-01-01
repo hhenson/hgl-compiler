@@ -117,8 +117,10 @@ fn header_label(header: &SyntaxNode) -> String {
     "module".to_string()
 }
 
+/// The path of the module or application that the file `root` names, empty where
+/// it names none. It begins the identity of a test there, `path::name` (TST-14).
 /// UNIT-14: an application holds tests as a module does.
-fn unit_path(root: &SyntaxNode) -> String {
+pub fn unit_path(root: &SyntaxNode) -> String {
     let tree = SourceFile::cast(root.clone()).expect("source file");
     tree.module_decl()
         .and_then(|header| header.path())

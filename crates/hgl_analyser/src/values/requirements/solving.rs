@@ -173,8 +173,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
     pub(super) options: &'a [CandidateOption],
-    /// GEN-7c: the parts of the condition the caller's `requires` states.
-    pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c: the parts of the condition the caller's `requires` settles.
+    pub(super) stated: &'a [StatedPart],
     /// GEN-7c.2: the quantifiers of the condition that the caller's `requires`
     /// makes known for the entries of a pack of its own.
     pub(super) stated_entries: &'a [super::stated::StatedEntry],
@@ -413,7 +413,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
+        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[StatedPart]),
         options: &[CandidateOption],
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         without: Option<&Testing>,
