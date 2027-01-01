@@ -178,9 +178,9 @@ struct Row {
     count: i64?
     seen: i64
 }
-fn counted(count: i64?, seen: i64) -> Row { when { return delta<Row>(count: count, seen: seen) } }
+fn counted(seen: i64, count: i64?) -> Row { when { return delta<Row>(count: count, seen: seen) } }
 test a_nullable_field {
-    assert eval counted([3, null, 5], [1, 2, 3]) == [Row(count: 3, seen: 1), delta<Row>(seen: 2), delta<Row>(count: 5, seen: 3)]
+    assert eval counted([1, 2, 3], [3, null, 5]) == [Row(count: 3, seen: 1), delta<Row>(seen: 2), delta<Row>(count: 5, seen: 3)]
 }
 
 # OPS-2, TYPE-16g: a `T?` beside a change that can be absent is compared as one.

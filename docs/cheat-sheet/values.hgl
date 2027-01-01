@@ -500,7 +500,7 @@ const fn count_change(count: i64?) -> delta<i64?>? => count
 const fn published_count(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
 const fn published_change(count: i64?) -> delta<i64?>? => published_count(count)
 const fn same_count(change: delta<i64?>?, count: i64?) -> bool => change == count
-fn tally(count: i64?, seen: i64) -> Tally {
+fn tally(seen: i64, count: i64?) -> Tally {
     when { return delta<Tally>(count: count, seen: seen) }
 }
 
@@ -510,7 +510,7 @@ test a_null_and_no_change {
     assert published_change(null) != null
     assert same_count(null, null)
     assert !same_count(delta<i64?>(), null)
-    assert eval tally(count: [3, null], seen: [1, 2]) == [Tally(count: 3, seen: 1), delta<Tally>(seen: 2)]
+    assert eval tally(seen: [1, 2], count: [3, null]) == [Tally(count: 3, seen: 1), delta<Tally>(seen: 2)]
 }
 
 fn by_field(quote: Quote) -> i64 => quote.bid
@@ -1565,6 +1565,7 @@ const fn flag<const enabled: bool>() -> bool => enabled
 test a_negated_generic_comparison {
     assert flag<(LEFT == RIGHT)>()
     assert !flag<(!(LEFT == RIGHT))>()
+    assert !flag<(LEFT == OTHER)>()
 }
 
 # EXPR-6, GEN-8: join comparisons of boxes in a Boolean generic argument.
