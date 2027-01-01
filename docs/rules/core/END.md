@@ -33,7 +33,8 @@ hgraph: partial
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and
   lost it in the cycle (#5198). The child's own output says so, to a passive reader and through a parent made
-  of connections too (`hglrt::detail::lost_its_value`). Test: `demo.cancelled_parts`.
+  of connections too (`hglrt::detail::lost_its_value`). A sibling with no value, or with its first one in the
+  cycle, does not hide the loss (#5274). Tests: `demo.cancelled_parts`, `review.lost_children`.
 - Left: reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
