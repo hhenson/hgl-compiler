@@ -2475,6 +2475,22 @@ fn collect_dependencies_in_subtree(
         }
     }
 }
+/// The type that the constant `key` is declared with, before its signature is
+/// read too.
+fn declared_constant_type(
+    (module, declaration): (usize, usize),
+    (owner, body): (OwnerId, &OwnerBody),
+    scope: &Scope,
+) -> Option<Type> {
+    let unit = &scope.program.modules[module];
+    if let Some(Detail::Constant(ty)) = unit.details.get(declaration) {
+        return Some(ty.clone());
+    }
+    let written = crate::constant_terms::constant_type(body)?;
+    let file = unit.files[unit.declarations[declaration].file].file;
+    written_type((owner, body, written), scope.program, file, scope.constants)
+}
+
 /// What the expression of the constant `key` comes to, read where it
 /// is declared, the constants it names known ([`module_constant`]).
 fn constant_expression(
@@ -2487,13 +2503,7 @@ fn constant_expression(
     let file = unit.files[declared.file].file;
     let owner = declared.owner.ok_or(Fault::Reported)?;
     let body = body_of(program, owner).ok_or(Fault::Reported)?;
-    let written = crate::constant_terms::constant_type(body);
-    let ty = match unit.details.get(declaration) {
-        Some(Detail::Constant(ty)) => Some(ty.clone()),
-        _ => written.and_then(|written| {
-            written_type((owner, body, written), program, file, scope.constants)
-        }),
-    };
+    let ty = declared_constant_type((module, declaration), (owner, body), scope);
     // The expression is the declaration's first written child that is
     // not its written type.
     let expression = crate::constant_terms::constant_expression(body);
