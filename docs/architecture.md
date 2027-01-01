@@ -290,6 +290,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
+| `strsim` | `hgl_diagnostics` | the edit distance between an unknown name and the one that was probably meant |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
 | `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, and makes the named pipe to which a test program writes the times of its tests |
@@ -298,7 +299,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
-| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
@@ -307,7 +308,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery and the CLI source guard |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, the tests of `hgl_cli` and `hgl_rust_driver` | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard and the list of hgraph's records |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
@@ -329,6 +330,11 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+It runs no ignored test, and its log names each edited one that it leaves out (#5821).
+Where such a test's place in the source is not known, the log lists it apart,
+as one that may be edited, if an edited function has its name.
+A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
+`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`

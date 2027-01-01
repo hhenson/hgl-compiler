@@ -146,15 +146,6 @@ pub(crate) struct EntryPart<K, P> {
     pub(crate) nth: u32,
 }
 
-impl<K: Key, P: EntryParts> EntryPart<K, P> {
-    /// Whether this walk edited the leaf, if it edited the entry.
-    fn edited(&self, seen: &Seen<'_, '_>) -> bool {
-        let dict = seen.lower.input(self.dict, seen.now).place();
-        seen.report.is_none()
-            || dict.is_some_and(|dict| dict.inside().edited_leaf(self.entry, self.nth))
-    }
-}
-
 impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
     fn again(&self) -> Beyond<T> {
         let EntryPart { dict, entry, nth } = *self;
@@ -167,18 +158,20 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
     }
 
     fn look<'c>(&self, seen: &Seen<'_, 'c>) -> (In<'c, T>, News) {
-        let found = seen.entry(self.dict, self.entry);
-        let leaf = found.and_then(|(place, published)| {
+        let place = self.dict.target(seen.lower, seen.now, self.entry);
+        let leaf = place.and_then(|place| {
             let mut nth = self.nth;
             let parts = In::new(place, seen.now).value()?;
             let leaf: &Stamped<T> = parts.0.leaf(&mut nth)?.downcast_ref()?;
-            Some((In::new(leaf, seen.now), published && self.edited(seen)))
+            Some(In::new(leaf, seen.now))
         });
-        match leaf {
-            Some((input, true)) => (input, input.news()),
-            Some((input, false)) => (input, News::None),
-            None => (In::absent(), News::None),
-        }
+        let Some(input) = leaf else {
+            return (In::absent(), News::None);
+        };
+        let told = (seen.report).map(|report| seen.lower.publication(self.dict, report));
+        let dict = seen.lower.input(self.dict, seen.now);
+        let ticked = dict.leaf_ticked(told, self.entry, self.nth);
+        (input, if ticked { input.news() } else { News::None })
     }
 }
 

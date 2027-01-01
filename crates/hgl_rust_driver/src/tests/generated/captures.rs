@@ -13,10 +13,7 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn captures_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures/captures.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures/captures.txt"),
-    );
+    matches_its_record("captures/captures.txt");
 }
 
 /// ERR-8.5, FN-16, TIME-10, MAP-10: which endpoint outside its part `.value` goes on with
