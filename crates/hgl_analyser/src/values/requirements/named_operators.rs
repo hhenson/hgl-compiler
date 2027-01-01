@@ -109,6 +109,22 @@ impl Typer<'_> {
         found
     }
 
+    /// GEN-7b, GEN-15: whether the body states a requirement of `operator` that
+    /// holds wherever its `requires` does, alone or for each entry of a pack. Not
+    /// whether that states a given call.
+    pub(in crate::values) fn may_state_call(&self, operator: OperatorRef) -> bool {
+        let program = self.env.program;
+        let Some(condition) = self.env.declaration.written_condition(program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        required_calls(&condition, &mut calls);
+        for each in self.pack_predicates(&condition) {
+            required_calls(&each.body, &mut calls);
+        }
+        (calls.iter()).any(|call| named_operator(program, call) == Some(operator))
+    }
+
     /// GEN-7, GEN-10: the named operator requirements that the enclosing
     /// declaration states of a member of its own packs that `types` name, by
     /// an `each` over the pack's types or keys. Of a member the pack may not
