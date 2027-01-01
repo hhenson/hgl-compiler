@@ -143,9 +143,11 @@ impl Wiring {
         self.node::<Widened<T>>((), (wire,))
     }
 
-    /// RED-8: the value of a `zero` that can be null. A null counts as none given.
+    /// The value of a connection that can be null. A null leaves it without one, as a loss
+    /// does: a `zero` that is null counts as none given (RED-8), and what a test proved to
+    /// be there is gone once it is not (ERR-12). Two of one connection are one node (FN-3).
     pub fn present<T: Stored + Clone + Default>(&mut self, wire: Wire<Option<T>>) -> Wire<T> {
-        self.node::<Payload<T>>((), (wire,))
+        self.value_call::<Payload<T>, _, _>("present", (), (wire,), [wire.node], ())
     }
 }
 

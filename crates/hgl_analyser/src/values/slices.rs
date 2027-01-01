@@ -99,7 +99,7 @@ impl<'a> Typer<'a> {
         let Some(mut given) = self.row_operands(&written, base) else {
             return unread;
         };
-        if sized && given.iter().any(|part| part.value.ty == Type::Unknown) {
+        if sized && given.iter().any(|part| part.value.ty.is_untold()) {
             // Which elements it takes, and so whether it is fixed, is not known.
             return unread;
         }
@@ -220,7 +220,7 @@ impl<'a> Typer<'a> {
         if let Some((kind, ty)) = taken {
             // GEN-8: R is the type of the slice.
             return Some(match result {
-                Some(result) if ty == Type::Unknown => (kind, result),
+                Some(result) if ty.is_untold() => (kind, result),
                 Some(result) if !self.is_written(&result, &ty) => {
                     self.written_mismatch(&result, &ty, call.at());
                     (ExprKind::Unread, Type::Unknown)
@@ -264,7 +264,7 @@ impl<'a> Typer<'a> {
         // What is sliced is judged before its parts are.
         given.iter().skip(1).any(|part| {
             let source = part.source().ungrouped();
-            part.value.ty == Type::Unknown
+            part.value.ty.is_untold()
                 && (self.reported_within(&source)
                     || source.is_name() && self.binding(&source).is_none())
         })
@@ -846,7 +846,7 @@ impl<'a> Typer<'a> {
         // What is no constant is no fault here, so nothing of it stands.
         self.take_back(mark, false);
         let made = self.built_slice(base, written, parts, (element, length));
-        if later && !matches!(made, Some((_, Type::Unknown))) {
+        if later && !matches!(made, Some((_, Type::Unknown | Type::Hole))) {
             // GEN-7: the parts have been read and judged, and the instance has
             // the size.
             self.defer_slice(written.node);

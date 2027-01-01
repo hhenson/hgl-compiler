@@ -353,7 +353,8 @@ pub fn application_path(path: &str) -> String {
 /// application that can be.
 ///
 /// `lowered` is [`hgl_lower::lower`]'s value for a program the analyser
-/// accepted, made under [`CALLABLE_LIMITS`]. A form this target does not
+/// accepted, made under the limits that its caller gives
+/// ([`Lowered::limits`]). A form this target does not
 /// write yet is reported to `diagnostics`, and the declaration or the
 /// test it is in is left out of its file, with all that reaches it. The
 /// files are then no whole program; each test says whether it can still
@@ -600,11 +601,7 @@ fn transpile_with(
         let mut local = Diagnostics::new();
         let other = emit(view, &format!(".view{}", index + 1), &mut local);
         output.append_view(other);
-        for report in local.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(local.as_slice().iter().cloned());
     }
     if !lowered.other_applications.is_empty() {
         output.order_modules();

@@ -6,10 +6,10 @@
 //! Part of the typing pass ([`super`]).
 
 use crate::declared::{MemberTypes, parents_above};
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
-    Parameter, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
@@ -322,7 +322,7 @@ impl<'a> Typer<'a> {
     /// GEN-7b, GEN-13b: an operand awaiting a finite choice of value
     /// type can participate in selection before an instance supplies N.
     pub(super) fn listed_value(&self, value: &Expr) -> Option<Location> {
-        if value.ty != Type::Unknown {
+        if !value.ty.is_untold() {
             return None;
         }
         let at = self.untyped_parameter(value)?;
@@ -357,7 +357,7 @@ impl<'a> Typer<'a> {
         fit_list_length(&mut value, expected);
         // GEN-3b, GEN-7d: of a value parameter whose type is one of those
         // `type(N) in {i64, str}` lists, the place admits every one.
-        if value.ty == Type::Unknown
+        if value.ty.is_untold()
             && let Some(at) = self.untyped_parameter(&value)
             && let Some(report) = self
                 .untyped_parameter_types(at)
@@ -891,7 +891,7 @@ impl<'a> Typer<'a> {
         if *expected == Type::Scalar(Scalar::Any) {
             return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
         }
-        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
+        if expected.is_untold() || ty.is_untold() || agree(expected, ty) {
             return true;
         }
         // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
@@ -1246,7 +1246,7 @@ impl<'a> Typer<'a> {
                 // is a type like any other, and is compared.
                 let parent = program
                     .placed_in(read, arguments, widths.as_deref(), parent)
-                    .filter(|placed| *placed != Type::Unknown)
+                    .filter(|placed| !placed.is_untold())
                     .map_or_else(
                         || parent.clone(),
                         |placed| program.resolve_instance_type(placed),
@@ -1913,7 +1913,7 @@ pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
             _ => false,
         }
     }
-    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+    if !not_null(Some(&value.ty)).is_some_and(Type::is_untold) {
         return None;
     }
     let mut at = None;
@@ -2206,14 +2206,17 @@ pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
 }
 
 /// True when a type is known all the way down: no part of it is
-/// `Type::Unknown`.
+/// `Type::Unknown` or `Type::Hole`.
 pub(super) fn whole(ty: &Type) -> bool {
-    !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    !ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
-/// ERR-9: only a missing type suppresses further checking.
+/// ERR-9: only a missing type, reported or yet to be inferred, suppresses
+/// further checking.
 pub(super) fn open(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown)
+    matches!(ty, Type::Unknown | Type::Hole)
 }
 
 /// EXPR-5, EXPR-9, ERR-2: public places that type literal entries or
@@ -2239,7 +2242,7 @@ pub(super) fn has_any_slot(pattern: &Type) -> bool {
 
 /// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
 pub(super) fn no_context(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
+    matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::Any))
 }
 
 /// True when an `i64` is widened in a place that expects `expected`: an
@@ -2547,7 +2550,12 @@ impl<'a> Typer<'a> {
             return first;
         }
         if open(&first) || open(&second) {
-            return Type::Unknown;
+            // ERR-9: a branch that was reported says so of the whole.
+            return if first == Type::Unknown || second == Type::Unknown {
+                Type::Unknown
+            } else {
+                Type::Hole
+            };
         }
         // CTRL-10, TYPE-8: an inferred box needs the same conversion
         // as a declared one, including a whole nullable on the other arm.
@@ -2748,7 +2756,7 @@ impl<'a> Typer<'a> {
                 self.enum_member(name, *module, *declaration)
             }
             // What the place expects is not known.
-            Some(expected) if open(expected) => (ExprKind::Unread, Type::Unknown),
+            Some(expected) if open(expected) => (ExprKind::Unread, expected.clone()),
             expected => {
                 let place = match expected {
                     Some(expected) => format!("a `{expected}` is expected here"),
@@ -2847,12 +2855,98 @@ pub(super) fn open_slot(ty: &Type) -> bool {
     )
 }
 
+/// The argument of `generic` where nothing has said one yet (GEN-2): a hole.
+/// A pack's slot is no type to infer. Its types are held beside the
+/// arguments, and every writer puts the one placeholder in the slot.
+pub(super) fn uninferred(generic: &GenericParameter) -> Argument {
+    Argument::Type(match generic.kind {
+        GenericKind::Pack { .. } => Type::Unknown,
+        _ => Type::Hole,
+    })
+}
+
+/// `ty` of a call that was reported: what it still left to infer is not
+/// inferred any more, so each hole in it is an unknown (ERR-9).
+pub(super) fn rejected(mut ty: Type) -> Type {
+    fn close(ty: &mut Type) {
+        if *ty == Type::Hole {
+            *ty = Type::Unknown;
+        }
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(part) | TypePart::Key(part) => close(part),
+            TypePart::Constant(constant) => close_constant(&mut constant.value),
+        });
+    }
+    /// Closes each hole in a type that `value` holds, where `contains_part`
+    /// looks for one. Nothing is evaluated: `value` keeps its form.
+    fn close_constant(value: &mut ConstantValue) {
+        use ConstantValue as V;
+        match value {
+            V::Type(ty) => close(ty),
+            V::Boxed(ty, value, _) => {
+                close(ty);
+                close_constant(value);
+            }
+            V::Struct(ty, fields) => {
+                close(ty);
+                for (_, value) in fields {
+                    close_constant(value);
+                }
+            }
+            V::InstanceTypeQuery { bindings, .. } => {
+                for (_, argument) in bindings {
+                    match argument {
+                        Argument::Type(ty) => close(ty),
+                        Argument::Constant(constant) => close_constant(&mut constant.value),
+                        Argument::NoResult => {}
+                    }
+                }
+            }
+            V::BoxRead(_, operand)
+            | V::Compared(operand)
+            | V::Unary(_, operand)
+            | V::Field(operand, _, _)
+            | V::PackKeyMembership { key: operand, .. }
+            | V::Octets { read: operand, .. }
+            | V::Constructed { from: operand, .. } => close_constant(operand),
+            V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+                close_constant(left);
+                close_constant(right);
+            }
+            V::Choice(parts) => parts.iter_mut().for_each(close_constant),
+            V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+                values.iter_mut().for_each(close_constant);
+            }
+            // These hold no type.
+            V::Int(_)
+            | V::Float(_)
+            | V::Bool(_)
+            | V::Str(_)
+            | V::Null
+            | V::Duration(_)
+            | V::Tenor(_)
+            | V::Temporal(_)
+            | V::Member(_)
+            | V::StringSet(_)
+            | V::Unbounded
+            | V::Parameter { .. }
+            | V::Named { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_)
+            | V::Unevaluated
+            | V::Unknown => {}
+        }
+    }
+    close(&mut ty);
+    ty
+}
+
 /// A type once generic arguments are put in place of the parameters
-/// declared at `own`: not known when it still names one of them, which
+/// declared at `own`: a hole when it still names one of them, which
 /// has then been given no argument.
 pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     if crate::type_facts::mentions(&ty, own) {
-        Type::Unknown
+        Type::Hole
     } else {
         ty
     }
@@ -3135,5 +3229,92 @@ impl<'a> Typer<'a> {
             "FN-17",
         );
         self.report_conversion_failure(report, expected.types().chain(actual.types()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::octets::Octets;
+    use crate::types::ProjectionType;
+    use hgl_source::{SourceMap, Span};
+
+    /// A size that is `value`, whatever a size may be.
+    fn sized(value: ConstantValue) -> Type {
+        Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: Some(Constant {
+                text: String::new(),
+                value,
+            }),
+        }
+    }
+
+    /// ERR-9: a hole is closed also in a type that is a constant, and in what
+    /// a type query binds, at any depth.
+    #[test]
+    fn a_rejected_type_has_no_hole_in_a_constant() {
+        let file = SourceMap::new().add("m.hgl", "").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let with = |part: Type| {
+            let passed = ConstantValue::Type(Box::new(Type::Set(Box::new(part))));
+            let Type::List { size, .. } = sized(passed.clone()) else {
+                unreachable!("`sized` gives a list");
+            };
+            let bindings = vec![
+                (at, Argument::Type(sized(passed.clone()))),
+                (at, Argument::Constant(size.unwrap())),
+            ];
+            let query = ConstantValue::InstanceTypeQuery { at, bindings };
+            sized(ConstantValue::Tuple(vec![passed, query]))
+        };
+        assert_closes(with);
+    }
+
+    /// `with` of a hole is, once it is rejected, `with` of an unknown, and
+    /// differs in nothing else. A constant that is not worked out equals
+    /// nothing, so the text is compared.
+    fn assert_closes(with: impl Fn(Type) -> Type) {
+        let text = |ty: &Type| format!("{ty:?}");
+        let open = with(Type::Hole);
+        assert!(text(&open).contains("Hole"));
+        assert_eq!(text(&rejected(open)), text(&with(Type::Unknown)));
+    }
+
+    /// ERR-9: closing a hole evaluates nothing. A choice keeps both its arms,
+    /// an entry and a field stay unread, and octets keep what names them.
+    #[test]
+    fn a_rejected_type_keeps_the_form_of_its_constants() {
+        let passed = |part: Type| ConstantValue::Type(Box::new(part));
+        let pair = |part: Type| ConstantValue::Tuple(vec![passed(part), ConstantValue::Int(1)]);
+        assert_closes(|part| {
+            sized(ConstantValue::Choice(Box::new([
+                ConstantValue::Bool(true),
+                ConstantValue::Int(1),
+                passed(part),
+            ])))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Entry(
+                Box::new(pair(part)),
+                Box::new(ConstantValue::Int(1)),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            let of = Type::Set(Box::new(part));
+            let fields = vec![("width".to_string(), ConstantValue::Int(1))];
+            sized(ConstantValue::Field(
+                Box::new(ConstantValue::Struct(Box::new(of), fields)),
+                "width".to_string(),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Octets {
+                read: Box::new(pair(part)),
+                octets: Octets::of("a"),
+            })
+        });
     }
 }

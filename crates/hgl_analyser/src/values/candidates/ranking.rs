@@ -38,7 +38,7 @@ impl<'a> Typer<'a> {
                 let Place::Parameter(index) = place else {
                     return None;
                 };
-                if !given.by_function
+                if !(given.by_function || given.dependent_callback.is_some())
                     || !matches!(given.ty(), Type::Function(function) if function.result.is_some())
                 {
                     return None;

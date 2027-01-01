@@ -14,7 +14,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -89,8 +89,9 @@ pub(crate) fn holds_struct(
 /// result, after a write of it.
 const EXITS: &str = "temp0.exits(&mut self.temp6);";
 
-/// The local of a node's `run` that says whether the evaluation invalidated the result.
-const CLEARED: &str = "temp7";
+/// The local of a node's `run` that says whether the evaluation invalidated the result. It
+/// is no numbered `temp`, as the arguments of a call take as many of those as they are.
+const CLEARED: &str = "_cleared";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -490,6 +491,17 @@ impl Writer<'_> {
     /// hooks, storage and checks separately.
     fn decline(&mut self, at: Location, what: impl Display) {
         self.keep_report(unsupported(at, what));
+    }
+
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(
+        &mut self,
+        at: Location,
+        reason: &'static hgl_lower::reasons::Reason,
+        detail: Option<&str>,
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.

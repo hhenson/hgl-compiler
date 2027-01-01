@@ -113,6 +113,21 @@ fn last_price(value: i64, price: i64) -> i64 {
     return seen.value
 }
 
+# ERR-8.5: so does stopping a graph whose plain result is an entry selected outside it.
+fn divides(value: i64) { when valid(value) { let quotient = 12 // value } }
+fn entry_price(value: i64, prices: dict<str, i64>, key: str) -> i64 {
+    divides(value)
+    return prices[key]
+}
+fn last_entry(value: i64, prices: dict<str, i64>, key: str) -> i64 {
+    let seen = capture{restart: false}(entry_price, value, prices, key)
+    return seen.value
+}
+fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
+    let seen = capture{restart: false}(entry_price, value, prices, key)
+    return code_seen(seen.error)
+}
+
 fn starts(value: i64) -> i64 {
     inject global_state
     start {
@@ -140,6 +155,8 @@ fn beside(value: i64) -> i64 {
 
 test what_a_failure_leaves_on_hgraph {
     assert eval last_price(value: [1, -1, _], price: [7, _, 9]) == [7, _, 9]
+    assert eval last_entry(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [1, _, 3]
+    assert eval entry_code(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [_, "numeric.division_by_zero", _]
     assert eval ended(value: [8, -1, _, 9]) == [1]
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]
     assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 2]
@@ -351,3 +368,7 @@ fn guard_local<T>(const input: T, x: i64) -> i64? {
 }
 # expect-error(phase, "capture.phase")
 fn ordinary_local(x: i64) -> i64? => guard_local("fixed", x)
+
+# EXPR-5: what `hgl explain type.mismatch` is shown for.
+# expect-error(type, "type.mismatch")
+const fn lots_as_text() -> i64 => "ten"

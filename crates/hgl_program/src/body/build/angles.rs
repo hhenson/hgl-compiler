@@ -86,12 +86,6 @@ impl<'a> Angles<'a> {
         node.kind() == SyntaxKind::UndecidedConstructor || self.trials.decides_closer(node)
     }
 
-    /// CTRL-6: the label after the `return` at `node`, where the parser kept
-    /// another reading of it.
-    pub(super) fn label_after(&self, node: &SyntaxNode) -> Option<String> {
-        self.trials.label_after(node)
-    }
-
     fn add(&mut self, node: &SyntaxNode) {
         if !self.guards_call(node) || self.pending.contains(&node.span()) {
             return;

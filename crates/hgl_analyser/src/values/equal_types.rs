@@ -58,9 +58,10 @@ impl Slots<'_> {
 /// (GEN-13d), and so is no evidence of what a type is.
 fn known(argument: &Argument) -> bool {
     match argument {
-        Argument::Type(ty) => !ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-            contains_unknown(&constant.value)
-        }),
+        Argument::Type(ty) => !ty.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Hole),
+            &|constant| contains_unknown(&constant.value),
+        ),
         Argument::Constant(constant) => !contains_unknown(&constant.value),
         Argument::NoResult => true,
     }

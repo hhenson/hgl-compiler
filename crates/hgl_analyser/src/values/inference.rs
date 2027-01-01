@@ -1108,7 +1108,10 @@ impl<'a> Typer<'a> {
                     .visit_default_name(self.env.tree().annotation_key(node.owner, node.used));
                 let value_slot = matches!(generic.kind, GenericKind::Value(_))
                     || generic.kind == GenericKind::Plain
-                        && matches!(argument, Argument::Type(Type::Unknown | Type::TypeValue));
+                        && matches!(
+                            argument,
+                            Argument::Type(Type::Unknown | Type::Hole | Type::TypeValue)
+                        );
                 let reports = if value_slot {
                     std::slice::from_ref(&readings.value_error)
                 } else {
@@ -3439,7 +3442,7 @@ fn repeated_inputs_agree(pattern: &Type, template: &FunctionType, actual: &Funct
             break;
         }
         if let Type::Parameter { at, .. } = written.ty()
-            && matches!(placed.ty(), Type::Unknown)
+            && matches!(placed.ty(), Type::Unknown | Type::Hole)
         {
             if seen.iter().any(|(other, ty)| {
                 other == at && super::fit::known_same(ty, supplied.ty()) == Some(false)
@@ -3907,6 +3910,8 @@ struct Placing<'r, 's> {
     /// GEN-8b: whether each pack splices types from the caller.
     written_forwards: bool,
     bound_forwards: Vec<bool>,
+    /// FN-8b: for each pack, the entry of each argument given to it by name.
+    bound_entries: Vec<Vec<Option<usize>>>,
     pack_types: PackTypes<'r>,
     /// What each parameter that is no pack stands for.
     map: Vec<(Location, &'r Argument)>,

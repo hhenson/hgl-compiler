@@ -599,7 +599,7 @@ impl<'a> Typer<'a> {
                 // cardinality check waits for the resolved reflection.
                 // ERR-9: a callback that failed to read has an unknown type
                 // and reflects nothing; its read reported the failure (#1762).
-                let read = !matches!(callback.ty, Type::Unknown);
+                let read = !matches!(callback.ty, Type::Unknown | Type::Hole);
                 if reflected.forwarded_from.is_none() && !unknown && read {
                     let count = reflected.types.len() as u64;
                     let counted = self.results.diagnostics.len();

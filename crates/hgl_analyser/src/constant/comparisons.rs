@@ -34,7 +34,7 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
 
 /// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
 /// candidate ([`ConstantValue::Compared`]).
-pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
+fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
 
@@ -66,31 +66,42 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
+/// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
+/// collections, that waits for a candidate. An instance that gives what it
+/// names settles it.
+pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
+    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
+}
+
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
-/// comparisons of two scalars worked out. Any other value is unchanged.
+/// comparisons of two scalars, or of two collections, worked out. Any other
+/// value is unchanged.
 pub(crate) fn scalars_compared(
     value: ConstantValue,
     program: &Program,
     constants: &Constants,
     select: CompareConstants,
 ) -> ConstantValue {
-    if !awaits_selection(&value) {
+    if !awaits_instance(&value) {
         return value;
     }
     fold_instance_operation(value, program, constants, Some(select))
 }
 
 /// GEN-5, GEN-7: `value`, a constant in a type that an instance has placed,
-/// with its comparisons of two scalars worked out. A type is one in every view
-/// of the candidates (TST-1, UNIT-14), so the ordinary one selects, and what a
-/// test declares changes no type of the code it tests. `None` for a constant
-/// with no such comparison.
+/// with its comparisons of two scalars, or of two collections (OPS-2), worked
+/// out. A type is one in every view of the candidates (TST-1, UNIT-14): the
+/// ordinary one selects for the module's own code, and what a test declares
+/// changes no type of that. Each comparison of two collections that a test
+/// wrote is settled with the candidates of tests, beside any that the module
+/// wrote: an inherited field's type can hold both. `None` for a constant with
+/// no such comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
-    if !awaits_selection(value) {
+    if !awaits_instance(value) {
         return None;
     }
-    let constants = Constants::default();
+    let constants = Constants::by_origin();
     Some(scalars_compared(value.clone(), program, &constants, select))
 }
 
@@ -255,24 +266,29 @@ pub(crate) fn unsettled_comparison(
 /// a constant that has none here, as where a generic call computes it. It is
 /// then made when the program runs. Not so where an operand may be or hold a
 /// struct, or where a program declares a candidate that may take it: what is
-/// held does not say which one the scope selects (GEN-5, TST-1).
+/// held does not say which one the scope selects (GEN-5, TST-1). One of two
+/// `any` is marked as that, so an equality of two `any?` does not count
+/// ([`ConstantValue::with_required_boxes`], TYPE-8).
 fn waits_for_a_constant(
     operands: [&ConstantValue; 2],
     program: &Program,
     constants: &Constants,
 ) -> bool {
-    let waits = operands.map(|operand| unvalued_operand(operand, program, constants));
+    let required = operands.iter().all(|side| side.marked_box().is_some());
+    let waits = operands.map(|operand| unvalued_operand(operand, required, program, constants));
     matches!(waits, [Some(left), Some(right)] if left || right)
 }
 
 /// Whether the operand names a constant with no value here. `None` where more
 /// than its value may decide a comparison of it ([`waits_for_a_constant`]).
+/// `required` says that the comparison is one of two `any`.
 fn unvalued_operand(
     operand: &ConstantValue,
+    required: bool,
     program: &Program,
     constants: &Constants,
 ) -> Option<bool> {
-    let of = |operand: &ConstantValue| unvalued_operand(operand, program, constants);
+    let of = |operand: &ConstantValue| unvalued_operand(operand, required, program, constants);
     if typed_operand(operand).is_some() {
         return None;
     }
@@ -299,7 +315,12 @@ fn unvalued_operand(
             // The other operand can be of another type.
             let declared = [[&ty, &Type::Unknown], [&Type::Unknown, &ty]]
                 .into_iter()
-                .any(|pair| operator_calls::may_compare(program, true, pair, view.candidates()));
+                .any(|pair| match required {
+                    true => {
+                        operator_calls::may_compare_required_boxes(program, pair, view.candidates())
+                    }
+                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }
         _ => (!has_comparison_operand(operand)).then_some(false),
