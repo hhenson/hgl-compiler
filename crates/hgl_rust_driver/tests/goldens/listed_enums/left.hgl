@@ -1,0 +1,6 @@
+module left
+enum Side { buy, sell }
+export fn left_text(span: duration) -> str {
+    let labels: list<Side> = [Side.buy]
+    return format("{} {}", span, labels)
+}

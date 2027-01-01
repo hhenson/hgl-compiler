@@ -53,6 +53,63 @@ pub(crate) fn unvalued_when_given(
     })
 }
 
+/// ERR-9, EXPR-9: whether `value` still fails when it is evaluated, apart
+/// from each set or dictionary in it that repeats a member or a key and for
+/// which `reported` is true. Another operation that fails, or a repeat with no
+/// report of its own, is a fault that is still to be reported.
+pub(crate) fn fails_beside_repeats(
+    value: &ConstantValue,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+    reported: &dyn Fn(&Repeated) -> bool,
+) -> bool {
+    let mut rest = value.clone();
+    forget_repeats(&mut rest, known, select, reported);
+    let read = parts::read_out(&rest, known.0, known.1, select);
+    fails_when_given(&read, &|_| None)
+}
+
+/// Makes each set or dictionary in `value` whose repeat is `reported` an
+/// unknown value, which fails nothing that reads it. The innermost go first:
+/// a collection that holds one can then repeat a member of its own.
+fn forget_repeats(
+    value: &mut ConstantValue,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+    reported: &dyn Fn(&Repeated) -> bool,
+) {
+    let within = |value: &mut ConstantValue| forget_repeats(value, known, select, reported);
+    match value {
+        ConstantValue::Set(parts, _) | ConstantValue::Dict(parts, _) => {
+            parts.iter_mut().for_each(within);
+            let repeated = repeated_when_given(value, &|_| None, known, select);
+            if repeated.is_some_and(|repeated| reported(&repeated)) {
+                *value = ConstantValue::Unknown;
+            }
+        }
+        ConstantValue::Struct(_, fields) => {
+            fields.iter_mut().for_each(|(_, value)| within(value));
+        }
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            parts.iter_mut().for_each(within);
+        }
+        ConstantValue::Choice(parts) => parts.iter_mut().for_each(within),
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Boxed(_, operand, _)
+        | ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
+        | ConstantValue::Constructed { from: operand, .. } => within(operand),
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right, _)
+        | ConstantValue::RangeLength(left, right) => {
+            within(left);
+            within(right);
+        }
+        _ => {}
+    }
+}
+
 /// What a call has `found` for the generic value parameter declared at a
 /// place, of those at `own`.
 pub(crate) fn given_to(
