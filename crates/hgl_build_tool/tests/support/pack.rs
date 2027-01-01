@@ -38,10 +38,17 @@ pub(crate) fn unpack(root: &Path, crate_dir: &str, names: &[&str]) {
 /// that another test starts meanwhile would inherit the open file, and the
 /// launcher could not run ("Text file busy", #5714).
 pub(crate) fn launcher(directory: &Path) -> PathBuf {
+    launcher_of(path!("CARGO_BIN_EXE_hgl_build_tool"), directory)
+}
+
+/// [`launcher`] for the build tool at `tool`, which can be a symbolic link.
+pub(crate) fn launcher_of(tool: &Path, directory: &Path) -> PathBuf {
     let launcher = directory.join("hgl-tests");
-    let tool = path!("CARGO_BIN_EXE_hgl_build_tool");
-    if fs::hard_link(tool, &launcher).is_err() {
-        let source = fs::File::open(tool).unwrap();
+    // On Linux a hard link to a symbolic link is that link again, and a relative
+    // target is then looked for in `directory` (#5832). So link the file itself.
+    let tool = tool.canonicalize().unwrap();
+    if fs::hard_link(&tool, &launcher).is_err() {
+        let source = fs::File::open(&tool).unwrap();
         let permissions = source.metadata().unwrap().permissions();
         publish_executable(&launcher, source, permissions);
     }
