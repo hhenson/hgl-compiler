@@ -3119,6 +3119,49 @@ fn a_repeat_the_caller_makes_is_reported_with_both_places() {
     );
 }
 
+/// GEN-2d, EXPR-9: the report of a default that repeats a member says what takes
+/// the default: a type written bare, or a call.
+#[test]
+fn a_default_that_repeats_names_what_takes_it() {
+    for (taken, taker) in [
+        ("const fn a(x: Left) -> i64 => 1", "type"),
+        ("const fn a() -> i64 => left<2>()", "call"),
+    ] {
+        let checked = module(&format!("{REPEATING}{taken}\n"));
+        assert_eq!(found(&checked), ["14 set.duplicate_member"], "{taken}");
+        let message = format!(
+            "this leaves `S` to its default, and `{{N, 2}}` for this {taker} repeats a member \
+             of the set, which EXPR-9 rejects"
+        );
+        assert!(checked.report.contains(&message), "{}", checked.report);
+    }
+}
+
+/// GEN-2d, EXPR-7: a default that reads past the end of a text fails, and the
+/// report names a text among what such a read can be of.
+#[test]
+fn a_default_that_reads_past_a_text_says_so() {
+    let shared = concat!(
+        "const WORD: str = \"a\"\n",
+        "const fn pick<const I: i64, const C: str = WORD[I]>() -> str => C\n",
+        "struct Picked<const I: i64 = 1, const C: str = WORD[I]> { v: i64 }\n",
+    );
+    expect(&format!("{shared}const fn a() -> str => pick<0>()\n"), &[]);
+    for (taken, taker) in [
+        ("const fn a() -> str => pick<1>()", "call"),
+        ("const fn a(x: Picked) -> i64 => 1", "type"),
+    ] {
+        let checked = module(&format!("{shared}{taken}\n"));
+        assert_eq!(found(&checked), ["5 generic.argument_constant"], "{taken}");
+        for part in [
+            format!("`WORD[I]`, which fails when it is evaluated for this {taker}: "),
+            "reads what a list, a text, a `bytes` or a dictionary does not hold".to_string(),
+        ] {
+            assert!(checked.report.contains(&part), "{}", checked.report);
+        }
+    }
+}
+
 /// EXPR-5, EXPR-9: braces read before the type of their place is known are
 /// held to EXPR-9 in that type: `1` and `1.0` are one `f64`. UNIT-13: the
 /// empty set is one constant whenever its type is known.
