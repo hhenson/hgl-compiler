@@ -212,6 +212,12 @@ goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
 build was reused, then each phase's time and the whole.
 
+In every form, `off` too, `hgl` says on standard error that a first stop
+waits for the native tool under way, and that it waits for another command
+which uses the same workspace. Both lines are a best effort. That of the stop
+can be missing where the tool ends right after it. That of the workspace can
+come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
 the saved warnings for its input snapshot. A closed standard-output pipe
@@ -291,14 +297,15 @@ here is the copy of a function made for the functions it is given.
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
 | `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
-| `--returning-passes-limit` | 128 | The passes of loops that return in one graph, and apart from them the extra copies of what follows its branches |
+| `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `build`, `run`, `dump-lowered` and `dump-typed-bodies` take
 them, and no limit comes from a target. Raising the depth or the passes gives
 the command more stack.
-Until #5692 a target's driver still writes under the defaults, so the options
-have no effect on `build`, `run` and `test --target`. `emit` does not take them:
-`TargetDriver::emit` is given no limits.
+Until #5692 a target's driver still lowers under the defaults, so `build`, `run`
+and `test --target` refuse any other value with status 2
+(`Command::check_lowering_limits`, #5731). `emit` does not take the options:
+`TargetDriver::emit` is given no limits (#5704).
 
 ## Build jobs
 

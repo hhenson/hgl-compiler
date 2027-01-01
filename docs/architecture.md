@@ -11,6 +11,8 @@ The experimental one is designed in
 
 The [gate result survey](architecture/gate-results.md) inventories the C++
 checks and proposes when a landing could reuse a passing result.
+[Passed programs](design/passed-programs.md) is the design for leaving out a
+test program whose inputs did not change.
 
 ## Pipeline
 
@@ -59,7 +61,7 @@ Rules for every stage:
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands). Its test `every_target_has_the_same_limits` uses `hgl_lower` to compare each driver's limits with `Limits::default()` |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock`, and reads the width of `[format]` for `hgl format` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
-| `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
+| `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`, and `hold`, the file lock that `hgl_hgraph_driver` shares. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo. Shares tree traversal and timed file copies between the Rust driver's test fixtures and release packaging | implemented |
@@ -190,10 +192,12 @@ call `hgl_lower::limits::check` with the command's
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-Lowering for another target starts from the same two parameters only while all
-targets give the same. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
-commands report.
+A target's driver still gives lowering its own two parameters. They are the
+defaults of the options, which the test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` holds, and not what the commands report. So a
+program is lowered from the same inputs with a target and with none only where
+`check` and `test` are given no other limits; a command for a target refuses
+them.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -322,8 +326,10 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
-A change of a crate's `src` adds that crate's own unit tests, those of the
-nearest modules first, in the time left of the step's three minutes (#5287).
+A change of source in `crates/*/src` adds that crate's own unit tests, those of
+the nearest modules first, in the time left of the step's three minutes (#5287).
+A change under `runtime/` can start the step too, but adds no such tests:
+editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
 `HGL_CHANGED_CRATE_TESTS` bounds them when the pack is built: 2,000 by
 default, and 0 for none. The step counts those that it had no time for.
 After the temporary pause, restore `train` on the full producer, list checks

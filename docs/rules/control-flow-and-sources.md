@@ -182,6 +182,10 @@ lowering: partial
   assignment to a local or return takes its consumer and the remaining graph
   into the continuing path (#3833, CTRL-10). An anonymous graph, including
   a `map` callback, owns its own returns (FN-14).
+- The passes of a graph's loops that return, and apart from them its extra copies
+  of a continuation (CTRL-14), are bounded by the command's
+  `--returning-passes-limit` in `hgl check` and in `hgl test` with no target. A
+  target has the default of 128 alone (#5692, #5704).
 - A wiring-time exit in an operand returns before the call runs.
 - A block that stands as a statement of a hook has a plan beside its typed form, with a
   return in it and a tail whose value is dropped (#5247). In a value function such a
@@ -808,7 +812,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. `capture` in generated graphs is left.
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. A computed position or field that the type does not have fails the write when it is due (`Late`, TYPE-16f, #5667). `capture` in generated graphs is left.
 
 ## SOURCE-4
 
