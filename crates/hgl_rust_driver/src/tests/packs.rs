@@ -1,5 +1,6 @@
 //! Core's executable cases through the Rust driver. The builder runs this
-//! with the other tests that need Cargo, in hgl-rust-cargo.
+//! with the other tests that need Cargo, in hgl-rust-cargo. One test here needs none: it
+//! holds the list of the cases that pass to what the target writes.
 
 use hgl_diagnostics::Diagnostic;
 use hgl_driver::launch::select_tests;
@@ -17,20 +18,18 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 
 /// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
 /// so the documentation examples run there. TST-17 leaves integration out.
-///
-/// The pack has a workspace of its own, so that the packs can run at once.
-fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
-    // Not `scratch`: the caller runs `alone`.
-    let directory = tempfile::tempdir().unwrap();
-    let keep = directory.path();
-    shared_runtime::write_to(keep);
+fn pack_arguments(pack: &str, keep: &Path) -> TestArgs {
     let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
-    args.jobs = Some(jobs);
     if pack == CORE {
         args.roots.push(SourcePath::given(core.join("hgl")));
     }
-    let (sources, prepared) = Checked::prepare(&args);
+    args
+}
+
+/// What the target writes for `pack`, and its executable cases.
+fn write_pack(pack: &str, args: &TestArgs) -> (Output, Vec<TestCase>) {
+    let (sources, prepared) = Checked::prepare(args);
     let Some(program) = prepared.program else {
         let _ = print_report(&sources, &prepared.report, None);
         panic!("could not check {pack}");
@@ -45,13 +44,25 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
             case.identity
         );
     }
-    let cases: Vec<_> = prepared
+    let cases = prepared
         .report
         .cases
         .iter()
         .filter(|case| case.kind == CaseKind::Executable)
         .map(|case| test_case(case, &output, &sources))
         .collect();
+    (output, cases)
+}
+
+/// The pack has a workspace of its own, so that the packs can run at once.
+fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
+    // Not `scratch`: the caller runs `alone`.
+    let directory = tempfile::tempdir().unwrap();
+    let keep = directory.path();
+    shared_runtime::write_to(keep);
+    let mut args = pack_arguments(pack, keep);
+    args.jobs = Some(jobs);
+    let (output, cases) = write_pack(pack, &args);
     let chosen = select_tests(&cases, &Selection::default()).unwrap();
     assert!(!chosen.is_empty(), "no executable cases in {pack}");
 
@@ -271,6 +282,39 @@ fn listed_cases(list: &str) -> Listed {
 fn the_passing_cases_list_has_unique_names() {
     let Listed { passing, .. } = listed_cases(LIST);
     assert!(!passing.is_empty(), "passing_cases.toml is empty");
+}
+
+/// TST-15: a case that the target refuses cannot pass, so none is listed. This needs no
+/// Cargo. Whether a case that is written passes, only `core_cases_that_pass` can say.
+#[test]
+fn the_passing_cases_are_written() {
+    let limits = hgl_parser::Limits::default();
+    let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
+    let directory = tempfile::tempdir().unwrap();
+    let keep = directory.path();
+    let cases: BTreeMap<String, Action> = std::thread::scope(|scope| {
+        let workers = PACKS.map(|pack| {
+            let work = move || write_pack(pack, &pack_arguments(pack, keep)).1;
+            let thread = std::thread::Builder::new().stack_size(stack);
+            thread.spawn_scoped(scope, work).unwrap()
+        });
+        let cases = workers.into_iter().flat_map(|worker| {
+            let cases = worker.join();
+            cases.unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+        });
+        cases.map(|case| (case.identity, case.action)).collect()
+    });
+    let Listed { passing, .. } = listed_cases(LIST);
+    let problems = passing.iter().filter_map(|name| match cases.get(name) {
+        Some(Action::Run(_)) => None,
+        Some(Action::Checked(outcome)) => {
+            let why = outcome.reason().unwrap_or("it is not run");
+            Some(format!("listed, and refused: {name}: {why}"))
+        }
+        None => Some(format!("listed, and no such case: {name}")),
+    });
+    let problems: Vec<_> = problems.collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// TIME-7. A case listed with its mismatch passes the check with that one alone, and the

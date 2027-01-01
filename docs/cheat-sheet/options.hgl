@@ -198,6 +198,7 @@ fn dashed(a: i64, b: i64) -> str => format{require_valid: false, not_valid: "-"}
 fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
 fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
 fn opened() -> str => format("open {engine_time:%H:%M}")
+fn opened_once() -> str => format{sample: 1}("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
 fn beats(beat: bool) -> str => format{trigger: beat}("beat")
 
@@ -222,6 +223,7 @@ test formats {
     assert eval marked(a: [1, 3], b: [2, _]) == ["!1 !2", "!3 2"]
     assert eval sampled(a: [1, 2, 3, 4]) == [_, "2", _, "4"]
     assert eval{start: @2026-01-05T09:30:00Z} opened() == ["open 09:30"]
+    assert eval{start: @2026-01-05T09:30:00Z} opened_once() == ["open 09:30"]
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
     assert eval beats(beat: [_, true, false]) == [_, "beat", "beat"]
     assert eval watched(a: [1], beat: [true]) == [1]

@@ -3,24 +3,18 @@
 //! A rule is a list item that begins `- **ID.**`, up to the next text that
 //! is not indented under it. A rule can have parts, `  ID-with-letter.
 //! **Title.**` inside the item, and each is found by its own ID too. The
-//! catalogue is the tables of `errors-and-diagnostics.md` that have a column
-//! of codes. Their columns are read by their headings, so a table may have
-//! more or fewer of them, in any order. What a code is given for is said by
-//! the heading of that column, "Execution code" or "Warning code" (ERR-16).
-//! Under another heading a row with a source category is a source rejection,
-//! and no other row is one: it is a warning where the section's heading or
-//! the paragraph before the table says so, and otherwise an execution code.
+//! catalogue is in `errors-and-diagnostics.md`, and [`table`] reads its tables.
 //!
 //! Nothing here runs unless `hgl explain` does. `tests/explain.rs` compiles
 //! this file into itself to hold it to the pins.
 
 use std::ops::Range;
 
-use hgl_diagnostics::Category;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::chapters::{CHAPTERS, Chapter};
 use super::rule_head::{canonical, words};
+use super::table::{self, Kind, is_fence};
 
 /// The chapter that has the catalogue.
 const CATALOGUE: &str = "spec/language/errors-and-diagnostics.md";
@@ -56,40 +50,6 @@ impl Rule {
         match &self.title {
             Some(title) => format!("{}: {title} ({place})", self.id),
             None => format!("{} ({place})", self.id),
-        }
-    }
-}
-
-/// What a code of the catalogue is given for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// The source is rejected.
-    Rejection,
-    /// A running program fails.
-    Failure,
-    /// The source is accepted, with a warning.
-    Warning,
-}
-
-impl Kind {
-    /// The kind that a heading or a sentence of the specification names.
-    fn named(text: &str) -> Option<Kind> {
-        let text = text.to_lowercase();
-        if text.contains("execution") {
-            Some(Kind::Failure)
-        } else if text.contains("warning") {
-            Some(Kind::Warning)
-        } else {
-            None
-        }
-    }
-
-    /// The kind's name in the JSON record.
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Rejection => "rejection",
-            Kind::Failure => "failure",
-            Kind::Warning => "warning",
         }
     }
 }
@@ -189,19 +149,12 @@ impl Reference {
     /// The rule or code whose name is nearest to one that was not found, if
     /// at most a third of it differs.
     pub fn nearest(&self, name: &str) -> Option<String> {
-        // A known code under another category: the code is what was meant.
-        if let Some((_, code)) = name.split_once('/')
-            && let Some(row) = self.rows.iter().find(|row| row.code == code)
-        {
-            return Some(row.written());
-        }
         let ids = self.rules.iter().map(|rule| rule.id.clone());
-        let codes = self.rows.iter().map(|row| {
-            if name.contains('/') {
-                row.written()
-            } else {
-                row.code.clone()
-            }
+        // A code is found with its category and without it. Only a name with a
+        // category is compared with both.
+        let codes = self.rows.iter().flat_map(|row| {
+            let written = name.contains('/').then(|| row.written());
+            written.into_iter().chain([row.code.clone()])
         });
         let asked = name.to_lowercase();
         ids.chain(codes)
@@ -222,11 +175,6 @@ fn part_head<'a>(rule: &str, line: &'a str) -> Option<&'a str> {
         && letters.bytes().all(|byte| byte.is_ascii_lowercase())
         && rest.starts_with("**"))
     .then_some(id)
-}
-
-/// True for a line that opens or closes a fenced block.
-fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
 }
 
 /// The rules of a chapter, each followed by its parts.
@@ -354,139 +302,20 @@ fn joined(lines: &[&str]) -> String {
     lines.join("\n").trim_end().to_owned()
 }
 
-/// Where a table of the catalogue has what, by its headings.
-struct Columns {
-    /// What the heading of the codes says they are given for.
-    kind: Option<Kind>,
-    code: usize,
-    category: Option<usize>,
-    condition: Option<usize>,
-    status: Option<usize>,
-    rule: Option<usize>,
-}
-
-impl Columns {
-    /// Reads a table's first line, or gives `None` where it has no codes.
-    fn read(line: &str) -> Option<Columns> {
-        let names: Vec<String> = cells(line)?
-            .iter()
-            .map(|name| name.to_lowercase())
-            .collect();
-        let named = |is: &dyn Fn(&str) -> bool| names.iter().position(|name| is(name));
-        let code = named(&|name| matches!(name, "code" | "execution code" | "warning code"))?;
-        Some(Columns {
-            kind: Kind::named(&names[code]),
-            code,
-            category: named(&|name| name == "category"),
-            condition: named(&|name| name.contains("condition")),
-            status: named(&|name| name == "status"),
-            rule: named(&|name| matches!(name, "rule" | "rules")),
-        })
-    }
-}
-
-/// The cells of a table's line. A `\|` is a `|` of the cell's text.
-fn cells(line: &str) -> Option<Vec<String>> {
-    let line = line.trim().strip_prefix('|')?;
-    let mut cells = vec![String::new()];
-    let mut characters = line.chars().peekable();
-    while let Some(character) = characters.next() {
-        let cell = cells.last_mut().expect("there is always a cell");
-        match character {
-            '\\' if characters.next_if_eq(&'|').is_some() => cell.push('|'),
-            '|' => cells.push(String::new()),
-            _ => cell.push(character),
-        }
-    }
-    // What follows the last `|` is no cell.
-    if cells.last().is_some_and(|cell| cell.trim().is_empty()) {
-        cells.pop();
-    }
-    Some(cells.iter().map(|cell| cell.trim().to_owned()).collect())
-}
-
 /// The rows of the catalogue in `text`. Of what a row cites only the IDs of
 /// `rules` are kept: `UTF-8` has the form of one.
 pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
-    let mut rows = Vec::new();
-    // What stands before the line: its section's heading, and the last
-    // paragraph since that heading or the last table or fenced block.
-    let (mut heading, mut paragraph) = ("", String::new());
-    let (mut ended, mut fenced) = (false, false);
-    // The columns of the table that the line is in, with the kind of its rows
-    // that have no source category: `None` outside a table, `Some(None)` in one
-    // without codes.
-    let mut table: Option<Option<(Columns, Kind)>> = None;
-    for line in text.lines() {
-        if fenced || !line.starts_with('|') {
-            table = None;
-            if is_fence(line) {
-                fenced = !fenced;
-                paragraph.clear();
-            } else if fenced {
-                // A `#` here is a comment of an example.
-            } else if line.starts_with('#') {
-                heading = line;
-                paragraph.clear();
-            } else if line.trim().is_empty() {
-                ended = true;
-            } else {
-                if ended {
-                    paragraph.clear();
-                }
-                ended = false;
-                paragraph.push_str(line);
-                paragraph.push(' ');
-            }
-            continue;
-        }
-        let Some(columns) = &table else {
-            table = Some(Columns::read(line).map(|columns| {
-                let kind = Kind::named(heading)
-                    .or_else(|| Kind::named(&paragraph))
-                    .unwrap_or(Kind::Failure);
-                (columns, kind)
-            }));
-            paragraph.clear();
-            continue;
-        };
-        let (Some((columns, without_source_category)), Some(cells)) = (columns, cells(line)) else {
-            continue;
-        };
-        let cell = |at: Option<usize>| cells.get(at?).filter(|cell| !cell.is_empty()).cloned();
-        // The line under the headings has no code in backquotes.
-        let Some(code) = cell(Some(columns.code))
-            .and_then(|code| Some(code.strip_prefix('`')?.strip_suffix('`')?.to_owned()))
-        else {
-            continue;
-        };
-        // A cell without a letter, such as a dash, marks that there is none.
-        let category = cell(columns.category)
-            .map(|name| name.trim_matches('`').to_owned())
-            .filter(|name| name.contains(char::is_alphabetic));
-        let of_source = category.as_deref().and_then(Category::from_name).is_some();
-        let kind = columns.kind.unwrap_or(if of_source {
-            Kind::Rejection
-        } else {
-            *without_source_category
-        });
-        let condition = cell(columns.condition);
-        // Without a column for the rules the condition names them.
-        let citing = if columns.rule.is_some() {
-            cell(columns.rule)
-        } else {
-            condition.clone()
-        };
-        rows.push(Row {
-            code,
-            kind,
-            category,
-            condition,
-            status: cell(columns.status),
-            rules: cited(&citing.unwrap_or_default(), rules),
-        });
-    }
-    rows
+    table::entries(text)
+        .into_iter()
+        .map(|entry| Row {
+            rules: cited(entry.citing.as_deref().unwrap_or_default(), rules),
+            code: entry.code,
+            kind: entry.kind,
+            category: entry.category,
+            condition: entry.condition,
+            status: entry.status,
+        })
+        .collect()
 }
 
 /// The rules that `text` names, each once.
