@@ -254,13 +254,13 @@ fn calls(const n: i64) -> i64 => first([n, 1 // n])
 fn a_position_after_a_failure_does_nothing() {
     let (text, said) = module(
         "module m
-fn part(x: i64, const by: i64) -> i64 {
+fn printed(x: i64, const by: i64) -> i64 {
     debug_print(\"plain\")
     let quotient = 1 // by
     return x
 }
 fn check(x: i64) { when { let quotient = 7 // x } }
-fn parts(xs: list<i64, 2>, const by: i64) -> list<i64, 2> => map(part, xs, by: by)
+fn parts(xs: list<i64, 2>, const by: i64) -> list<i64, 2> => map(printed, xs, by: by)
 fn checks(xs: list<i64, 2>) { map(check, xs) }
 ",
     );
