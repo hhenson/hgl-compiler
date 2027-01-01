@@ -202,9 +202,11 @@ impl<'a> Typer<'a> {
         }
         let given = sizes.map(|size| size.is_some_and(deferred_size));
         let program = self.env.program;
-        let written = (sizes.into_iter().flatten())
+        let operands = (sizes.into_iter().flatten())
             .find_map(|size| match size.value {
-                ConstantValue::DeferredTypeQuery(open) => written_sizes(program, open),
+                ConstantValue::DeferredTypeQuery(open) => {
+                    written_sizes(program, &program.deferred_source(open)?)
+                }
                 _ => None,
             })
             .unwrap_or_default();
@@ -219,14 +221,14 @@ impl<'a> Typer<'a> {
         // where this compiler does not work its value out.
         let kinds = [0usize, 1].map(|slot| {
             live[slot].or_else(|| {
-                let size = written[slot].filter(|_| !given[slot])?;
+                let size = operands[slot].filter(|_| !given[slot])?;
                 self.constant_size_kind(size)
             })
         });
         let sizes = GivenSizes {
             given,
             kinds,
-            places: written.map(|size| size.map_or(at, |size| size.at())),
+            places: operands.map(|size| size.map_or(at, |size| size.at())),
         };
         if let Some(report) = pass_fault(resolved, &sizes) {
             self.results.diagnostics.emit(report);

@@ -660,10 +660,13 @@ pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Di
     faults.collect()
 }
 
-/// The written sizes of the list or the window around the open size at `at`:
+/// The written sizes of the list or the window around the open size `open`:
 /// a list's size, or a window's maximum and minimum.
-pub(super) fn written_sizes(program: &Program, at: Location) -> Option<[Option<Written<'_>>; 2]> {
-    let size = program.at_site(program.retained_operand(at)?)?.own();
+pub(super) fn written_sizes<'a>(
+    program: &'a Program,
+    open: &super::SourceUse,
+) -> Option<[Option<Written<'a>>; 2]> {
+    let size = program.operand_use(open.owner, open.used).own();
     let holder = (size.body().parents.ancestors(size.used.term))
         .map(|around| size.to(around))
         .find(|around| {
