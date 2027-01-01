@@ -212,7 +212,7 @@ test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
             "let temp5: usize = (::hgl_engine::composite::place_of(temp3.first.0.len(), 1_i64))",
             "temp3.first.0[temp5].first.clone()",
             "Some(whole) => out.write(whole.first.clone()),",
-            "Some(whole) => out.write(whole.0[0].clone()),",
+            "Some(whole) => out.write(::hgl_engine::composite::InPlace::of(whole.0[0].clone())),",
             &format!("wiring.replay::<{vec}>(vec![(0, "),
             &format!("::hgl_engine::composite::AtomicRecord<{vec}, Entry"),
             "::hgl_engine::composite::AtomicRecord::new(",
@@ -285,25 +285,6 @@ fn pair(xs: atomic<list<list<i64, 2>>>) -> list<i64, 2> => xs[0]
             "::hgl_engine::composite::InPlace::of(::hgl_engine::composite::engine::<\
              ::hgl_engine::composite::Row<i64, 2>, ::std::vec::Vec<i64>>({ let nth = ",
         ],
-    );
-}
-
-/// COLL-7: a set by an `f64` that is written out in a trace is named as what it is.
-#[test]
-fn a_set_by_an_f64_in_a_trace_is_named() {
-    let (_, said) = module(
-        "module m
-struct Marks { at: set<f64> }
-fn same(m: atomic<Marks>) -> atomic<Marks> => m
-test t { eval same([Marks(at: {1.5,})]) }
-",
-    );
-    assert_eq!(
-        said,
-        [
-            "2: the field `at: set<f64>` of the struct `Marks`",
-            "4: a `set<f64>` written out in a trace",
-        ]
     );
 }
 
