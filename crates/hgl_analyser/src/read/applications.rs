@@ -16,6 +16,7 @@ use crate::substitution::infer;
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type, WrittenType,
 };
+use crate::written_use::OperandUses;
 use crate::{codes, error, local_error};
 
 use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
