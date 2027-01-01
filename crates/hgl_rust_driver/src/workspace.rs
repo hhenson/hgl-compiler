@@ -2,7 +2,6 @@
 //!
 //! ```text
 //! Cargo.toml                the workspace, its profile
-//! hgl-profile.toml          the profile again, which a build holds Cargo to
 //! program/                  the `main` that runs the program's tests
 //! crates/NAME/              a generated crate for each module
 //! runtime/engine/           what `hgl` carries: hgl_engine,
@@ -31,8 +30,8 @@ use std::path::{Path, PathBuf};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::target::Optimisation;
 use hgl_driver::tree::SourcePath;
+use hgl_rust::Output;
 use hgl_rust::runtime::FILES;
-use hgl_rust::{File, Output};
 
 use crate::cargo::{self, Built};
 use crate::manifests;
@@ -110,17 +109,7 @@ impl Workspace {
         progress::begin(Phase::Generating);
         let profile = Profile::of(optimisation);
         write(output, &self.directory, profile)?;
-        self.write_settings(output, profile)?;
         cargo::build(&self.directory, jobs, profile)
-    }
-
-    /// Writes the file that [`cargo::command`] gives to Cargo. It is of a build
-    /// by the driver alone: an emitted workspace is the user's to configure.
-    pub(crate) fn write_settings(&self, output: &Output, profile: Profile) -> Result<(), String> {
-        let File { path, text } = manifests::settings(output, profile);
-        write_if_changed(&self.directory.join(&path), &text)
-            .map(drop)
-            .map_err(|error| format!("{path} cannot be written: {error}"))
     }
 
     /// Emits an unoptimised workspace while holding its lock.

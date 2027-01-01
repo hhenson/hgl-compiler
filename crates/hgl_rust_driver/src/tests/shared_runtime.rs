@@ -50,7 +50,6 @@ fn build() -> Vec<Built> {
     // The driver's build and one by hand have directories of their own. Each has
     // the jobs of one test's Cargo: a test that needs no copy can run beside it.
     let profile = Profile::of(Optimisation::None);
-    workspace.write_settings(&nothing, profile).unwrap();
     for command in [cargo::command(root, None, profile), by_hand(root, "build")] {
         assert_eq!(said_by(command), "");
     }

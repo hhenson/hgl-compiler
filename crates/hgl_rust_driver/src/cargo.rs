@@ -11,7 +11,7 @@ use hgl_rust::runtime::OLDEST_RUST;
 use hgl_rust::{PROGRAM, TARGET};
 use serde_json::Value;
 
-use crate::profile::{Profile, SETTINGS};
+use crate::profile::Profile;
 
 /// A successful build.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,8 +69,7 @@ pub(crate) fn build(
 /// absolute one Cargo would read a `{` as the start of a variable.
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
-/// `cargo build` of the workspace in `directory` with `profile`, whose file
-/// [`SETTINGS`] is there.
+/// `cargo build` of the workspace in `directory` with `profile`.
 pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Profile) -> Command {
     let mut command = Command::new("cargo");
     command
@@ -83,9 +82,9 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Pro
         .args(OWN_BUILD_DIRECTORY)
         // We run the executable here.
         .args(["--target", "host-tuple"])
-        .args(["--profile", profile.name, "--config", SETTINGS])
-        // Even empty, the highest-priority flags mask Cargo's build and target flags.
-        .env("CARGO_ENCODED_RUSTFLAGS", "");
+        .args(profile.arguments())
+        // The highest-priority flags mask Cargo's build and target flags.
+        .env("CARGO_ENCODED_RUSTFLAGS", profile.flags());
     if let Some(jobs) = jobs {
         command.args(["--jobs", &jobs.to_string()]);
     }
@@ -422,11 +421,29 @@ mod tests {
     /// The user's flags for their own crates do not reach the engine, and the
     /// number of jobs does reach Cargo.
     #[test]
-    fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
-        for (optimisation, name) in [
-            (Optimisation::None, "dev"),
-            (Optimisation::Normal, "dev"),
-            (Optimisation::Full, "release"),
+    fn cargo_is_started_offline_with_the_jobs_and_without_the_users_flags() {
+        let dev = "-Coverflow-checks=on\x1f-Cdebug-assertions=on";
+        let release = "-Coverflow-checks=on\x1f-Cdebug-assertions=off\x1f-Copt-level=3\x1f\
+                       -Ccodegen-units=1";
+        for (optimisation, name, settings, flags) in [
+            (
+                Optimisation::None,
+                "dev",
+                ["opt-level=0", "lto=false", "debug-assertions=true"],
+                dev,
+            ),
+            (
+                Optimisation::Normal,
+                "dev",
+                ["opt-level=2", "lto=false", "debug-assertions=true"],
+                dev,
+            ),
+            (
+                Optimisation::Full,
+                "release",
+                ["opt-level=3", "lto=true", "debug-assertions=false"],
+                release,
+            ),
         ] {
             let profile = Profile::of(optimisation);
             let command = command(Path::new("/w"), NonZeroUsize::new(3), profile);
@@ -438,15 +455,24 @@ mod tests {
                 OWN_BUILD_DIRECTORY,
                 ["--target", "host-tuple"],
                 ["--profile", name],
-                ["--config", "hgl-profile.toml"],
             ] {
                 assert!(
                     arguments.windows(2).any(|two| two == expected),
                     "{expected:?}"
                 );
             }
+            let shared = ["panic=\"unwind\"", "overflow-checks=true"];
+            for setting in settings.into_iter().chain(shared) {
+                let setting = format!("profile.{name}.{setting}");
+                let expected = ["--config", setting.as_str()];
+                assert!(
+                    arguments.windows(2).any(|two| two == expected),
+                    "{expected:?}"
+                );
+            }
+            // Only the driver's own flags, which a package's settings cannot undo.
             assert!(command.get_envs().any(|(key, value)| {
-                key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|flags| flags.is_empty())
+                key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|value| value == flags)
             }));
             assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
         }
@@ -488,10 +514,22 @@ mod tests {
             "[package]\nname = \"hgl_engine\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
         )
         .unwrap();
-        fs::write(directory.join("engine/src/lib.rs"), "").unwrap();
+        fs::write(
+            directory.join("engine/src/lib.rs"),
+            "#[inline(never)] pub fn add(left: u8, right: u8) -> u8 { left + right }\n\
+             #[inline(never)] pub fn asserts() -> bool { cfg!(debug_assertions) }\n",
+        )
+        .unwrap();
         fs::write(
             directory.join("src/main.rs"),
-            "#[cfg(not(panic = \"unwind\"))] compile_error!(\"unwinding required\");\nfn main() {}\n",
+            r#"#[cfg(not(panic = "unwind"))] compile_error!("unwinding required");
+use std::{hint::black_box, panic::catch_unwind};
+fn main() {
+    let own = catch_unwind(|| black_box(255_u8) + black_box(1)).is_err();
+    let engine = catch_unwind(|| hgl_engine::add(black_box(255), black_box(1))).is_err();
+    print!("{own} {engine} {} {}", cfg!(debug_assertions), hgl_engine::asserts());
+}
+"#,
         )
         .unwrap();
         fs::create_dir(scratch.path().join(".cargo")).unwrap();
@@ -517,11 +555,12 @@ overflow-checks = false
 debug-assertions = true
 "#,
         );
-        // Cargo takes a package's own settings before the profile's.
+        // Cargo takes a package's own settings before the profile's. It may be
+        // named with its version or without.
         for (name, asserts) in [("dev", false), ("release", true)] {
-            for package in ["hgl_program", "hgl_engine"] {
+            for package in ["hgl_program@0.0.0", "hgl_engine"] {
                 ambient.push_str(&format!(
-                    "\n[profile.{name}.package.{package}]\nopt-level = 1\ncodegen-units = 7\n\
+                    "\n[profile.{name}.package.\"{package}\"]\ncodegen-units = 7\n\
                      overflow-checks = false\ndebug-assertions = {asserts}\n"
                 ));
             }
@@ -535,14 +574,7 @@ debug-assertions = true
             (false, Optimisation::Full, "3"),
             (true, Optimisation::Full, "3"),
         ] {
-            let profile = Profile::of(optimisation);
-            let packages = [("hgl_program", profile.opt_level), ("hgl_engine", 3)];
-            fs::write(
-                directory.join(SETTINGS),
-                profile.enforced(packages.into_iter()),
-            )
-            .unwrap();
-            let mut command = command(&directory, None, profile);
+            let mut command = command(&directory, None, Profile::of(optimisation));
             if by_variable {
                 command
                     .env("CARGO_BUILD_TARGET", "also-not-a-target")
@@ -564,30 +596,26 @@ debug-assertions = true
             let output = command.output().unwrap();
             let printed = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{printed}");
-            // Cargo says what it compiled each crate with.
+            // Cargo says the level of each crate, and the program what it was
+            // compiled with.
             let messages = String::from_utf8(output.stdout.clone()).unwrap();
             let messages = messages.lines().map(serde_json::from_str::<Value>);
-            let messages: Vec<_> = messages.map(Result::unwrap).collect();
-            for (name, level) in [("hgl_program", level), ("hgl_engine", "3")] {
-                let made = messages
-                    .iter()
-                    .find(|message| {
-                        message["reason"] == "compiler-artifact"
-                            && message["target"]["name"] == name
-                    })
-                    .unwrap();
-                let used = &made["profile"];
-                assert_eq!(used["opt_level"], level, "{name}: {used}");
-                assert_eq!(used["overflow_checks"], true, "{name}: {used}");
-                let asserts = optimisation != Optimisation::Full;
-                assert_eq!(used["debug_assertions"], asserts, "{name}: {used}");
+            let made: Vec<_> = messages
+                .map(Result::unwrap)
+                .filter(|message| message["reason"] == "compiler-artifact")
+                .collect();
+            assert_eq!(made.len(), 2);
+            for made in made {
+                assert_eq!(made["profile"]["opt_level"], level, "{made}");
             }
             let said = Said::read(&output.stdout, &output.stderr);
-            assert!(
-                Command::new(said.executable.unwrap())
-                    .status()
-                    .unwrap()
-                    .success()
+            let ran = Command::new(said.executable.unwrap()).output().unwrap();
+            assert!(ran.status.success());
+            let asserts = optimisation != Optimisation::Full;
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                format!("true true {asserts} {asserts}"),
+                "{optimisation:?}, {by_variable}"
             );
         }
     }
@@ -621,8 +649,6 @@ debug-assertions = true
                 fs::write(directory.join("Cargo.toml"), manifest).unwrap();
                 let main = format!("fn main() {{ print!(\"{{}}\", \"{name}\"); }}\n");
                 fs::write(directory.join("src/main.rs"), main).unwrap();
-                let settings = Profile::of(Optimisation::None).enforced([(PROGRAM, 0)].into_iter());
-                fs::write(directory.join(SETTINGS), settings).unwrap();
                 (name, directory)
             });
             let build = |directory: &Path| {

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use hgl_rust::runtime::{CRATES, OLDEST_RUST};
 use hgl_rust::{File, Output, directory};
 
-use crate::profile::{CARRIED_LEVEL, Profile, SETTINGS};
+use crate::profile::{CARRIED_LEVEL, Profile};
 
 /// Marks a manifest owned by the generator.
 pub(crate) const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
@@ -41,18 +41,6 @@ pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>, profile: Profi
         .chain(carried)
         .chain([root(output, profile)])
         .collect()
-}
-
-/// The file that holds Cargo to `profile` in each package of `output`'s
-/// workspace, whatever the user's own configuration says.
-pub(crate) fn settings(output: &Output, profile: Profile) -> File {
-    let generated = output.crates.iter().map(|made| made.name.as_str());
-    let generated = generated.map(|name| (name, profile.opt_level));
-    let carried = CRATES.iter().map(|made| (made.name, CARRIED_LEVEL));
-    File {
-        path: SETTINGS.to_string(),
-        text: profile.enforced(generated.chain(carried)),
-    }
 }
 
 /// The workspace's own manifest.

@@ -274,7 +274,7 @@ impl DescriptorUse {
             // TYPE-8, TYPE-18: boxing accepts a descriptor, but the
             // boxed value has type `any` whatever it holds.
             Type::Scalar(Scalar::Any) => Some(matches!(self, Self::Destination)),
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
             _ => Some(*ty == Type::TypeValue),
         }
     }

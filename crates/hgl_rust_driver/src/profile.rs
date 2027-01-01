@@ -8,13 +8,6 @@ use std::fmt::Write as _;
 
 use hgl_driver::target::Optimisation;
 
-use crate::manifests::HEADER;
-
-/// The file of the workspace that holds Cargo to the profile, given to it with
-/// `--config`. Such a file goes before the environment, before the user's Cargo
-/// configuration files and before a manifest.
-pub(crate) const SETTINGS: &str = "hgl-profile.toml";
-
 /// The level of the carried crates: they are called in every cycle.
 pub(crate) const CARRIED_LEVEL: u8 = 3;
 
@@ -94,28 +87,37 @@ impl Profile {
         manifest.push_str("debug = \"line-tables-only\"\n");
     }
 
-    /// The text of [`SETTINGS`] for a workspace of `packages`, each a name and
-    /// its level. Cargo takes a package's own settings before the profile's, so
-    /// each package has all that a package can have.
-    pub(crate) fn enforced<'a>(&self, packages: impl Iterator<Item = (&'a str, u8)>) -> String {
-        let mut text = format!("{HEADER}\n[profile.{}]\n", self.name);
+    /// Cargo's options that choose the profile and hold it to its settings. A
+    /// Cargo configuration file or a variable such as `CARGO_PROFILE_DEV_LTO`
+    /// goes before a manifest, and `--config` before both.
+    pub(crate) fn arguments(&self) -> Vec<String> {
+        let mut arguments = vec!["--profile".to_string(), self.name.to_string()];
         for (setting, value) in self.settings() {
-            // Writing to a `String` cannot fail.
-            let _ = writeln!(text, "{setting} = {value}");
+            arguments.push("--config".to_string());
+            arguments.push(format!("profile.{}.{setting}={value}", self.name));
         }
-        for (package, level) in packages {
-            let own = Self {
-                opt_level: level,
-                ..*self
-            };
-            let _ = writeln!(text, "\n[profile.{}.package.{package}]", self.name);
-            for (setting, value) in own.settings() {
-                // Cargo has these two for a whole build only.
-                if !matches!(setting, "lto" | "panic") {
-                    let _ = writeln!(text, "{setting} = {value}");
-                }
-            }
+        arguments
+    }
+
+    /// The compiler's flags that hold each crate to what all of them share, for
+    /// `CARGO_ENCODED_RUSTFLAGS`. Cargo takes a package's own settings in the
+    /// user's configuration before [`Self::arguments`], and a package can be
+    /// named there in many ways. The flags come after all of them, and the
+    /// compiler takes the last.
+    pub(crate) fn flags(&self) -> String {
+        let on = |on| if on { "on" } else { "off" };
+        let mut flags = vec![
+            format!("-Coverflow-checks={}", on(self.overflow_checks)),
+            format!("-Cdebug-assertions={}", on(self.debug_assertions)),
+        ];
+        // Below it the carried crates have another level than the generated.
+        if self.opt_level == CARRIED_LEVEL {
+            flags.push(format!("-Copt-level={}", self.opt_level));
         }
-        text
+        if let Some(units) = self.codegen_units {
+            flags.push(format!("-Ccodegen-units={units}"));
+        }
+        // Cargo separates the flags by this character.
+        flags.join("\x1f")
     }
 }

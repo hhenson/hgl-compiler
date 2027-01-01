@@ -130,7 +130,7 @@ pub(super) fn header_constants<'a>(
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
         if declaration.kind == DeclarationKind::Enum {
             // ERR-9: keep the original report when numbering already failed.
-            if !super::read_results::has_error_in(sink, written.at()) {
+            if !sink.rejected_within(written.at()) {
                 if diagnostics.has_errors() {
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());
@@ -955,9 +955,7 @@ pub(super) fn check_default_names(
             .collect();
         typer.take_back(mark, false);
         for report in selected {
-            if !typer.results.diagnostics.as_slice().contains(&report) {
-                typer.results.diagnostics.emit(report);
-            }
+            typer.results.diagnostics.emit(report);
         }
     }
 }
