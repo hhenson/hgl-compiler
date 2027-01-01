@@ -15,7 +15,7 @@ use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Location};
 
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
@@ -2925,7 +2925,8 @@ impl<'a> Typer<'a> {
                         format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
                         "TYPE-7",
                     )
-                    .with_related(declared.at, "declared here"),
+                    .with_related(declared.at, "declared here")
+                    .seeking(&name.text, Among::Members(module, declaration)),
                 );
                 // It is of the enum still: one report.
                 (ExprKind::Unread, ty)
