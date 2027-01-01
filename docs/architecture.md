@@ -331,6 +331,8 @@ does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
+Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`
+in `test_pack/selection.rs` names it, as `tests/lower/` of `hgl_lower` (#5601).
 A change under `runtime/` can start the step too, but adds no such tests:
 editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
 `HGL_CHANGED_CRATE_TESTS` bounds the unit tests when the pack is built: 2,000 by
