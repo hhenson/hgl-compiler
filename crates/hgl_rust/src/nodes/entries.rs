@@ -50,7 +50,8 @@ impl Writer<'_> {
     pub(super) fn whole_entries(&self, local: LocalId, at: Location) -> Option<String> {
         self.entries_of(local)?;
         let wholes = format!("{}.wholes()", self.view(local));
-        Some(self.take(wholes, "value.unset_read", at))
+        let wholes = self.take(wholes, "value.unset_read", at);
+        Some(self.to_ordinary(&self.bindings[local].ty, wholes))
     }
 
     /// TIME-7. The statements that publish `value` to the part `to` of the result,
@@ -84,6 +85,7 @@ impl Writer<'_> {
             (entries.value(), "replace_wholes")
         };
         let from = self.value(value, depth);
+        let from = self.to_engine(&value.ty, from);
         format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site})?;\n")
     }
 
@@ -174,8 +176,8 @@ impl Writer<'_> {
     /// passed on what it received (TIME-7).
     pub(super) fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
         let parts = shape.entry_parts();
-        if let Shape::Leaf(ty) = shape {
-            let from = self.fitted(value, Some(&Repr::Scalar(ty)), depth);
+        if shape.is_leaf() {
+            let from = self.fitted(value, Some(&Repr::part(shape)), depth);
             return format!("{parts}::given({from})");
         }
         if let Type::Delta(of) = &value.ty {
@@ -232,6 +234,20 @@ impl Writer<'_> {
                     depth,
                 );
                 format!("{PATH}::Moved::<{ty}>::from({given})")
+            } else if let Shape::Nullable(_) = shape {
+                // TYPE-16g. Null is no update there, and the change of a nullable is the
+                // `T?` that it publishes. Only a value that is no null is told apart here.
+                let mut given = part;
+                while let ValueKind::Convert(of) = &given.kind {
+                    given = of;
+                }
+                if matches!(self.repr(&given.ty), Some(Repr::Scalar(_))) && !given.null_only {
+                    self.entry_change(shape, given, depth)
+                } else if given.null_only && given.make.is_none() {
+                    "::std::default::Default::default()".to_owned()
+                } else {
+                    return self.missing(part.at, "this change of a nullable field");
+                }
             } else {
                 self.entry_change(shape, part, depth)
             };
@@ -258,6 +274,7 @@ impl Writer<'_> {
         match (of, &value.ty) {
             (Collection::Dict(written), ty)
                 if self.node.is_some()
+                    && !self.converts(ty)
                     && let Some(entries) = self.entries(ty) =>
             {
                 let key_ty = entries.key;

@@ -68,6 +68,76 @@ test runs {
     );
 }
 
+/// TYPE-3, TYPE-5, TYPE-9, CTRL-7, ERR-8, TIME-9a: a struct with a field of each kind as the
+/// result of a branch and of a `capture`, as an entry of a dictionary, and cast from its
+/// generic parent; a list of structs; and two applications of one struct in one graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn fields_of_each_kind_go_everywhere() {
+    let source = "module m
+abstract struct Base<T> { value: T }
+struct Packet<T> : Base<T> { levels: list<i64, 2> }
+enum Side { buy, sell }
+struct Book {
+    side: Side
+    note: str?
+    levels: list<i64, 2>
+}
+struct Level { price: i64 }
+struct Ladder { rungs: list<Level, 2> }
+
+fn book(x: i64) -> Book { when { return Book(side: Side.sell, note: \"n\", levels: [x, x + 1]) } }
+fn top(b: Book) -> i64 { when all_valid(b) { return b.levels[0] } }
+
+fn chosen(on: bool, a: Book, b: Book) -> i64 {
+    let book = if on { a } else { b }
+    return book.levels[1]
+}
+fn guarded(x: i64) -> i64 {
+    let made = capture(book, x)
+    return top(made.value)
+}
+fn entry(books: dict<str, Book>, key: str) -> i64 => books[key].levels[1]
+fn in_node(books: dict<str, Book>, key: str) -> str? {
+    when has(books, key) && all_valid(books[key]) { return books[key].note }
+}
+fn down(base: Base<i64>) -> i64 {
+    let packet = base as Packet<i64>
+    if packet != null { return packet.levels[0] }
+    return base.value
+}
+fn cast_back(p: Packet<i64>) -> i64 => down(p)
+fn number(p: Packet<i64>) -> i64 => p.value
+fn label(p: Packet<str>) -> str => p.value
+fn two(a: Packet<i64>, b: Packet<str>) -> tuple<i64, str> => (number(a), label(b))
+fn rung(l: Ladder) -> i64 => l.rungs[1].price
+fn rungs(one: Level, two: Level) -> i64 => rung(Ladder(rungs: [one, two]))
+fn wide(b: atomic<Ladder>) -> i64 => b.rungs[1].price
+
+test branches {
+    assert eval chosen(on: [true, false], a: [Book(side: Side.buy, levels: [1, 2]), _], b: [Book(side: Side.buy, levels: [3, 4]), _]) == [2, 4]
+}
+test captured { assert eval guarded([1, 2]) == [1, 2] }
+test entries {
+    assert eval entry(books: [{\"a\": Book(side: Side.buy, note: null, levels: [1, 2])}], key: [\"a\"]) == [2]
+    assert eval in_node(books: [{\"a\": Book(side: Side.buy, note: \"x\", levels: [1, 2])}], key: [\"a\"]) == [\"x\"]
+}
+test casts { assert eval cast_back([Packet<i64>(value: 1, levels: [5, 6])]) == [5] }
+test applications {
+    assert eval two([Packet<i64>(value: 1, levels: [5, 6])], [Packet<str>(value: \"s\", levels: [7, 8])]) == [(1, \"s\")]
+}
+test lists_of_structs {
+    assert eval rungs([Level(price: 1)], [Level(price: 2)]) == [2]
+    assert eval wide([Ladder(rungs: [Level(price: 3), Level(price: 4)]), Ladder(rungs: [Level(price: 3), Level(price: 4)])]) == [4, 4]
+}
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 6]);
+}
+
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a
 /// sibling still holds a value. Losing the last field only wakes the reader.
 #[test]

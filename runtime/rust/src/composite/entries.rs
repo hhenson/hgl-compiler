@@ -15,11 +15,10 @@
 
 use std::any::Any;
 
-use super::{Both, InPlace, Row};
+use super::{Both, InPlace, Row, Seen, Told};
 use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Stamped, Stored};
 use crate::table::endpoint::{Dict, Key};
-use crate::types::Value;
 use crate::views::{In, NEVER, Stamp, Time};
 use crate::wiring::{Wire, Wiring};
 
@@ -205,8 +204,13 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
     #[doc(hidden)]
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
-    /// The whole, or `None` where a part has no value (TIME-1).
-    fn read(views: &Self::Views<'_>) -> Option<Self::Value>;
+    /// The whole, or `None` where a part that is not optional has no value (TIME-1).
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
+        views.complete().then(|| Self::taken(views))
+    }
+    /// The value of each part, which the caller knows to have one or to be optional.
+    #[doc(hidden)]
+    fn taken(views: &Self::Views<'_>) -> Self::Value;
 
     /// Parts with no value, after those of `previous`: each that had one loses it at
     /// `now` (TIME-7, CTRL-13).
@@ -269,7 +273,7 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     }
 }
 
-impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
+impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
     type Change = Moved<T>;
 
     fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
@@ -310,8 +314,9 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         bits.push(view.valid());
     }
 
-    fn read(view: &In<'_, T>) -> Option<T> {
-        view.value().cloned()
+    // TIME-1. The default of an optional part is its null.
+    fn taken(view: &In<'_, T>) -> T {
+        view.value().cloned().unwrap_or_default()
     }
 
     fn emptied(previous: Option<&Self>, now: Time) -> Self {
@@ -412,15 +417,20 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
-    fn text(value: &T, _: &Names) -> String {
-        let mut out = String::new();
-        value.write_text(&mut out, true);
-        out
+    fn text(value: &T, names: &Names) -> String {
+        value.told(names)
     }
 
     fn describe_change(change: &Moved<T>, names: &Names, _: bool, _: &[bool]) -> Moved<String> {
         match change {
             Moved::Kept => Moved::Kept,
+            // TYPE-16g. The change of a nullable has its value, and none for a null.
+            Moved::Given(value) if T::OPTIONAL => Moved::Given(if *value == T::default() {
+                format!("delta<{}>()", names.ty)
+            } else {
+                let text = <Self as EntryParts>::text(value, names);
+                format!("delta<{}>(value: {text})", names.ty)
+            }),
             Moved::Given(value) => Moved::Given(<Self as EntryParts>::text(value, names)),
             Moved::Lost => Moved::Lost,
         }
@@ -443,9 +453,7 @@ impl EntryParts for () {
 
     fn validity((): &(), _: &mut Vec<bool>) {}
 
-    fn read((): &()) -> Option<()> {
-        Some(())
-    }
+    fn taken((): &()) -> Self::Value {}
 
     fn emptied(_: Option<&Self>, _: Time) -> Self {}
 
@@ -522,11 +530,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         B::validity(&views.rest, bits);
     }
 
-    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
-        Some(Both {
-            first: A::read(&views.first)?,
-            rest: B::read(&views.rest)?,
-        })
+    fn taken(views: &Self::Views<'_>) -> Self::Value {
+        Both {
+            first: A::taken(&views.first),
+            rest: B::taken(&views.rest),
+        }
     }
 
     fn emptied(previous: Option<&Self>, now: Time) -> Self {
@@ -581,11 +589,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         if names.kind != Kind::Struct {
             return tuple_text(&texts);
         }
-        let fields = names.parts.iter().zip(texts);
-        let fields: Vec<_> = fields
-            .map(|((name, _), text)| format!("{name}: {text}"))
-            .collect();
-        format!("{}({})", names.ty, fields.join(", "))
+        struct_text(names, texts)
     }
 
     fn describe_change(
@@ -687,13 +691,8 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         }
     }
 
-    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
-        // Collect on the stack so a fixed row needs no temporary Vec.
-        let parts = views.each_ref().map(P::read);
-        if parts.iter().any(Option::is_none) {
-            return None;
-        }
-        Some(Row(parts.map(Option::unwrap)))
+    fn taken(views: &Self::Views<'_>) -> Self::Value {
+        Row(std::array::from_fn(|nth| P::taken(&views[nth])))
     }
 
     fn emptied(previous: Option<&Self>, now: Time) -> Self {
@@ -780,7 +779,7 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 }
 
 /// The names of the element of a list.
-fn element(names: &Names) -> &Names {
+pub(super) fn element(names: &Names) -> &Names {
     let (_, element) = names.parts.first().expect("a list names its element");
     element
 }
@@ -797,8 +796,17 @@ fn moved_whole(parts: &[Moved<String>], valid: &[bool]) -> Option<Moved<String>>
     }
 }
 
+/// `demo.book::Quote(bid: 1.0, ask: 3.0)`, of the `texts` of its fields.
+pub(super) fn struct_text(names: &Names, texts: Vec<String>) -> String {
+    let fields = names.parts.iter().zip(texts);
+    let fields: Vec<_> = fields
+        .map(|((name, _), text)| format!("{name}: {text}"))
+        .collect();
+    format!("{}({})", names.ty, fields.join(", "))
+}
+
 /// `(1, "a")`, and `(1,)` for one alone (EXPR-8).
-fn tuple_text(texts: &[String]) -> String {
+pub(super) fn tuple_text(texts: &[String]) -> String {
     let comma = if texts.len() == 1 { "," } else { "" };
     format!("({}{comma})", texts.join(", "))
 }

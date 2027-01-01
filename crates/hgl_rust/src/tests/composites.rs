@@ -174,6 +174,91 @@ test t { eval value([Order(qty: 2.0, price: 3.0)]) }
     );
 }
 
+/// TYPE-9, TYPE-10: an `atomic` has the engine's form where there is one, and else that of
+/// value code. A part of either is read of the one value.
+#[test]
+fn an_atomic_struct_can_hold_lists() {
+    let (text, said) = module(
+        "module m
+struct Level { price: i64 }
+struct Book { levels: list<Level, 2> }
+struct Sizes { levels: list<i64> }
+struct Node { next: Node? }
+fn price(book: atomic<Book>) -> i64 { when { return book.levels[1].price } }
+fn size(sizes: atomic<Sizes>) -> i64 { when { return sizes.levels[1] } }
+fn whole(sizes: atomic<Sizes>) -> atomic<Sizes> { when { return sizes } }
+fn first(book: atomic<Book>) -> i64 => book.levels[0].price
+fn endless(node: atomic<Node>) -> i64 { when { return 1 } }
+test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "5: the field `next: Node?` of the struct `Node`",
+            "10: the type `atomic<Node>` of the input `node`",
+        ]
+    );
+    let row = "::hgl_engine::composite::Both<::hgl_engine::composite::Row<\
+               ::hgl_engine::composite::Both<i64, ()>, 2>, ()>";
+    let vec = "::hgl_engine::composite::Both<::std::vec::Vec<i64>, ()>";
+    holds(
+        &text,
+        &[
+            &format!("book: Wire<{row}>"),
+            &format!("sizes: Wire<{vec}>"),
+            "let temp5: usize = (::hgl_engine::composite::place_of(temp3.first.0.len(), 1_i64))",
+            "temp3.first.0[temp5].first.clone()",
+            "Some(whole) => out.write(whole.first.clone()),",
+            "Some(whole) => out.write(whole.0[0].clone()),",
+            &format!("wiring.replay::<{vec}>(vec![(0, "),
+            &format!("::hgl_engine::composite::AtomicRecord<{vec}, Entry"),
+            "::hgl_engine::composite::AtomicRecord::new(",
+        ],
+    );
+}
+
+/// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
+/// given a whole with its lists as any list.
+#[test]
+fn a_node_reads_a_struct_with_lists_in_the_form_of_value_code() {
+    let (text, said) = module(
+        "module m
+struct Book {
+    note: str?
+    levels: list<i64, 2>
+}
+const fn total(book: Book) -> i64 => book.levels[0] + book.levels[1]
+fn note(book: Book) -> str? { when all_valid(book) { return book.note } }
+fn sum(book: Book) -> i64 {
+    when all_valid(book) {
+        var held = book
+        return total(held)
+    }
+}
+fn kept(x: i64) -> Book {
+    when {
+        let made = Book(note: null, levels: [x, x])
+        return made
+    }
+}
+fn lifted(book: Book) -> i64 => total(book)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::composite::optional(&book, book.first)",
+            "let mut held: ::hgl_engine::composite::Both<::std::option::Option<\
+             ::hgl_engine::types::Str>, ::hgl_engine::composite::Both<::std::vec::Vec<i64>, \
+             ()>> = ::hgl_engine::composite::ordinary::<",
+            "::given(::hgl_engine::composite::engine::<",
+            ".map(::hgl_engine::composite::ordinary::<",
+        ],
+    );
+}
+
 /// FN-3, TYPE-5, TYPE-10. Forwarding a composite borrows its wires, while
 /// a graph giving the composite back returns an owned value.
 #[test]
@@ -273,7 +358,7 @@ fn passed(q: Quote) -> Quote { when all_valid(q) { return q } }
 fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
 ",
     );
-    assert_eq!(said, ["14: the type `tuple<Quote, i64>` of the input `p`",]);
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[

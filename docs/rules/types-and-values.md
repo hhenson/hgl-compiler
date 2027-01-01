@@ -176,8 +176,13 @@ hgl-rust: partial
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
 - A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
-- Left: a field left to its default, and in a connection
-  a generic or an abstract struct and a struct in a tuple or a list.
+- A connection of a struct can be of a generic one, with its arguments in its identity, and
+  have a field that is an enum, a nullable of a scalar or an enum, a tuple or a fixed
+  list. A tuple or a list can hold structs. An optional field that a trace leaves
+  out is null. The change of such a field in a record is that of the nullable (#5302).
+- Left: a field that a node leaves out or to its default, and in a connection an abstract
+  struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
+  a set, a dictionary or a window.
 
 ## TYPE-6
 
@@ -282,8 +287,9 @@ hgl-rust: partial
 
 - A member is its place and its name, on a connection and in value code. A node takes, keeps and
   gives one, a branch gives one, and a test's trace and record have one (#5200).
-- Left: a member as a field of a struct on a connection, as a key, and as a `const` argument of a node or a
-  graph; a construction from a number or a name; and a lifted call over one.
+- A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
+- Left: a member as a key, and as a `const` argument of a node or a
+  graph; and a construction from a number or a name.
 
 ## TYPE-8
 
@@ -563,7 +569,11 @@ hgl-rust: partial
 
 - An `atomic` struct or tuple is one value: an input and a result of a node, and a
   trace. A graph reads a part of it at each publication (#4543).
-- Left: an `atomic` of any other type, and of a part that has parts itself in a graph.
+- An `atomic` of a struct, a tuple or a fixed list that holds a list that grows, a set or a
+  dictionary is one too, in the form of value code. A graph reads an element of a list at a
+  literal index, and a test records one whose parts have a text there (#5302).
+- Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
+  that is a list that grows, and an index that is no literal.
 
 ## TYPE-10
 
