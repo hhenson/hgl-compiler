@@ -1367,18 +1367,26 @@ class Invalidation {
 
     /// Runs `call`, a native's that takes `out` or a part of it as a `var`
     /// endpoint (FN-15). Only the native knows what it writes, so what it
-    /// leaves is looked at once it returns. `out` may be an evaluation that holds
-    /// its writes, which only one that is not `const` can clear.
+    /// leaves is looked at once it ends. One that fails passes its own failure on,
+    /// and what it gave an invalidated place is cleared all the same (TIME-7,
+    /// ERR-8). `out` may be an evaluation that holds its writes, which only one
+    /// that is not `const` can clear.
     template <class E, class F>
     decltype(auto) lend(E& out, F&& call,
                         std::source_location where = std::source_location::current()) const {
-        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
-            std::forward<F>(call)();
-            returned(out, where);
-        } else {
-            decltype(auto) result = std::forward<F>(call)();
-            returned(out, where);
-            return result;
+        try {
+            if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+                std::forward<F>(call)();
+                returned(out, where);
+            } else {
+                decltype(auto) result = std::forward<F>(call)();
+                returned(out, where);
+                return result;
+            }
+        } catch (...) {
+            // After a failure of `returned` itself nothing is left to clear.
+            static_cast<void>(clear_restored(out, where));
+            throw;
         }
     }
 
@@ -1425,22 +1433,41 @@ class Invalidation {
              "a part of `out` is given a value after `invalidate` took it in the same evaluation", where);
     }
 
+    /// What a lent call gave a value after it was invalidated.
+    enum class Restored { Nothing, Whole, Part };
+
+    /// A lent call returned: fails where it gave an invalidated place a value.
     template <class E>
     void returned(E& out, std::source_location where) const {
-        if (marked_ && fn_valid(out)) {
-            fn_invalidate(out);
+        const Restored restored = clear_restored(out, where);
+        if (restored == Restored::Whole) {
             refuse(where);
         }
+        if (restored == Restored::Part) {
+            refuse_part(where);
+        }
+    }
+
+    /// Clears every invalidated place of `out` that has a value again, and says
+    /// whether there was one.
+    template <class E>
+    [[nodiscard]] Restored clear_restored(E& out, std::source_location where) const {
+        if (marked_ && fn_valid(out)) {
+            fn_invalidate(out);
+            return Restored::Whole;
+        }
+        Restored restored = Restored::Nothing;
         // END-11: only a form with parts has one invalidated alone.
         if constexpr (detail::has_parts<schema_of<E>>) {
             for (const std::vector<i64>& place : places_) {
                 if (detail::valid_at(out, place, where)) {
                     std::vector<i64> cleared;
                     detail::invalidate_at(out, place, cleared, where);
-                    refuse_part(where);
+                    restored = Restored::Part;
                 }
             }
         }
+        return restored;
     }
 
     bool marked_{};
