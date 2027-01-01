@@ -174,7 +174,8 @@ fn group_pack() -> String {
     format!(
         r#"set -eu
 if {GROUP}; then
-    note=$(mktemp -d)
+    note="$HGL_AI_BUILD_DIR/pr-group"
+    mkdir -p "$note"
     printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"
     chmod 755 "$note/hgl-tests"
     tar -C "$note" -czf "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" hgl-tests

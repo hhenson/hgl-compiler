@@ -343,6 +343,10 @@ impl<'a> Reader<'a> {
                 ..expression.clone()
             });
         }
+        // OPS-3: `a <=> b` is itself a value, which a body can return.
+        if let Some(member) = self.core_outcome(expression, depth, generics)? {
+            return outcome_member(self.program, expression, member).ok_or(Unread);
+        }
         // FN-14, FN-19a.3: a direct anonymous call in a constant
         // guard can close over constants already substituted by the typer.
         if let Callee::Anonymous(function) = callee
@@ -468,8 +472,8 @@ impl<'a> Reader<'a> {
         result
     }
 
-    /// OPS-14: evaluate Core's list and tuple outcomes using the
-    /// comparison answers selected for their positions.
+    /// OPS-12: the outcome of a selected `compare_`: core's own, or what the
+    /// body of one written in HGL gives.
     fn comparison_outcome(
         &mut self,
         comparison: &Expr,
@@ -477,9 +481,31 @@ impl<'a> Reader<'a> {
         generics: &[(Location, &GenericArgument)],
     ) -> Result<&'a str, ConstInputFault> {
         use ConstInputFault::Unread;
+        if let Some(member) = self.core_outcome(comparison, depth, generics)? {
+            return Ok(member);
+        }
+        let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
+        let core = self.program.core().ok_or(Unread)?;
+        let outcome = self.call_value(comparison, depth, generics)?;
+        cmp_result_member_name(self.program, core, &outcome).ok_or(Unread)
+    }
+
+    /// OPS-14: evaluate Core's list and tuple outcomes using the
+    /// comparison answers selected for their positions, and that of two
+    /// scalars, which is native. `None` for any other comparison: it has a
+    /// body to run.
+    fn core_outcome(
+        &mut self,
+        comparison: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Option<&'a str>, ConstInputFault> {
+        use ConstInputFault::Unread;
         let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
         let program = self.program;
-        let core = program.core().ok_or(Unread)?;
+        let Some(core) = program.core() else {
+            return Ok(None);
+        };
         if let ExprKind::Call {
             callee:
                 Callee::Candidate {
@@ -506,8 +532,8 @@ impl<'a> Reader<'a> {
             let (left, right, repeated) = match (left.kind, right.kind) {
                 (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
                     match left.len().cmp(&right.len()) {
-                        std::cmp::Ordering::Less => return Ok("less"),
-                        std::cmp::Ordering::Greater => return Ok("greater"),
+                        std::cmp::Ordering::Less => return Ok(Some("less")),
+                        std::cmp::Ordering::Greater => return Ok(Some("greater")),
                         std::cmp::Ordering::Equal => {}
                     }
                     let [part] = requirements.as_slice() else {
@@ -534,10 +560,10 @@ impl<'a> Reader<'a> {
                 .ok_or(Unread)?;
                 let outcome = self.comparison_outcome(&part, depth, generics)?;
                 if outcome != "equivalent" {
-                    return Ok(outcome);
+                    return Ok(Some(outcome));
                 }
             }
-            return Ok("equivalent");
+            return Ok(Some("equivalent"));
         }
         // OPS-2, NUM-6: a native scalar leaf has no HGL body. Use the
         // same exact scalar ordering as the Boolean comparison shortcut.
@@ -569,16 +595,15 @@ impl<'a> Reader<'a> {
             };
             let nan = |value: &ConstantValue| matches!(value, ConstantValue::Float(value) if value.is_nan());
             if number(&left) && number(&right) && (nan(&left) || nan(&right)) {
-                return Ok("unordered");
+                return Ok(Some("unordered"));
             }
             return match crate::constant::ordered(&left, &right).ok_or(Unread)? {
-                std::cmp::Ordering::Less => Ok("less"),
-                std::cmp::Ordering::Equal => Ok("equivalent"),
-                std::cmp::Ordering::Greater => Ok("greater"),
+                std::cmp::Ordering::Less => Ok(Some("less")),
+                std::cmp::Ordering::Equal => Ok(Some("equivalent")),
+                std::cmp::Ordering::Greater => Ok(Some("greater")),
             };
         }
-        let outcome = self.call_value(comparison, depth, generics)?;
-        cmp_result_member_name(program, core, &outcome).ok_or(Unread)
+        Ok(None)
     }
 
     /// FN-17: named and anonymous functions read arguments in the caller.
@@ -932,4 +957,29 @@ impl<'a> Reader<'a> {
         self.value_calls = Some(calls);
         self.read(argument, INPUT_DEPTH, &[])
     }
+}
+
+/// The member `name` of core's `CmpResult`, as the value of `comparison`, a
+/// call that gives one (OPS-3).
+fn outcome_member(program: &Program, comparison: &Expr, name: &str) -> Option<Expr> {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = &comparison.ty
+    else {
+        return None;
+    };
+    let Detail::Enum(read) = program.modules[*module].details.get(*declaration)? else {
+        return None;
+    };
+    let member = read.members.iter().position(|member| member.name == name)?;
+    Some(Expr {
+        kind: ExprKind::EnumMember {
+            module: *module,
+            declaration: *declaration,
+            member,
+        },
+        ..comparison.clone()
+    })
 }
