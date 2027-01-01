@@ -7,9 +7,7 @@
 use crate::common;
 
 use common::{Checked, check, module};
-use hgl_analyser::{Binding, analyse};
-use hgl_diagnostics::Diagnostics;
-use hgl_source::SourceMap;
+use hgl_analyser::Binding;
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -1067,21 +1065,12 @@ fn a_rejected_paired_request_is_not_recorded_each_time_it_is_read() {
         "instantiate split_arity<i64>\n",
         "instantiate split_arity<i64, str, bool>\n",
     );
-    let mut diagnostics = Diagnostics::new();
-    let parsed = common::with_core(&mut SourceMap::new(), text, &mut diagnostics);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    for read in 1..=2 {
-        let program = analyse(&parsed, &mut diagnostics);
-        let codes: Vec<&str> = (diagnostics.as_slice().iter())
-            .map(|report| report.code.as_str())
-            .collect();
-        assert_eq!(codes, ["generic.argument_count"], "read {read}");
-        let module = program.module("m").expect("the module exists");
+    common::read_twice(text, "generic.argument_count", |module, read| {
         let given: Vec<usize> = (module.instantiation_checks.iter())
             .map(|check| check.arguments.len())
             .collect();
         assert_eq!(given, [1, 1], "read {read}");
-    }
+    });
 }
 
 /// UNIT-10: Pack-view names used as values or types need ordinary bindings.

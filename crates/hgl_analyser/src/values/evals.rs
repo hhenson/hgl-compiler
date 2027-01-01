@@ -22,10 +22,12 @@ use super::fit::open;
 use super::{BOOL, Typer};
 use crate::RUN_CONFIG;
 use crate::hir::{Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, ValueCategory};
+use crate::phases::{refuse, refused_by_phase};
 use crate::program::{Declaration, Injectable, InterfaceKind, LocalKind, Role, StoreStatement};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, Detail, TraceStyle, Type};
 use crate::{codes, error};
+use hgl_program::capability::Owner;
 
 /// The call an eval or a run statement takes (TST-5, RUN-1).
 #[derive(Clone)]
@@ -173,18 +175,13 @@ impl<'a> Typer<'a> {
             // statement (UNIT-14), and `run_config` (RUN-6), and no
             // other."
             for name in node.tokens().filter(|token| token.is_identifier()) {
-                if name.text.as_ref() != "global_state" && name.text.as_ref() != RUN_CONFIG {
-                    self.results.diagnostics.emit(error(
-                        Category::Phase,
-                        codes::APPLICATION_STATEMENT,
-                        Location::new(self.env.file, name.span),
-                        format!(
-                            "an application injects `run_config` and `global_state`, and \
-                             not `{}`",
-                            name.text.as_ref()
-                        ),
-                        "UNIT-14",
-                    ));
+                if let Some(refusal) = refused_by_phase(name, Owner::Application) {
+                    let message = format!(
+                        "an application injects `run_config` and `global_state`, and not `{}`",
+                        name.text.as_ref()
+                    );
+                    let at = Location::new(self.env.file, name.span);
+                    self.results.diagnostics.emit(refuse(&refusal, at, message));
                 }
             }
             statements.extend(self.inject(&node));
