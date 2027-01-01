@@ -2056,16 +2056,17 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
     assert_eq!(found(&members), ["30 type/set.duplicate_member"]);
     assert_eq!(found(&members.replace("x == x", "x != x")), [""; 0]);
     // ERR-9, CTRL-10: another fault in the argument, the type of the value
-    // that the `if` does not take, hides no failure of the one it takes.
-    let mixed = fails
-        .replace(
-            "wide<chosen(X)>",
-            "wide<(if true { chosen(settings) } else { \"bad\" })>",
-        )
-        .replace("const fn trigger() -> bool => build_it<settings>()", "");
-    let mut both = found(&mixed);
-    both.sort();
-    assert_eq!(both, ["30 type/constant.failure", "30 type/type.mismatch"]);
+    // that the `if` does not take, hides no failure of the instance. The key
+    // that waits for `X` has the body read again there.
+    let mixed = keys.replace("-1 }", "4 // 0 }").replace(
+        "{chosen(X): 1, -1: 2}",
+        "{kept(X): 1, 2: chosen(X), 3: (if true { 1 } else { \"bad\" })}",
+    );
+    let kept = "const fn kept(x: Settings) -> i64 => if x == x { -1 } else { 1 }";
+    assert_eq!(
+        found(&format!("{mixed}{kept}\n")),
+        ["27 type/type.mismatch", "30 type/constant.failure"]
+    );
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
     let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";
