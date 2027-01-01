@@ -114,6 +114,7 @@ impl Writer<'_> {
                 let at = place(self.lowered, self.module, value.at);
                 let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                 if checked {
+                    let read = self.widened(read, *local, value);
                     format!("{OUTCOME}::from({read})")
                 } else {
                     format!("{read}?")

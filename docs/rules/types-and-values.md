@@ -837,6 +837,11 @@ hgraph: partial
   tuple positions, of an ordinary input or a `ref` parameter (FN-16, TIME-10).
 - Left: Other reference targets follow FN-16. Borrowed endpoint call limits are under TIME-9.
 
+hgl-rust: partial
+
+- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts. It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
+- Left: a `ref` parameter or result of a written node.
+
 ## TYPE-13
 
 analyser: done
@@ -955,7 +960,9 @@ hgl-rust: partial
 - Scalar wires and test traces carry nullable payloads, including a published null (#4692).
 - A branch gives a nullable scalar or enum. A connection of a `T` given for a `T?` is seen as
   one, and a null written in a graph is published (TYPE-15, #5200).
-- Left: nullable composite interfaces, `not_null` and collection key checks.
+- A graph tests a connection of a nullable scalar or enum against null and compares two of a
+  nullable scalar whole. One that lost its value reads as null (OPS-2, FN-11, #5311).
+- Left: nullable composite interfaces (#5215), `not_null` and collection key checks.
 
 ## TYPE-15
 

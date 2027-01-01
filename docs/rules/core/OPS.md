@@ -94,7 +94,9 @@ hgl-rust: partial
 - A `T?` and a `delta<T?>?`, on either side, are compared as the latter, `==` and `!=` alike.
   A null `T?` equals no change, and differs from a published null (TYPE-16g, #5732,
   `a_nullable_is_compared_with_a_change_as_one`, `a_compared_change` in `deltas.hgl`).
-- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+- The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
+  declares an `==` of the payload (#5311).
+- Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
   call an `==` of a module whose crate uses its own.
 
@@ -274,7 +276,11 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
 - A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
-- Left: two cases where a test or an application declares the `compare_` (TST-1, UNIT-14). A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates. So is one of two known values in the body of a function that the test calls, `flag<(1 < 2)>()`.
+- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703).
+- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
+- Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
+- Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
+- Left: a `requires` that compares two collections, `requires [N] == ["a"]`, compares their values and selects no declared candidate (GEN-3, #5769).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial

@@ -54,6 +54,7 @@ mod loops;
 mod map_forms;
 mod maps;
 mod ordinary;
+mod reads;
 mod reductions;
 mod results;
 mod structs;
@@ -773,7 +774,7 @@ impl<'a> Writer<'a> {
             Some(Output::Returned(_)) if ends => format!("{indent}{made}\n"),
             Some(Output::Returned(_)) => format!("{indent}return {made};\n"),
             // The call of a target with no result has no type (TST-8).
-            Some(Output::Value { ty, .. }) if *ty == Type::Unknown => {
+            Some(Output::Value { ty, .. }) if ty.is_untold() => {
                 format!("{indent}{made};\n")
             }
             Some(Output::Value { name, .. }) => {
@@ -804,6 +805,12 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
             Wired::Capture { .. } => {
                 self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
                 return String::new();
