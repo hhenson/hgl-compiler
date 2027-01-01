@@ -133,7 +133,7 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_generic_argument(&node, &ty);
-        if ty != Type::Unknown {
+        if !ty.is_untold() {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
@@ -559,7 +559,7 @@ impl<'a> Typer<'a> {
             value.clone(),
             // GEN-13b: an unmarked struct parameter has the type of
             // its argument. Its placeholder must not hide that type.
-            slot.filter(|ty| *ty != Type::Unknown)
+            slot.filter(|ty| !ty.is_untold())
                 .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);

@@ -1120,7 +1120,10 @@ fn stages(code: Code, body: &crate::nodes::Stages) -> Result<(), &'static str> {
 // TYPE-8, CTRL-10, TIME-3. Only an unresolved condition can still be open.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(value.ty, Type::Unknown | Type::Scalar(Scalar::Bool))
+    matches!(
+        value.ty,
+        Type::Unknown | Type::Hole | Type::Scalar(Scalar::Bool)
+    )
 }
 
 /// What the code of a hook or of a default reads by index: each has locals

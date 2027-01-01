@@ -344,7 +344,7 @@ impl<'a> Typer<'a> {
                             {
                                 pack.types.iter().cloned().map(Argument::Type).collect()
                             }
-                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                            _ => vec![found.unwrap_or_else(|| uninferred(&read.generics[index]))],
                         };
                         if taken.contains(&index) {
                             defaulted.push(position);

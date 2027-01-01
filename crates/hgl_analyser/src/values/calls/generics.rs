@@ -35,8 +35,8 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: match &parameter.ty {
-                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
-                        _ => Type::Unknown,
+                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Hole)),
+                        _ => Type::Hole,
                     },
                     required: must_be_given(parameter),
                     pack: parameter.pack,

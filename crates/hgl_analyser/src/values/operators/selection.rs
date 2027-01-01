@@ -50,7 +50,7 @@ impl<'a> Typer<'a> {
         // supplies no evidence for selection.
         let pending_entry = given.iter().any(|given| self.forwarded_function(given));
         if pending_entry && !given.iter().any(|given| given.dependent_callback.is_some()) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            return (self.unselected(given, Form::Named), Type::Hole);
         }
         // GEN-7: "A generic body is checked under its stated
         // requirements": what the enclosing declaration requires of its
@@ -343,7 +343,7 @@ impl<'a> Typer<'a> {
                     self.report_per_instance(at);
                     return (
                         self.unselected(given, Form::Named),
-                        output.requested.unwrap_or(Type::Unknown),
+                        output.requested.unwrap_or(Type::Hole),
                     );
                 }
                 Err(report) => {

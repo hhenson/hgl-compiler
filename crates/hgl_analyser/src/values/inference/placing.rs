@@ -507,7 +507,7 @@ impl<'a> Typer<'a> {
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
-            && matches!(ty, Type::Unknown)
+            && matches!(ty, Type::Unknown | Type::Hole)
             && let Type::Result { value, error } = pattern
             && has_tuple_equation(pattern, placing.places.generics)
         {
@@ -697,7 +697,7 @@ impl<'a> Typer<'a> {
             // TST-5: read before its place was known to be a `signal`, and
             // so no trace written out, which is read there again.
             Some(value) if traced && takes_ticks(&slot.ty) => {
-                if !matches!(value.ty, Type::Unknown) {
+                if !matches!(value.ty, Type::Unknown | Type::Hole) {
                     self.bound_ticks(node.at(), slot.name);
                 }
                 given(Expr {

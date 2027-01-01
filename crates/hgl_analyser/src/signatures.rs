@@ -705,7 +705,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let sibling = |at: Location| {
                 let generic = generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
-                    GenericKind::Value(ty) if !names_parameter(ty) && *ty != Type::Unknown => {
+                    GenericKind::Value(ty) if !names_parameter(ty) && !ty.is_untold() => {
                         Some(match ty {
                             Type::Nullable(payload) => (**payload).clone(),
                             ty => ty.clone(),

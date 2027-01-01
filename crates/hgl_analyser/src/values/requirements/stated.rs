@@ -1228,7 +1228,7 @@ impl Typer<'_> {
             };
             let ty = substitute_within(ty, &given.map());
             // A bare `N` of the callee has the type of the value it is given.
-            let one = ty == Type::Unknown
+            let one = ty.is_untold()
                 || whole(&ty) && whole(own_ty) && same_type(&ty, own_ty) == Some(true);
             return Some(one && self.value_name(own) == Some(passed));
         }

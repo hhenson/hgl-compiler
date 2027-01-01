@@ -1679,7 +1679,7 @@ impl Reader<'_> {
             let own_kind = match arguments.get(argument_index) {
                 _ if source.is_some() => Kind::Type,
                 Some(Argument::Constant(_)) => Kind::Value,
-                Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
+                Some(Argument::Type(ty)) if !ty.is_untold() && !self.named_type(argument) => {
                     Kind::Type
                 }
                 Some(Argument::Type(Type::Named { .. })) => Kind::Type,
@@ -1708,7 +1708,7 @@ impl Reader<'_> {
                 if let Some((_, types)) = &mut held {
                     let one = known_at.is_some() && at_most == Some(1);
                     match (types.as_mut(), arguments.get(argument_index)) {
-                        (Some(types), Some(Argument::Type(ty))) if one && *ty != Type::Unknown => {
+                        (Some(types), Some(Argument::Type(ty))) if one && !ty.is_untold() => {
                             types.push(ty.clone());
                         }
                         _ => *types = None,
@@ -2061,7 +2061,7 @@ impl Reader<'_> {
                 generic.at == at
                     && matches!(
                         generic.kind,
-                        GenericKind::Plain | GenericKind::Value(Type::Unknown)
+                        GenericKind::Plain | GenericKind::Value(Type::Unknown | Type::Hole)
                     )
             })
         };

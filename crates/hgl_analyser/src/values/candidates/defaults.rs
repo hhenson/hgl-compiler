@@ -8,6 +8,7 @@ use crate::constant::{ConstantSubstitution, Constants, NoDefault, Repeated};
 use crate::declared::symbolic_argument;
 use crate::substitution::Specialization;
 use crate::types::{CallArguments, NamedKind};
+use crate::values::fit::uninferred;
 use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
 use crate::values::requirements::{PredicateReads, contains_location, tests_its_body};
@@ -154,7 +155,7 @@ fn call_passes_result(
         // Matching list<U> against T cannot bind U yet. Keep U symbolic
         // in the input, but erase unbound generics absent from the result.
         let open = names_parameter(expected);
-        let unknown = Argument::Type(Type::Unknown);
+        let unknown = Argument::Type(Type::Hole);
         let map: Vec<_> = generics
             .iter()
             .zip(&found)
@@ -627,7 +628,7 @@ impl Typer<'_> {
                 } else {
                     value.clone()
                 }
-                .unwrap_or(Argument::Type(Type::Unknown))
+                .unwrap_or_else(|| uninferred(generic))
             })
             .collect()
     }
@@ -1893,7 +1894,7 @@ fn operator_bindings(
             own(&parameter.name)
                 .or_else(|| asked.get(slot))
                 .cloned()
-                .unwrap_or(Argument::Type(Type::Unknown))
+                .unwrap_or_else(|| uninferred(parameter))
         })
         .collect()
 }

@@ -1191,6 +1191,7 @@ impl<'a> Reader<'a> {
                             | Type::PackMember { .. }
                             | Type::Function(_)
                             | Type::Unknown
+                            | Type::Hole
                     )
                 },
                 &|_| false,

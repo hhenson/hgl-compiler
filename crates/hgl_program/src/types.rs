@@ -449,8 +449,8 @@ pub enum Type {
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
-    /// reported of it. Nothing makes one yet, and each `match` arm that
-    /// names `Unknown` takes it the same way.
+    /// reported of it. Every reader still takes the two the same way
+    /// ([`Type::is_untold`]).
     Hole,
 }
 
@@ -663,6 +663,12 @@ impl FunctionType {
 }
 
 impl Type {
+    /// True for a type that nothing has told: [`Type::Unknown`] and
+    /// [`Type::Hole`].
+    pub fn is_untold(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
+    }
+
     /// TYPE-10: `list<T>` and `list<T, unbounded>` are one type.
     pub fn list(element: Type, size: Option<Constant>) -> Self {
         Self::List {

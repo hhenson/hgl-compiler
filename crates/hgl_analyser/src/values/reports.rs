@@ -551,7 +551,8 @@ impl<'a> Typer<'a> {
         else {
             return self.expression_use(written, Some(expected));
         };
-        if !matches!(expected, Type::Unknown) || !mentions(declared, &self.env.generic_locations())
+        if !matches!(expected, Type::Unknown | Type::Hole)
+            || !mentions(declared, &self.env.generic_locations())
         {
             return self.expression_use(written, Some(expected));
         }

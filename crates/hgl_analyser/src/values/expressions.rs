@@ -142,7 +142,7 @@ impl<'a> Typer<'a> {
         // EXPR-9: infer the member type only for an unresolved set.
         // An explicit `set<any>` still gives its entries their type.
         let read_as = match context {
-            Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+            Some(Type::Set(element)) if element.is_untold() => Some(&Type::Unknown),
             other => other,
         };
         let mark = self.in_composition().then(|| self.mark());
@@ -164,7 +164,7 @@ impl<'a> Typer<'a> {
         let ty = match ty {
             Type::List { element, .. } => {
                 let waiting = self.modes.graph()
-                    && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
+                    && matches!(&*element, Type::Nullable(inner) if inner.is_untold());
                 let set = Type::Set(element);
                 // The second reading, at a set, has compared its constants.
                 if !passed && let ExprKind::Sequence(entries) = &kind {
@@ -656,7 +656,7 @@ impl<'a> Typer<'a> {
                     // "It does not make null an admitted value of
                     // unqualified T." An `any` is one too: its box holds a
                     // value (TYPE-8). Only a type not known says nothing.
-                    Some(expected) if *expected != Type::Unknown => {
+                    Some(expected) if !expected.is_untold() => {
                         // TST-3: a trace has no written type to put a `?` on.
                         let message = if matches!(expected, Type::Trace { .. }) {
                             "`null` is no trace: one is written `[7, _, 9]`".to_string()
@@ -852,7 +852,7 @@ impl<'a> Typer<'a> {
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
-        } else if *ty == Type::Unknown {
+        } else if ty.is_untold() {
             // GEN-13b: one written without a type is of the type the
             // `requires` states. Where that is not one type, each
             // instance reads the body with the type its argument has.
@@ -2124,7 +2124,7 @@ impl<'a> Typer<'a> {
         // known, it may be a trace, and nothing is reported (ERR-9).
         let holes = node.view().sequence_holes();
         if !holes.is_empty() {
-            if !matches!(expected, Some(Type::Unknown)) {
+            if !matches!(expected, Some(Type::Unknown | Type::Hole)) {
                 for hole in holes {
                     self.placeholder(
                         &hole.retain(),
@@ -2435,7 +2435,8 @@ impl<'a> Typer<'a> {
                             // pending list, and its call counts on the sibling
                             // for the type. So it is reported here, also where
                             // what the place expects is not known.
-                            let probing = !pending && matches!(of_entry, Some(Type::Unknown));
+                            let probing =
+                                !pending && matches!(of_entry, Some(Type::Unknown | Type::Hole));
                             let entry = self.with_position(
                                 Modes::INFERRED_LIST_HOLES,
                                 Some((holes.into(), probing)),

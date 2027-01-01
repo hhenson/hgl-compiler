@@ -339,7 +339,7 @@ fn written_enum_number(
             // One of another type than `i64`, a `const A:
             // i64? = 0` among them (TYPE-14: "It does not
             // make null an admitted value of unqualified T").
-            (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
+            (value, Some(ty)) if *ty != integer && !ty.is_untold() => {
                 let what = crate::constant::kind_of(value, ty);
                 not_an_integer(at, &what, diagnostics);
                 None
@@ -697,7 +697,9 @@ fn outside_pack<'a>(
 
 /// True where `ty`, or a part of it, is not known.
 pub(crate) fn holds_unknown(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
 /// Where each type pack among `generics` is declared.
@@ -729,7 +731,7 @@ impl PackBinding {
     fn new(at: Location, types: Vec<Type>) -> Self {
         Self {
             at,
-            settled: !types.contains(&Type::Unknown),
+            settled: !types.iter().any(Type::is_untold),
             heaviest: types.iter().map(weight).max().unwrap_or(1),
             sequence: types.iter().map(weight).sum(),
             types,
@@ -3595,7 +3597,7 @@ pub(crate) fn instance_field_agreements(
 /// nothing: it has been reported, and what is known of the rest is
 /// still compared (ERR-9).
 fn differs(parent: &Introduced, ty: &Type) -> bool {
-    if matches!(parent.ty, Type::Unknown) || matches!(ty, Type::Unknown) {
+    if matches!(parent.ty, Type::Unknown | Type::Hole) || matches!(ty, Type::Unknown | Type::Hole) {
         return false;
     }
     // A constant whose value is not known differs from nothing here: a
@@ -4103,7 +4105,7 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
             Type::Delta(of)
                 if !matches!(**of, Type::Atomic(_))
                     && delta_may_normalize(of)
-                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+                    && of.any_part(&|part| part.is_untold(), &|_| false) =>
             {
                 *ty = Type::Unknown;
             }
@@ -4141,7 +4143,7 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     match (expected, actual) {
         (Type::Delta(of), _) => {
             matches!(under_null(of), Type::Delta(_))
-                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && of.any_part(&|part| part.is_untold(), &|_| false)
                 && match under_null(actual) {
                     Type::Tuple(elements) => {
                         (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
@@ -4212,7 +4214,7 @@ fn open_result_form(ty: &Type, other: &Type) -> bool {
     may_change
         && ty.any_part(
             &|part| {
-                matches!(part, Type::Unknown | Type::Parameter { .. })
+                matches!(part, Type::Unknown | Type::Hole | Type::Parameter { .. })
                     || matches!(part, Type::Function(template) if template.named_pack.is_some())
             },
             &|constant| constant.value.key().is_none(),

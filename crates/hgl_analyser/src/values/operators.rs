@@ -192,7 +192,7 @@ impl<'a> Typer<'a> {
     /// operator is judged as given one ([`Typer::with_given_entries`]).
     pub(super) fn type_pack_operand(&self, given: &mut Given) {
         if !matches!(given.value.kind, ExprKind::DeferredPackRead)
-            || given.value.ty != Type::Unknown
+            || !given.value.ty.is_untold()
             || self.modes.graph()
             || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
             || !self.env.instance().is_empty()
@@ -398,7 +398,7 @@ impl<'a> Typer<'a> {
         // FN-8, FN-18. Reflecting a callback against the written prefix
         // alone would bind its dependent pack as empty.
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            return (self.unselected(given, Form::Named), Type::Hole);
         }
         let failed_option = self.constants_given(&given, public);
         if !failed_option && self.results.diagnostics.len() == request.reported {
@@ -871,7 +871,7 @@ impl<'a> Typer<'a> {
         brace_schemas: &[Option<Type>],
         (index, decided): (usize, &Argument),
     ) -> bool {
-        let unknown = Argument::Type(Type::Unknown);
+        let unknown = Argument::Type(Type::Hole);
         let mut matched = false;
         for argument in probe {
             let Some(slot) = argument.key.public_parameter(public) else {
@@ -954,7 +954,7 @@ impl<'a> Typer<'a> {
         if let ExprKind::Call { callee, .. } = &mut kind {
             *callee = Callee::DeferredOperator(Box::new(deferred));
         }
-        (kind, Type::Unknown)
+        (kind, Type::Hole)
     }
 }
 

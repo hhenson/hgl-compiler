@@ -124,7 +124,7 @@ impl<'a> Typer<'a> {
                 // or default even when every pack is already known.
                 || signature.generics.iter().zip(generics.iter()).any(|(parameter, argument)| {
                     matches!(parameter.kind, GenericKind::Value(_))
-                        && matches!(argument, Argument::Type(Type::Unknown))
+                        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 }));
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
@@ -139,7 +139,7 @@ impl<'a> Typer<'a> {
                 } else {
                     return false;
                 }
-            } else if matches!(argument, Argument::Type(Type::Unknown)) {
+            } else if matches!(argument, Argument::Type(Type::Unknown | Type::Hole)) {
                 // GEN-10b, GEN-13: an equality can bind a value after a
                 // pack or an ordinary input gives its source a type.
                 if parameter.kind != GenericKind::Type && !pending {
@@ -450,10 +450,12 @@ impl<'a> Typer<'a> {
             };
             // Settlement keeps the pack placeholder when values supply
             // its entries. A complete tuple supplies a tuple binding.
-            if !matches!(found[index], Some(Argument::Type(Type::Unknown)))
-                || !provisional
-                    .iter()
-                    .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+            if !matches!(
+                found[index],
+                Some(Argument::Type(Type::Unknown | Type::Hole))
+            ) || !provisional
+                .iter()
+                .any(|pack| pack.parameter == index && pack.infer_from_arguments)
             {
                 continue;
             }
@@ -989,7 +991,7 @@ impl<'a> Typer<'a> {
             if matches!(argument.value.kind, ExprKind::Unread)
                 && crate::values::inference::contextual_result(self.env.program, &node)
             {
-                source.offers = Some(Type::Unknown);
+                source.offers = Some(Type::Hole);
                 continue;
             }
             // The settled place judges its branches, and nothing before it.
@@ -1020,7 +1022,7 @@ impl<'a> Typer<'a> {
                     };
                     // EXPR-9: where the entries of a list fit the first one,
                     // its type is that of the list, if nothing else gives one.
-                    let offered = match offer(Some(&Type::Unknown)).0 {
+                    let offered = match offer(Some(&Type::Hole)).0 {
                         open if !whole(&open) => match offer(None) {
                             (alone, false) if whole(&alone) => {
                                 source.last = true;
@@ -1033,7 +1035,7 @@ impl<'a> Typer<'a> {
                     self.flow.replace_facts(previous);
                     offered
                 } else {
-                    Type::Unknown
+                    Type::Hole
                 },
             );
         }
@@ -1250,11 +1252,11 @@ impl<'a> Typer<'a> {
             let place = if callback {
                 // FN-17d: settled inputs can select the callback while
                 // the result it would supply is still unknown.
-                let unknown = Argument::Type(Type::Unknown);
+                let unknown = Argument::Type(Type::Hole);
                 let map = known_arguments(generics, found, Some(&unknown));
                 pack_types.project_known(&parameter.ty, &map, &open).0
             } else if type_pack(parameter, generics).is_some() {
-                Type::Unknown
+                Type::Hole
             } else {
                 let pattern = bind_packs(&parameter.ty, generics, &bound);
                 pack_types.project_known(&pattern, &known, &[]).0
@@ -1341,7 +1343,8 @@ impl<'a> Typer<'a> {
         let mut found: Vec<_> = generics
             .iter()
             .map(|argument| {
-                (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+                (!matches!(argument, Argument::Type(Type::Unknown | Type::Hole)))
+                    .then(|| argument.clone())
             })
             .collect();
         let listed = self.env.program.modules[*module].declarations[*declaration]
@@ -1428,11 +1431,11 @@ impl<'a> Typer<'a> {
                     found[pack.parameter] = Some(Argument::Type(Type::Unknown));
                     if tuple_fed[pack.parameter] {
                         // GEN-2b, item 4: parts of two inputs do not combine.
-                        pack.types.fill(Type::Unknown);
+                        pack.types.fill(Type::Hole);
                     }
                     if !self.fill_from_values(signature, listed, (arguments, contextual), pack) {
                         if tuple_fed[pack.parameter] {
-                            pack.types.fill(Type::Unknown);
+                            pack.types.fill(Type::Hole);
                         }
                         open.push(pack.parameter);
                         continue;

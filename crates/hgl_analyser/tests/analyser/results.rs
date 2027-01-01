@@ -1651,6 +1651,28 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     assert_eq!(arguments.len(), 2);
 }
 
+/// ERR-9: a call that was reported gives an unknown type, and not the hole of
+/// one whose type is still to be inferred.
+#[test]
+fn a_rejected_call_leaves_an_unknown_and_no_hole() {
+    let checked = module(concat!(
+        "operator negated(input: i64) -> i64\n",
+        "impl const fn negated(input: i64) -> i64 => -input\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = negated(\"s\")\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    assert_eq!(wrong.ty, hgl_analyser::Type::Unknown);
+}
+
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.
 #[test]
 fn a_capture_reads_the_bound_result_of_a_generic_call() {
@@ -1806,6 +1828,8 @@ fn deferred_operators_replay_both_operands_under_capture() {
         else {
             panic!("{application} must defer, got {:?}", pending.kind);
         };
+        // GEN-2: nothing was reported of the result, which is to be inferred.
+        assert_eq!(pending.ty, hgl_analyser::Type::Hole, "{application}");
         let Some(Stmt::Return {
             value: Some(call), ..
         }) = body(&checked, "run_watch").statements.first()

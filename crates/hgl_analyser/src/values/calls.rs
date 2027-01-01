@@ -32,7 +32,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{no_context, open, placed, whole};
+use super::fit::{no_context, open, placed, uninferred, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_from_place,
@@ -684,7 +684,7 @@ impl<'a> Typer<'a> {
         let enclosing = &self.env.signature.generics;
         let known = |ty: &Type| {
             if names_parameter(ty) {
-                Type::Unknown
+                Type::Hole
             } else {
                 ty.clone()
             }
@@ -928,7 +928,7 @@ impl<'a> Typer<'a> {
                 let index = generics.iter().position(|generic| generic.at == at)?;
                 known(index).map(|types| types.to_vec()).or_else(|| {
                     let (inferred, length) = inferred?;
-                    (index == inferred).then(|| vec![Type::Unknown; length])
+                    (index == inferred).then(|| vec![Type::Hole; length])
                 })
             };
             let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
@@ -976,7 +976,8 @@ impl<'a> Typer<'a> {
             .read
             .found
             .into_iter()
-            .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
+            .zip(generics)
+            .map(|(found, generic)| found.unwrap_or_else(|| uninferred(generic)))
             .collect();
         let arguments = read.read.arguments;
         let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
@@ -1009,7 +1010,13 @@ impl<'a> Typer<'a> {
                         && mentions(result, &[generics[*index].at])
                 })
         });
-        let mut ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
+        // A result left out above waits. A function without one gives nothing.
+        let untold = if result.is_none() && signature.result.is_some() {
+            Type::Hole
+        } else {
+            Type::Unknown
+        };
+        let mut ty = bind_result(result, &map).map_or(untold, |result| {
             placed(
                 self.env.program.resolve_instance_type(
                     pack_types.project(result, &map).unwrap_or(Type::Unknown),
@@ -1084,7 +1091,7 @@ impl<'a> Typer<'a> {
         }
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
-        if matches!(&ty, Type::Nullable(inner) if **inner == Type::Unknown)
+        if matches!(&ty, Type::Nullable(inner) if inner.is_untold())
             && self.results.diagnostics.as_slice()[read.reported..]
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
@@ -1094,7 +1101,7 @@ impl<'a> Typer<'a> {
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
         if judgement.reports_unresolved
-            && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
+            && matches!(&ty, Type::Result { value, .. } if value.is_untold())
             && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
             return (kind, Type::Unknown);
@@ -1133,7 +1140,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .zip(resolved)
                     .any(|(generic, argument)| {
-                        matches!(argument, Argument::Type(Type::Unknown))
+                        matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                             && mentions(result, &[generic.at])
                     })
             });
