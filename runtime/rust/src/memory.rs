@@ -179,7 +179,7 @@ const STARTED: u64 = size_of::<Time>() as u64;
 pub(crate) struct Layout {
     id: LayoutId,
     /// The blocks of a slab of these frames.
-    pub(crate) slots: Slots,
+    slots: Slots,
     /// How many due words a frame has.
     words: u32,
     /// The bytes used, at most 4 GiB.

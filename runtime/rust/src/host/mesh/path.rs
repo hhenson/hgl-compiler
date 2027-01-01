@@ -27,7 +27,8 @@ enum At {
 /// last one is the selection.
 pub(crate) struct Hop {
     node: At,
-    /// The address of the child's frame. That of a selection has no use.
+    /// The address of the child's frame, to find `slot` by. It is only compared, and
+    /// nothing is read through it. That of a selection has no use.
     child: usize,
     slot: Option<u32>,
 }
@@ -163,7 +164,7 @@ impl Blocks {
             #[cfg(test)]
             crate::trial::count(|counts| counts.probes += 1);
             // What began in here was freed in this turn.
-            let slots = slab.layout.slots.of(block);
+            let slots = slab.slots_in_block(block);
             let end = begin + slots as usize * slab.stride() as usize;
             while let Some((&old, _)) = self.0.range(begin..end).next() {
                 self.0.remove(&old);

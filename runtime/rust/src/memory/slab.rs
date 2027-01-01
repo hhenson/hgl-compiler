@@ -11,7 +11,7 @@ use crate::views::Time;
 
 /// Frames of one layout, each in a slot. A slot holds a frame or nothing.
 pub(crate) struct Slab {
-    pub(crate) layout: Arc<Layout>,
+    layout: Arc<Layout>,
     /// The bytes of the first member as it was made. None of them is a value.
     image: Option<Block>,
     blocks: Vec<Block>,
@@ -33,6 +33,11 @@ impl Slab {
     /// The bytes from one slot to the next.
     pub(crate) fn stride(&self) -> u64 {
         self.layout.size.next_multiple_of(super::BLOCK_ALIGN as u64)
+    }
+
+    /// How many slots the block of that number has, or would have.
+    pub(crate) fn slots_in_block(&self, block: u32) -> u32 {
+        self.layout.slots.of(block)
     }
 
     /// Where a slot begins. Panics if no block has it.
@@ -65,7 +70,7 @@ impl Slab {
     ) -> Result<(), E> {
         assert!(!self.holds(slot), "a slot holds one frame");
         while self.made.len() <= slot as usize {
-            let slots = self.layout.slots.of(self.blocks.len() as u32);
+            let slots = self.slots_in_block(self.blocks.len() as u32);
             let block = Block::new(self.stride() * u64::from(slots));
             self.blocks.push(block);
             self.made.resize(self.made.len() + slots as usize, false);
