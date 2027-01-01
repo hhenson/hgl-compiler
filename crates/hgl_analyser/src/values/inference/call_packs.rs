@@ -420,7 +420,8 @@ impl<'a> Typer<'a> {
         for index in held {
             learned.found[index] = None;
         }
-        learned.record(Source::Tuples);
+        // By field, as `tuple_inputs` still borrows the evidence.
+        learned.sources.record(&learned.found, Source::Tuples);
         // GEN-1c restricts fields to a bare T. GEN-2b.6 allows
         // function arguments to widen through a settled tuple.
         if takes == Takes::Parameters && !tuple_inputs.is_empty() {
