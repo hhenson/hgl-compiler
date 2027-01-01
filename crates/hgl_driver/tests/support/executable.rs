@@ -1,5 +1,6 @@
 //! Installs disposable executables for the CLI's unit and integration tests.
-//! Many test programs include this file, so its own test is in `tests/launch.rs`.
+//! Many test programs include this file, so its own test is in
+//! `tests/executable_fixture.rs` of `hgl_driver`.
 
 use std::fs;
 use std::io::{self, Read};

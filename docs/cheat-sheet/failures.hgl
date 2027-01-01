@@ -128,9 +128,11 @@ fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
     return code_seen(seen.error)
 }
 
-# ERR-8.5, CTRL-6: so does a switch that then matches no case.
+# ERR-8.5, CTRL-6: so does a switch that then matches no case. It fails before
+# the last `return`, which FN-7 asks for.
 fn case_price(key: i64, price: i64) -> i64 {
     switch key { case 1: return price }
+    return 0
 }
 fn last_case(key: i64, price: i64) -> i64 {
     let seen = capture{restart: false}(case_price, key, price)
