@@ -1036,6 +1036,44 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
             "p<N>(x: i64) -> i64 requires type(N) == i64 => 1",
             None,
         ),
+        // So it does for a type that the candidate writes. An `f64` takes `1`,
+        // and an `i64?` too, which is an `i64` for the operator.
+        (
+            "p<N, M>(x: i64) -> i64 requires type(N) == i64 && type(M) == str",
+            "p<N, const M: bool>(x: i64) -> i64 requires type(N) == i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N, M>(x: i64) -> i64 requires type(N) == i64 && type(M) == str",
+            "p<N, const M: str>(x: i64) -> i64 requires type(N) == i64 => 1",
+            None,
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == str",
+            "p<const M: f64>(x: i64) -> i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == i64",
+            "p<const M: f64>(x: i64) -> i64 => 1",
+            None,
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == i64",
+            "p<const M: i64?>(x: i64) -> i64 => 1",
+            None,
+        ),
+        // GEN-10: the pack in the value's type is the one that `x` gives.
+        (
+            "p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires type(v) == tuple<i64, bool>",
+            "p<v>(x: tuple<i64, str>) -> i64 requires type(v) == tuple<i64, str> => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires type(v) == tuple<i64, str>",
+            "p<v>(x: tuple<i64, str>) -> i64 requires type(v) == tuple<i64, str> => 1",
+            None,
+        ),
         // GEN-6b.5: what the operator requires is no proof that it is met.
         (
             "p<const N: i64, T>(x: T) -> i64 requires T == str",

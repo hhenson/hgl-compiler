@@ -178,8 +178,9 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                     program,
                     operator,
                     public,
-                    (readers(index), candidate, signature, stated),
+                    (readers(index), candidate, signature),
                     (&parameters, trials),
+                    (&inputs, stated),
                     &constants,
                 ) {
                     problems.push(unmet_requirement(candidate, declared));
@@ -484,18 +485,14 @@ fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnos
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever
 /// its declared parameters already decide the answer. `trials` are those of the
 /// reading that is judged ([`reading_trials`]), where it has been given them,
-/// and `stated` the values whose types it states.
+/// with its `inputs` and the values whose types it has `stated`.
 fn violates_requirement(
     program: &Program,
     operator: OperatorRef,
     public: &Signature,
-    (module, candidate, signature, stated): (
-        &BareReaders,
-        &Declaration,
-        &Signature,
-        &[StatedValue],
-    ),
+    (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
     (parameters, trials): (&ParameterTypes, Option<&[Trial]>),
+    values: (&[Input<'_>], &[StatedValue]),
     constants: &Constants,
 ) -> bool {
     let arguments = &parameters.arguments;
@@ -515,21 +512,25 @@ fn violates_requirement(
             }
             packs
         };
-        let types = public_value_types(public, arguments, signature, stated, map);
-        let packs = placed(&keyed);
-        let given = (arguments, packs.as_slice());
-        in_scope(program, owner, public, given, constants, |scope| {
-            declared_condition(scope, owner, given, &condition, &types) == Some(false)
-                || excluded_shape(program, &condition, scope.arguments)
-        }) || !terms.is_empty() && {
-            let packs = placed(&known);
-            let given = (arguments, packs.as_slice());
+        let keyed = placed(&keyed);
+        let known = placed(&known);
+        let violated = |types: &Vec<(usize, Type)>| {
+            let given = (arguments, keyed.as_slice());
             in_scope(program, owner, public, given, constants, |scope| {
-                let fails =
-                    |term| declared_condition(scope, owner, given, term, &types) == Some(false);
-                terms.iter().any(fails)
-            })
-        }
+                declared_condition(scope, owner, given, &condition, types) == Some(false)
+                    || excluded_shape(program, &condition, scope.arguments)
+            }) || !terms.is_empty() && {
+                let given = (arguments, known.as_slice());
+                in_scope(program, owner, public, given, constants, |scope| {
+                    let fails =
+                        |term| declared_condition(scope, owner, given, term, types) == Some(false);
+                    terms.iter().any(fails)
+                })
+            }
+        };
+        public_value_types(public, signature, parameters, values, map)
+            .iter()
+            .all(violated)
     };
     if violates(arguments, &[]) {
         return true;
@@ -557,50 +558,76 @@ fn violates_requirement(
         })
 }
 
-/// GEN-6b.5, GEN-13b: what `type(N)` is in the operator's `requires` for each
-/// generic value of which the candidate states the type, by the operator's
-/// slot: the type that the operator declares, with `arguments` in place, or else
-/// the one that the candidate states, with `map`. A type that is not known in
-/// full is left out. The value itself stays open.
+/// GEN-6b.5, GEN-13b: what `type(N)` can be in the operator's `requires` for
+/// each generic value that both declare, by the operator's slot, in each
+/// combination. It is the type that the operator gives the value, or else one
+/// of those that the candidate states or writes, with `map` in place. A value
+/// whose type is not known in full is left out, and each value stays open.
 fn public_value_types(
     public: &Signature,
-    arguments: &[Argument],
     signature: &Signature,
-    stated: &[StatedValue],
+    parameters: &ParameterTypes,
+    (inputs, stated): (&[Input<'_>], &[StatedValue]),
     map: &[(Location, &Argument)],
-) -> Vec<(usize, Type)> {
-    if stated.is_empty() {
-        return Vec::new();
-    }
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(arguments)
-        .collect();
+) -> Vec<Vec<(usize, Type)>> {
     let known = |ty: &Type| {
-        !crate::declared::names_parameter(ty)
-            && !ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+        super::fit::whole(ty)
+            && !crate::declared::names_parameter(ty)
+            && !ty.any_part(&|part| *part == Type::Scalar(Scalar::Any), &|_| false)
     };
-    let slots = public.generics.iter().enumerate();
-    slots
-        .filter_map(|(slot, generic)| {
-            let GenericKind::Value(declared) = &generic.kind else {
-                return None;
-            };
-            let own = signature
-                .generics
-                .iter()
-                .find(|own| own.name == generic.name)?;
-            let (_, types) = stated.iter().find(|(at, _)| *at == own.at)?;
-            let ty = if *declared == Type::Unknown {
-                substitute_within(types.first()?, map)
+    let choices: Vec<_> = inputs
+        .iter()
+        .filter_map(|input| {
+            let mut generics = public.generics.iter();
+            let slot = generics.position(|generic| generic.at == input.parameter.at)?;
+            let types = if *input.parameter.ty != Type::Unknown {
+                vec![parameters.operator_input(public, signature, input, &[])]
+            } else if stated.iter().any(|(at, _)| *at == input.given.at) {
+                vec![input.given.ty.clone()]
             } else {
-                substitute_within(declared, &bindings)
+                written_value_types(input.given.ty)
             };
-            known(&ty).then_some((slot, ty))
+            let types: Vec<_> = types.iter().map(|ty| substitute_within(ty, map)).collect();
+            (!types.is_empty() && types.iter().all(known)).then_some((slot, types))
         })
-        .collect()
+        .collect();
+    let combined = combinations(&choices);
+    if combined.is_empty() || combined.len() > READINGS {
+        return vec![Vec::new()];
+    }
+    combined
+}
+
+/// GEN-13b, EXPR-5: the types of the constants that a generic value written as
+/// `ty` takes. The operator reads the type of the constant that a call gives,
+/// where it declares none: an `f64` takes the `i64` of `1` too, and an `i64?`
+/// that of its payload. None where a part of `ty` makes that hard to tell.
+fn written_value_types(ty: &Type) -> Vec<Type> {
+    match ty {
+        Type::Scalar(Scalar::F64) => vec![ty.clone(), Type::Scalar(Scalar::I64)],
+        Type::Nullable(payload) => {
+            let mut types = written_value_types(payload);
+            if !types.is_empty() {
+                types.push(ty.clone());
+            }
+            types
+        }
+        _ => {
+            let converts = |part: &Type| {
+                matches!(
+                    part,
+                    Type::Scalar(Scalar::F64)
+                        | Type::Nullable(_)
+                        | Type::List { size: Some(_), .. }
+                )
+            };
+            if ty.any_part(&converts, &|_| false) {
+                Vec::new()
+            } else {
+                vec![ty.clone()]
+            }
+        }
+    }
 }
 
 /// What one choice from the finite domains of a candidate makes of its generic
