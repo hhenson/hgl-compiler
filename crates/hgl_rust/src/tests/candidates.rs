@@ -191,16 +191,23 @@ fn a_null_that_is_dropped_writes_nothing() {
     // The `invalidate` of a lost input is in the branch before the one that tests for null.
     assert!(!rest.contains("temp0.invalidate"), "{text}");
     // It is the one statement of that branch: a call before the `if` would run for a null too.
-    let lines: Vec<&str> = before.lines().map(str::trim).collect();
-    let calls: Vec<usize> = (0..lines.len())
-        .filter(|&line| lines[line].contains("temp0.invalidate"))
-        .collect();
-    let [call] = calls[..] else {
-        panic!("one `invalidate` in\n{text}");
+    let mut lines: Vec<&str> = before.lines().collect();
+    assert_eq!(before.matches("temp0.invalidate").count(), 1, "{text}");
+    let call = lines
+        .iter()
+        .position(|line| line.contains("temp0.invalidate"));
+    let call = call.unwrap();
+    let alone = |lines: &[&str], call: usize| {
+        let lost = lines[call - 1].trim();
+        lost.starts_with("if ") && lost.ends_with('{') && lines[call + 1].trim() == "} else {"
     };
-    let lost = lines[call - 1];
-    assert!(lost.starts_with("if ") && lost.ends_with('{'), "{text}");
-    assert_eq!(lines[call + 1], "} else {", "{text}");
+    assert!(alone(&lines, call), "{text}");
+    // #5713: with the call moved there, an `else` still follows it, and this check sees the move.
+    lines.swap(call - 1, call);
+    let moved = lines.join("\n");
+    let (_, tested) = moved.rsplit_once("temp0.invalidate").unwrap();
+    assert!(tested.contains("} else {\n"), "{moved}");
+    assert!(!alone(&lines, call - 1), "{moved}");
 }
 
 /// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member
