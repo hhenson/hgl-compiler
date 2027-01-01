@@ -1751,8 +1751,10 @@ Each check of an instance's argument length or type nesting, and each count of
 the instances of one declaration, reads the program's value. These still read
 the default: the type weight; the bounds of `hgl_analyser` on other work that
 take the number of `instances` or `type-nesting`, such as trials, passes, pack
-entries and walks over several declarations; and the `choice-` rows, as the
-body tree is built before there is a program.
+entries, walks over several declarations, the search of a whole test or
+application for what a dispatch chooses from, and walks of a struct's fields
+that report no limit; and the `choice-` rows, as the body tree is built before
+there is a program.
 
 ## Prelude
 
@@ -1766,7 +1768,10 @@ declaration, import alias or local takes such a name (UNIT-12).
 
 A name that nothing binds is rejected, `name.unknown` (UNIT-10): a
 local, a parameter, a generic parameter, a declaration, an import and
-the prelude are all there is to bind one. An `impl` of an operator that
+the prelude are all there is to bind one. The report of an unknown name
+notes the one that was probably meant, where just one is near. A pass says
+only what could stand there; `near_names` looks for it once the reports are
+final, with a fixed allowance for the whole analysis. An `impl` of an operator that
 nothing declares is `impl.unknown_operator` (GEN-4). Over core's own
 source and its conformance cases there is none. Core declares the public
 endpoint functions. The analyser recognises endpoint forms such as the

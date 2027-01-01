@@ -1166,8 +1166,10 @@ impl<'a> Cover<'a> {
             if !key.is_whole() || !keys.insert(key) {
                 continue;
             }
-            // GEN-13d: stop a recursive call that changes its arguments.
-            if keys.len() > self.program.most_instances() {
+            // GEN-13d: stop a recursive call that changes its arguments. The
+            // roots of the view share this search, so it has the fixed bound:
+            // `walk` holds each root to the program's own.
+            if keys.len() > crate::INSTANCES {
                 self.type_limit = Some(id);
                 return;
             }
@@ -1809,4 +1811,48 @@ fn selectors_do_not_consume_the_instance_budget() {
     assert_eq!(enter(key(0), None, true, limit + 1), Some(true));
     assert_eq!(enter(key(0), None, false, limit + 2), Some(false));
     assert_eq!(enter(key(limit), None, false, limit + 2), None);
+}
+
+/// GEN-13, GEN-39d.1: one test's calls share the search for what it uses, and
+/// each call has the whole of the program's limit to itself.
+#[test]
+fn each_root_of_a_view_has_its_own_instance_limit() {
+    let limited = |calls: &str| {
+        let source = format!(
+            "abstract struct Item {{ id: str }}
+struct One : Item {{}}
+dispatch describe(x: atomic<Item>) -> str
+impl fn describe(x: atomic<One>) -> str => x.id
+fn show<T>(x: atomic<Item>, v: T) -> str => describe(x)
+fn number(x: atomic<Item>) -> str => show(x, 1)
+fn text(x: atomic<Item>) -> str => show(x, \"s\")
+fn both(x: atomic<Item>) -> str => show(x, show(x, 1))
+test views {{
+{calls}}}
+"
+        );
+        crate::tests::read_with_core(
+            &source,
+            || (),
+            |program, found| {
+                assert!(!found.has_errors(), "{found:?}");
+                let mut program = program.clone();
+                program.limits =
+                    crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 1);
+                let mut diagnostics = Diagnostics::new();
+                check(&program, &mut diagnostics);
+                let codes = diagnostics
+                    .as_slice()
+                    .iter()
+                    .map(|report| report.code.clone());
+                codes.collect::<Vec<_>>()
+            },
+        )
+    };
+    let number = "    assert eval number(x: [One(id: \"a\")]) == [\"a\"]\n";
+    let text = "    assert eval text(x: [One(id: \"a\")]) == [\"a\"]\n";
+    assert!(limited(&format!("{number}{text}")).is_empty());
+    let both = "    assert eval both(x: [One(id: \"a\")]) == [\"a\"]\n";
+    let past = hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT);
+    assert_eq!(limited(both), [past]);
 }

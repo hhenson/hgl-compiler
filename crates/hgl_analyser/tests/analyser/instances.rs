@@ -9,6 +9,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::limits::{Limit, Limits};
 use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
+use hgl_diagnostics::Code;
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -46,6 +47,70 @@ fn a_program_limits_the_instances_made_from_one_call() {
     assert_eq!(made(&checked, same), 2);
     checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
     assert_eq!(made(&checked, same), 1);
+}
+
+/// How many calls a target rejects where one call may reach one instance of a
+/// declaration.
+fn rejected_calls(source: &str) -> usize {
+    let mut checked = module(&format!(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn second<T>(x: i64, y: T) -> i64 => x\n\
+         const fn keep(x: i64, y: i64) -> i64 => x\n\
+         const fn both<T>(x: T) -> i64 => second(same(1), same(x))\n\
+         const fn inner<T>(x: T) -> i64 => second(0, same(x))\n\
+         const fn outer<T>(x: T) -> i64 => keep(same(1), inner(x))\n\
+         const fn deep<T>(x: T) -> i64 => inner(x)\n{source}"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
+    let mut diagnostics = Default::default();
+    common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    let limit = Code::Catalogued(hgl_analyser::codes::INSTANCE_LIMIT);
+    let reports = diagnostics.as_slice().iter();
+    reports.filter(|report| report.code == limit).count()
+}
+
+/// GEN-13: the instances that other calls made count for each call that
+/// reaches them, through an instance made already too.
+#[test]
+fn a_call_is_held_to_the_limit_by_the_instances_of_others() {
+    let apart = "const fn number() -> i64 => same(1)\n\
+                 const fn text() -> str => same(\"s\")\n";
+    assert_eq!(rejected_calls(apart), 0);
+    // Both instances are there before `both` asks for them.
+    let found = format!("{apart}const fn more() -> i64 => both(\"s\")\n");
+    assert_eq!(rejected_calls(&found), 1);
+    // `outer` finds `inner<str>`, whose body calls `same<str>`.
+    let through = "const fn text() -> i64 => inner(\"s\")\n\
+                   const fn more() -> i64 => outer(\"s\")\n";
+    assert_eq!(rejected_calls(through), 1);
+    // `both` is refused `same<str>` before `deep` makes it.
+    let later = "const fn more() -> i64 => both(\"s\")\n\
+                 const fn text() -> i64 => deep(\"s\")\n";
+    assert_eq!(rejected_calls(later), 1);
+}
+
+/// TIME-9a.3, TYPE-12, GEN-13: what a struct's fields hold does not depend on
+/// the limits of the program, as no instance is made to read it.
+#[test]
+fn a_limit_hides_no_field_of_a_struct() {
+    let mut checked = module(
+        "abstract struct Shape { id: i64 }\n\
+         struct Holder<T> {\n    shape: Shape\n    item: T\n}\n\
+         struct Recent<T> {\n    recent: rolling_window<i64, 2>\n    item: T\n}\n\
+         struct Uses {\n    held: Holder<list<i64>>\n    seen: Recent<list<i64>>\n}\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let (own, uses) = position_of(&checked, "Uses");
+    let Detail::Struct(read) = &checked.program.modules[own].details[uses] else {
+        panic!("a struct");
+    };
+    let [held, seen] = [0, 1].map(|index| read.members[index].ty.clone());
+    for limit in [Limit::TypeNesting, Limit::ArgumentText, Limit::Instances] {
+        checked.program.limits = Limits::DEFAULT.with(limit, 1);
+        assert!(held.has_abstract_endpoint(&checked.program), "{limit:?}");
+        assert!(seen.has_window_field(&checked.program), "{limit:?}");
+    }
 }
 
 /// GEN-13: an instance that the analysis has read is not made for a target

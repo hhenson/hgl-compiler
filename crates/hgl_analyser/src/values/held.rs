@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::signals::is_signal;
 // EXPR-34.8: only a bare struct connection carries a build-time shape.
@@ -101,15 +102,12 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             _ => false,
         },
         &|application, (id, slot)| {
-            // GEN-1a, GEN-17, TYPE-16: a pack parameter can occur both
-            // inside and outside delta, at different positions. Ask the
-            // ordinary-type walk about those positions together.
+            // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
+            // shows, at any depth, and a pack can stand both inside and
+            // outside a delta. So ask the ordinary-type walk about the whole
+            // application, as a channel does (SVC-41). It reads one pack.
             if let Some(read) = structure(program, id)
-                && matches!(
-                    read.generics[slot].kind,
-                    crate::types::GenericKind::Pack { .. }
-                )
-                && crate::declared::packs_of(&read.generics).len() == 1
+                && crate::declared::packs_of(&read.generics).len() <= 1
             {
                 return crate::ordinary::never(
                     program,
@@ -408,8 +406,10 @@ struct StructKey<'a> {
     widths: &'a Option<StructWidths>,
 }
 
-/// GEN-13: the two field walks share the bound on a struct's identity.
-fn struct_key<'a>(program: &Program, ty: &'a Type) -> Option<StructKey<'a>> {
+/// GEN-13: the two field walks share the bound on a struct's identity. One that
+/// reports it takes the program's `limits`. One that passes the struct over
+/// takes the default, so that no limit of a program hides what a field holds.
+fn struct_key<'a>(limits: &Limits, ty: &'a Type) -> Option<StructKey<'a>> {
     let Type::Named {
         module,
         declaration,
@@ -421,7 +421,7 @@ fn struct_key<'a>(program: &Program, ty: &'a Type) -> Option<StructKey<'a>> {
         return None;
     };
     let id = (*module, *declaration);
-    let key = bounded_instance_key(&program.limits, id, arguments, &[], &[])?;
+    let key = bounded_instance_key(limits, id, arguments, &[], &[])?;
     Some(StructKey {
         id,
         key,
@@ -477,7 +477,7 @@ fn invalid_listed_part(
             key,
             arguments,
             widths,
-        } = struct_key(program, &application).ok_or(TypeStorageLimit)?;
+        } = struct_key(&program.limits, &application).ok_or(TypeStorageLimit)?;
         if !seen.enter(id, (key, widths.clone()), program.most_instances())? {
             continue;
         }
@@ -581,9 +581,11 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
                 if program.body_tree.owner(owner).declaration.abstract_struct {
                     return true;
                 }
+                // GEN-13: this only ends the walk, and no instance is made. A
+                // limit of the program would hide the child.
                 if !visited.contains(&ty)
                     && bounded_instance_key(
-                        &program.limits,
+                        &Limits::DEFAULT,
                         (module, declaration),
                         arguments,
                         &[],
@@ -806,11 +808,11 @@ pub(crate) fn written_struct_with_a_window(
             arguments,
             widths,
             key,
-        }) = struct_key(program, &application)
+        }) = struct_key(&Limits::DEFAULT, &application)
         else {
             continue;
         };
-        if !seen.enter(owner, (key, widths.clone()), program.most_instances())? {
+        if !seen.enter(owner, (key, widths.clone()), crate::INSTANCES)? {
             continue;
         }
         let Some(read) = structure(program, owner) else {
@@ -871,8 +873,9 @@ impl Reading<'_> {
     }
 }
 
-/// True where a field of a struct has the struct's parameter outside every
-/// `delta`, as [`in_a_delta`] says where one has it inside. A field
+/// True where a field of a struct with several packs has the struct's
+/// parameter outside every `delta`, as [`in_a_delta`] says where one has it
+/// inside. It reads no key. A field
 /// `Box<delta<T>>` has it only inside, and so has a `Box<Only<T>>` where
 /// `Only` has its own only inside.
 ///

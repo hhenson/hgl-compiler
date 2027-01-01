@@ -416,6 +416,13 @@ impl<'a> Typer<'a> {
         self.read_function_call(name, list, (module, declaration), expected, given, flags)
     }
 
+    /// Says that the unknown names of the call `list`, reported after the first
+    /// `from`, are of `callee`: its name can be another function's too (FN-4).
+    fn name_chosen(&mut self, from: usize, list: &SourceUse, callee: (usize, usize)) {
+        let site = crate::near_names::call_site(list.owner, list.used);
+        self.results.diagnostics.name_callee(from, site, callee);
+    }
+
     /// [`Typer::call_function_with`], with `argued` given what the arguments
     /// themselves decide of the generic parameters, and neither the place, the
     /// `requires` nor a default.
@@ -527,6 +534,7 @@ impl<'a> Typer<'a> {
         };
         let mut read =
             self.infer_arguments(name, list, &places, (found, decided), Takes::Parameters);
+        self.name_chosen(reported, list, (module, declaration));
         *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
@@ -719,6 +727,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
+        self.name_chosen(reported, list, (module, declaration));
         let ty = signature.result.as_ref().map_or(Type::Unknown, known);
         if computed {
             return (unread_call_kind(arguments), ty);

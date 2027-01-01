@@ -46,7 +46,8 @@
 //! It ends: an instance is made once for its key; no more instances of
 //! one declaration are made from one call than the program's limit,
 //! [`Program::most_instances`], nor one whose generic arguments are past its
-//! limits; and the target's limits ([`CallableLimits`]) bound the copies per request and
+//! limits, and a call that reaches more through those made for others is
+//! rejected (GEN-13); and the target's limits ([`CallableLimits`]) bound the copies per request and
 //! across the pass, the depth and the growth of function arguments
 //! (FN-17), so a request past them is declined with its reason
 //! ([`Monomorphised::callable_limit`]). Whether the program checks does
@@ -271,6 +272,8 @@ pub fn monomorphise_with(
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
+    // GEN-13: each root that was refused one more instance, with its key.
+    let mut refused: Vec<(usize, InstanceKey)> = Vec::new();
     // OPS-14: where each comparison of two values of an abstract struct is
     // made, as its request is: the root, the chain and the instance.
     let mut comparing = Vec::new();
@@ -368,6 +371,7 @@ pub fn monomorphise_with(
             .entry((root, next.module, next.declaration))
             .or_insert(0);
         if *count >= program.most_instances() {
+            refused.push((root, key.clone()));
             set.unfollowed.insert(key);
             continue;
         }
@@ -472,6 +476,7 @@ pub fn monomorphise_with(
             faults.push((from, fault));
         }
     }
+    set.report_limits(program, (&roots, &reached), &refused, diagnostics);
     set.report_faults(program, (&roots, &reached), faults, diagnostics);
     set
 }
@@ -658,6 +663,61 @@ impl Monomorphised {
         roots
     }
 
+    /// The instances whose calls make each instance, by its position.
+    fn callers(&self) -> Vec<Vec<usize>> {
+        let mut callers = vec![Vec::new(); self.made.len()];
+        for (caller, made) in self.made.iter().enumerate() {
+            for &(_, next) in &made.makes {
+                callers[next].push(caller);
+            }
+        }
+        callers
+    }
+
+    /// GEN-13: rejects each root that reaches more instances of one
+    /// declaration than the program's limit, whichever root made them. The
+    /// search itself counts only what a root asks for directly, as it follows
+    /// an instance made already no further. `refused` holds what it refused a
+    /// root: a call of an instance that another root made later is written, so
+    /// it is told here and not by lowering.
+    fn report_limits(
+        &self,
+        program: &Program,
+        (roots, reached): (&[Root], &[BTreeSet<usize>]),
+        refused: &[(usize, InstanceKey)],
+        diagnostics: &mut Diagnostics,
+    ) {
+        let most = program.most_instances();
+        let mut past: BTreeSet<(usize, (usize, usize))> = refused
+            .iter()
+            .filter(|(_, key)| self.by_key.contains_key(key))
+            .map(|(root, key)| (*root, key.declaration))
+            .collect();
+        let mut declared: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        for (index, made) in self.made.iter().enumerate() {
+            let of = declared.entry(made.key.declaration).or_default();
+            of.push(index);
+        }
+        // No root reaches more than were made, so most programs end here.
+        declared.retain(|_, instances| instances.len() > most);
+        if !declared.is_empty() {
+            let callers = self.callers();
+            for (declaration, instances) in declared {
+                let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+                for index in instances {
+                    for root in Self::reaching(index, reached, &callers) {
+                        *counts.entry(root).or_default() += 1;
+                    }
+                }
+                let over = counts.into_iter().filter(|&(_, count)| count > most);
+                past.extend(over.map(|(root, _)| (root, declaration)));
+            }
+        }
+        for (root, declaration) in past {
+            crate::values::past_the_limit(&[roots[root].at], declaration, program, diagnostics);
+        }
+    }
+
     /// Takes the instances made out, in the order first asked for, for
     /// lowering to write. The lookups below still give their positions.
     pub fn take_instances(&mut self) -> Vec<Made> {
@@ -702,13 +762,7 @@ impl Monomorphised {
         if rejected.is_empty() {
             return;
         }
-        // The instances whose calls make each instance.
-        let mut callers = vec![Vec::new(); self.made.len()];
-        for (caller, made) in self.made.iter().enumerate() {
-            for &(_, next) in &made.makes {
-                callers[next].push(caller);
-            }
-        }
+        let callers = self.callers();
         for (index, reports) in rejected {
             for root in Self::reaching(index, reached, &callers) {
                 let Root { at: root, used } = roots[root];

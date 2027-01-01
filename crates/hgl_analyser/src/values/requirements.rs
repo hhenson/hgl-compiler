@@ -43,6 +43,7 @@ mod pack_predicates;
 mod part_reads;
 mod reflected_types;
 mod rejections;
+mod sides;
 mod solving;
 mod stated;
 mod stated_types;
@@ -94,16 +95,18 @@ pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
     emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
-    past_the_limit, rejected_instance, report_instance_result_uses, unmet_within,
+    rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+    past_the_limit,
 };
 use instances::{
     fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
     passes_on, reflects,
 };
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
+pub(in crate::values) use sides::BySides;
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -157,7 +160,7 @@ pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_s
 use holds::{
     AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
     constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds, with_open_values,
+    required_of_body, requires_holds, with_open_values,
 };
 pub(super) use holds::{
     CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
@@ -496,7 +499,7 @@ impl<'a> Typer<'a> {
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
     pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
         let mut relations = Vec::new();
@@ -605,7 +608,7 @@ impl<'a> Typer<'a> {
         if self.flow.nothing_left() {
             return None;
         }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
+        let condition = self.env.declaration.stated_condition(self.env.program)?;
         let own = self.env.generic_locations();
         let related =
             self.related_parameters(&condition, &self.env.signature.generics, [parameter]);
