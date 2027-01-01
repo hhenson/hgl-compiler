@@ -402,7 +402,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 4
+=== nodes 4 typed statements 1 values 0 planned statements 1 values 0
 --- m node `choose` @0:131..137 line 7
   gate#0: bool Input
   x#1: f64? Input

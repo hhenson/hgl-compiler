@@ -266,30 +266,18 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
 /// list of one type of element, of a tuple, of a `Type`, and of a module's
 /// constant. `None` where the constant does not say.
 pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
+    let of = |value| given_type(program, value);
     Some(match value {
         ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
         ConstantValue::Struct(ty, _) => (**ty).clone(),
-        ConstantValue::Tuple(values) => Type::Tuple(
-            values
-                .iter()
-                .map(|value| given_type(program, value))
-                .collect::<Option<_>>()?,
-        ),
-        ConstantValue::List(values) => Type::list(one_given_type(program, values.iter())?, None),
+        ConstantValue::Tuple(values) => Type::Tuple(values.iter().map(of).collect::<Option<_>>()?),
+        ConstantValue::List(values) => Type::list(shared_type(values.iter().map(of))?, None),
         ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
-        ConstantValue::Set(values, _) => {
-            Type::Set(Box::new(one_given_type(program, values.iter())?))
-        }
+        ConstantValue::Set(values, _) => Type::Set(Box::new(shared_type(values.iter().map(of))?)),
         ConstantValue::Dict(_, _) => Type::Dict {
-            key: Box::new(one_given_type(
-                program,
-                value.entries().map(|entry| entry.0),
-            )?),
-            value: Box::new(one_given_type(
-                program,
-                value.entries().map(|entry| entry.1),
-            )?),
+            key: Box::new(shared_type(value.entries().map(|entry| of(entry.0)))?),
+            value: Box::new(shared_type(value.entries().map(|entry| of(entry.1)))?),
         },
         ConstantValue::Octets { .. } => Type::Scalar(Scalar::Bytes),
         ConstantValue::Named {
@@ -304,12 +292,8 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
     })
 }
 
-/// The one [`given_type`] all of `values` are of. `None` for no values.
-fn one_given_type<'v>(
-    program: &Program,
-    values: impl Iterator<Item = &'v ConstantValue>,
-) -> Option<Type> {
-    let mut types = values.map(|value| given_type(program, value));
+/// The one type that all of `types` are. `None` for no types.
+fn shared_type(mut types: impl Iterator<Item = Option<Type>>) -> Option<Type> {
     let first = types.next()??;
     (types.all(|ty| ty.as_ref() == Some(&first))).then_some(first)
 }
@@ -478,6 +462,10 @@ pub(crate) fn combined(
     if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
+    // OPS-14: one held with the types of its operands waits for them.
+    if operator.is_comparison() && typed_operand(left).is_some() && typed_operand(right).is_some() {
+        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
+    }
     // OPS-2: a constructor retains its type, so its comparison must wait
     // for scoped selection even when all its fields are already known.
     if operator.is_comparison()
@@ -502,6 +490,12 @@ pub(crate) fn combined(
         && (nan(left) || nan(right))
     {
         return V::Bool(operator == Op::NotEqual);
+    }
+    // GEN-5, OPS-12: `<=>` has the value that its selected candidate gives,
+    // which a fold without a scope cannot know (`constant::scalar_outcome`).
+    if operator == Op::Compare && (number(left) && number(right) || ordered(left, right).is_some())
+    {
+        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
     let worked_out = match (operator, left, right) {
         // OPS-2: "Numbers compare as the numeric contract says, an
@@ -531,6 +525,32 @@ pub(crate) fn combined(
         _ => return constant_arithmetic(operator, left, right),
     };
     worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// An operand of a held comparison with its declared type: `[type, (value,)]`.
+/// No list of a program is one: its elements are of one type, and none has both
+/// a `Type` and a tuple as its values. A `null` beside a `Type` is a
+/// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
+/// Parameters in both are given their arguments as in any other list.
+pub(crate) fn with_type(ty: Type, value: ConstantValue) -> ConstantValue {
+    ConstantValue::List(vec![
+        ConstantValue::Type(Box::new(ty)),
+        ConstantValue::Tuple(vec![value]),
+    ])
+}
+
+/// The declared type and the value of an operand that [`with_type`] made.
+pub(crate) fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
+    let ConstantValue::List(parts) = operand else {
+        return None;
+    };
+    let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
+        return None;
+    };
+    let [value] = held.as_slice() else {
+        return None;
+    };
+    Some((ty, value))
 }
 
 /// Fold arithmetic and string concatenation after both operands are known.
