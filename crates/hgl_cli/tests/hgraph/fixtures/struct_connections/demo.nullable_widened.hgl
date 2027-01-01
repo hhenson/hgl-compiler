@@ -108,31 +108,27 @@ fn whole_row(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(row_gra
 fn split_rows(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_ticks, xs, rows)
 fn split_rows_graph(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_graph, xs, rows)
 
-test a_map_keeps_the_ticks_of_each_position_of_a_tuple {
-    let first: delta<tuple<i64, i64>> = (1, null)
-    let second: delta<tuple<i64, i64>> = (null, 2)
-    assert eval whole_pair(xs: [[10, 20]], pair: [first, second, first]) == [[11, 21], [16, 26], [15, 25]]
-    # Each child ticks for its own entry alone.
-    let one = delta<list<tuple<i64, i64>, 2>>(updated: {0: first})
-    let both = delta<list<tuple<i64, i64>, 2>>(updated: {0: second, 1: first})
-    let told = delta<list<i64, 2>>(updated: {0: 11})
-    let told_both = delta<list<i64, 2>>(updated: {0: 16, 1: 21})
-    let told_again = delta<list<i64, 2>>(updated: {0: 15})
-    assert eval split_pairs(xs: [[10, 20]], pairs: [one, both, one]) == [told, told_both, told_again]
-    assert eval split_pairs_graph(xs: [[10, 20]], pairs: [one, both, one]) == [told, told_both, told_again]
-}
+# A tuple and a fixed list are given the same updates, and each callback tells the same.
+test a_map_keeps_the_ticks_of_each_position {
+    let pair_first: delta<tuple<i64, i64>> = (1, null)
+    let pair_second: delta<tuple<i64, i64>> = (null, 2)
+    let row_first = delta<list<i64, 2>>(updated: {0: 1})
+    let row_second = delta<list<i64, 2>>(updated: {1: 2})
+    assert eval whole_pair(xs: [[10, 20]], pair: [pair_first, pair_second, pair_first]) == [[11, 21], [16, 26], [15, 25]]
+    assert eval whole_row(xs: [[10, 20]], row: [row_first, row_second, row_first]) == [[11, 21], [16, 26], [15, 25]]
 
-test a_map_keeps_the_ticks_of_each_position_of_a_fixed_list {
-    let first = delta<list<i64, 2>>(updated: {0: 1})
-    let second = delta<list<i64, 2>>(updated: {1: 2})
-    assert eval whole_row(xs: [[10, 20]], row: [first, second, first]) == [[11, 21], [16, 26], [15, 25]]
-    let one = delta<list<list<i64, 2>, 2>>(updated: {0: first})
-    let both = delta<list<list<i64, 2>, 2>>(updated: {0: second, 1: first})
+    # Split, each child ticks for its own entry alone.
+    let pair = delta<list<tuple<i64, i64>, 2>>(updated: {0: pair_first})
+    let pairs = delta<list<tuple<i64, i64>, 2>>(updated: {0: pair_second, 1: pair_first})
+    let row = delta<list<list<i64, 2>, 2>>(updated: {0: row_first})
+    let rows = delta<list<list<i64, 2>, 2>>(updated: {0: row_second, 1: row_first})
     let told = delta<list<i64, 2>>(updated: {0: 11})
     let told_both = delta<list<i64, 2>>(updated: {0: 16, 1: 21})
     let told_again = delta<list<i64, 2>>(updated: {0: 15})
-    assert eval split_rows(xs: [[10, 20]], rows: [one, both, one]) == [told, told_both, told_again]
-    assert eval split_rows_graph(xs: [[10, 20]], rows: [one, both, one]) == [told, told_both, told_again]
+    assert eval split_pairs(xs: [[10, 20]], pairs: [pair, pairs, pair]) == [told, told_both, told_again]
+    assert eval split_pairs_graph(xs: [[10, 20]], pairs: [pair, pairs, pair]) == [told, told_both, told_again]
+    assert eval split_rows(xs: [[10, 20]], rows: [row, rows, row]) == [told, told_both, told_again]
+    assert eval split_rows_graph(xs: [[10, 20]], rows: [row, rows, row]) == [told, told_both, told_again]
 }
 
 # GEN-6, GEN-39b: a candidate gives a `Fill` where the dispatch gives a `Fill?`.
@@ -177,4 +173,4 @@ test a_struct_is_taken_as_its_parents_nullable {
     assert eval named_shape(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == [_, "a"]
 }
 
-# eval-run: compiler, 11 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch, a map and a dispatch too #2501
+# eval-run: compiler, 10 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch, a map and a dispatch too #2501
