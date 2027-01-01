@@ -107,6 +107,7 @@ in a checkout of this repository:
 
 ```text
 hgl check examples/pricing
+hgl explain type.mismatch
 hgl test examples/pricing --target hgraph
 hgl run examples/pricing --application examples.pricing.backtest
 ```
@@ -173,7 +174,9 @@ its modules, declarations, imports, names and written types; `--modules`
 lists what it found. Editors can use `--json` for codes, severity, UTF-16
 ranges and related locations; `--open-calls` lists the calls of a library
 that a program's own candidates could redirect or that the analyser cannot settle.
-It exits with status 1 when the list has findings. `--deny debug-print`, on `check`,
+It exits with status 1 when the list has findings. `hgl explain` prints the
+rule or the code that a report names, such as `EXPR-5` or `type.mismatch`, from the
+specification this `hgl` was built with. `--deny debug-print`, on `check`,
 `test`, `run`, `emit` and `build`, rejects each call of core's `debug_print`, so that
 a project can keep it out of production code. Core's module, which every program has and every
 module uses with no `use`, is the one `hgl` is built with unless the

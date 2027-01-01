@@ -2,6 +2,9 @@
 
 The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mean.
 
+`hgl explain type.mismatch` prints what a code in a report means and the rule behind it.
+[It takes a rule too](../architecture/cli.md#explaining-a-rule-or-a-code).
+
 `let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
 `seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
 
