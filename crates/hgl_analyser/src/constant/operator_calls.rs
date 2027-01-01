@@ -316,6 +316,8 @@ impl Candidates {
     /// GEN-5: a value call selects among the value candidates that it sees.
     fn of(&self, program: &Program, operator: Id) -> Rc<[Id]> {
         let list = || {
+            hgl_program::probe::tick();
+            hgl_program::probe::count("candidates listed");
             let (module, declaration) = operator;
             let operator = OperatorRef {
                 module,

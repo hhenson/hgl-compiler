@@ -84,7 +84,7 @@ impl<'p> EqualityLookup<'p> {
     /// Keep the synthetic selections of a single comparison together.
     fn private_program(&self) -> &Program {
         self.isolated.get_or_init(|| {
-            let mut isolated = self.program.clone();
+            let mut isolated = hgl_program::probe::timed("program clone", || self.program.clone());
             // Layout queries normally share a cache across program clones.
             // A synthetic read must keep any new identities private too.
             isolated.layout_queries = Default::default();
@@ -162,7 +162,9 @@ pub(crate) fn compare_constants(
         .find(|(of, op, _)| of == ty && *op == operator)
         .map(|(_, _, selected)| selected.clone());
     let selected = cached.unwrap_or_else(|| {
-        let selected = select_comparison(&lookup, ty, scope, operator).map(Rc::new);
+        let selected = hgl_program::probe::timed("select_comparison", || {
+            select_comparison(&lookup, ty, scope, operator).map(Rc::new)
+        });
         selections
             .answers
             .borrow_mut()
