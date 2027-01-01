@@ -265,9 +265,10 @@ fn difference(contract: &Signature, written: &Signature, require_equal: bool) ->
     let types_differ = |public: &Type, part: &Type| {
         let dependent = |ty: &Type| ty.any_part(&dependent_signature_part, &|_| false);
         let unread = |ty: &Type| {
-            ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-                matches!(constant.value, ConstantValue::Unknown)
-            })
+            ty.any_part(
+                &|part| matches!(part, Type::Unknown | Type::Hole),
+                &|constant| matches!(constant.value, ConstantValue::Unknown),
+            )
         };
         if require_equal && (unread(public) || unread(part)) {
             return true;
@@ -429,9 +430,10 @@ fn dependent_signature_part(ty: &Type) -> bool {
         Type::Function(template) => {
             template.named_pack.is_some()
                 || template.types().any(|ty| {
-                    ty.any_part(&|ty| matches!(ty, Type::Unknown), &|constant| {
-                        constant.value.key().is_none()
-                    })
+                    ty.any_part(
+                        &|ty| matches!(ty, Type::Unknown | Type::Hole),
+                        &|constant| constant.value.key().is_none(),
+                    )
                 })
         }
         _ => false,
@@ -1019,7 +1021,7 @@ fn constraint_tokens(
 /// Unknown types and unresolved reflected packs cannot prove a mismatch.
 fn comparable_constraint_member(ty: &Type) -> bool {
     !ty.any_part(
-        &|part| matches!(part, Type::Unknown) || dependent_signature_part(part),
+        &|part| matches!(part, Type::Unknown | Type::Hole) || dependent_signature_part(part),
         &|constant| matches!(constant.value, ConstantValue::Unknown),
     )
 }

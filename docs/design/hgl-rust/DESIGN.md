@@ -128,6 +128,7 @@ pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` 
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
 pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
 pub struct Settings { slab_first_slots: u32 /* 4 */, slab_block_slots: u32 /* 64 */, host_stack_bytes: usize /* 16 MiB; graph calls may use half */ }  // the tuning figures, for Wiring::with
+pub struct StackStart { address: usize }               // a mark that the host takes as its thread begins, for Wiring::on_stack
 pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, status: Status /* idle, queued by entry number or delivered */, earliest: Time }  // in the struct of a source; Piece::timer gives it
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
@@ -142,26 +143,41 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared,  // as built; the rest is later
-                   watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
-                   retire: Retire }
-pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
-pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
-pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image(&mut self, seq: u64); fn epoch(&self) -> u64; }
-pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
+pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared }
 ```
+**Later.** Not built, each with its slice of PLAN.md section 5:
+- 6b: the deltas of `request` and `publish`, for which a run has no place yet.
+- 6c: the channels of a run, each with what is pending, its bound (`max_pending`), its form, its status and its reader; `Connector<D>`
+  (`Clone + Send + Sync`: `try_offer`, `offer_blocking`, `offer` as a future, `set_status`, `end_failed`); the tap (section 17).
+- 8b: `QueueWriter` (`append`, `mark_image`, `epoch`) and `QueueReader` (`poll`: a message, empty or lost).
+
+`Sched` has no watches, wanted keys or inboxes: a want lies in the host (R1b.2). It has no list of frames to free: each host clears its own.
+Nor has it marks that wait for their level: no mark crosses a graph. A walk marks the readers in its own frame's due words, a host among
+them, and the host marks its members in its own turn.
+The key books of `subscribe` are built (6a): an instance owns its books, and `RunState` has them while it is walked.
+
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
 dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
-address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (at most 1070 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
+address in a frame across a call, with one exception: a holder keeps a slot and a generation, a path, or an offset.
+
+The exception is the way from a member of a `mesh` to a selection in it (`host/mesh/path.rs`, #5542). The selection's edge in the
+mesh has the address of each frame on that way, as a number that is only compared: nothing is read through it. It is taken as the
+selection asks, and serves to find the slot of a `map`'s member when the selection is first woken. From then on the edge has
+the slot. This is sound for three reasons. The blocks of a slab never move, so a frame stays where it is while it lives. The slab
+itself confirms that the slot it finds begins at that address. And the mesh wakes only a selection that lives, and so do the
+frames around it. One that stops says so in the journal of its member's walk, and the mesh removes the edge right after that
+walk, before it wakes anything. Only on a circle does the edge stay until the turn ends (`mend`). It was asked for in that turn, on a
+circle already confirmed in it, so nothing wakes by it.
+
+**The unsafe core** (at most 1150 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
-The four files that implement `memory` have the 1070-line limit. The other file
+The four files that implement `memory` have the 1150-line limit. The other file
 that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field

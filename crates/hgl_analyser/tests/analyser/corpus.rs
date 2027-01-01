@@ -124,6 +124,19 @@ impl ExampleLists {
             pending_modules,
         })
     }
+
+    /// The pending entry of the program whose first sample, from `origin`
+    /// (`document:line`), has the text `text`: its place in the list and its
+    /// reason. An entry is of one document and one module.
+    fn pending(&self, (origin, text): (&str, &str)) -> Option<(usize, &str)> {
+        let (document, _) = origin.rsplit_once(':').expect("example origin");
+        let (module, _) = header(text);
+        self.pending_modules
+            .iter()
+            .enumerate()
+            .find(|(_, [file, name, _])| *file == document && *name == module)
+            .map(|(index, [_, _, reason])| (index, reason.as_str()))
+    }
 }
 
 /// The arrays of a document by name, each entry with its place in the text.
@@ -294,6 +307,46 @@ fn whole_abstract_keys_match_the_pinned_example() {
     expected.sort();
     found.sort();
     assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// UNIT-14, UNIT-16: the text has the candidate that `examples.charges.retail`
+/// declares rejected, with no annotation. The list states that at the candidate,
+/// and has the module as pending for as long as the compiler does not report it.
+#[test]
+fn a_candidate_in_the_pinned_application_is_rejected_or_pending() {
+    let applications: Vec<common::Sample> = spec_hgl()
+        .into_iter()
+        .filter(|sample| sample.text.trim_start().starts_with("application "))
+        .collect();
+    let samples = example_modules();
+    let groups = programs(&samples, &applications);
+    let (_, files) = groups
+        .iter()
+        .find(|(_, files)| header(files[0].1).0 == "examples.charges")
+        .expect("the example of charges");
+    let [_, (application, text)] = files.as_slice() else {
+        panic!("the module and its application: {files:?}");
+    };
+    let line = split_lines(text)
+        .iter()
+        .position(|line| line.starts_with("impl const fn charge("))
+        .expect("the candidate")
+        + 1;
+    let lists = ExampleLists::read();
+    let checked = check_broken(files);
+    let (expected, found) = stated_and_found(files, &checked, &lists);
+    assert_eq!(
+        expected,
+        [format!(
+            "{application}:{line} operator/application.implementation"
+        )]
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    if lists.pending(files[0]).is_some() {
+        assert!(found.is_empty(), "{}", checked.report);
+    } else {
+        assert_eq!(found, expected, "{}", checked.report);
+    }
 }
 
 /// The rejection cases of core the compiler does not yet reject, each as
@@ -535,11 +588,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
-        if let Some((index, [_, _, reason])) = pending
-            .iter()
-            .enumerate()
-            .find(|(_, [file, name, _])| *file == path && *name == module)
-        {
+        if let Some((index, reason)) = lists.pending(files[0]) {
             met[index] += 1;
             if accepted {
                 failures.push(format!(

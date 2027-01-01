@@ -57,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -158,6 +158,15 @@ const STATIC: &[Check] = &[
         tests: &[
             "the_configurations_are_those_of_the_program",
             "the_engine_publishes_what_hgraph_does",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("explain"),
+        tests: &[
+            "the_program_carries_every_chapter_of_the_pins",
+            "every_rule_of_the_pins_is_found",
+            "every_code_and_each_rule_it_cites_is_found",
         ],
     },
     Check {

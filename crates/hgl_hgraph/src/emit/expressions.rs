@@ -369,7 +369,7 @@ impl Emitter<'_> {
                 }
                 let tested = match &of.kind {
                     ValueKind::If(_, flow) | ValueKind::Do(_, _, flow)
-                        if test == Tested::Null && of.ty == Type::Unknown =>
+                        if test == Tested::Null && of.ty.is_untold() =>
                     {
                         // A comparison needs only presence, so any optional
                         // payload type fits a compound value that only gives null.
@@ -1117,7 +1117,7 @@ impl Emitter<'_> {
         let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
         if boxed(expected) && (is_null || hgl_lower::types::is_nullable(value_ty))
             || (*value_ty == any || hgl_lower::types::is_nullable_any(value_ty))
-                && *expected != Type::Unknown
+                && !expected.is_untold()
                 && !boxed(expected)
                 && !optional
         {
