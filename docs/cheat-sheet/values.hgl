@@ -1146,8 +1146,10 @@ struct ShapeCheck<T> {
     checked: result<T, error>
     last: T
 }
-const fn shape_check(disc: Round) -> ShapeCheck<Shape> =>
-    ShapeCheck(first: disc, checked: ok(disc), last: any_shape())
+const fn shape_check(disc: Round) -> ShapeCheck<Shape> {
+    let check = ShapeCheck(first: disc, checked: ok(disc), last: any_shape())
+    return check
+}
 
 test a_tagged_shape_is_widened {
     assert is_ok(shape_check(Round(area: 3.0, radius: 1.0)).checked)
@@ -1300,6 +1302,8 @@ fn lifted_radius(circle: Round) -> f64 => measure(ShapeSample(label: "a", shape:
 # EXPR-34.9, TYPE-9: a connection cast to its abstract parent has the parent's fields.
 fn has_shape(shape: Shape?) -> bool => shape != null
 fn cast_parent(circle: Round) -> bool => has_shape(circle as Shape)
+# TYPE-3, TYPE-14: a round is taken where the nullable of its parent is.
+fn given_parent(circle: Round) -> bool => has_shape(circle)
 
 # EXPR-34.9, FN-19: the struct of a pack's entry is known as the graph is built.
 const fn count_if(const counted: bool) -> i64 => if counted { 1 } else { 0 }
@@ -1329,9 +1333,11 @@ test the_struct_a_graph_is_given {
     assert eval fixed_sample(sample: ShapeSample(label: "a", shape: circle)) == [2.0]
     assert eval lifted_radius(circle: [circle]) == [2.0]
     assert eval cast_parent(circle: [circle]) == [true]
+    assert eval given_parent(circle: [circle]) == [true]
     assert eval round_first(circle: [circle], square: [Square(area: 9.0, side: 3.0)]) == [1]
     assert eval square_first(circle: [circle], square: [Square(area: 9.0, side: 3.0)]) == [0]
     assert eval cast_parent(circle: [delta<Round>(radius: 2.0), delta<Round>(area: 12.5)]) == [_, true]
+    assert eval given_parent(circle: [delta<Round>(radius: 2.0), delta<Round>(area: 12.5)]) == [_, true]
 }
 
 const BID: str = "bid"
