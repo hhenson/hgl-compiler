@@ -122,7 +122,7 @@ hgl-rust: partial
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A generated node writes one entry of a dictionary, a whole set or dictionary of
   scalars, or a change of one, and invalidates it or an entry. A write after that
-  fails (#4599).
+  fails (#4599). So it does with a result that is a scalar or a nullable one (#5224).
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
