@@ -395,3 +395,10 @@ fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
 test compares_matching_readings {
     assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
 }
+
+/** TYPE-9, TIME-9. Follow the first reading while a pair is available. */
+fn opening_reading(pair: list<i64, 2>?) -> i64 => pair[0]
+
+test a_missing_pair_clears_the_opening_reading {
+    assert eval opening_reading(pair: [[4, 7], null, [6, 8]]) == [4, _, 6]
+}

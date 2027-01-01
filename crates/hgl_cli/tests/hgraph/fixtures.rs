@@ -319,6 +319,28 @@ fn batched_fixtures_match_their_single_runs() {
     assert_eq!(rows(batched), rows(singles));
 }
 
+/// RED-2, RED-3, RED-5: exercise Core's own ordered and tree folds until
+/// the pin includes the fixed-list trace from #2351.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn nullable_fixed_list_reductions() {
+    if !sdk_named() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "mapping.hgl",
+        include_str!("../../../../spec/hgl_core/tests/core_conformance/mapping.hgl"),
+    );
+    let trace = write(
+        root.path(),
+        "nullable_rows.hgl",
+        include_str!("../fixtures/core_conformance.nullable_rows.hgl"),
+    );
+    run_file(root.path(), false, Path::new(&trace));
+}
+
 // Each folder has its own libtest name so the SDK pool can schedule
 // independent builds and select the pull request gate as before.
 macro_rules! suite {
