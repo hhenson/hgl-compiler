@@ -2091,14 +2091,19 @@ impl Emitter<'_> {
     }
 
     /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+    pub(super) fn pass_on(&self, view: &str, at: &str, observed: Option<&str>) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
+        } else if observed.is_some() {
+            ", nullptr".into()
         } else {
             String::new()
         };
+        let taking = observed.map_or_else(String::new, |observed| {
+            format!(", ::{}::fn_taking({observed})", runtime::NAMESPACE)
+        });
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark});",
+            "::{}::pass_on({OUT}, {view}, {at}{mark}{taking});",
             runtime::NAMESPACE
         )
     }
