@@ -631,7 +631,14 @@ impl BodyCalls {
             } else {
                 of_line.is_some_and(|lines| lines.forwarding)
             };
-            if call.rejected_struct(program, diagnostics)
+            // GEN-7e, GEN-19: an element whose type only an instance tells,
+            // the `xs[0]` of `f(xs[0])` for an `xs: T`, gives the call a type
+            // that is not known here. The instances, which read the brackets
+            // again, make the call with the type it has there.
+            let of_element =
+                self.dependent_indices.contains(&(index, position)) && reads_pending_entry(&call);
+            if of_element
+                || call.rejected_struct(program, diagnostics)
                 || awaits_pass(program, module, position, forwards, &call)
             {
                 continue;
@@ -1979,7 +1986,8 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
-/// forwarding body, that of a pack entry read before the entries are.
+/// forwarding body, that of a pack entry read before the entries are, and
+/// elsewhere that of an element whose base has its type in the instance.
 fn reads_pending_entry(call: &Made) -> bool {
     let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
     call.generics

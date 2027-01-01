@@ -33,7 +33,7 @@ use crate::hir::{
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
-    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, input_key, key_value,
+    Declaration, INPUT_BUDGET, INPUT_DEPTH, Limits, Reader, immediate_value, input_key, key_value,
     known_store_key_in,
 };
 use crate::{
@@ -1544,8 +1544,11 @@ fn same_known_store_entry(
     depth: usize,
     remaining: &mut usize,
 ) -> Option<bool> {
-    let mut reader = Reader::new(program);
-    reader.steps_left = *remaining;
+    let limits = Limits {
+        steps: *remaining,
+        ..Limits::default()
+    };
+    let mut reader = Reader::with_limits(program, limits);
     reader.read_string_helpers = false;
     let left = reader.read(first, depth - 1, &[]);
     let right = reader.read(second, depth - 1, &[]);

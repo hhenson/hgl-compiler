@@ -770,6 +770,31 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// Where it is written: a declaration where the name it declares is,
+    /// which `declared` gives from the locals of the body it stands in.
+    /// `None` for a declaration of a local that `declared` does not know.
+    pub fn at(&self, declared: impl Fn(LocalId) -> Option<Location>) -> Option<Location> {
+        Some(match self {
+            Self::Declare { local, .. } => declared(*local)?,
+            Self::Assign { at, .. }
+            | Self::AssignPlace { at, .. }
+            | Self::Inject { at, .. }
+            | Self::Hook { at, .. }
+            | Self::Return { at, .. }
+            | Self::Assert { at, .. }
+            | Self::AssertRaises { at, .. }
+            | Self::Yield { at, .. }
+            | Self::For { at, .. }
+            | Self::While { at, .. }
+            | Self::Switch { at, .. }
+            | Self::Output { at, .. }
+            | Self::ChannelStatus { at, .. }
+            | Self::Unread { at } => *at,
+            Self::Bind(bind) => bind.at,
+            Self::Expr(value) => value.at,
+        })
+    }
+
     /// SVC-13, FN-17: a synthetic binding for an anonymous function's
     /// channel member. Unlike a written `let`, `bind_captured` gives the
     /// local the location of the member expression itself.
