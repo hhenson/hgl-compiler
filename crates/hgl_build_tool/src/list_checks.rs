@@ -74,6 +74,14 @@ const STATIC: &[Check] = &[
         tests: &["tests::each_scalar_is_recorded_as_its_role_says"],
     },
     Check {
+        krate: "hgl_io",
+        program: Program::Lib,
+        tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
+            "unsafe_stays_in_kernel",
+        ],
+    },
+    Check {
         krate: "hgl_net",
         program: Program::Test("layers"),
         tests: &[
@@ -524,6 +532,7 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
+        "hgl_io" => root.join("runtime/rust/io"),
         "hgl_net" => root.join("runtime/rust/net"),
         "hgl_test_host" => root.join("runtime/rust/test_host"),
         _ => root.join("crates").join(krate),

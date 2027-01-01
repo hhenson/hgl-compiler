@@ -28,6 +28,7 @@
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
 //! | `failure.context`, and its `.node`, `.phase`, `.evaluation_time` (ERR-4) | `(failure).context`, a `std::optional` of hgraph's `ErrorContext`; its members of those names |
 //! | `failure.message`, `failure.code`, `failure.context.phase` on a connection (ERR-4, FN-6) | a read node, as a lifted value read is: its input the error connection, its eval reads the payload and applies the parts, failing the node on a read of a null context (ERR-12) |
+//! | A read that cannot fail: `trade.month` of a scalar (IDX-8), `is_ok(r)` (ERR-3), `failure.message` (ERR-4) | its read node, wired with `::hglrt::shared_node<read_00_>`: equal reads of one connection are one node in a graph (FN-3) |
 //!
 //! Native positional packs give each packed argument its own runtime
 //! slot (FN-8), including Boolean chains (OPS-5).
@@ -60,6 +61,23 @@ const WHOLE: &str = "whole_";
 /// cannot fail, so no place of a failure tells two of them apart.
 fn is_shared_nullable(reads: &[Read]) -> bool {
     matches!(reads, [read] if read.kind == ReadKind::OrNull)
+}
+
+/// FN-3, FN-6: reads that cannot fail, so that no place of a failure tells two
+/// equal ones apart (ERR-17): a property of a scalar (IDX-8), a tag test
+/// (ERR-3) and a part of an error (ERR-4). The provider of a native type's
+/// property can fail (NATIVE-6), and so does a read of a null context (ERR-12).
+fn cannot_fail(reads: &[Read]) -> bool {
+    reads.iter().all(|read| match read.kind {
+        ReadKind::Property(_) => !read.input.scalar_properties().is_empty(),
+        ReadKind::TagTest(_) | ReadKind::Part(_) => true,
+        ReadKind::Raised(_)
+        | ReadKind::OrNull
+        | ReadKind::NullRead(_)
+        | ReadKind::Tagged
+        | ReadKind::Present
+        | ReadKind::Compare(_) => false,
+    })
 }
 
 impl Emitter<'_> {
@@ -210,8 +228,18 @@ impl Emitter<'_> {
             input = format!("*::std::move({WHOLE})");
         }
         let value = self.apply_reader_chain(reads, &input);
-        // FN-3: two uses of one result as its nullable are one endpoint.
-        let shared = is_shared_nullable(reads);
+        // FN-3: two uses of one result as its nullable are one endpoint, and so
+        // are two equal reads that cannot fail. What such a read publishes, as
+        // written, tells it from another read of the same input.
+        let shared = if is_shared_nullable(reads) {
+            Some(format!(
+                "nullable of a result {input_schema} {output_schema}"
+            ))
+        } else if cannot_fail(reads) {
+            Some(format!("read {input_schema} {output_schema} {value}"))
+        } else {
+            None
+        };
         Some(self.read_node(last, &port, input_schema, output_schema, &value, shared))
     }
 
@@ -230,10 +258,11 @@ impl Emitter<'_> {
     /// does the same while its input is not whole. It reads the T once, and
     /// publishes what that read gave (`whole_if_held`).
     ///
-    /// Where the read is `shared`, two of these nodes with one input and the
-    /// same schemas are one, wherever each is written (FN-3). Where the call
-    /// that gives the result publishes its nullable too, the read is that
-    /// connection, and this node is only for a result from elsewhere.
+    /// Where the read has a key, `shared`, two of these nodes with one input and
+    /// the same key are one in a graph, wherever each is written (FN-3). Where
+    /// the call that gives a result publishes its nullable too, the read of that
+    /// nullable is the connection published, and this node is only for a result
+    /// from elsewhere.
     fn read_node(
         &mut self,
         form: &Read,
@@ -241,7 +270,7 @@ impl Emitter<'_> {
         input_schema: String,
         output_schema: String,
         value: &str,
-        shared: bool,
+        shared: Option<String>,
     ) -> String {
         let publish = self.temporal_publish(&form.ty, OUT, value, form.at);
         let name = if self.kind() == Some(Kind::Entry) {
@@ -281,7 +310,7 @@ impl Emitter<'_> {
             ("", String::new())
         };
         let mut published = Vec::new();
-        if shared {
+        if shared.is_some() && form.kind == ReadKind::OrNull {
             // A declared node or a source has one bundle, a lifted call another.
             let forms = [
                 ResultForms::of(self, &form.input),
@@ -296,8 +325,7 @@ impl Emitter<'_> {
             );
             published.dedup();
         }
-        let (wire, specialization) = if shared {
-            let key = format!("nullable of a result {input_schema} {output_schema}");
+        let (wire, specialization) = if let Some(key) = shared {
             let next = self.lifts.len();
             let number = names::string(&self.lifts.entry(key).or_insert(next).to_string());
             (

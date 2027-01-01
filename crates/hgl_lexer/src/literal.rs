@@ -9,8 +9,8 @@
 //! indentation removed and lines joined (LEX-25).
 //!
 //! Each `decode_*` function takes the token's text and is pure: no source
-//! map, no diagnostics sink. [`validate_literals`] runs them over a token
-//! list and reports what they reject.
+//! map, no diagnostics sink. [`lex`](crate::lex) runs them over the
+//! tokens of a file and reports what they reject.
 //!
 //! The functions read a literal's shape through the same private `shape`
 //! module the lexer cuts tokens with, so text the lexer accepts as a
@@ -917,13 +917,14 @@ impl<'a> FieldReader<'a> {
 // ---- Validation over a token list -----------------------------------------
 
 /// Decodes every literal token and reports each value-rule violation.
+/// [`lex`](crate::lex) runs it over each file it reads.
 ///
 /// This is the check half of decoding: it discards the values. A stage that
 /// needs a value calls the matching `decode_*` function on the token's
 /// text. Tokens the lexer already reported as malformed are skipped, so a
 /// problem is reported once. A file that is not UTF-8 was rejected whole by
 /// the lexer (LEX-16) and is skipped too.
-pub fn validate_literals(
+pub(crate) fn validate_literals(
     sources: &SourceMap,
     file: FileId,
     tokens: &[Token],

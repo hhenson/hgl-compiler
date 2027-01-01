@@ -7,18 +7,21 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <poll.h>
 #include <sstream>
 #include <string>
 #include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -83,10 +86,70 @@ std::vector<std::string> lines_of(const std::filesystem::path& results) {
     return lines;
 }
 
+/// How long a test or its host waits for the other before it gives up: a
+/// limit for a hang, which no passing run comes near.
+constexpr auto hang_limit = 60s;
+
+/// Waits until `from` can be read or has been closed at its other end: false
+/// where neither comes within the limit. A signal does not end the wait.
+bool readable(int from) {
+    const auto until = std::chrono::steady_clock::now() + hang_limit;
+    while (true) {
+        const auto left =
+            std::chrono::ceil<std::chrono::milliseconds>(until - std::chrono::steady_clock::now());
+        pollfd waited{from, POLLIN, 0};
+        const int ready = ::poll(&waited, 1, static_cast<int>(std::max<std::int64_t>(left.count(), 0)));
+        if (ready >= 0 || errno != EINTR) {
+            return ready > 0;
+        }
+    }
+}
+
+/// What a run tells its test, a character each.
+constexpr char running = 'r';
+constexpr char stopping = 's';
+
+/// The ends that the host's process has of the pipes to its test: where a run
+/// tells it how far it is, and what a run that is held waits on. A run
+/// statement takes no argument, so they lie here.
+int telling = -1;
+int held = -1;
+
+/// Tells the test that the run has come to `what`.
+void tell(char what) {
+    if (::write(telling, &what, 1) != 1) {
+        std::_Exit(4);
+    }
+}
+
+/// Holds the run where it is until the test lets it go, by closing its end.
+void hold() {
+    static_cast<void>(readable(held));
+}
+
 /// The pipe's end that a host's standard input is read from, which a test
-/// writes to and may close: -1 once it is closed.
+/// writes to and may close: -1 once it is closed. Beside it are the ends that
+/// the run tells the test on and is held by.
 struct Requests {
     int written = -1;
+    int told = -1;
+    int holding = -1;
+
+    /// Waits until the run says that it has come to `what`.
+    void await(char what) const {
+        REQUIRE(readable(told));
+        char said = 0;
+        REQUIRE(::read(told, &said, 1) == 1);
+        REQUIRE(said == what);
+    }
+
+    /// Lets a run that is held go on.
+    void release() {
+        if (holding >= 0) {
+            ::close(holding);
+            holding = -1;
+        }
+    }
 
     /// Writes `text` to it.
     void say(std::string_view text) const {
@@ -102,18 +165,56 @@ struct Requests {
     }
 };
 
+/// The process of a host, with the ends of its pipes that the test keeps.
+/// However the test leaves it, as where a check fails while the run goes on,
+/// the process is ended and reaped and the ends are closed.
+struct HostProcess {
+    pid_t child = -1;
+    /// The end that the process reads, kept open beside it.
+    int reading = -1;
+    Requests requests;
+
+    HostProcess(pid_t process, int read, Requests ends) : child(process), reading(read), requests(ends) {}
+    HostProcess(const HostProcess&) = delete;
+    HostProcess& operator=(const HostProcess&) = delete;
+
+    ~HostProcess() {
+        if (child > 0) {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, nullptr, 0);
+        }
+        requests.close();
+        requests.release();
+        ::close(requests.told);
+        ::close(reading);
+    }
+
+    /// Waits until it has ended: its status.
+    int ended() {
+        int status = 0;
+        REQUIRE(::waitpid(child, &status, 0) == child);
+        child = -1;
+        return status;
+    }
+};
+
 /// Runs the host of an application whose run statement is `body`, in a
 /// process of its own whose standard input is a pipe, which `then` is given
 /// with the process. The pipe is closed once the process has ended, where
 /// `then` did not close it. What status the process ended with, and the
-/// results it wrote.
+/// results it wrote. The ends that the process writes to or that it reads stay
+/// open here until it has ended, so that no write on either side is a SIGPIPE.
 template <class Then>
 std::pair<int, std::vector<std::string>> hosted(bool real_time, hglrt::application::Body body, Then then) {
     static int runs = 0;
     const std::filesystem::path results =
         "hglrt-application-" + std::to_string(::getpid()) + "-" + std::to_string(runs++) + ".txt";
     int pipe[2];
+    int told[2];
+    int holding[2];
     REQUIRE(::pipe(pipe) == 0);
+    REQUIRE(::pipe(told) == 0);
+    REQUIRE(::pipe(holding) == 0);
     std::fflush(nullptr);
     const pid_t child = ::fork();
     REQUIRE(child >= 0);
@@ -121,23 +222,21 @@ std::pair<int, std::vector<std::string>> hosted(bool real_time, hglrt::applicati
         ::close(pipe[1]);
         ::dup2(pipe[0], STDIN_FILENO);
         ::close(pipe[0]);
+        ::close(told[0]);
+        ::close(holding[1]);
+        telling = told[1];
+        held = holding[0];
         std::string program = "application";
         std::string file = results.string();
         std::vector<char*> argv{program.data(), file.data()};
         hglrt::application::main(static_cast<int>(argv.size()), argv.data(), real_time, body);
     }
-    ::close(pipe[0]);
-    Requests requests{pipe[1]};
-    then(child, requests);
-    int status = 0;
-    REQUIRE(::waitpid(child, &status, 0) == child);
-    requests.close();
+    ::close(told[1]);
+    ::close(holding[0]);
+    HostProcess process(child, pipe[0], Requests{pipe[1], told[0], holding[1]});
+    then(child, process.requests);
+    const int status = process.ended();
     return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, lines_of(results)};
-}
-
-/// Waits until the run has started: the time a host takes to start one.
-void started() {
-    std::this_thread::sleep_for(300ms);
 }
 
 /// Asks nothing of the run.
@@ -166,30 +265,56 @@ Output both_bounds() {
                                         {.end = start + 1s, .length = 1s}, Mode::simulation);
 }
 
-Output endless() {
-    return hglrt::application::run<i64>(
-        nothing_stored(), hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}), {}, Mode::real_time);
+/// A node that tells the test, at its second value, that the run is under way:
+/// the cycle of the first has then ended, and what it published is recorded.
+struct TellsRunning {
+    static constexpr auto name = "test::tells_running";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value) {
+        if (value.value() == 2) {
+            tell(running);
+        }
+    }
+};
+
+/// Wires a run that counts one tick, at its start, and tells the test that it
+/// is under way.
+void counted_and_told(hgraph::Wiring& wiring, datetime at) {
+    hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7})(wiring, at);
+    hgraph::wire<TellsRunning>(
+        wiring, hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(Dense<i64>{1, 2}, at)));
 }
 
+Output endless() {
+    return hglrt::application::run<i64>(nothing_stored(), &counted_and_told, {}, Mode::real_time);
+}
+
+/// Its two ticks are a microsecond apart and it ends a microsecond later: a
+/// wake runs at its own time however late the clock is (CRUN-5), so a slow
+/// machine gives the same run.
 Output bounded_in_real_time() {
     return hglrt::application::run<i64>(nothing_stored(),
                                         hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7, 7}),
-                                        {.length = 200ms}, Mode::real_time);
+                                        {.length = 2us}, Mode::real_time);
 }
 
-/// A node whose `stop` takes a second.
-struct SlowToStop {
-    static constexpr auto name = "test::slow_to_stop";
+/// A node whose `stop` tells the test that it runs, and lasts until the test
+/// lets it go.
+struct HeldInStop {
+    static constexpr auto name = "test::held_in_stop";
 
     static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
 
-    static void stop() { std::this_thread::sleep_for(1s); }
+    static void stop() {
+        tell(stopping);
+        hold();
+    }
 };
 
-Output endless_and_slow_to_stop() {
+Output endless_and_held_in_stop() {
     hglrt::testing::Entry entry = [](hgraph::Wiring& wiring, datetime at) {
-        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7})(wiring, at);
-        hgraph::wire<SlowToStop>(wiring, hglrt::constant(wiring, i64{1}));
+        counted_and_told(wiring, at);
+        hgraph::wire<HeldInStop>(wiring, hglrt::constant(wiring, i64{1}));
     };
     return hglrt::application::run<i64>(nothing_stored(), entry, {}, Mode::real_time);
 }
@@ -238,10 +363,12 @@ Output endless_without_result() {
     return hglrt::application::run(nothing_stored(), entry, {}, Mode::real_time);
 }
 
+/// A simulation that is held as its graph is wired: only its host ends it.
 Output endless_simulation() {
     hglrt::testing::Entry entry = [](hgraph::Wiring& wiring, datetime at) {
         hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7})(wiring, at);
-        std::this_thread::sleep_for(60s);
+        tell(running);
+        hold();
     };
     return hglrt::application::run<i64>(nothing_stored(), entry, {}, Mode::simulation);
 }
@@ -304,7 +431,7 @@ TEST_CASE("the host stops a run in real time as it does at its end (RUN-3, CRUN-
     };
     // Asked down standard input.
     const auto [status, lines] = hosted(true, &endless, [](pid_t, Requests& requests) {
-        started();
+        requests.await(running);
         requests.say("stop\n");
     });
     CHECK(status == 0);
@@ -313,20 +440,22 @@ TEST_CASE("the host stops a run in real time as it does at its end (RUN-3, CRUN-
     // from a terminal reaches the host and what started it alike.
     const auto [interrupted_status, interrupted_lines] =
         hosted(true, &endless, [](pid_t child, Requests& requests) {
-            started();
+            requests.await(running);
             REQUIRE(::kill(child, SIGINT) == 0);
             requests.say("stop\n");
         });
     CHECK(interrupted_status == 0);
     CHECK(counted_once(interrupted_lines));
-    // Asked down standard input, and then interrupted: one interrupt is no
-    // second.
-    const auto [asked_status, asked_lines] = hosted(true, &endless, [](pid_t child, Requests& requests) {
-        started();
-        requests.say("stop\n");
-        std::this_thread::sleep_for(50ms);
-        REQUIRE(::kill(child, SIGINT) == 0);
-    });
+    // Asked down standard input, and then interrupted as its nodes stop: one
+    // interrupt is no second.
+    const auto [asked_status, asked_lines] =
+        hosted(true, &endless_and_held_in_stop, [](pid_t child, Requests& requests) {
+            requests.await(running);
+            requests.say("stop\n");
+            requests.await(stopping);
+            REQUIRE(::kill(child, SIGINT) == 0);
+            requests.release();
+        });
     CHECK(asked_status == 0);
     CHECK(counted_once(asked_lines));
     // Standard input closed is a request to stop: here before the run has
@@ -337,12 +466,13 @@ TEST_CASE("the host stops a run in real time as it does at its end (RUN-3, CRUN-
     REQUIRE(closed_lines.size() >= 3);
     CHECK(closed_lines[1] == "host");
     CHECK(closed_lines.back() == "stopped");
-    // A second interrupt ends the process at once, here as its nodes stop.
+    // A second interrupt ends the process at once, here as its nodes stop:
+    // nothing else lets that `stop` go.
     const auto [twice_status, twice_lines] =
-        hosted(true, &endless_and_slow_to_stop, [](pid_t child, Requests&) {
-            started();
+        hosted(true, &endless_and_held_in_stop, [](pid_t child, Requests& requests) {
+            requests.await(running);
             REQUIRE(::kill(child, SIGINT) == 0);
-            std::this_thread::sleep_for(100ms);
+            requests.await(stopping);
             REQUIRE(::kill(child, SIGTERM) == 0);
         });
     CHECK(twice_status == 130);
@@ -406,8 +536,8 @@ TEST_CASE("an entry with no result, stopped by its host, gives no publication (C
 }
 
 TEST_CASE("a simulation asked to stop ends at once, with no output (RUN-3)") {
-    const auto [status, lines] = hosted(false, &endless_simulation, [](pid_t child, Requests&) {
-        started();
+    const auto [status, lines] = hosted(false, &endless_simulation, [](pid_t child, Requests& requests) {
+        requests.await(running);
         REQUIRE(::kill(child, SIGINT) == 0);
     });
     CHECK(status == 130);
