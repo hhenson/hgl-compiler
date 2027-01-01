@@ -66,7 +66,8 @@ use petgraph::visit::NodeFiltered;
 use crate::constant::is_unevaluated_type_query_use;
 use crate::constant_terms::bare_struct_generic_defaults;
 use crate::hir::{
-    Answer, Argument, Callee, Expr, ExprKind, Value, constructions_at, walk_statements,
+    Answer, Argument, Callee, Expr, ExprKind, TypePackArgument, Value, constructions_at,
+    walk_statements,
 };
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
@@ -498,18 +499,11 @@ fn read_call_defaults(
     supplied: &[usize],
     reads: &mut Vec<Part>,
 ) {
-    match callee {
-        Callee::Function { defaulted, .. } => read_generics(called, defaulted, reads),
-        Callee::Candidate {
-            operator,
-            defaulted,
-            operator_defaulted,
-            ..
-        } => {
-            read_generics(called, defaulted, reads);
-            read_generics(*operator, operator_defaulted, reads);
-        }
-        _ => return,
+    if !matches!(callee, Callee::Function { .. } | Callee::Candidate { .. }) {
+        return;
+    }
+    for (taken, slots) in omitted_generics(callee) {
+        read_generics(taken.owner, slots, reads);
     }
     let public = match callee {
         Callee::Candidate {
@@ -530,6 +524,55 @@ fn read_call_defaults(
         public,
         reads,
     );
+}
+
+/// The function or the operator whose generic defaults a call takes, with what
+/// the call gives its generic parameters (GEN-2).
+#[derive(Clone, Copy)]
+struct Application<'c> {
+    owner: Declared,
+    generics: &'c [crate::types::Argument],
+    type_packs: &'c [TypePackArgument],
+    /// GEN-6g: whether it is the operator of the candidate called.
+    inherited: bool,
+}
+
+/// GEN-2d, GEN-6g: the generic parameters that the selection `callee` leaves to
+/// their defaults, by position: its own, and those it has of its operator.
+fn omitted_generics(callee: &Callee) -> impl Iterator<Item = (Application<'_>, &[usize])> {
+    let (own, inherited) = match callee {
+        Callee::Function { defaulted, .. } => (Some(defaulted.as_slice()), None),
+        Callee::Candidate {
+            operator,
+            operator_defaulted,
+            operator_generics,
+            operator_type_packs,
+            defaulted,
+            ..
+        } => {
+            let operator = Application {
+                owner: *operator,
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                inherited: true,
+            };
+            (
+                Some(defaulted.as_slice()),
+                Some((operator, &operator_defaulted[..])),
+            )
+        }
+        _ => (None, None),
+    };
+    let own = callee.declaration().zip(own).map(|(owner, slots)| {
+        let own = Application {
+            owner,
+            generics: callee.generics(),
+            type_packs: callee.type_packs(),
+            inherited: false,
+        };
+        (own, slots)
+    });
+    own.into_iter().chain(inherited)
 }
 
 fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
