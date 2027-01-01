@@ -212,44 +212,6 @@ fn the_analyser_fits_the_stack_it_asks_for() {
     }
 }
 
-/// A value read before a generic struct's arguments are found is read
-/// again once they are, when its first reading gave it no whole type
-/// (GEN-2). One such value inside another would double the work at each
-/// level, so the pass counts them for each statement and stops reading
-/// again past its bound: the analysis ends.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn values_read_again_are_counted_for_each_statement() {
-    let depth = 40;
-    let mut text =
-        String::from("module m\nstruct Box<T> { value: T }\nconst fn deep() {\n    let nested = ");
-    for _ in 0..depth {
-        text.push_str("Box(value: [");
-    }
-    // Entries of two types: with nothing known of their place they give
-    // the sequence no type, at every level above.
-    text.push_str("1, \"x\"");
-    for _ in 0..depth {
-        text.push_str("])");
-    }
-    text.push_str("\n}\n");
-    // Forty levels of a struct of a list need the analyser's sized
-    // stack, as in `hgl`.
-    let limits = hgl_parser::Limits::default();
-    let worker = std::thread::Builder::new()
-        .stack_size(hgl_analyser::stack_size(limits))
-        .spawn(move || {
-            let started = std::time::Instant::now();
-            let checked = check_broken(&[("m.hgl", text.as_str())]);
-            assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-            // Two to the fortieth readings would not end in the life of
-            // the test; a bounded count ends at once.
-            assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        })
-        .expect("a thread starts");
-    worker.join().expect("the analyser fits the stack");
-}
-
 /// GEN-5: an argument written as a sequence is tried as each candidate's
 /// parameter, and read once more as the selected one's. A call inside
 /// such an argument is tried in turn, which would multiply the work at
@@ -293,7 +255,8 @@ fn candidate_trials_of_a_closed_result_are_read_once() {
 /// The findings of a module of `operators` and a function whose
 /// statement nests a call of `name` forty deep around `1`, each level's
 /// argument a sequence of one entry, on the analyser's sized stack, as
-/// in `hgl`. It ends in well under twenty seconds.
+/// in `hgl`. The unit tests `readings_do_not_multiply_with_nesting` and
+/// `readings_of_one_statement_are_bounded` count the readings.
 fn nested_calls(operators: &str, name: &str) -> Vec<String> {
     let depth = 40;
     let mut text = format!("module m\n{operators}const fn deep() {{\n    let nested = ");
@@ -305,10 +268,8 @@ fn nested_calls(operators: &str, name: &str) -> Vec<String> {
     std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(limits))
         .spawn(move || {
-            let started = std::time::Instant::now();
             let checked = check_broken(&[("m.hgl", text.as_str())]);
             assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-            assert!(started.elapsed() < std::time::Duration::from_secs(20));
             checked.summary()
         })
         .expect("a thread starts")
