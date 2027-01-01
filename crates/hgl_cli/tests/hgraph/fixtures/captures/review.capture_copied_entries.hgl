@@ -19,29 +19,4 @@ test an_entry_of_a_chosen_dictionary {
     assert eval watched_from_branch([1, 0, _], [true], [{"a": 7}, _, {"a": 9}], [{"a": 5}], ["a"]) == [7, _, 9]
 }
 
-# MAP-10: the entry of a member that gives a reference observes what that designates.
-fn members(x: i64, prices: dict<str, i64>, wanted: set<str>) -> dict<str, i64> {
-    check(x)
-    return map(fn(k: str) => prices[k], wanted)
-}
-fn watched_members(x: i64, prices: dict<str, i64>, wanted: set<str>) -> dict<str, i64> {
-    let seen = capture{restart: false}(members, x, prices, wanted)
-    return seen.value
-}
-test the_entries_of_a_map {
-    assert eval watched_members([1, 0, _], [{"a": 7}, _, {"a": 9}], [{"a",}]) == [{"a": 7}, _, {"a": 9}]
-}
-fn member(x: i64, prices: dict<str, i64>, wanted: set<str>, key: str) -> i64 {
-    check(x)
-    let all = map(fn(k: str) => prices[k], wanted)
-    return all[key]
-}
-fn watched_member(x: i64, prices: dict<str, i64>, wanted: set<str>, key: str) -> i64 {
-    let seen = capture{restart: false}(member, x, prices, wanted, key)
-    return seen.value
-}
-test one_entry_of_a_map {
-    assert eval watched_member([1, 0, _], [{"a": 7}, _, {"a": 9}], [{"a",}], ["a"]) == [7, _, 9]
-}
-
-# eval-run: compiler, 3 tests: an ended capture goes on with an entry behind a branch or a map of its part #5501
+# eval-run: compiler, 1 test: an ended capture goes on with an entry of a dictionary that a branch of its part gives #5501

@@ -75,6 +75,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `reduce(larger, [seen.value, value], 0)`<br>`map(increment, [seen.value, value])` | A list written out can hold `seen.value` or `seen.error`, as it can any connection: the larger of the two, and one more than each | `reduce_` or `map_` over a `TSL` of the two outputs | [ERR-7][err], [RED-5][map], [MAP-1][map] |
 | `saved(take, seen.value)` | Where the captured call has a `ref` result, the connection it returned: `saved` keeps the bid after `best` moves to the ask | `out` keeps the value. A `REF[TS[int]]` beside it gives a `ref` reader the connection | [ERR-7][err], [FN-16][fn] |
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` no new instance starts and `seen.error` ticks once. `seen.value` keeps following an endpoint outside the part that the call returned: by `ref`, or from `return prices[key]` with a plain `i64` result. What a node of the part gave keeps its last value without a tick, and so does an ordinary argument given straight back, `return price`. | none | [ERR-8][err] |
+| `switch key { case 1: return price }` in `capture{restart: false}(case_price, key, price)` | Key 2 matches no case: `seen.error` ticks once, with `switch.unmatched`. `seen.value` keeps the 7 that case 1 returned. By the rule it also goes on following the outside `price`, to a later 8: the `hgl-rust` runtime does, and hgraph stays at 7 ([#5887][i5887]). The `return` that FN-7 asks for after the `switch` is not reached | none | [ERR-8][err], [CTRL-6][ctrl], [FN-7][fn] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
 | `ok(attempt)`, `ok(quote)` | A success that holds the value. Of a connection, as `quote` is, it waits until the value is whole, each required field valid, and is cleared, with no failure, once it no longer is | none | [ERR-2][err], [ERR-15][err] |
@@ -100,4 +101,5 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [mesh]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[i5887]: https://github.com/hhenson/hgl-compiler/issues/5887
 [p645]: https://github.com/hhenson/hgl_spec/issues/645

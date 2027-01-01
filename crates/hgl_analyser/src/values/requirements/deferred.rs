@@ -5,7 +5,7 @@
 use super::*;
 use crate::constant::{Fault, Refused};
 use crate::values::sizes::{GivenSizes, PassSize, WindowSizeKind, pass_fault, written_sizes};
-use crate::values::type_queries::{InstanceQueries, outermost_type_queries};
+use crate::values::type_queries::{InstanceQueries, QueryPass, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
 fn deferred_size(size: &Constant) -> bool {
@@ -39,8 +39,17 @@ impl<'a> Typer<'a> {
             Some(Detail::Struct(read)) => Some(read),
             _ => None,
         };
+        // GEN-2d: a struct named bare in a body reads its defaults in their
+        // owner's scope, just as a field or a signature does.
+        let arguments = crate::values::type_queries::applied_defaults(
+            self.env.program,
+            (read, name),
+            arguments,
+            Some(&mut *self.results.diagnostics),
+            &mut QueryPass::default(),
+        );
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-        for argument in arguments {
+        for argument in arguments.iter() {
             let next = match argument {
                 Argument::Type(inner) => {
                     Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -65,24 +74,12 @@ impl<'a> Typer<'a> {
                         }
                         None => (None, None),
                     };
-                    let value = if let ConstantValue::DeferredDefaultQuery(default) = constant.value
-                    {
-                        crate::values::type_queries::applied_default(
-                            self.env.program,
-                            default,
-                            &map,
-                            expected.as_ref(),
-                            place.as_deref(),
-                            self.results.diagnostics,
-                        )
-                    } else {
-                        self.resolve_deferred_value(
-                            at,
-                            &constant.value,
-                            expected.as_ref(),
-                            place.as_deref(),
-                        )
-                    };
+                    let value = self.resolve_deferred_value(
+                        at,
+                        &constant.value,
+                        expected.as_ref(),
+                        place.as_deref(),
+                    );
                     Argument::Constant(Constant {
                         text: constant.text.clone(),
                         value,

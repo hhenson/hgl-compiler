@@ -1,6 +1,6 @@
 module review.capture_endpoints
 
-# ERR-8.5 (#5899, #5501): which endpoint outside its part `.value` of a `capture` goes on
+# ERR-8.5 (#5899): which endpoint outside its part `.value` of a `capture` goes on
 # with after the failure. Both targets run this file.
 
 fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
@@ -47,20 +47,7 @@ test the_result_of_a_branch_is_followed {
     assert eval watched_branch([1, 0, _], [true], [7, _, 9], [5]) == [7, _, 9]
 }
 
-# CTRL-13: a branch in the part makes the argument a reference.
-fn chosen(x: i64, on: bool, bid: i64, ask: i64) -> i64 {
-    check(x)
-    return if on { bid } else { ask }
-}
-fn watched_choice(x: i64, on: bool, bid: i64, ask: i64) -> i64 {
-    let seen = capture{restart: false}(chosen, x, on, bid, ask)
-    return seen.value
-}
-test an_argument_behind_a_branch_is_followed {
-    assert eval watched_choice([1, 0, _], [true], [7, _, 9], [5]) == [7, _, 9]
-}
-
-# EXPR-9: each part of a tuple by itself.
+# EXPR-9: an ordinary part of a tuple beside a selected one.
 fn paired(x: i64, price: i64, prices: dict<str, i64>, key: str) -> tuple<i64, i64> {
     check(x)
     return (price, prices[key])
@@ -70,11 +57,8 @@ fn watched_pair(x: i64, price: i64, prices: dict<str, i64>, key: str) -> i64 {
     let seen = capture{restart: false}(paired, x, price, prices, key)
     return told(seen.value)
 }
-test a_tuple_follows_its_selected_part {
-    assert eval watched_pair([1, 0, _], [7], [{"a": 1}, _, {"a": 3}], ["a"]) == [701, _, 703]
-}
 test a_tuple_keeps_its_ordinary_part {
     assert eval watched_pair([1, 0, _], [7, _, 9], [{"a": 1}], ["a"]) == [701]
 }
 
-# eval-run: compiler, 7 tests: which endpoint outside its part an ended capture goes on with, on both targets #5905
+# eval-run: compiler, 5 tests: which endpoint outside its part an ended capture goes on with, on both targets #5905

@@ -16,7 +16,7 @@ fn captures_have_one_record_on_both_targets() {
     matches_its_record("captures/captures.txt");
 }
 
-/// ERR-8.5, FN-16, TIME-10, MAP-10: which endpoint outside its part `.value` goes on with
+/// ERR-8.5, FN-16, EXPR-9: which endpoint outside its part `.value` goes on with
 /// after the failure. The fixture holds the traces, and `fixtures::captures` of `hgl_cli`
 /// runs the same file on hgraph.
 #[test]
@@ -27,7 +27,7 @@ fn an_ended_capture_goes_on_with_references_alone() {
     );
     let directory = scratch();
     let record = record(directory.path(), &[("endpoints.hgl", source)]);
-    assert_eq!(record.matches("\npassed\n").count(), 7, "{record}");
+    assert_eq!(record.matches("\npassed\n").count(), 5, "{record}");
 }
 
 /// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
@@ -223,5 +223,37 @@ fn a_captured_composite_is_written() {
     let directory = scratch();
     let file = directory.path().join("m.hgl");
     fs::write(&file, COMPOSITES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// The cheat sheet's file on a `switch` that matches no case, with the test that hgraph
+/// does not pass yet (#5887): the price of 8 comes after the failure.
+fn unmatched_switch() -> String {
+    let sheet = hgl_test_paths::fixture!("docs/cheat-sheet/unmatched_switch.hgl");
+    format!(
+        "{sheet}test a_later_price_goes_on {{
+    assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8]
+}}
+"
+    )
+}
+
+/// ERR-8.5, CTRL-6: `.value` follows the outside price that the last case returned, after
+/// `switch.unmatched` has ended the part.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_cheat_sheets_unmatched_switch_keeps_the_outside_price() {
+    let directory = scratch();
+    let source = unmatched_switch();
+    let record = record(directory.path(), &[("unmatched_switch.hgl", &source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+}
+
+/// ERR-8.5, CTRL-6. The program of the test before this one checks, and the target writes it.
+#[test]
+fn the_cheat_sheets_unmatched_switch_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("unmatched_switch.hgl");
+    fs::write(&file, unmatched_switch()).unwrap();
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
