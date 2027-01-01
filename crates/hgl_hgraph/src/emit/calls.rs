@@ -506,12 +506,6 @@ impl Emitter<'_> {
                 if copied {
                     writebacks.push((argument.parameter, text, name.clone()));
                 }
-            } else if matches!(argument.pass, Pass::Endpoint(lent) if lent.native && lent.writes) {
-                // FN-15: the provider writes through it, so it is not
-                // `const`. `auto&&` refers to a result, or to the evaluation
-                // that holds its writes, and keeps the view of a part, which
-                // is a temporary. It stands in the order written (EXPR-2).
-                steps.push_str(&format!("{ty}&& {name} = {text}; "));
             } else if argument.last {
                 places.push_str(&format!("const {ty}& {name} = {text}; "));
             } else if hold == Hold::AsValue

@@ -283,64 +283,68 @@ fn a_native_borrows_a_part_of_the_result() {
     }
 }
 
+/// The C++ node of a function `priced` with the result `ty` and the handler `body`,
+/// which may call a core native that writes an endpoint or one that only reads
+/// it. With `named` the code has source positions.
+#[track_caller]
+fn lending_node(ty: &str, body: &str, named: bool) -> String {
+    let natives = "module core part lending\n\
+         export native const fn set_both(var target: endpoint<i64>, a: i64, b: i64)\n\
+         export native const fn seen(target: endpoint<i64>, a: i64, b: i64) -> bool\n";
+    let source = format!(
+        "module m\nexport fn priced(x: i64, y: i64) -> {ty} {{\n    inject out\n    \
+         when {{\n        {body}\n    }}\n}}\n"
+    );
+    let emitted = super::emit_named(
+        &[("lending.hgl", natives), ("m.hgl", &source)],
+        &|name| ["fn_set_both", "fn_seen"].contains(&name) || hgl_hgraph::runtime::provides(name),
+        named,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{body}");
+    let unit = emitted.module_cpp("m");
+    let node = unit.split_once("namespace n_::priced_hgl\n{\n");
+    let node = node.and_then(|(_, rest)| rest.split_once("}  // namespace n_::priced_hgl"));
+    node.unwrap_or_else(|| panic!("no node in\n{unit}"))
+        .0
+        .to_string()
+}
+
 /// FN-15, EXPR-2, ERR-17.3: a provider writes through the endpoint that it is
 /// given, so a call whose arguments are kept in order holds it by a reference
 /// that is not `const`, before the arguments after it. One that only reads has
 /// a `const` one (TIME-9).
 #[test]
 fn a_lent_output_kept_in_order_can_be_written() {
-    for (ty, body, view, writes) in [
+    const WHOLE: &str = "out = 1\n        set_both(out, x // y, y // x)";
+    const PART: &str = "out[0] = 1\n        set_both(out[0], x // y, y // x)";
+    const READ: &str = "out = 1\n        if seen(out, x // y, y // x) { out = 2 }";
+    let (writes, reads) = ("auto&& argument_", "const auto& argument_");
+    let mut nodes = Vec::new();
+    for (ty, body, view, held, call) in [
+        ("i64", WHOLE, "out_;", writes, "fn_set_both"),
         (
-            "i64",
-            "out = 1\n        set_both(out, x // y, y // x)",
-            "out_",
-            true,
+            "list<i64, 2>",
+            PART,
+            "::hglrt::child(out_, 0",
+            writes,
+            "fn_set_both",
         ),
-        (
-            "Row",
-            "out.a = 1\n        set_both(out.a, x // y, y // x)",
-            "::hglrt::child<0>(out_)",
-            true,
-        ),
-        (
-            "i64",
-            "out = 1\n        if seen(out, x // y, y // x) { out = 2 }",
-            "out_",
-            false,
-        ),
+        ("i64", READ, "out_;", reads, "fn_seen"),
     ] {
-        let source = format!(
-            "module m\nstruct Row {{\n    a: i64\n    b: i64\n}}\n\
-             export fn priced(x: i64, y: i64) -> {ty} {{\n    inject out\n    \
-             when {{\n        {body}\n    }}\n}}\n"
-        );
-        let natives = "module core part lending\n\
-             export native const fn set_both(var target: endpoint<i64>, a: i64, b: i64)\n\
-             export native const fn seen(target: endpoint<i64>, a: i64, b: i64) -> bool\n";
         // With source positions, and without them.
         for named in [true, false] {
-            let emitted = super::emit_named(
-                &[("lending.hgl", natives), ("m.hgl", &source)],
-                &|name| {
-                    ["fn_set_both", "fn_seen"].contains(&name)
-                        || hgl_hgraph::runtime::provides(name)
-                },
-                named,
-            );
-            assert_eq!(emitted.reported, Vec::<String>::new(), "{body}");
-            let unit = emitted.module_cpp("m");
-            let (held, call) = if writes {
-                ("auto&& argument_", "::hglrt::fn_set_both(argument_")
-            } else {
-                ("const auto& argument_", "::hglrt::fn_seen(argument_")
-            };
-            let given = format!(" = {view};");
-            super::in_order(
-                &unit,
-                &[held, &given, "const ::hgraph::Int argument_", call],
-            );
-            assert_eq!(unit.contains("const auto& argument_"), !writes, "{unit}");
+            nodes.push((lending_node(ty, body, named), view, held, call));
         }
+    }
+    let all: String = nodes.iter().map(|(node, ..)| node.as_str()).collect();
+    for (node, view, held, call) in &nodes {
+        assert!(node.contains(held), "no `{held}` in a node of\n{all}");
+        let (given, called) = (format!(" = {view}"), format!("::hglrt::{call}(argument_"));
+        let integer = "const ::hgraph::Int argument_";
+        // `x // y`, and then `y // x`.
+        let (x, y) = ("(x_hgl", "(y_hgl");
+        super::in_order(node, &[held, &given, integer, x, y, integer, y, x, &called]);
+        assert_eq!(node.contains(reads), *held == reads, "{node}");
     }
 }
 
