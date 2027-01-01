@@ -23,9 +23,7 @@ use super::env::{BodyKind, Env, InstanceInputs};
 use super::fit::{NullReturns, may_be_float, null_alone, null_site, only_returns, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{
-    boxed_trace, held_type, ordinary_place, struct_with_a_window, trace_result, trace_type,
-};
+use super::held::{boxed_trace, held_type, ordinary_place, trace_result, trace_type};
 use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
@@ -513,7 +511,10 @@ impl<'a> Typer<'a> {
     /// Read one statement into its containing list.
     pub(super) fn append_statement(&mut self, node: &SourceUse, statements: &mut Vec<Stmt>) {
         if !self.bind_let_pack(node, statements) && !self.bind_let_input(node) {
-            statements.push(self.statement(node));
+            let statement = self.statement(node);
+            if !self.holds_fitted_entry(&statement) {
+                statements.push(statement);
+            }
         }
     }
 
@@ -886,6 +887,12 @@ impl<'a> Typer<'a> {
         // The annotation, read by the pass before this one.
         let annotation = self.local_annotation(node, binder.annotation);
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
+        // ERR-14, TIME-5: `start` too may hold an input, a pack's entry among
+        // them, and each use there is reported.
+        let binds_entry = annotation.is_none()
+            && kind == LocalKind::Let
+            && self.modes.hook().is_some()
+            && self.modes.initializer().is_none();
         let selections_before = self.results.selections().len();
         // ERR-7: "What it gives is bound with `let`".
         let binds_capture = annotation.is_none() && kind == LocalKind::Let;
@@ -893,7 +900,7 @@ impl<'a> Typer<'a> {
         let written = binder.default.and_then(|v| node.child(v));
         let value = written.as_ref().map(|value| {
             let initializer = Some(value.ungrouped().at());
-            let binding = if binds_child {
+            let binding = if binds_entry {
                 initializer
             } else {
                 self.modes.binding_child()
@@ -919,8 +926,20 @@ impl<'a> Typer<'a> {
                     .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
             })
             .flatten();
+        // ERR-14, FN-19, TIME-7: a whole entry of a pack is an input, and only
+        // the entry itself is an endpoint. An expression computed from it (an
+        // if, a list) holds a value.
+        let entry = value.as_ref().filter(|value| {
+            binds_entry
+                && child.is_none()
+                && written
+                    .as_ref()
+                    .is_some_and(|node| node.ungrouped().at() == value.at)
+        });
+        let entry = entry.and_then(|value| self.hold_entry(value));
         // TIME-9a.3: only an inferred child binding aliases the endpoint.
         if child.is_none()
+            && entry.is_none()
             && self.results.diagnostics.len() == reports_before
             && let Some(read) = &value
         {
@@ -934,23 +953,17 @@ impl<'a> Typer<'a> {
                 value
             }
         });
-        let ty = match (&annotation, &value) {
-            (Some(annotation), _) => annotation.clone(),
-            (None, Some(value)) => value.ty.clone(),
-            (None, None) => Type::Unknown,
+        let ty = match (&annotation, &entry, &value) {
+            (Some(annotation), ..) => annotation.clone(),
+            (None, Some(entry), _) => entry.ty.clone(),
+            (None, None, Some(value)) => value.ty.clone(),
+            (None, None, None) => Type::Unknown,
         };
         // CTRL-11: "A `var` whose type is written `T?` is null where it
         // is declared with no value ... it is assigned from there". Asked of
         // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
-        // ERR-14, TIME-7: only the input or child itself is an endpoint.
-        // An expression computed from it (an if, a list) holds a value.
-        let whole = value
-            .as_ref()
-            .filter(|_| binds_child && child.is_none())
-            .and_then(|value| self.whole_input_origin(value))
-            .filter(|_| !matches!(struct_with_a_window(self.env.program, &ty), Ok(None)));
-        let ty = if child.is_some() || whole.is_some() {
+        let ty = if child.is_some() || entry.is_some() {
             ty
         } else {
             let written = binder
@@ -986,15 +999,18 @@ impl<'a> Typer<'a> {
         {
             self.flow.record_untyped(local, parameter);
         }
-        if let Some(origin) = child.or(whole) {
+        if let Some(origin) = child {
             self.flow.record_child(local, origin);
+        }
+        if let Some(entry) = entry {
+            (self.flow).record_held_entry(local, entry.held, entry.origin);
         }
         self.record_bound_source(local, kind, value.as_ref(), binds_capture);
         self.settle_local_category(local, value.as_ref());
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
-            if self.build_time_cast(value) && self.composes(value) {
+            if self.build_time_cast(value) && self.casts_connection(value) {
                 self.flow.record_cast(local);
             }
             self.remember_immediate_local(local, value);

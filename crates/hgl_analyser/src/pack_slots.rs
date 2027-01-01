@@ -5,7 +5,7 @@
 //! slots and entries, and lowering and a target read the slots.
 
 use crate::hir::{
-    Argument, Body, Callee, ExprKind, LocalId, NodeMut, PackInput, PackKey, Stmt,
+    Argument, Body, Callee, ExprKind, Held, LocalId, NodeMut, PackInput, PackKey, Stmt,
     walk_statement_nodes_mut,
 };
 use crate::values::CallPackInputs;
@@ -141,6 +141,15 @@ impl Captures {
         }
         let original = std::mem::take(&mut body.locals);
         let mut remapped = vec![0; original.len()];
+        let packs_at: Vec<_> = (original.iter().take(packed.len()))
+            .map(|local| local.at)
+            .collect();
+        let held: Vec<_> = original
+            .iter()
+            .enumerate()
+            .filter(|(_, local)| matches!(local.holds, Some(Held::Entry(_))))
+            .map(|(index, local)| (index, local.clone()))
+            .collect();
         let mut inputs = vec![Vec::new(); packed.len()];
         let mut slots = Vec::new();
         let parameters = std::mem::take(&mut signature.parameters);
@@ -208,13 +217,22 @@ impl Captures {
         }
 
         let mut unsupported = None;
-        let change = |local: &mut LocalId| *local = remapped[*local];
         // Each runtime slot and its input local were added together.
         let entry = |pack, key: &PackKey| {
             slots
                 .iter()
                 .position(|slot| slot.parameter == pack && slot.pack.as_ref() == Some(key))
         };
+        // ERR-14: a use of a `let` that holds an entry is one of its input.
+        for (index, local) in held {
+            if let Some(Held::Entry(held)) = &local.holds
+                && let Some(pack) = packs_at.iter().position(|at| *at == held.pack)
+                && let Some(slot) = held.key.as_ref().and_then(|key| entry(pack, key))
+            {
+                remapped[index] = slot;
+            }
+        }
+        let change = |local: &mut LocalId| *local = remapped[*local];
         walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
             NodeMut::Statement(statement) => match statement {
                 Stmt::Declare { local, .. }

@@ -1029,8 +1029,9 @@ hgl-rust: partial
   of `size_modified`, a change that names what a struct lost, a change of a dictionary of
   anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Count window reads distinguish a null arrival or departure from none. Emitting
-  window deltas and propagating them to parents remain open.
+- Count window reads distinguish a null arrival or departure from none. A node passes a
+  window input on by its arrival, a null too (TIME-7, #5252). Written deltas of a window and
+  propagating its deltas to parents remain open (#5316).
 
 ## TYPE-17
 

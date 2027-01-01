@@ -301,6 +301,95 @@ TEST_CASE("CSVC-11, TYPE-16: partial offers after a key's removal give the field
     CHECK(conflated<Keyed>({removal, given({.b = 2})}) == std::vector<KeyedD>{removal, given({.b = 2})});
 }
 
+TEST_CASE("CSVC-11, TYPE-9: a partial offer to an absent nullable is valid, and may be removed again") {
+    using PairChange = Change<MaybePairTS>;
+    const PairChange partial{PairD{.a = 1}};
+    const PairChange whole{PairD{.a = 5, .b = 6}};
+    SUBCASE("a dictionary's key") {
+        using Keyed = TSD<i64, MaybePairTS>;
+        using D = Change<Keyed>;
+        const D initial{{{0, whole}}, {}};
+        const D update{{{1, partial}}, {}};
+        const D removal{{}, {1}};
+        check_batch<Keyed>(initial, {update}, conflated<Keyed>({update}), "{0:(5 6) 1:(1 _)}");
+        const auto changes = conflated<Keyed>({update, removal});
+        CHECK(changes == std::vector<D>{removal});
+        check_batch<Keyed>(initial, {update, removal}, changes, "{0:(5 6)}");
+    }
+    SUBCASE("a fixed list's position") {
+        using Row = TSL<MaybePairTS, 2>;
+        using D = Change<Row>;
+        D initial;
+        initial.updated.emplace(0, whole);
+        D update;
+        update.updated.emplace(1, partial);
+        D removal;
+        removal.removed.insert(1);
+        check_batch<Row>(initial, {update}, conflated<Row>({update}), "[(5 6) (1 _)]");
+        const auto changes = conflated<Row>({update, removal});
+        CHECK(changes == std::vector<D>{removal});
+        check_batch<Row>(initial, {update, removal}, changes, "[(5 6) (_ _)]");
+    }
+    SUBCASE("a growing list's position") {
+        using Row = Growing<MaybePairTS>;
+        using D = Change<Row>;
+        D initial;
+        initial.updated.emplace(0, whole);
+        D update;
+        update.updated.emplace(1, partial);
+        D removal;
+        removal.removed.insert(1);
+        // The update also grows the list, which the removal leaves as it is (TYPE-16e).
+        const auto changes = conflated<Row>({update, removal});
+        CHECK(changes == std::vector<D>{update, removal});
+        check_batch<Row>(initial, {update, removal}, changes, "[(5 6) (_ _)]");
+    }
+    SUBCASE("a struct's field") {
+        using D = Change<SidesTS>;
+        const D initial{.right = whole};
+        const D update{.left = partial};
+        const D removal{.removed_ = {str{"left"}}};
+        check_batch<SidesTS>(initial, {update}, conflated<SidesTS>({update}), "((1 _) (5 6))");
+        const auto changes = conflated<SidesTS>({update, removal});
+        CHECK(changes == std::vector<D>{removal});
+        check_batch<SidesTS>(initial, {update, removal}, changes, "((_ _) (5 6))");
+    }
+}
+
+TEST_CASE("CSVC-11: partial offers to nullables and their removals hold no more than the parts named") {
+    using Keyed = TSD<i64, MaybePairTS>;
+    using Row = Growing<MaybePairTS>;
+    const auto partial = [](i64 value) { return Change<MaybePairTS>{PairD{.a = value}}; };
+    Conflated<Change<Keyed>, Keyed> keys;
+    Conflated<Change<Row>, Row> positions;
+    Conflated<Change<SidesTS>, SidesTS> fields;
+    for (i64 offer = 0; offer < 10'000; ++offer) {
+        keys.push({{{offer % 3, partial(offer)}}, {(offer + 1) % 3}});
+        Change<Row> row;
+        row.updated.emplace(offer % 3, partial(offer));
+        row.removed.insert((offer + 1) % 3);
+        positions.push(std::move(row));
+        if (offer % 2 == 0) {
+            fields.push({.left = partial(offer), .removed_ = {str{"right"}}});
+        } else {
+            fields.push({.right = partial(offer), .removed_ = {str{"left"}}});
+        }
+    }
+    const auto bounded = [](auto& pending) {
+        pending.begin_cycle();
+        const auto taken = pending.take();
+        CHECK(taken.size() <= 2);
+        for (const auto& change : taken) {
+            if constexpr (requires { change.updated; }) {
+                CHECK(change.updated.size() + change.removed.size() <= 3);
+            }
+        }
+    };
+    bounded(keys);
+    bounded(positions);
+    bounded(fields);
+}
+
 TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that an offer set is a step of its own") {
     using D = Change<MaybePairTS>;
     const D null{};

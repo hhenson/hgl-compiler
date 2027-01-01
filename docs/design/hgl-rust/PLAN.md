@@ -228,7 +228,7 @@ locations inside handlers.
 Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
 state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
 result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
-example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a
+example runs whole from it. Reported with their place: that window, a capability, a
 setting that is no scalar, and a result that is a list that grows. Of 3e,
 core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
 and `global_state` in a node, `stop` in a node, and `delta_value` as a result.

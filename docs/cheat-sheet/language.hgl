@@ -699,3 +699,12 @@ fn reading_range<T>(const input: T, const flag: bool) -> bool {
     return pair.low.value < pair.high.value
 }
 fn numeric_range() -> bool => reading_range(1, true)
+
+# GEN-2, EXPR-5. The first field also supplies the type of an operand.
+const fn kept<T>(value: T) -> T => value
+fn stepped_range<T>(const input: T) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: chosen, high: kept(2) + 1)
+    return pair.low < pair.high
+}
+fn numeric_step() -> bool => stepped_range(1)

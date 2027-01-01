@@ -82,6 +82,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   a `MarkedTrade<i64>` beside an opening `MarkedTrade<f64>`, though a block
   builds it and another works out its quantity ([GEN-2e][generics],
   [CTRL-10][control]).
+- An ask worked out with `+` from a whole price beside a live fractional bid,
+  `stepped_spread`. The bid settles in the graph instance and makes the ask
+  an `f64` ([GEN-2][generics], [EXPR-5][expressions]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
@@ -981,6 +984,21 @@ test the_kind_of_a_trade_says_when_it_settles {
     assert settlement_label(forward) == "metals later"
     assert settlement_label(forward, false) == "metals now"
 }
+```
+
+A live bid can settle the number type of an ask that is worked out beside
+it. In `stepped_spread` the bid is an `f64`, so `whole_price(100)` gives an
+`f64` and the ask is `101.0` ([GEN-2][generics], [EXPR-5][expressions]):
+
+```hgl
+/** A price written as a whole number, in the number type its place has. */
+const fn whole_price<T>(price: T) -> T => price
+fn stepped_spread<T>(const input: T) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: bid, ask: whole_price(100) + 1)
+    return book.ask - book.bid
+}
+fn next_spread() -> f64 => stepped_spread(1)
 ```
 
 ## Run it

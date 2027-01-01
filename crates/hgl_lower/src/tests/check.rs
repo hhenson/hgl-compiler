@@ -729,6 +729,9 @@ fn a_broken_node_fails_at_the_changed_fact() {
     breaks("check names a non-input", |node| {
         node.checks[0].reads.push(node.settings[0])
     });
+    breaks("non-boolean check", |node| {
+        node.checks[0].holds.ty = hgl_analyser::Type::Error
+    });
     breaks("missing timer injection", |node| {
         node.timer = Some((crate::nodes::Timer::Alarm, 0));
     });

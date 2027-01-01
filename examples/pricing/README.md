@@ -126,6 +126,33 @@ export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =
     if backup { secondary } else { primary }
 ```
 
+A session can also keep the venue it opens with. The result is a `ref Quote`,
+so the node names the venue's quote and readers follow that quote directly
+([FN-16][functions]). `last_modified(out.bid)` is null until the node has named
+one, so a later selection changes nothing ([TIME-9][temporal]).
+
+```hgl
+/** The quote of the venue selected first, for the whole session. A later selection changes nothing. */
+export fn opening_venue_quote(backup: bool, primary: Quote, secondary: Quote) -> ref Quote {
+    inject out
+    when modified(backup) && valid(backup) {
+        if last_modified(out.bid) == null {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+```
+
+```hgl
+test the_opening_venue_is_kept {
+    assert eval opening_venue_mid(
+        backup:    [false, true, _],
+        primary:   [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
+        secondary: [Quote(bid: 98.0, ask: 104.0)],
+    ) == [100.0, _, 100.25]
+}
+```
+
 The venues' prices can also arrive as one dictionary, which holds only the
 venues that show a price. `all_valid(prices)` admits the entries it holds,
 and does not say that a given venue is among them. So the read of one takes

@@ -31,6 +31,8 @@ pub(in crate::emit) enum Slot {
         site: String,
         /// The parent schema for an intermediate bracket read.
         collection: Box<Type>,
+        /// GEN-21a.2: the type of the saved key connection.
+        key_ty: Box<Type>,
         /// The selector's source location.
         at: Location,
     },
@@ -45,12 +47,13 @@ impl Slot {
             Self::Indexed {
                 args,
                 collection,
+                key_ty,
                 at,
                 ..
             } => {
                 // GEN-21e.2: descend with the same reader as a bracket expression.
                 let (node, _) = match collection.as_ref() {
-                    Type::Dict { key, .. } => emitter.selected_entry(*at, collection, (key, *at)),
+                    Type::Dict { .. } => emitter.selected_entry(*at, collection, (key_ty, *at)),
                     _ => {
                         let index = Type::Scalar(Scalar::I64);
                         emitter.selected_element(*at, collection, &index, *at)
@@ -214,6 +217,7 @@ impl Printer<'_> {
                             args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
                             site,
                             collection: Box::new(parent.clone()),
+                            key_ty: Box::new(ty),
                             at,
                         }
                     } else {
@@ -254,14 +258,8 @@ impl Printer<'_> {
                     };
                     (key, Some(node), "list", *key_at, *source)
                 }
-                Follow::Key => {
-                    let node = match parent {
-                        Type::Dict { key: named, .. } => {
-                            emitter.selected_entry(at, parent, (&**named, *key_at))
-                        }
-                        _ => None,
-                    };
-                    let Some(node) = node else {
+                Follow::Key(form) => {
+                    let Some(node) = emitter.selected_entry(at, parent, (form, *key_at)) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
                     (key, Some(node), "dictionary", *key_at, *source)
@@ -381,6 +379,7 @@ impl Printer<'_> {
                         Position::Member(index) => Slot::Field(*index),
                         Position::Indexed {
                             key,
+                            key_ty,
                             source,
                             at: key_at,
                         } => {
@@ -403,6 +402,7 @@ impl Printer<'_> {
                                 args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
                                 site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
+                                key_ty: key_ty.clone(),
                                 at: *key_at,
                             }
                         }

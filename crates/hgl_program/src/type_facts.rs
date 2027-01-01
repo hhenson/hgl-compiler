@@ -1501,6 +1501,38 @@ impl Type {
 mod tests {
     use super::*;
 
+    /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
+    /// less its offset, from the first date to the last ("years 1 to 9999").
+    #[test]
+    fn instants_are_counted_from_the_epoch() {
+        const DAY: i64 = 86_400_000_000;
+        let micros = |(year, month, day), hour, offset| {
+            Temporal {
+                date: Some(CalendarDate { year, month, day }),
+                time: Some(ClockTime {
+                    hour,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                }),
+                offset: Some(offset),
+                zone: None,
+            }
+            .epoch_micros()
+        };
+        for (date, days) in [
+            ((1970, 1, 1), 0),
+            ((2000, 3, 1), 11_017),
+            ((1969, 12, 31), -1),
+            ((2026, 9, 3), 20_699),
+            ((9999, 12, 31), 2_932_896),
+        ] {
+            assert_eq!(micros(date, 0, 0), Some(days * DAY), "{date:?}");
+        }
+        assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
+        assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
+    }
+
     /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
     /// arguments, including the comma in singleton and empty sets.
     #[test]

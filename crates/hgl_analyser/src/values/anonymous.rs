@@ -620,6 +620,7 @@ fn close(
     packed_type: &dyn Fn(LocalId, &PackKey) -> Option<Type>,
     checked_projection: &dyn Fn(&Expr) -> bool,
 ) -> AnonymousDefinition {
+    super::held_entries::read_held_entries(&mut body.statements, &body.locals);
     let mut captures = Vec::new();
     let mut packed: Vec<(LocalId, PackKey, Type)> = Vec::new();
     // An entry read as an endpoint anywhere in the body is captured as one,
@@ -770,10 +771,10 @@ fn inputs_first(
         // ERR-14: an enclosing `let` that holds a captured input, whose name
         // an instance may read here again.
         .chain((0..first).filter(|&local| {
-            let Some(crate::hir::Held::Input(at)) = body.locals[local].holds else {
+            let Some(crate::hir::Held::Input(at)) = &body.locals[local].holds else {
                 return false;
             };
-            captures.iter().any(|&held| body.locals[held].at == at)
+            captures.iter().any(|&held| body.locals[held].at == *at)
         }));
     body.locals = order
         .enumerate()
@@ -966,6 +967,14 @@ fn materialize_pack_captures(
                     true
                 }
             });
+        }
+    });
+    // ERR-12: a capture that is a value is narrowed by its name, as any local is.
+    walk_statements_mut(&mut body.statements, &mut |expression| {
+        if let ExprKind::PresentChild(read) = &expression.kind
+            && let ExprKind::Local(local) = read.kind
+        {
+            expression.kind = ExprKind::Narrowed(local);
         }
     });
     pack_captures
