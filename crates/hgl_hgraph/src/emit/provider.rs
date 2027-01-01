@@ -11,7 +11,8 @@
 //! A function is named by [`identifier`] and its types are those of any
 //! value function (`types`). What is written so far is a `native const fn`
 //! of scalars, a nullable of one or a growing list of one, a struct and a
-//! native type of its module; a native type (`natives`); and a native
+//! native type of its module, which can have generic type parameters that none
+//! of these name (`described`); a native type (`natives`); and a native
 //! adaptor of the types `adaptors` takes. Every other native declaration is
 //! reported, and the rest of its module is written.
 
@@ -53,7 +54,13 @@ use super::types::BYTES;
 ///
 /// Format 6 admits a delta as a value (CSVC-20.7). Earlier headers
 /// omitted declarations that needed one.
-pub const FORMAT: u32 = 6;
+///
+/// Format 7 is of a module with a generic native value function, which is given
+/// the description of each type (`described`). Each earlier release left one out.
+pub const FORMAT: u32 = 7;
+
+/// The format that gives a native function the descriptions of types.
+const DESCRIPTIONS: u32 = 7;
 
 /// The first format that carries a distinct delta as a value.
 const DELTA_VALUES: u32 = 6;
