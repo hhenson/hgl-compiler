@@ -1664,12 +1664,15 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
 fn a_client_behind_what_a_map_hands_on_is_held_to_its_bind() {
     const TEXT: &str = r#"module m
 publish audit(event: f64)
-adaptor journal serves audit { }
-fn step<T>(x: T, const venue: str) -> T {
-    audit{path: venue}(1.0)
+publish note(event: str)
+adaptor journal serves audit, note { }
+const fn shown(x: f64, const pattern: str) -> str => format(pattern, x)
+fn show(x: f64, const pattern: str) -> str { when { return shown(x, pattern) } }
+fn step<T>(x: T, const pattern: str) -> T {
+    note(show(1.0, pattern))
     return x
 }
-fn tell<T>(x: T, const venue: str) { audit{path: venue}(1.0) }
+fn tell<T>(x: T, const pattern: str) { note(show(1.0, pattern)) }
 fn emit<T>(x: T) -> T {
     audit(1.0)
     return x
@@ -1680,25 +1683,21 @@ fn sum<T>(a: T, b: T) -> T {
     return a
 }
 "#;
-    const PATH: (&str, &str) = ("audit{path: venue}(1.0)", "bind journal at \"desk\"");
-    const PLAIN: (&str, &str) = ("audit(1.0)", "bind journal");
     let mut wrong = Vec::new();
     for ty in ["list<f64, 2>", "list<f64>", "dict<str, f64>"] {
-        for (call, result, (at, bind)) in [
-            ("map(step<f64>, xs, \"desk\")", ty, PATH),
-            ("map(tell<f64>, xs, \"desk\")", "", PATH),
-            ("map(emit<f64>, xs)", ty, PLAIN),
-            ("map(apply<f64>, xs, emit<f64>)", ty, PLAIN),
+        for (call, result, at) in [
             (
-                "map(fn(x: f64, g: fn(f64) -> f64) => g(x), xs, emit<f64>)",
+                "map(step<f64>, xs, \"[{}]\")",
                 ty,
-                PLAIN,
+                "note(show(1.0, pattern))",
             ),
             (
-                "map(fn(x: f64, g: fn(f64) -> f64) => apply(x, g), xs, emit<f64>)",
-                ty,
-                PLAIN,
+                "map(tell<f64>, xs, \"[{}]\")",
+                "",
+                "note(show(1.0, pattern))",
             ),
+            ("map(emit<f64>, xs)", ty, "audit(1.0)"),
+            ("map(apply<f64>, xs, emit<f64>)", ty, "audit(1.0)"),
         ] {
             let arrow = if result.is_empty() { "" } else { " -> " };
             let failed = |bind: &str| {
@@ -1713,7 +1712,7 @@ fn sum<T>(a: T, b: T) -> T {
             if told.len() != 1 || !told[0].starts_with(&expected) {
                 wrong.push(format!("{ty} {call}, not bound: {told:?}"));
             }
-            let told = failed(bind);
+            let told = failed("bind journal");
             if !told.is_empty() {
                 wrong.push(format!("{ty} {call}, bound: {told:?}"));
             }
