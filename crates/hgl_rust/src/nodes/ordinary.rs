@@ -25,7 +25,7 @@ use hgl_lower::types::unwidened;
 use super::Writer;
 use super::repr::Repr;
 use crate::collections::PATH as COLLECTIONS;
-use crate::composites::{member, together};
+use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
 
 impl Writer<'_> {
@@ -54,6 +54,7 @@ impl Writer<'_> {
                 let assemble = |parts: Vec<String>| together(parts.into_iter());
                 self.assembled(make, &forms, assemble, depth)
             }
+            Some(Repr::Moved(shape)) => self.make_change(make, &shape, depth),
             _ => {
                 let what = format!("a value of the type `{}` outside a result", value.ty);
                 self.missing(value.at, what)
@@ -73,6 +74,9 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
+                return self.moved_field(&of.of, *place, depth);
             }
             (Step::Key(key), Some(Repr::Entries(held, _))) => (key, held),
             _ => {
@@ -108,7 +112,7 @@ impl Writer<'_> {
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
-    fn held_value(&mut self, value: &Value, depth: usize) -> String {
+    pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
         if let Some(of) = &value.member
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())

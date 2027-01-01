@@ -1,0 +1,114 @@
+module demo.places_and_changes
+
+# FN-15, LIST-1, LIST-2, COLL-4, ERR-6: a list, a set and a dictionary inside a local are
+# changed in place, and a copy taken before is as it was.
+struct Desk {
+    name: str
+    sizes: list<i64>
+}
+const fn grouped(ids: list<str>, sizes: list<i64>) -> dict<str, list<i64>> {
+    var groups: dict<str, list<i64>> = {:}
+    for i in 0..<len(ids) {
+        if !has(groups, ids[i]) { groups[ids[i]] = [] }
+        append(groups[ids[i]], sizes[i])
+    }
+    return groups
+}
+fn trimmed(ids: set<str>, id: str) -> i64 {
+    when {
+        var rows: list<set<str>> = [ids, ids]
+        remove(rows[-1], id)
+        return len(rows[0]) * 10 + len(rows[1])
+    }
+}
+test a_place_inside_a_local {
+    assert grouped(["a", "b", "a"], [1, 2, 3]) == {"a": [1, 3], "b": [2]}
+    var rows: list<list<i64>> = [[1], [2]]
+    let before = rows
+    append(rows[0], len(rows))
+    extend(rows[-1], rows[0])
+    assert rows == [[1, 2], [2, 1, 2]]
+    assert before == [[1], [2]]
+    var desk = Desk(name: "x", sizes: [])
+    append(desk.sizes, 5)
+    assert desk == Desk(name: "x", sizes: [5])
+    var books: dict<str, dict<str, i64>> = {"g": {"a": 1, "b": 2}}
+    remove(books["g"], "a")
+    remove(books["g"], "c")
+    assert books == {"g": {"b": 2}}
+    assert raises("value.index_out_of_range") { append(rows[2], 1) }
+    assert raises("value.missing_key") { remove(books["h"], "b") }
+    assert eval trimmed([{"a", "b"}, _], ["a", "c"]) == [21, 22]
+}
+
+# TYPE-16c, END-3: the change of each entry that is a struct, in a loop and at a key.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn bids(book: dict<str, Quote>) -> i64 {
+    when modified(book) {
+        var sum = 0
+        for id, change in delta_value(book).updated {
+            let bid = change.bid
+            if bid != null { sum += bid }
+        }
+        return sum
+    }
+}
+fn ask_of(book: dict<str, Quote>, id: str) -> i64 {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, id) {
+            let ask = change.updated[id].ask
+            if ask != null { return ask }
+        }
+    }
+}
+test the_change_of_a_struct {
+    assert eval bids([
+        {"a": Quote(bid: 1, ask: 9), "b": Quote(bid: 2, ask: 9)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 8)}),
+        delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 5)}, removed: {"a",}),
+    ]) == [3, 0, 5]
+    assert eval ask_of([
+        {"a": Quote(bid: 1, ask: 9)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 2)}),
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 8)}),
+    ], ["a"]) == [9, _, 8]
+}
+
+# TYPE-16c: that of an entry that is a tuple, and that of a fixed list.
+fn size_of(pairs: dict<str, tuple<i64, bool>>, id: str) -> i64 {
+    when modified(pairs) {
+        let change = delta_value(pairs)
+        if has(change.updated, id) {
+            let size = change.updated[id].updated[0]
+            if size != null { return size }
+        }
+    }
+}
+fn steps_of(rows: dict<str, list<i64, 2>>, id: str) -> i64 {
+    when modified(rows) {
+        let change = delta_value(rows)
+        var sum = 0
+        if has(change.updated, id) {
+            for i, step in change.updated[id].updated { sum += 100 * i + step }
+        }
+        return sum
+    }
+}
+test the_change_of_a_tuple_and_of_a_list {
+    assert eval size_of([
+        {"a": (1, true)},
+        delta<dict<str, tuple<i64, bool>>>(updated: {"a": (null, false)}),
+        delta<dict<str, tuple<i64, bool>>>(updated: {"a": (3, null)}),
+    ], ["a"]) == [1, _, 3]
+    assert eval steps_of([
+        {"a": [1, 2]},
+        delta<dict<str, list<i64, 2>>>(updated: {"a": delta<list<i64, 2>>(updated: {1: 5})}),
+        {"b": [7, 7]},
+    ], ["a"]) == [103, 105, 0]
+}
+
+# eval-run: compiler, 3 tests: places inside a local, and the change of each entry that has parts, by one record for both targets

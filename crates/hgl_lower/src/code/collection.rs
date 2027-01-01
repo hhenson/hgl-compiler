@@ -32,10 +32,10 @@ pub enum Collection {
     Invalidate(Option<Box<Value>>),
 }
 
-/// A property of the change of a set or a dictionary (TYPE-16c).
+/// A property of a change (TYPE-16c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changes {
-    /// `added` of a set, or `updated` of a dictionary.
+    /// `added` of a set, or `updated` of a dictionary, a list or a tuple.
     Given,
     /// `removed`.
     Removed,
