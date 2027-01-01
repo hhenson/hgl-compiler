@@ -548,7 +548,7 @@ impl<'a> Witness<'a> {
         let ty = self
             .ty
             .and_then(|ty| type_part(supplied_as(ty, shape)?, index))
-            .filter(|ty| !matches!(ty, Type::Unknown));
+            .filter(|ty| !matches!(ty, Type::Unknown | Type::Hole));
         let written = self.value.map(|value| (value, &value.kind));
         let entries: Vec<&'a Expr> = match (shape, written) {
             // ERR-2, GEN-41: a written tag supplies a value on just one side.

@@ -79,11 +79,18 @@ pub(super) const ELSEWHERE: &[super::Elsewhere] = &[
     requires E in enum && invalid == .fail"#, NUMBER),
 ];
 
-/// Bindings ahead of the pinned core (NATIVE-1, hgl_core#950).
+/// Bindings ahead of the pinned core with no Rust body in the table (NATIVE-1,
+/// hgl_core#950, hgl_core#1046). Those with one are in `temporal::AHEAD`.
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const AHEAD: &[super::Deferred] = &[
     ("native const fn _set_has<T>(store: set<T>, key: T) -> bool", HELD),
+    ("native const fn zoned_at(instant: datetime, zone: timezone) -> zoned_datetime", ZONES),
+    ("native const fn zoned_from_local(local: civil_datetime, zone: timezone) -> zoned_datetime", ZONES),
+    ("native const fn zoned_instant(value: zoned_datetime) -> datetime", ZONES),
+    ("native const fn zoned_zone(value: zoned_datetime) -> timezone", ZONES),
+    ("native const fn timezone_name(zone: timezone) -> str", ZONES),
+    ("native const fn timezone_named(name: str) -> result<timezone, error>", ZONES),
 ];
 
 /// The declarations with no Rust body in the table.

@@ -151,16 +151,9 @@ impl TestCandidateScope {
     }
 
     /// The part of an instance's key and name that tells the view apart.
-    pub fn text(self) -> String {
-        self.describe(self.module)
-    }
-
-    /// Names the view without depending on the order of the program's modules.
-    pub(crate) fn source_text(self, program: &Program) -> String {
-        self.describe(&program.modules[self.module].path)
-    }
-
-    fn describe(self, module: impl std::fmt::Display) -> String {
+    /// It does not depend on the order of the program's modules.
+    pub fn text(self, program: &Program) -> String {
+        let module = &program.modules[self.module].path;
         match self.view {
             View::Tests => format!("test candidates[{module}]"),
             View::Application => format!("application types[{module}]"),
