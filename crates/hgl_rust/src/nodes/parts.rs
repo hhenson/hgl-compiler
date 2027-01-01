@@ -480,7 +480,9 @@ impl Writer<'_> {
     /// The views of the part `of` of an input, which has parts itself. `None` where it
     /// is declined.
     pub(super) fn part_views(&mut self, of: &Part, at: Location, depth: usize) -> Option<String> {
-        let Found { held, place, shape } = self.found(of, at, depth)?;
+        let Found {
+            held, place, shape, ..
+        } = self.found(of, at, depth)?;
         if held == Held::Views && shape.is_kept() {
             return Some(place);
         }
