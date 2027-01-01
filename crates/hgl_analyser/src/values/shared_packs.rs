@@ -2442,11 +2442,11 @@ pub(super) fn entry_of(
 /// GEN-2, GEN-17: the first forwarding callback to fix this position
 /// decides its type. Values supply only the remaining positions. A value
 /// given by `name` has the type of the input it names (FN-8b).
-pub(super) fn fixed_input(
-    prefixes: &[TypePackArgument],
+pub(super) fn fixed_input<'p>(
+    prefixes: &'p [TypePackArgument],
     parameter: usize,
     (name, position): (Option<&str>, usize),
-) -> Option<&Type> {
+) -> Option<&'p Type> {
     prefixes
         .iter()
         .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
