@@ -18,11 +18,15 @@ mod markdown;
 #[path = "common/rules.rs"]
 mod rules;
 
+use std::path::PathBuf;
+use std::process::Command;
+
 use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, other_tests, pages, part_links, run_commands, shown_code,
-    shown_places, sources_accepted, table_code, tests_not_run, unmet_tests, unregistered,
+    examples_index, index, links, other_tests, pages, part_links, run_commands, selection,
+    shown_code, shown_places, sources_accepted, table_code, tests_not_run, unmet_tests,
+    unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use markdown::read_text;
@@ -73,7 +77,7 @@ fn the_cheat_sheets_rejection_cases_pass() {
 #[test]
 fn the_cheat_sheets_manifest_and_library_are_accepted() {
     let run = |arguments: &[&str]| {
-        let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(cheat_sheet().sources)
             .args(arguments)
             .output()
@@ -124,18 +128,36 @@ fn the_commands_of_an_example_run_all_its_tests() {
     let root = scratch("tests-not-run");
     let source = "module m\ntest unit { assert true }\nintegration_test live { assert true }\n";
     write(&root, "m.hgl", source);
-    let cases: [(&str, &[&str]); 5] = [
-        ("--target hgraph", &["`live`"]),
-        ("--target hgraph --integration", &[]),
-        ("--target hgraph --integration-only", &["`unit`"]),
-        ("--target hgraph --test unit", &["`unit`", "`live`"]),
-        ("", &["`unit`", "`live`"]),
+    write(&root, "part/n.hgl", "module n\n");
+    let both: &[&str] = &["`unit`", "`live`"];
+    // The manifest's `source`, where there is one, and the command's arguments.
+    let cases: [(Option<&str>, &str, &[&str]); 12] = [
+        (None, ". --target hgraph", &["`live`"]),
+        (None, ". --target hgraph --integration", &[]),
+        (None, ". --target hgraph --integration-only", &["`unit`"]),
+        (
+            None,
+            ". --target hgraph --results-json out.json",
+            &["`live`"],
+        ),
+        (None, ". --target hgraph --test unit", both),
+        (None, ". --target hgraph --debug-build out", both),
+        (None, ".", both),
+        // A command for some of the sources says nothing of the others.
+        (None, "part/n.hgl --target hgraph --integration", both),
+        (None, "part --target hgraph --integration", both),
+        (None, "--target hgraph", both),
+        (Some("."), "--target hgraph", &["`live`"]),
+        (Some("part"), "--target hgraph", both),
     ];
-    for (options, left) in cases {
-        let shown = format!("```console\n$ hgl test . {options}\n```\n");
+    for (source, arguments, left) in cases {
+        if let Some(source) = source {
+            write(&root, "hgl.toml", &format!("source = [\"{source}\"]\n"));
+        }
+        let shown = format!("```console\n$ hgl test {arguments}\n```\n");
         write(&root, "README.md", &shown);
         let found = problems(&root);
-        assert_eq!(found.len(), left.len(), "{options}: {found:?}");
+        assert_eq!(found.len(), left.len(), "{arguments}: {found:?}");
         for name in left {
             rejects(&found, name);
         }
@@ -504,32 +526,47 @@ not run  executable  sheet.units::smoke
     assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }
 
-/// #5379: after the changed tests of the cheat sheet, the run of the others takes
-/// each that `hgl test` lists, and none of those again.
+/// #5379: the run of the changed tests of the cheat sheet and that of the others
+/// take each test that `hgl test` lists, once. Here the changed one is a rejection
+/// case, which is checked without a target too.
 #[test]
 fn the_other_tests_are_those_that_did_not_run() {
-    let listing = "\
-passed   rejection   sheet.values::rejected
-not run  executable  sheet.values::holds
-not run  executable  sheet.units::holds
-rejection cases: 1 passed, 0 failed
-executable cases: 2 not run: no target was given to run a test on
-";
-    assert_eq!(
-        other_tests(listing, &["sheet.values::holds", "sheet.live::gone"]),
-        ["sheet.units::holds"]
-    );
+    const CHANGED: &str = "sheet.tests::imported_helper";
+    let sheet = cheat_sheet();
+    let listed = |files: &[PathBuf], names: &[&str]| -> Vec<String> {
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(&sheet.sources)
+            .args(["test", "."])
+            .args(selection(files, names))
+            .output()
+            .expect("the hgl binary runs");
+        let listing = text(&output.stdout);
+        // With no target `hgl test` runs no test, and exits with 2 where it lists one.
+        let status = if listing.contains("not run  ") { 2 } else { 0 };
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{listing}{errors}");
+        let mut names: Vec<_> = listing
+            .lines()
+            .filter_map(|line| {
+                let rejected = line.strip_prefix("passed   rejection   ");
+                // The name of a declaration's case is its place and has a space.
+                line.strip_prefix("not run  executable  ")
+                    .or(rejected.filter(|name| !name.contains(' ')))
+            })
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names
+    };
+    let changed = listed(&["test_imports.hgl".into()], &[CHANGED]);
+    assert_eq!(changed, [CHANGED]);
 
-    // The list of the sheet itself.
-    let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .current_dir(cheat_sheet().sources)
-        .args(["test", "."])
-        .output()
-        .expect("the hgl binary runs");
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
-    let listing = text(&output.stdout);
-    let all = other_tests(&listing, &[]);
-    assert!(all.len() > 1, "{listing}");
-    assert!(all.iter().all(|name| name.contains("::")), "{all:?}");
-    assert_eq!(other_tests(&listing, &all[..1]), all[1..]);
+    let others = other_tests(&sheet, &[CHANGED]);
+    assert!(others.len() > 1, "{others:?}");
+    let names: Vec<_> = others.iter().map(String::as_str).collect();
+    let ran = listed(&[], &names);
+    assert!(!ran.contains(&CHANGED.to_owned()), "{ran:?}");
+    let mut both = [changed, ran].concat();
+    both.sort();
+    assert_eq!(both, listed(&[], &[]));
 }

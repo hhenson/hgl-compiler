@@ -742,7 +742,7 @@ esac
         let tree = root.path();
         fs::write(
             tree.join("target/debug/changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
         )?;
         for paths in ["changed-test-paths", "changed-and-removed-paths"] {
             fs::write(
@@ -1042,7 +1042,7 @@ esac
         let tree = root.path();
         fs::write(
             tree.join("target/debug/changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
         )?;
         for paths in ["changed-test-paths", "changed-and-removed-paths"] {
             fs::write(
@@ -1084,7 +1084,7 @@ esac
         )?;
         fs::write(
             tree.join("target/debug/changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
         )?;
         // A source that left the folder of its document still runs that case.
         fs::write(
@@ -1175,6 +1175,9 @@ esac
             let mut env = gate["env"].as_table().unwrap().clone();
             // Only the gate retries a failed program.
             env.remove("HGL_AI_RETRY_PROGRAMS");
+            // Only the Linux gate takes objects of earlier runs (#5595).
+            let kept = env.remove("HGL_SDK_KEPT_OBJECTS");
+            assert_eq!(kept.is_some(), prefix.is_empty(), "{prefix}gate-sdk");
             for (name, trigger, first) in [
                 ("run", "workflow-dispatch", "step:check-changed-fixtures"),
                 ("gate", "workflow-dispatch", "step:check-lists"),

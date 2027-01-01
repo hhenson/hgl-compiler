@@ -33,14 +33,16 @@
 //! for each document.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
-use hgl_driver::source::parse_program_as_written;
+use hgl_driver::source::{parse_program, parse_program_as_written};
 use hgl_driver::tree::SourcePath;
+use hgl_manifest::Manifest;
 use hgl_parser::ast::{AstNode, TestDecl};
+use hgl_runner::{CaseSelection, Selection};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -1051,67 +1053,81 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
 
 /// Runs the tests of the sources of `checked` as [`run_sources`] does, without
 /// `ran`, each `module::name`, which ran before (#5379). `hgl test` has no option
-/// that leaves a test out, so its own list, made with no target, names the others.
+/// that leaves a test out, so the others are named. It checks the rejection cases
+/// of declarations and imports in every run, whatever tests are named (TST-14).
 pub fn run_other_sources(checked: &Checked, scratch: &Path, ran: &[&str]) -> Vec<String> {
-    let listed = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", "."])
-        .current_dir(&checked.sources)
-        .output()
-        .expect("the hgl binary runs");
-    let listing = String::from_utf8_lossy(&listed.stdout).replace("\r\n", "\n");
-    // With no target `hgl test` runs no test, and exits with 2 where it lists one.
-    let accepted = matches!(listed.status.code(), Some(0 | 2));
-    if !accepted || other_tests(&listing, &[]).is_empty() {
-        return vec![format!(
-            "{}: `hgl test .` did not list its tests ({})\n{listing}{}",
-            checked.name(),
-            exit_status_text(listed.status),
-            String::from_utf8_lossy(&listed.stderr)
-        )];
-    }
-    let others = other_tests(&listing, ran);
+    let others = other_tests(checked, ran);
     if others.is_empty() {
         // A run with no name would take every test.
         return Vec::new();
     }
+    let others: Vec<_> = others.iter().map(String::as_str).collect();
     run_tests(checked, scratch, &[], &others)
 }
 
-/// The executable tests, each `module::name`, that `listing` has beside those of
-/// `ran`: what `hgl test` prints with no target. It leaves integration tests out,
-/// and has checked the rejection cases itself.
-pub fn other_tests<'a>(listing: &'a str, ran: &[&str]) -> Vec<&'a str> {
-    listing
-        .lines()
-        .filter_map(|line| line.strip_prefix("not run  executable  "))
-        .filter(|name| !ran.contains(name))
+/// The tests of the sources of `checked` beside those of `ran`, each as `hgl test`
+/// names it, `module::name`: those to run, documentation examples among them, and
+/// those to be rejected. It leaves integration tests out, as `hgl test` does, and
+/// checks no rejection case: one of `ran` would be checked again (#5379).
+pub fn other_tests(checked: &Checked, ran: &[&str]) -> Vec<String> {
+    let name = checked.name();
+    let roots = [SourcePath::given(checked.sources.clone())];
+    let list = move || {
+        let parsed = parse_program(&roots, Default::default(), true).expect("sources");
+        // No source is selected, so no case is checked, and all are listed.
+        let selection = Selection {
+            source_files: Some(Default::default()),
+            ..Selection::default()
+        };
+        let prepared = hgl_runner::prepare_all(
+            &parsed.sources,
+            &parsed.files,
+            &parsed.kept,
+            &parsed.diagnostics,
+            &selection,
+            &[],
+        );
+        let report = prepared.report;
+        assert!(
+            !report.prevented(),
+            "{name}: the tests cannot be listed: {:?} {:?}",
+            report.problems,
+            report.surviving
+        );
+        let executable = report.cases.into_iter();
+        let rejected = prepared.rejection_owners.into_iter();
+        executable
+            .map(|case| (case.identity, case.selection))
+            .chain(rejected.map(|owner| (owner.identity, owner.selection)))
+            .filter(|(_, selection)| *selection == CaseSelection::Named { integration: false })
+            .map(|(identity, _)| identity)
+            .collect::<Vec<_>>()
+    };
+    // The analyser needs more than a test's thread has.
+    let all = std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(Default::default()))
+        .spawn(list)
+        .expect("a thread starts")
+        .join()
+        .expect("the tests are listed");
+    all.into_iter()
+        .filter(|name| !ran.contains(&name.as_str()))
         .collect()
 }
 
 /// The tests of an example that none of the commands in its README runs, each as
 /// its source and name. A change that edits one relies on the commands for it
-/// (#5379), so a target, and no name or path, has to be given.
+/// (#5379).
 pub fn tests_not_run(document: &Document) -> Vec<String> {
     let commands = match commands(document) {
         Ok(commands) => commands,
         Err(problems) => return problems,
     };
-    let runs = |integration: bool| {
-        commands.iter().any(|command| {
-            let has = |option: &str| command.arguments.iter().any(|given| given == option);
-            command.arguments.first().is_some_and(|name| name == "test")
-                && has("--target")
-                && !["--test", "--test-path", "--rejections-only"]
-                    .iter()
-                    .any(|option| has(option))
-                && if integration {
-                    has("--integration") || has("--integration-only")
-                } else {
-                    !has("--integration-only")
-                }
-        })
-    };
-    let run = [runs(false), runs(true)];
+    let kinds: Vec<_> = commands
+        .iter()
+        .map(|command| tests_run_by(document, command))
+        .collect();
+    let run = [0, 1].map(|kind| kinds.iter().any(|kinds| kinds[kind]));
     let roots = [SourcePath::given(document.sources.clone())];
     let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
     let mut problems = Vec::new();
@@ -1121,7 +1137,8 @@ pub fn tests_not_run(document: &Document) -> Vec<String> {
                 && !run[usize::from(test.is_integration())]
             {
                 problems.push(format!(
-                    "{}: no command of the document runs the test `{}`",
+                    "{}: the test `{}` is run by no command of the document that takes all \
+                     its sources",
                     parsed.sources.file(file.file).name(),
                     name.text()
                 ));
@@ -1129,6 +1146,44 @@ pub fn tests_not_run(document: &Document) -> Vec<String> {
         }
     }
     problems
+}
+
+/// Whether `command` runs every unit test of the document, and whether it runs
+/// every integration test. It is `hgl test` on a target over the whole folder: with
+/// the root `.`, or with none where the document's `hgl.toml` names that root. An
+/// option not known here may select fewer tests, so a command with one counts for
+/// none.
+fn tests_run_by(document: &Document, command: &Command) -> [bool; 2] {
+    let mut arguments = command.arguments.iter().map(String::as_str);
+    if arguments.next() != Some("test") || command.status != 0 {
+        return [false; 2];
+    }
+    let mut roots = Vec::new();
+    let mut target = false;
+    let mut kinds = [true, false];
+    while let Some(argument) = arguments.next() {
+        match argument {
+            "--target" => {
+                target = true;
+                arguments.next();
+            }
+            "--jobs" | "--optimise" | "--results-json" => {
+                arguments.next();
+            }
+            "--integration" => kinds = [true, true],
+            "--integration-only" => kinds = [false, true],
+            option if option.starts_with('-') => return [false; 2],
+            root => roots.push(PathBuf::from(root)),
+        }
+    }
+    if roots.is_empty()
+        && let Ok(project) = Manifest::read_project(&document.sources.join("hgl.toml"))
+    {
+        let Manifest { source, tests, .. } = project.manifest;
+        roots.extend(source.into_iter().chain(tests).flatten());
+    }
+    let whole = roots.iter().any(|root| root == Path::new("."));
+    if target && whole { kinds } else { [false; 2] }
 }
 
 /// Runs the tests `names`, each `module::name`, in `files`, paths in the
@@ -1141,16 +1196,20 @@ pub fn run_tests(
     files: &[PathBuf],
     names: &[&str],
 ) -> Vec<String> {
-    let mut selection: Vec<&OsStr> = Vec::new();
-    for file in files {
-        selection.extend([OsStr::new("--test-path"), file.as_os_str()]);
-    }
-    for name in names {
-        selection.extend([OsStr::new("--test"), OsStr::new(name)]);
-    }
-    hgraph_tests(checked, scratch, &selection, |output| {
+    hgraph_tests(checked, scratch, &selection(files, names), |output| {
         unmet_tests(output, names)
     })
+}
+
+/// The options by which `hgl test` takes the tests `names` in `files`.
+pub fn selection(files: &[PathBuf], names: &[&str]) -> Vec<OsString> {
+    let files = files
+        .iter()
+        .flat_map(|file| [OsString::from("--test-path"), file.into()]);
+    let names = names
+        .iter()
+        .flat_map(|name| [OsString::from("--test"), name.into()]);
+    files.chain(names).collect()
 }
 
 /// Runs `hgl test` with the arguments `selection` on hgraph, in a copy of the
@@ -1159,7 +1218,7 @@ pub fn run_tests(
 fn hgraph_tests(
     checked: &Checked,
     scratch: &Path,
-    selection: &[&OsStr],
+    selection: &[OsString],
     judge: impl FnOnce(&str) -> Vec<String>,
 ) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
