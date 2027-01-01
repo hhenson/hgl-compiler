@@ -195,6 +195,8 @@ test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
     assert_eq!(
         said,
         [
+            // As a connection of its own. An `atomic` of it is written.
+            "4: the field `levels: list<i64>` of the struct `Sizes`",
             "5: the field `next: Node?` of the struct `Node`",
             "10: the type `atomic<Node>` of the input `node`",
         ]

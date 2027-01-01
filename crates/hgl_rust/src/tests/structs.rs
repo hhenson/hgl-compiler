@@ -163,7 +163,7 @@ fn every_other_struct_form_is_named() {
         "struct Prices { last: rolling_window<i64, 2> }
 struct Box<T> { value: T }
 struct Row { notes: list<str> }
-struct Node { next: list<Node, 2> }
+struct Node { next: Node? }
 fn node(shape: Shape) -> Shape { when { return shape } }
 const fn area(shape: Shape) -> i64 => 1
 fn lifted(round: Round) -> i64 => area(round)
@@ -183,7 +183,7 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
         [
             "5: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
             "7: the field `notes: list<str>` of the struct `Row`",
-            "8: the field `next: list<Node, 2>` of the struct `Node`",
+            "8: the field `next: Node?` of the struct `Node`",
             "9: the type `Shape` of the input `shape`",
             "10: the parameter type `Shape` of `area`",
             "11: the type `Shape`",
