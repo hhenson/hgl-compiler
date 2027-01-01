@@ -31,6 +31,12 @@ export adaptor display serves temperature, line {
 export fn shown() -> f64 => temperature()
 export fn state_of_the_line() -> str => line()
 
+# The newest temperature in the scale that `scale` gives.
+fn shown_in(scale: fn(f64) -> f64) -> f64 => scale(temperature())
+
+fn fahrenheit(celsius: f64) -> f64 => celsius * 1.8 + 32.0
+export fn shown_in_fahrenheit() -> f64 => shown_in(fahrenheit)
+
 # ---- A recorded station ----------------------------------------------------------
 
 # Once it is asked, one reading each `every`. Later commands change nothing.
@@ -87,6 +93,13 @@ test each_reading_is_shown {
     bind recorded{degrees: [18.5, 19.0]}
     # A reading reaches the display one smallest step after it is sent.
     assert eval shown() == [1.000001s: 18.5, 2.000001s: 19.0]
+}
+
+test a_reading_is_shown_in_fahrenheit {
+    bind display
+    bind watchful
+    bind recorded{degrees: [20.0, 25.0]}
+    assert eval shown_in_fahrenheit() == [1.000001s: 68.0, 2.000001s: 77.0]
 }
 
 test the_newest_is_shown_to_who_comes_back {

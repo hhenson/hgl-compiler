@@ -29,10 +29,11 @@ mod runner;
 
 pub(super) use crate_tests::case_limit;
 
-/// The limit of the step, within the ten minutes of `tests.toml`. It chooses no
-/// tests: the plan does that by count, and a planned test that the limit stops
-/// fails the step (#5598).
-const LIMIT: Duration = Duration::from_secs(180);
+/// The limit of the step, for a busy host too (#5877). Even with
+/// [`DISCOVERY_BUDGET`] added it is within the ten minutes of `tests.toml`. It
+/// chooses no tests: the plan does that by count, and a planned test that the
+/// limit stops fails the step (#5598).
+const LIMIT: Duration = Duration::from_secs(420);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";

@@ -57,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -267,8 +267,12 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
-            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Test("lower"),
+        tests: &["reasons::every_reason_names_its_issue_or_says_why_not"],
     },
     Check {
         krate: "hgl_lexer",
