@@ -1089,6 +1089,56 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// GEN-2, GEN-5: whether `value`, the reading of `node` with nothing
+    /// expected of it, is a call of an operator whose result only its place
+    /// says.
+    fn awaits_place(&self, node: &SourceUse, value: &Expr) -> bool {
+        matches!(value.ty, Type::Unknown)
+            && matches!(value.kind, ExprKind::Call { .. })
+            && self.calls_operator(node)
+    }
+
+    /// Whether `node`, read as `value`, takes its type from its place, as an
+    /// argument of a call by name does ([`Typer::give`]).
+    pub(in crate::values) fn typed_in_place(&self, node: &SourceUse, value: &Expr) -> bool {
+        typed_by_place(node) || self.awaits_place(node, value)
+    }
+
+    /// The argument `node` in the place `position`, already read as `value`
+    /// with nothing expected of it. A candidate gives it the type of its
+    /// place where it would give [`Typer::give`]'s reading one (GEN-2e).
+    pub(in crate::values) fn given_as_read(
+        &self,
+        position: usize,
+        node: SourceUse,
+        value: Expr,
+    ) -> Given {
+        let alone = self.settled_alone(&node, &value);
+        let by_place = alone.is_none() && self.typed_in_place(&node, &value);
+        Given {
+            alone,
+            by_place,
+            retried: by_place,
+            ..Given::read(position, node, value)
+        }
+    }
+
+    /// GEN-7: whether `given`, an operand in a graph, waits for a type that
+    /// only an instance settles. What takes its type from its place, or some
+    /// of it, waits for the candidate alone. In the instance, `replaying`, its
+    /// category has to be known too.
+    pub(in crate::values) fn operand_waits(&self, given: &Given, replaying: bool) -> bool {
+        if self.listed_value(&given.value).is_some() {
+            return false;
+        }
+        if given.by_place || undecided(given) {
+            return self.contextual_operator_argument_pending(&given.value, replaying)
+                || replaying && self.still_settles(&given.value);
+        }
+        !whole(&given.value.ty)
+            || replaying && self.category(&given.value) == ValueCategory::Unsettled
+    }
+
     /// A first reading with an optional hint. The caller decides which
     /// parts of that hint constrain candidate selection.
     fn give_in(
@@ -1114,9 +1164,7 @@ impl<'a> Typer<'a> {
         if !by_place
             && hint.is_none()
             && self.results.diagnostics.len() == mark.results.diagnostics
-            && matches!(value.ty, Type::Unknown)
-            && matches!(value.kind, ExprKind::Call { .. })
-            && self.calls_operator(&node)
+            && self.awaits_place(&node, &value)
         {
             by_place = true;
         }
