@@ -79,7 +79,8 @@ fn later_quote(held: MarketQuote?, next: MarketQuote?) -> MarketQuote? => next
 fn last_symbol(named: SymbolQuote, priced: PricedQuote) -> str {
     let quotes: list<MarketQuote?> = [named as MarketQuote, priced as MarketQuote]
     let nothing: MarketQuote? = null
-    return quoted_symbol(reduce(later_quote, quotes, nothing))
+    let last = reduce<MarketQuote?, MarketQuote?, list<MarketQuote?>>(later_quote, quotes, nothing)
+    return quoted_symbol(last)
 }
 
 # RED-5, TIME-9a: the fold passes over a quote until its symbol arrives.

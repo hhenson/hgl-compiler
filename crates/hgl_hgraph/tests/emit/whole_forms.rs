@@ -760,13 +760,10 @@ fn plain_abstract_connections_cross_graph_boundaries() {
 /// a dispatch with the struct it was given.
 #[test]
 fn abstract_nullables_cross_graph_boundaries() {
-    let shapes =
-        include_str!("../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.shapes.hgl");
-    let cases = include_str!(
-        "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.crossings.hgl"
-    );
+    let cases =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/nullable/given.crossings.hgl");
     let emitted = super::emit_with(
-        &[("given.shapes.hgl", shapes), ("given.crossings.hgl", cases)],
+        &[("given.crossings.hgl", cases)],
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
@@ -801,9 +798,9 @@ fn told(shape: Shape?) -> str { when { return "told" } }
 dispatch named(what: atomic<Order>, shape: Shape?) -> str
 impl fn named(what: atomic<Single>, shape: Shape?) -> str => told(shape)
 impl fn named(what: atomic<Nested>, shape: Shape?) -> str => named(not_null(what.on), shape)
-fn start(what: atomic<Order>, round: Round) -> str => named(what, round as Shape)
+fn begin(what: atomic<Order>, round: Round) -> str => named(what, round as Shape)
 test parts {
-    assert eval start(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["told"]
+    assert eval begin(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["told"]
 }
 "#;
     let emitted = super::emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);

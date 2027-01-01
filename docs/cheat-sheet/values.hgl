@@ -1261,7 +1261,7 @@ fn take_optional(total: Shape?, item: Shape?) -> Shape? => item
 fn last_optional(a: Round, b: Round) -> f64 {
     let row: list<Shape?> = [a as Shape, b as Shape]
     let nothing: Shape? = null
-    return optional_radius(reduce(take_optional, row, nothing))
+    return optional_radius(reduce<Shape?, Shape?, list<Shape?>>(take_optional, row, nothing))
 }
 
 abstract struct Job { id: str }

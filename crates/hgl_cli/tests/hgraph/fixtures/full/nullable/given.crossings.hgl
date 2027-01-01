@@ -3,7 +3,21 @@ module given.crossings
 # TIME-9a.1, TYPE-9: a `Flat?` keeps the struct it was given, and each field its own
 # validity, where it crosses a capture, a step of an ordered fold or a dispatch.
 
-use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Tile : Flat { edge: f64 }
+
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
 
 fn as_flat(shape: Shape) -> Flat? => shape as Flat
 
@@ -75,33 +89,34 @@ test a_capture {
     assert eval retried_chosen(side: [false, true], tile: [tile], square: [square]) == [_, 2.0]
 }
 
-# RED-2, RED-5: the accumulator and the members of an ordered fold.
+# RED-2, RED-5: the accumulator and the members of an ordered fold. The types are
+# written, as a seed of `Flat?` alone gives the accumulator `Flat`.
 fn pick(total: Flat?, next: Flat?) -> Flat? => next
 
 fn keep_total(total: Flat?, next: Flat?) -> Flat? => total
 
 fn folded(a: Tile, b: Tile) -> f64 {
     let row: list<Flat?> = [as_flat(a), as_flat(b)]
-    return edge_of(reduce(pick, row, as_flat(a)))
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, as_flat(a)))
 }
 
 # TIME-9a.1: a null seed has no struct, and each step gives a tile.
 fn from_null(a: Tile, b: Tile) -> f64 {
     let row: list<Flat?> = [as_flat(a), as_flat(b)]
     let seed: Flat? = null
-    return edge_of(reduce(pick, row, seed))
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, seed))
 }
 
 fn null_kept(a: Tile, b: Tile) -> f64 {
     let row: list<Flat?> = [as_flat(a), as_flat(b)]
     let seed: Flat? = null
-    return edge_of(reduce(keep_total, row, seed))
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(keep_total, row, seed))
 }
 
 # A member that holds a null is a member (RED-2), and has no struct.
 fn null_last(a: Tile, square: Square) -> f64 {
     let row: list<Flat?> = [as_flat(a), as_flat(square)]
-    return edge_of(reduce(pick, row, as_flat(a)))
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, as_flat(a)))
 }
 
 fn add_edge(total: f64, next: Flat?) -> f64 => total + edge_of(next)
@@ -117,7 +132,7 @@ fn pick_node(total: Flat?, next: Flat?) -> Flat? { when { return next } }
 fn by_node(a: Tile, b: Tile) -> str {
     let row: list<Flat?> = [as_flat(a), as_flat(b)]
     let seed: Flat? = null
-    return told(reduce(pick_node, row, seed))
+    return told(reduce<Flat?, Flat?, list<Flat?>>(pick_node, row, seed))
 }
 
 # TIME-9a.1: a square and a round have `Shape` alone in common.
