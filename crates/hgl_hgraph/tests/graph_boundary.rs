@@ -48,8 +48,9 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-4, TYPE-5: emit an empty dictionary default with its field type.
     ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
-    // Child paths start at 0148ccf85 (#3582).
-    ("endpoints.rs", 38, 16),
+    // Child paths start at 0148ccf85 (#3582). END-3, ERR-14: `delta_value` taken as
+    // a `result` names its form and the two that it reads.
+    ("endpoints.rs", 38, 19),
 ];
 
 // N5 at f9069c4ce8 (#3781). Stmt paths in statements.rs fell from 25

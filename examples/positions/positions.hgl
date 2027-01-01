@@ -547,3 +547,26 @@ dispatch charge(fee: atomic<Fee>, quantity: i64) -> i64
 test no_fees_yet {
     assert eval charge(fee: [_], quantity: [100]) == []
 }
+
+/** What one venue shows of an instrument: the sizes on each side, the best price first. */
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+
+/** How many more are bid for than offered at the best prices, while trading is not halted. */
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
+}

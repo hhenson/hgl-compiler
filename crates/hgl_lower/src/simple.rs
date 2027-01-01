@@ -66,13 +66,21 @@ pub fn nullable_payload(value: &Expr) -> Option<Expr> {
     })
 }
 
-/// A leaf of a composite that is written out: a part of a scalar type.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A leaf of a composite that is written out: a part of a scalar type, an enum or the
+/// nullable of one.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Leaf<'a> {
     /// A number or a truth value, fitted to the part's type (EXPR-5).
     Simple(Simple),
     /// A `str` literal, escapes decoded (LEX-8).
     Text(&'a str),
+    /// A member of an enum, or a literal of another scalar type (TYPE-7, LEX-11).
+    Written(Box<Expr>),
+    /// TYPE-14. A publication of a nullable part, null or not: [`nullable_payload`]
+    /// has its value.
+    Nullable(&'a Expr),
+    /// TYPE-5. The null of an optional field that the constructor leaves out.
+    LeftOut,
 }
 
 /// The leaves of one cell, each with the way that leads to it, the outermost
@@ -95,18 +103,18 @@ pub struct CellLeaves<'a> {
 /// a delta those that it names (TYPE-16). `None` where a part of it is not
 /// written out, and for a delta that takes a value away.
 pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellLeaves<'a>> {
-    let parts: Vec<(String, Type, &'a Expr)> = match (&value.kind, of) {
+    let parts: Vec<Part<'a>> = match (&value.kind, of) {
         (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
             let entries = entries.iter().zip(positions).enumerate();
             entries
-                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), entry))
+                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), Some(entry)))
                 .collect()
         }
         (ExprKind::Sequence(entries), Type::List { element, size }) => {
             fixed_list_size(size.as_ref())?;
             let entries = entries.iter().enumerate();
             entries
-                .map(|(place, entry)| (place.to_string(), (**element).clone(), entry))
+                .map(|(place, entry)| (place.to_string(), (**element).clone(), Some(entry)))
                 .collect()
         }
         (ExprKind::Delta { arguments }, Type::List { element, size }) => {
@@ -123,7 +131,7 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
                     let Simple::Int(place @ 0..) = literal(place)? else {
                         return None;
                     };
-                    updated.push((place.to_string(), (**element).clone(), entry));
+                    updated.push((place.to_string(), (**element).clone(), Some(entry)));
                 }
             }
             updated
@@ -133,21 +141,14 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
             let entries = entries.iter().zip(positions).enumerate();
             entries
                 .filter(|(_, (entry, _))| !null(entry))
-                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), entry))
+                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), Some(entry)))
                 .collect()
         }
-        (ExprKind::Construct { arguments, .. }, _) => {
-            let fields = fields_of(program, &value.ty)?;
-            // TYPE-5: a default that a whole value takes is evaluated, not written.
-            if arguments.len() != fields.len() {
-                return None;
-            }
-            named(fields, arguments)?
-        }
+        (ExprKind::Construct { arguments, .. }, _) => constructed(program, value, arguments)?,
         (ExprKind::Delta { arguments }, _) => {
             // TYPE-16c. Null in a struct delta means no update to that field.
             let mut fields = named(fields_of(program, of)?, arguments)?;
-            fields.retain(|(_, _, field)| !null(field));
+            fields.retain(|(_, _, field)| !field.is_some_and(null));
             fields
         }
         _ => return None,
@@ -155,6 +156,7 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
     let mut found = CellLeaves::default();
     for (name, ty, given) in parts {
         if composite(&ty) {
+            let given = given?;
             let child = leaves(program, &ty, given)?;
             if found.empty_child.is_none() {
                 found.empty_child = child
@@ -167,20 +169,158 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
             }
             continue;
         }
-        let leaf = match &given.kind {
-            ExprKind::Literal(Value::Str(text)) => Leaf::Text(text),
-            _ => {
+        let leaf = match given {
+            None => Leaf::LeftOut,
+            Some(given) if matches!(ty, Type::Nullable(_)) => {
+                let written = nullable_payload(given).is_none_or(|value| scalar(&value).is_some());
+                written.then_some(Leaf::Nullable(given))?
+            }
+            Some(given) => match &given.kind {
+                ExprKind::Literal(Value::Str(text)) => Leaf::Text(text),
                 // TYPE-16i: a delta takes a field's value as a nullable.
-                let given = Expr {
+                _ => scalar(&Expr {
                     widened: false,
                     ..given.clone()
-                };
-                Leaf::Simple(fitted_literal(&given).filter(|value| *value != Simple::Null)?)
-            }
+                })?,
+            },
         };
         found.paths.push((vec![name], leaf));
     }
     Some(found)
+}
+
+/// `value` as a leaf, where it is a literal or a member of an enum and no null.
+fn scalar(value: &Expr) -> Option<Leaf<'static>> {
+    if let Some(simple) = fitted_literal(value) {
+        return (simple != Simple::Null).then_some(Leaf::Simple(simple));
+    }
+    let written = scalar_literal(value).is_some() || enum_member(value).is_some();
+    written.then(|| Leaf::Written(Box::new(value.clone())))
+}
+
+/// TYPE-5. The fields of the constructor `value`, each with what is written for it, and
+/// after those the optional ones that it leaves out, with nothing. `None` where a field
+/// takes its default: that is evaluated, not written.
+fn constructed<'a>(
+    program: &Program,
+    value: &Expr,
+    arguments: &'a [Argument],
+) -> Option<Vec<Part<'a>>> {
+    let fields = fields_of(program, &value.ty)?;
+    let written = |place| {
+        let mut arguments = arguments.iter();
+        arguments.any(|argument| argument.parameter == Some(place))
+    };
+    let mut left_out = Vec::new();
+    for (place, (field, ty)) in fields.iter().enumerate() {
+        if written(place) {
+            continue;
+        }
+        if field.has_default || !matches!(ty, Type::Nullable(_)) {
+            return None;
+        }
+        left_out.push((field.name.clone(), ty.clone(), None));
+    }
+    let mut parts = named(fields, arguments)?;
+    parts.append(&mut left_out);
+    Some(parts)
+}
+
+/// A whole ordinary value that is written out, part by part: what an `atomic` of a
+/// struct, a tuple or a list publishes (TYPE-9).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Written {
+    /// A literal of a scalar type, or a member of an enum.
+    Scalar(Box<Expr>),
+    /// The null of a nullable (TYPE-14).
+    Null,
+    /// The value of a nullable that is not null.
+    Present(Box<Written>),
+    /// Each field of a struct in the order of its declaration, or each position of a
+    /// tuple.
+    Members(Vec<Written>),
+    /// The elements of a list, of a fixed length or not.
+    Elements(Vec<Written>),
+    /// A set.
+    Set {
+        /// Its type.
+        of: Type,
+        /// Where it is written.
+        at: hgl_diagnostics::Location,
+        /// Its members, as written: one can be there twice (COLL-7).
+        members: Vec<Written>,
+    },
+    /// A dictionary.
+    Dict {
+        /// Its type.
+        of: Type,
+        /// Where it is written.
+        at: hgl_diagnostics::Location,
+        /// Each key with its value, as written: a key can be there twice (COLL-7).
+        entries: Vec<(Written, Written)>,
+    },
+}
+
+/// `value`, a value of the type `of`, part by part. `None` where a part of it is not
+/// written out.
+pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
+    if let Type::Nullable(payload) = of {
+        return Some(match nullable_payload(value) {
+            None => Written::Null,
+            Some(value) => Written::Present(Box::new(written(program, payload, &value)?)),
+        });
+    }
+    if let Type::Atomic(whole) = of {
+        return written(program, whole, value);
+    }
+    match (&value.kind, of) {
+        (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
+            let entries = entries.iter().zip(positions);
+            let entries = entries.map(|(entry, ty)| written(program, ty, entry));
+            Some(Written::Members(entries.collect::<Option<_>>()?))
+        }
+        (ExprKind::Sequence(entries), Type::List { element, .. }) => {
+            let entries = entries.iter().map(|entry| written(program, element, entry));
+            Some(Written::Elements(entries.collect::<Option<_>>()?))
+        }
+        (ExprKind::Sequence(members), Type::Set(member)) => {
+            let members = members.iter().map(|value| written(program, member, value));
+            Some(Written::Set {
+                of: of.clone(),
+                at: value.at,
+                members: members.collect::<Option<_>>()?,
+            })
+        }
+        (ExprKind::Pairs(entries), Type::Dict { key, value: held }) => {
+            let entries = entries.iter().map(|(at, value)| {
+                let at = written(program, key, at)?;
+                Some((at, written(program, held, value)?))
+            });
+            Some(Written::Dict {
+                of: of.clone(),
+                at: value.at,
+                entries: entries.collect::<Option<_>>()?,
+            })
+        }
+        (ExprKind::Construct { arguments, .. }, _) => {
+            let given = constructed(program, value, arguments)?;
+            let members = fields_of(program, &value.ty)?
+                .into_iter()
+                .map(|(field, _)| {
+                    let mut given = given.iter();
+                    let (_, ty, value) = given.find(|(name, _, _)| *name == field.name)?;
+                    match value {
+                        Some(value) => written(program, ty, value),
+                        None => Some(Written::Null),
+                    }
+                });
+            Some(Written::Members(members.collect::<Option<_>>()?))
+        }
+        _ => {
+            let literal = scalar(value).is_some();
+            literal.then(|| Written::Scalar(Box::new(value.clone())))
+        }
+    }
 }
 
 /// What a cell of the trace of a set or a dictionary publishes, where that is
@@ -277,14 +417,17 @@ pub fn positions(value: &Expr) -> Option<Positions<'_>> {
     })
 }
 
+/// A part of a composite: its step in a path, its type, and what is written for it.
+type Part<'a> = (String, Type, Option<&'a Expr>);
+
 /// The fields that `arguments` give, each with its name and its type.
 fn named<'a>(
     fields: Vec<(&hgl_analyser::Member, Type)>,
     arguments: &'a [Argument],
-) -> Option<Vec<(String, Type, &'a Expr)>> {
+) -> Option<Vec<Part<'a>>> {
     let given = arguments.iter().map(|argument| {
         let (field, ty) = fields.get(argument.parameter?)?;
-        Some((field.name.clone(), ty.clone(), &argument.value))
+        Some((field.name.clone(), ty.clone(), Some(&argument.value)))
     });
     given.collect()
 }
