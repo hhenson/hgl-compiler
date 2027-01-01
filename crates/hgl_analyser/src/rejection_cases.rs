@@ -662,7 +662,8 @@ mod tests {
         files[0].omit.push(owner.span);
 
         let mut surviving = Diagnostics::new();
-        let (_, checks) = crate::analyse_for_rejections(&files, &mut surviving);
+        let kept = crate::Kept::new();
+        let (_, checks) = crate::analyse_for_rejections(&files, &kept, &mut surviving);
         assert!(!surviving.has_errors(), "{surviving:?}");
         let mut whole = Diagnostics::new();
         checks.check(owner, &mut whole);
