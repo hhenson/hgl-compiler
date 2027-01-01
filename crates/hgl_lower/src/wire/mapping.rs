@@ -283,7 +283,7 @@ pub enum FixedSource {
     /// This argument, an ordinary value.
     Configured(usize),
     /// What a function written in place captures.
-    Captured(Binding),
+    Captured(Box<Binding>),
 }
 
 /// The refusal of a map that is one of core's, and cannot be bound.
@@ -635,7 +635,7 @@ impl Builder<'_, '_> {
         let (child, captures) = self.apart(map.callback, given, false, map.has_result)?;
         inputs.extend(captures.into_iter().map(|binding| FixedInput {
             ty: binding.ty.clone(),
-            source: FixedSource::Captured(binding),
+            source: FixedSource::Captured(Box::new(binding)),
         }));
         Some(Box::new(FixedMap {
             count: usize::try_from(count).ok()?,
