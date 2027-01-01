@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use hgl_driver::case_outcome::Status;
@@ -95,28 +95,52 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
     Ok(gaps)
 }
 
+/// Adds each source under `directory` by name, also behind a link, as the
+/// runner's own walk does. `linked` has the links being followed, by target.
+///
+/// `WalkDir` can follow links itself. To find a loop it then opens each
+/// directory, which macOS can refuse although the directory may be listed.
+fn add_sources(
+    directory: &Path,
+    linked: &mut Vec<PathBuf>,
+    files: &mut Vec<SourcePath>,
+) -> Result<()> {
+    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry?;
+        let mut kind = entry.file_type();
+        // `WalkDir` enters its root also where that is a link.
+        let link = entry.depth() > 0 && kind.is_symlink();
+        let path = entry.into_path();
+        if link {
+            kind = match fs::metadata(&path) {
+                Ok(target) => target.file_type(),
+                // A link to nothing, such as an editor's lock, is no source.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+            };
+            if kind.is_dir() {
+                let target = path.canonicalize()?;
+                if linked.contains(&target) {
+                    return Err(format!("{}: its link is a loop", path.display()).into());
+                }
+                linked.push(target);
+                add_sources(&path, linked, files)?;
+                linked.pop();
+            }
+        }
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
+            files.push(SourcePath::given(path));
+        }
+    }
+    Ok(())
+}
+
 /// TST-14, TST-15: account for every selected source location exactly once.
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
-    // This walk is separate from the runner's, and follows links as that does.
     let mut files = Vec::new();
-    let walk = walkdir::WalkDir::new(directory).follow_links(true);
-    for entry in walk.sort_by_file_name() {
-        let entry = match entry {
-            // A link to nothing, such as an editor's lock, is no source.
-            Err(error)
-                if error.depth() > 0
-                    && error.io_error().map(io::Error::kind) == Some(io::ErrorKind::NotFound) =>
-            {
-                continue;
-            }
-            entry => entry?,
-        };
-        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
-            files.push(SourcePath::given(entry.into_path()));
-        }
-    }
+    add_sources(directory, &mut Vec::new(), &mut files)?;
     let parsed = parse_program_as_written(&files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =

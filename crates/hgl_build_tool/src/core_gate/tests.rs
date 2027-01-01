@@ -275,6 +275,10 @@ fn linked_sources_are_in_the_inventory() -> Result<()> {
     }
     assert!(inventory_problems(&suite, &cases)?.is_empty());
     assert!(inventory_problems(&root.path().join("gone"), &cases).is_err());
+    // A link to a directory above it ends the walk.
+    symlink(&suite, suite.join("loop"))?;
+    let error = inventory_problems(&suite, &cases).unwrap_err();
+    assert!(error.to_string().contains("loop"), "{error}");
     Ok(())
 }
 
