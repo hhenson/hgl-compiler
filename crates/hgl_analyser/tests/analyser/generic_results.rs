@@ -517,7 +517,7 @@ fn a_nullable_store_read_preserves_the_calls_own_diagnostic() {
         checked.summary(),
         [
             "m.hgl:2:79 type/argument.constant FN-1",
-            "m.hgl:3:70 injectable/store.reserved_key TIME-12",
+            "m.hgl:3:70 injectable/store.reserved_key TIME-15",
             "m.hgl:6:19 type/type.mismatch FN-16",
         ],
         "{}",

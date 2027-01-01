@@ -2337,9 +2337,10 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
 }
 
 /// OPS-2, OPS-14 (#5543): a struct held in a field of its own type is compared by
-/// its `compare_`, which the fields contradict here. The type of one held through
-/// a `T?` or a dictionary's value does not tell, so the entry is left unread, and
-/// arithmetic over it asks that `compare_` too. One in an `any` is not told.
+/// its `compare_`, which the fields contradict here, and so is one that is a
+/// dictionary's value (COLL-11). The type of one held through a `T?` does not
+/// tell, so the entry is left unread, and arithmetic over it asks that `compare_`
+/// too. One in an `any` is not told.
 #[test]
 fn an_operation_does_not_compare_a_held_struct_by_its_fields() {
     let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
@@ -2362,7 +2363,7 @@ fn an_operation_does_not_compare_a_held_struct_by_its_fields() {
         (
             "dict<str, Cell>",
             ["{\"a\": Cell(n: 1, m: 1)}", "{\"a\": Cell(n: 1, m: 2)}"],
-            [false, true],
+            [true, true],
         ),
     ] {
         let arguments = [(entry.to_string(), "10"), (format!("({entry} + 1)"), "11")];
