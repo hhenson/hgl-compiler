@@ -126,10 +126,10 @@ own_cell!(
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
-    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
-    SetRecord,
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, NullEdit,
+    NullRecord, RecordOf, SetEdit, SetRecord,
 };
-use hgl_engine::composite::{Described, EntryParts, PartsRecord};
+use hgl_engine::composite::{Described, EntryParts, PartsOrNull, PartsRecord};
 use hgl_engine::types::{Member, Str};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -192,6 +192,70 @@ impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
 
     fn cell_text(&self) -> String {
         self.to_text()
+    }
+}
+
+// TYPE-9. The same of a nullable struct.
+impl<P: EntryParts, D: Described> Recorded for PartsOrNull<P, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(_: &mut Wiring, _: Held) {}
+}
+
+impl<P: EntryParts, D: Described> Cell for PartsOrNull<P, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
+
+/// TYPE-9. A nullable set, dictionary or list: a cell is a null, or one of its V.
+impl<R: Recorded + RecordOf> Recorded for NullRecord<R>
+where
+    R::Cell: Stored,
+{
+    type Cell = NullEdit<R::Cell>;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring, held: Held) {
+        wiring.record_nullable::<R>(held);
+    }
+}
+
+impl<C: Cell<Of: RecordOf> + Stored> Cell for NullEdit<C>
+where
+    C::Of: Recorded<Cell = C>,
+{
+    type Of = NullRecord<C::Of>;
+
+    fn met_by(&self, seen: &Self::Of) -> bool {
+        match self {
+            Self::Null => seen.present().is_none(),
+            Self::Held(cell) => seen.present().is_some_and(|seen| cell.met_by(seen)),
+        }
+    }
+
+    fn cell_text(&self) -> String {
+        match self {
+            Self::Null => "null".to_owned(),
+            Self::Held(cell) => cell.cell_text(),
+        }
+    }
+
+    fn holds(&self) -> bool {
+        matches!(self, Self::Held(cell) if cell.holds())
     }
 }
 

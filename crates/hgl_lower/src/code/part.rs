@@ -14,7 +14,7 @@ use super::{Changes, Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size};
-use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
+use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, Raise};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 
 /// A part of an input, of `out` or of a local, read, queried or invalidated.
@@ -27,6 +27,10 @@ pub struct Part {
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
+    /// Whether `root` is a nullable, whose V the path starts in (TYPE-9). A read fails with
+    /// `value.null` before it evaluates any step, where `root` holds a null (TIME-9). A
+    /// question asks the child, which has no value then.
+    pub nullable: bool,
 }
 
 /// One step into a composite.
@@ -112,10 +116,18 @@ impl Values<'_> {
         let read = self.reads.input(root)
             || is_out(self.locals, root)
             || (asks.is_none() && self.holds_parts(root));
-        if !read || path.steps.is_empty() {
+        // TYPE-9. The V of a nullable endpoint has the children of that.
+        let nullable = match path.steps.first()?.selector {
+            // No hook gives a null on as its failure.
+            Selector::Payload(Some(Raise::Return)) => return None,
+            Selector::Payload(_) => true,
+            _ => false,
+        };
+        if !read || path.steps.len() == usize::from(nullable) {
             return None;
         }
-        let steps = path.steps.into_iter().map(|step| self.step(step));
+        let steps = path.steps.into_iter().skip(usize::from(nullable));
+        let steps = steps.map(|step| self.step(step));
         let path: Vec<_> = steps.collect::<Option<_>>()?;
         // An entry, or a position of a list that grows, has a stamp of its own.
         let stamped = match path.as_slice() {
@@ -126,7 +138,12 @@ impl Values<'_> {
         if asks == Some(EndpointOperation::LastModified) && !stamped {
             return None;
         }
-        Some(Part { root, path, asks })
+        Some(Part {
+            root,
+            path,
+            asks,
+            nullable,
+        })
     }
 
     /// The part of an ordinary value that `whole` reads. `None` for any other
@@ -271,6 +288,7 @@ impl Values<'_> {
             root,
             path,
             asks: None,
+            nullable: false,
         })
     }
 

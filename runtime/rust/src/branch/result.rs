@@ -205,7 +205,10 @@ macro_rules! dictionaries {
                 entering: bool,
                 out: &mut Out<'_, Self>,
             ) -> bool {
-                out.$retain(input, ticked, entering) == News::Keys
+                let news = out.$retain(input, ticked, entering);
+                // TYPE-9. A null that the branch gives is one here.
+                out.retain_null(input);
+                news == News::Keys
             }
 
             fn lose(out: &mut Out<'_, Self>) -> bool {
@@ -222,6 +225,7 @@ dictionaries!(
 impl<K: Key> Single for Set<K> {
     fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
         out.retain_set(input, entering);
+        out.retain_null(input);
         false
     }
 }

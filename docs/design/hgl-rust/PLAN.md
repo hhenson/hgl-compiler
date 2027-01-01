@@ -166,7 +166,7 @@ Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
 crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
-result, a lifted call over such a value, and a connection of a nullable composite (#5215).
+result, and a lifted call over such a value.
 
 Of 2c.3, generated nodes have `scheduler`, `alarm`, `clock`, `logger` and the store, in every hook, in a value
 function that is lent one, in a branch and in a member of a `map`, and they switch their inputs. Lowering says what
@@ -193,7 +193,7 @@ and without `else`, by a `bool`, an integer, a text or an enum, with an early `r
 assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a struct, a tuple, a fixed list, an
 `atomic` of one of these three, a set or a growing list of scalars, or a dictionary of scalars or of composites, and a branch takes
 any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
-of one. Reported with their place: a nullable composite on a connection, and a set, a dictionary or a growing
+of one, and takes and gives the nullable of a struct or of a set, a dictionary or a growing list of scalars. Reported with their place: the nullable of a tuple or a fixed list on a connection, and a set, a dictionary or a growing
 list among several results (#5215), and a window or a reference as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 

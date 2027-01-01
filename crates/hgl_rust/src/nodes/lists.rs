@@ -55,7 +55,11 @@ impl Writer<'_> {
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals.iter().any(|&local| match self.bindings[local].role {
             Role::Input => false,
-            Role::Out => !self.is_window(local) && self.edited().is_none(),
+            Role::Out => {
+                !self.is_window(local)
+                    && self.edited().is_none()
+                    && self.null_shape(local).is_none()
+            }
             _ => true,
         }) {
             return self.missing(at, "the `all_valid` endpoint question of the result");
@@ -64,12 +68,17 @@ impl Writer<'_> {
             .iter()
             .map(|&local| {
                 let view = self.view(local);
-                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                if let Some(test) = self.null_test(local, "all_valid_or_null") {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
                     format!("{}::all_valid(&{view}.parts())", composites::PATH)
                 } else if self.composite(local).is_some() {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
-                    || matches!(self.keyed(local), Some(Keyed::Dict(..) | Keyed::List(_)))
+                    || matches!(
+                        self.keyed(local).or_else(|| self.null_keyed(local)),
+                        Some(Keyed::Dict(..) | Keyed::List(_))
+                    )
                     || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")

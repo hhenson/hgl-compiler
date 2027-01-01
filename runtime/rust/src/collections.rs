@@ -26,8 +26,11 @@ use crate::views::{In, Out, Time};
 
 mod entries;
 mod listed;
+mod nullable;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 pub use listed::{ListDelta, ListEdit, ListRecord};
+pub(crate) use nullable::nullable_text;
+pub use nullable::{NullEdit, NullRecord, Nullable, RecordOf};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]

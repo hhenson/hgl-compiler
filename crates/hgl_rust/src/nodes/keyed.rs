@@ -18,6 +18,7 @@ use hgl_lower::nodes::Role;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 use crate::collections::{Changed, Keyed, PATH, listed_length};
+use crate::composites::{PATH as PARTS, or_null};
 use crate::program::place;
 
 impl Writer<'_> {
@@ -309,9 +310,15 @@ impl Writer<'_> {
                 self.take(received, "value.unset_read", value.at)
             }
             Collection::Invalidate(None)
-                if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
+                if self.publishes_keyed().is_some()
+                    || self.publishes_entries().is_some()
+                    || self.gives_null_keyed().is_some() =>
             {
                 "temp0.invalidate()".to_owned()
+            }
+            Collection::Invalidate(None) if let Some(shape) = self.gives_null_shape() => {
+                let places = or_null(&shape.places());
+                format!("temp0.clear(<{places} as {PARTS}::EntryParts>::removed())")
             }
             // END-4. The engine bars no later write of a whole value: the node does.
             Collection::Invalidate(None) if self.clears => {

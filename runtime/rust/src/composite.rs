@@ -31,7 +31,12 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
+mod nullable;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
+pub use nullable::{
+    NullChange, OrNull, PartsOrNull, all_valid_or_null, given_or_null, is_null, null, present,
+    present_forwarded, read_or_null,
+};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space
@@ -771,15 +776,22 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
+        match self.texts() {
+            (Some(change), held) => crate::collections::holding(change, held),
+            (None, held) => held.unwrap_or_default(),
+        }
+    }
+
+    /// The text of the change, and that of the whole, where each is there.
+    fn texts(&self) -> (Option<String>, Option<String>) {
         let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
-        let Some(change) = &self.change else {
-            return held.unwrap_or_default();
-        };
-        let delta = match P::describe_change(change, D::NAMES, true, &self.valid) {
-            Moved::Given(text) => text,
-            _ => format!("delta<{}>()", D::NAMES.ty),
-        };
-        crate::collections::holding(delta, held)
+        let change = self.change.as_ref().map(|change| {
+            match P::describe_change(change, D::NAMES, true, &self.valid) {
+                Moved::Given(text) => text,
+                _ => format!("delta<{}>()", D::NAMES.ty),
+            }
+        });
+        (change, held)
     }
 
     /// CEVAL-4. Observe all the result wires together at recorder rank.

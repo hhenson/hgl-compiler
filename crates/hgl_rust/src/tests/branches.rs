@@ -378,7 +378,7 @@ fn beside(on: bool, x: i64, y: dict<i64, f64>) -> f64 {
 fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }
 fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
 fn rows(on: bool, xs: list<Quote>) -> list<Quote> => if on { xs }
-fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
+fn held(on: bool) -> list<Quote>? => if on { null }
 ",
     );
     assert_eq!(
@@ -388,7 +388,7 @@ fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
             "20: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
             "21: an `if` that gives a connection of `rolling_window<i64, 3>`",
             "22: the type `list<Quote>`",
-            "23: an `if` that gives a connection of `Quote?`",
+            "23: an `if` that gives a connection of `list<Quote>?`",
         ]
     );
 }

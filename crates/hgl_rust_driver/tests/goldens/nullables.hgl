@@ -1,0 +1,105 @@
+# A nullable set, dictionary, list and struct as a connection (TYPE-9, TYPE-14, TIME-9).
+module demo.nullables
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+# TIME-7, TYPE-15: whole, a null, a null again, and a change after it, which starts from
+# nothing.
+fn write_set(step: i64) -> set<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return {1, 2} }
+        return delta<set<i64>>(added: {step,}, removed: {1,})
+    }
+}
+fn write_dict(step: i64) -> dict<str, i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return {"a": 1, "b": 2} }
+        return delta<dict<str, i64>>(updated: {"c": step}, removed: {"a",})
+    }
+}
+fn write_list(step: i64) -> list<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return [1, 2] }
+        return delta<list<i64>>(updated: {0: step})
+    }
+}
+test collections_written {
+    assert eval write_set([1, 3, 0, 0, 5]) == [{1, 2}, {2, 3}, null, null, {5,}]
+    assert eval write_dict([1, 3, 0, 5]) == [{"a": 1, "b": 2}, {"b": 2, "c": 3}, null, {"c": 5}]
+    assert eval write_list([1, 3, 0, 0, 5]) == [[1, 2], [3, 2], null, null, [5]]
+}
+
+# ERR-12, TIME-9: a test of it, the whole and a child of it.
+fn total(row: set<i64>?) -> i64 {
+    when {
+        if row == null { return -1 } else {
+            var sum = 0
+            for member in row { sum += member }
+            return sum
+        }
+    }
+}
+fn entry(row: dict<str, i64>?) -> i64 { when all_valid(row) { if row != null { return row["a"] } } }
+fn first(row: list<i64>?) -> i64 { when all_valid(row) { return row[0] } }
+fn widened(row: set<i64>) -> i64 => total(row)
+fn nothing(step: i64) -> i64 => total(null) + step
+test collections_read {
+    assert eval total([{1, 2}, null, {5,}]) == [3, -1, 5]
+    assert eval entry([{"a": 4}, null, {"a": 6}]) == [4, _, 6]
+    assert eval first([[4], [6]]) == [4, 6]
+    assert raises("value.null") { eval first([null]) }
+    assert eval widened([{1, 2}, {4,}]) == [3, 4]
+    assert eval nothing([1]) == [0]
+}
+
+# CTRL-13: from a branch, and passed on.
+fn relay_set(row: set<i64>?) -> set<i64>? { when { return row } }
+fn either_set(on: bool, a: set<i64>?, b: set<i64>?) -> set<i64>? =>
+    if on { a } else { relay_set(b) }
+test collections_from_a_branch {
+    assert eval either_set([true, _, false, _], [{1, 2}, null, _, {9,}], [{5,}, _, _, null]) == [{1, 2}, null, {5,}, null]
+}
+
+# TYPE-9: the same of a struct, whose parts are children of their own.
+fn quoted(bid: f64, step: i64) -> Quote? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return Quote(bid: bid, ask: bid + 1.0) }
+        return delta<Quote>(bid: bid)
+    }
+}
+fn relay(quote: Quote?) -> Quote? { when { return quote } }
+fn spread(quote: Quote?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return -1.0 } else { return quote.ask - quote.bid }
+    }
+}
+fn either(on: bool, a: Quote?, b: Quote?) -> Quote? => if on { a } else { relay(b) }
+test structs {
+    assert eval quoted([1.0, 5.0, 6.0, 7.0], [1, 2, 0, 2]) == [
+        Quote(bid: 1.0, ask: 2.0),
+        Quote(bid: 5.0, ask: 2.0),
+        null,
+        delta<Quote?>(value: delta<Quote>(bid: 7.0)),
+    ]
+    assert eval relay([Quote(bid: 1.0, ask: 2.0), delta<Quote?>(value: delta<Quote>(bid: 5.0)), null, null]) == [
+        Quote(bid: 1.0, ask: 2.0),
+        Quote(bid: 5.0, ask: 2.0),
+        null,
+        null,
+    ]
+    assert eval spread([Quote(bid: 1.0, ask: 2.0), null]) == [1.0, -1.0]
+    assert eval either([true, _, false], [Quote(bid: 1.0, ask: 2.0), null, _], [Quote(bid: 3.0, ask: 4.0), _, _]) == [
+        Quote(bid: 1.0, ask: 2.0),
+        null,
+        Quote(bid: 3.0, ask: 4.0),
+    ]
+}
+
+# eval-run: compiler, 4 tests: nullable collections and a nullable struct, by one record for both targets

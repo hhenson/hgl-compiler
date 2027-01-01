@@ -151,6 +151,22 @@ impl<'a> Writer<'a> {
                     let edit = self.edit(&shape, &to.path, Some(value), statement.at, depth);
                     let _ = writeln!(text, "{tab}{edit}");
                 }
+                StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(keyed) = self.gives_null_keyed() => {
+                    let to = (to, value);
+                    let written = self.publish_null_keyed(keyed, to, statement.at, depth);
+                    text.push_str(&written);
+                }
+                StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(shape) = self.gives_null_shape() => {
+                    let to = (to, value);
+                    let written = self.publish_null_shape(&shape, to, statement.at, depth);
+                    text.push_str(&written);
+                }
                 StatementKind::Publish { to, .. } if !to.path.is_empty() => {
                     self.decline(statement.at, "a write of this part of the result");
                 }
@@ -1091,6 +1107,9 @@ impl<'a> Writer<'a> {
                 if let Some(read) = self.whole_entries(local, at) {
                     return read;
                 }
+                if let Some(read) = self.read_nullable(local, at) {
+                    return read;
+                }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
@@ -1154,6 +1173,10 @@ impl<'a> Writer<'a> {
     fn test_null(&mut self, value: &Value, equal: bool, tested: Tested, depth: usize) -> String {
         let test = if equal { "is_none" } else { "is_some" };
         match tested {
+            // TIME-9. No need to read the whole of a composite.
+            Tested::Binding(local) if let Some(null) = self.tested_null(local, value.at) => {
+                if equal { null } else { format!("(!{null})") }
+            }
             Tested::Binding(local) => format!("({}).{test}()", self.read(local, value.at)),
             Tested::Optional => format!("({}).{test}()", self.value(value, depth)),
             Tested::Null | Tested::Present => {

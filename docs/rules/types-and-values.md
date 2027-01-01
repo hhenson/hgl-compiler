@@ -563,7 +563,14 @@ hgl-rust: partial
 
 - An `atomic` struct or tuple is one value: an input and a result of a node, and a
   trace. A graph reads a part of it at each publication (#4543).
-- Left: an `atomic` of any other type, and of a part that has parts itself in a graph.
+- A nullable struct has a leaf for its null beside its parts (`composite::nullable`), and a
+  nullable set, dictionary or growing list of scalars is that collection with a mark
+  (`collections::nullable`). A node takes, tests, reads and gives one, a branch gives one, and a
+  trace and a record have one (`nullables.hgl`, #5215).
+- Left: an `atomic` of any other type, and of a part that has parts itself in a graph; the
+  nullable of a tuple, a fixed list or a dictionary of composites; and of any nullable
+  composite a child or a test in a graph, a lifted call over it, its `delta_value`, a
+  `delta<V?>` that a node writes, a write of a part, and one that a source gives.
 
 ## TYPE-10
 
@@ -913,7 +920,7 @@ hgl-rust: partial
 - Scalar wires and test traces carry nullable payloads, including a published null (#4692).
 - A branch gives a nullable scalar or enum. A connection of a `T` given for a `T?` is seen as
   one, and a null written in a graph is published (TYPE-15, #5200).
-- Left: nullable composite interfaces, `not_null` and collection key checks.
+- Left: what TYPE-9 names of nullable composites, `not_null` and collection key checks.
 
 ## TYPE-15
 

@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// TYPE-9, TYPE-14, TYPE-15, TIME-7, TIME-9, ERR-12, CTRL-13: a nullable set, dictionary,
+/// list and struct in a node and from a branch. The test `nullables_on_the_sdk` of `hgl_cli`
+/// holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn nullables_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/nullables.hgl"),
+        include_str!("../../../tests/goldens/nullables.txt"),
+    );
+}
+
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in

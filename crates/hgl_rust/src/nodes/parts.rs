@@ -18,7 +18,7 @@ use hgl_lower::nodes::{Input, Role};
 use super::Writer;
 use super::repr::Repr;
 use crate::collections::Keyed;
-use crate::composites::{PATH, Shape, member, together};
+use crate::composites::{PATH, Shape, member, nullable_shape, or_null, together};
 use crate::graphs;
 
 /// How a node takes one input: the type and the Rust of its connection.
@@ -102,6 +102,21 @@ impl Writer<'_> {
     /// How the node takes `input`, whose parameter is at `at`.
     pub(super) fn input(&mut self, input: &Input, at: Location, role: &str) -> Port {
         let name = self.locals[input.local].clone();
+        if let Some(shape) = nullable_shape(self.lowered.program, &input.ty) {
+            let given = (name.as_str(), &input.ty, at);
+            let apart = graphs::given_apart(self.lowered, self.names, self.module, given);
+            let apart = self.piece.expression(apart);
+            // The null is the first leaf, and the parts of the V come after it.
+            let null = format!("{name}.first.node()");
+            let leaves = shape.leaves().into_iter();
+            let leaves = leaves.map(|leaf| format!("{name}.rest{leaf}.node()"));
+            return Port {
+                parameter: graphs::STRUCT_WIRE.to_owned(),
+                ty: format!("{PATH}::Group<{}>", or_null(&shape.places())),
+                apart: Some(apart),
+                endpoints: std::iter::once(null).chain(leaves).collect(),
+            };
+        }
         let Some(shape) = self.shape(&input.ty) else {
             let ty = self.port(&input.ty, at, role);
             return Port {
@@ -133,7 +148,8 @@ impl Writer<'_> {
 
     /// TIME-1, TIME-9. A part of an input, of `out` or of the value in a
     /// local, read or asked where it is needed. `composite` says that one with parts of
-    /// its own is wanted in the engine's form.
+    /// its own is wanted in the engine's form. A read through a nullable fails first where
+    /// that holds a null.
     pub(super) fn part(
         &mut self,
         of: &Part,
@@ -141,7 +157,22 @@ impl Writer<'_> {
         composite: bool,
         depth: usize,
     ) -> String {
+        let guard = self.null_guard(of, value.at);
+        let part = self.part_held(of, value, composite, depth);
+        if guard.is_empty() {
+            part
+        } else {
+            format!("{{ {guard}{part} }}")
+        }
+    }
+
+    /// The same for a nullable that holds no null.
+    fn part_held(&mut self, of: &Part, value: &Value, composite: bool, depth: usize) -> String {
         let at = value.at;
+        let root = self.part_root(of);
+        if of.nullable && self.bindings[of.root].role == Role::Out {
+            return self.missing(at, "a part of this output");
+        }
         if of.asks == Some(EndpointOperation::Invalidate) {
             let Some(shape) = self.edited() else {
                 return self.missing(at, "an invalidate of this output");
@@ -149,19 +180,19 @@ impl Writer<'_> {
             return self.edit(&shape, &of.path, None, at, depth);
         }
         if let [Step::Key(key)] = of.path.as_slice() {
-            let ty = &self.bindings[of.root].ty;
-            let key_ty = match Keyed::of(ty) {
+            let key_ty = match Keyed::of(&root) {
                 Some(Keyed::Dict(key_ty, _)) => Some(key_ty),
                 // These two ask each part of the entry.
                 _ if matches!(of.asks, None | Some(EndpointOperation::AllValid)) => None,
-                _ => self.entries(ty).map(|entries| entries.key),
+                _ => self.entries(&root).map(|entries| entries.key),
             };
             if let Some(key_ty) = key_ty {
                 return self.entry(of, (&**key, key_ty), at, depth);
             }
         }
         if let [Step::Position(index)] = of.path.as_slice()
-            && matches!(self.keyed(of.root), Some(Keyed::List(_)))
+            && self.endpoint(of.root)
+            && matches!(Keyed::of(&root), Some(Keyed::List(_)))
         {
             return self.position(of, index, at, depth);
         }
@@ -217,12 +248,16 @@ impl Writer<'_> {
     fn found(&mut self, of: &Part, at: Location, depth: usize) -> Option<Found> {
         let bindings = self.bindings;
         let binding = &bindings[of.root];
-        let ty = &binding.ty;
-        let view = if self.plain(of.root) {
+        let ty = &self.part_root(of);
+        let mut view = if self.plain(of.root) {
             self.name(of.root)
         } else {
             self.view(of.root).to_owned()
         };
+        // TYPE-9. The parts of the V come after the null.
+        if of.nullable && self.null_shape(of.root).is_some() {
+            view.push_str(".rest");
+        }
         let entries = self.entries(ty);
         let (held, mut place, mut shape, path) =
             if let ([Step::Key(key), path @ ..], Some(entries)) = (of.path.as_slice(), entries) {

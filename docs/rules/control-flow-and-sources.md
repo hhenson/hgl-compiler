@@ -556,7 +556,8 @@ hgl-rust: partial
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a nullable composite, a window or a reference.
+- A branch gives the nullable of a struct or of a collection of scalars (`nullables.hgl`, #5215).
+- Left: a result that is the nullable of a tuple or a fixed list, a window or a reference.
 
 ## CTRL-14
 

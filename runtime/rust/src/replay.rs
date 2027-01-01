@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::collections::{Collection, EntriesEdit, ListEdit};
+use crate::collections::{Collection, EntriesEdit, ListEdit, NullEdit, Nullable};
 use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
@@ -127,6 +127,20 @@ impl<T, C> Replay<T, C> {
     }
 }
 
+/// A cell of the trace of a composite: what it does to the parts (TYPE-16).
+struct PartsEdit<P: EntryParts>(P::Change);
+
+registered! {
+    [P: EntryParts] PartsEdit<P> { Self(change) }
+}
+
+impl<P: EntryParts> Publishes<InPlace<P>> for PartsEdit<P> {
+    fn publish(&self, out: &mut Out<'_, InPlace<P>>, _: Place) -> Result<(), Fault> {
+        out.change_parts(self.0.clone());
+        Ok(())
+    }
+}
+
 impl Wiring {
     /// Adds a source that publishes each value of `cells` so many microseconds
     /// after the start (CEVAL-1): a trace that an `eval` is given. Panics if the
@@ -165,6 +179,24 @@ impl Wiring {
         cells: Vec<(Time, ListEdit<V>)>,
     ) -> Wire<Dict<i64, V>> {
         self.node::<Replay<Dict<i64, V>, ListEdit<V>>>(Cells::new(cells), ())
+    }
+
+    /// The same for a nullable set, dictionary or list, where `E` is the edit of its V
+    /// (TYPE-9).
+    pub fn replay_nullable<T: Nullable + Default, E: Publishes<T>>(
+        &mut self,
+        cells: Vec<(Time, NullEdit<E>)>,
+    ) -> Wire<T> {
+        self.node::<Replay<T, NullEdit<E>>>(Cells::new(cells), ())
+    }
+
+    /// The same for a composite whose parts can lose their value, as those of a nullable do
+    /// at a null: one source, whose cells each change the parts that they name.
+    pub fn replay_parts<P: EntryParts>(&mut self, cells: Vec<(Time, P::Change)>) -> P::Wires {
+        let cells = cells.into_iter();
+        let cells = cells.map(|(time, change)| (time, PartsEdit::<P>(change)));
+        let whole = self.node::<Replay<InPlace<P>, PartsEdit<P>>>(Cells::new(cells.collect()), ());
+        self.parts(whole)
     }
 
     /// The same for a dictionary whose entries are structs, tuples or lists of a fixed

@@ -213,6 +213,7 @@ impl Values<'_> {
                 root,
                 path,
                 asks: Some(EndpointOperation::Invalidate),
+                nullable: false,
             };
             return Some(StatementKind::Do {
                 value: Value {

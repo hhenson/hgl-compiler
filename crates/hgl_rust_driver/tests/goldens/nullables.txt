@@ -1,0 +1,78 @@
+target hgraph
+test demo.nullables::collections_written
+eval 33
+cell 0 delta<set<i64>?>(value: delta<set<i64>>(added: {1, 2})), holding {1, 2}
+cell 1 delta<set<i64>?>(value: delta<set<i64>>(added: {3,}, removed: {1,})), holding {2, 3}
+cell 2 delta<set<i64>?>(), holding null
+cell 3 delta<set<i64>?>(), holding null
+cell 4 delta<set<i64>?>(value: delta<set<i64>>(added: {5,})), holding {5,}
+ended
+eval 34
+cell 0 delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"a": 1, "b": 2})), holding {"a": 1, "b": 2}
+cell 1 delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"c": 3}, removed: {"a",})), holding {"b": 2, "c": 3}
+cell 2 delta<dict<str, i64>?>(), holding null
+cell 3 delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"c": 5})), holding {"c": 5}
+ended
+eval 35
+cell 0 delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1, 1: 2}, size_modified: 2)), holding [1, 2]
+cell 1 delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 3})), holding [3, 2]
+cell 2 delta<list<i64>?>(), holding null
+cell 3 delta<list<i64>?>(), holding null
+cell 4 delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 5}, size_modified: 1)), holding [5]
+ended
+passed
+test demo.nullables::collections_read
+eval 53
+cell 0 3
+cell 1 -1
+cell 2 5
+ended
+eval 54
+cell 0 4
+cell 2 6
+ended
+eval 55
+cell 0 4
+cell 1 6
+ended
+eval 56
+broke value.null
+eval 57
+cell 0 3
+cell 1 4
+ended
+eval 58
+cell 0 0
+ended
+passed
+test demo.nullables::collections_from_a_branch
+eval 66
+cell 0 delta<set<i64>?>(value: delta<set<i64>>(added: {1, 2})), holding {1, 2}
+cell 1 delta<set<i64>?>(), holding null
+cell 2 delta<set<i64>?>(value: delta<set<i64>>(added: {5,})), holding {5,}
+cell 3 delta<set<i64>?>(), holding null
+ended
+passed
+test demo.nullables::structs
+eval 85
+cell 0 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 1.0, ask: 2.0)), holding demo.nullables::Quote(bid: 1.0, ask: 2.0)
+cell 1 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 5.0)), holding demo.nullables::Quote(bid: 5.0, ask: 2.0)
+cell 2 delta<demo.nullables::Quote?>(), holding null
+cell 3 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 7.0))
+ended
+eval 91
+cell 0 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 1.0, ask: 2.0)), holding demo.nullables::Quote(bid: 1.0, ask: 2.0)
+cell 1 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 5.0)), holding demo.nullables::Quote(bid: 5.0, ask: 2.0)
+cell 2 delta<demo.nullables::Quote?>(), holding null
+cell 3 delta<demo.nullables::Quote?>(), holding null
+ended
+eval 97
+cell 0 1.0
+cell 1 -1.0
+ended
+eval 98
+cell 0 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 1.0, ask: 2.0)), holding demo.nullables::Quote(bid: 1.0, ask: 2.0)
+cell 1 delta<demo.nullables::Quote?>(), holding null
+cell 2 delta<demo.nullables::Quote?>(value: delta<demo.nullables::Quote>(bid: 3.0, ask: 4.0)), holding demo.nullables::Quote(bid: 3.0, ask: 4.0)
+ended
+passed

@@ -29,10 +29,14 @@ impl Writer<'_> {
     /// The cells of such a trace that publish, each with its time: to be published, or to
     /// be compared with what was.
     pub(super) fn list_cells(&mut self, cells: &[Cell], start: i64) -> String {
-        let cells = self.each_cell(cells, start, simple::positions, |writer, positions, _| {
+        timed(&self.list_edits(cells, start))
+    }
+
+    /// The same, each with its time.
+    pub(super) fn list_edits(&mut self, cells: &[Cell], start: i64) -> Vec<(i64, String)> {
+        self.each_cell(cells, start, simple::positions, |writer, positions, _| {
             writer.list_edit(positions)
-        });
-        timed(&cells)
+        })
     }
 
     fn list_edit(&mut self, positions: Positions<'_>) -> String {

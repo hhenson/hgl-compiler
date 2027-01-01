@@ -610,3 +610,22 @@ test growing_list {
     assert eval lots_resized([[1, 2], delta<list<i64>>(updated: {0: 5}), [1]]) == [2, null, 1]
     assert eval last_dropped([4, -1]) == [[4, 5], [4]]
 }
+
+# TYPE-9, TIME-9: a null in place of a struct, and what a reader finds.
+struct Spread {
+    bid: f64
+    ask: f64
+}
+fn offered(bid: f64) -> Spread? {
+    when {
+        if bid < 0.0 { return null }
+        return Spread(bid: bid, ask: bid + 1.0)
+    }
+}
+fn width(quote: Spread?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return 0.0 } else { return quote.ask - quote.bid }
+    }
+}
+fn offered_width(bid: f64) -> f64 => width(offered(bid))
+test nullable_struct { assert eval offered_width([2.0, -1.0, 3.0]) == [1.0, 0.0, 1.0] }

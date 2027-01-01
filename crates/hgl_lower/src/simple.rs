@@ -66,6 +66,19 @@ pub fn nullable_payload(value: &Expr) -> Option<Expr> {
     })
 }
 
+/// The V that a cell of the trace of a nullable set, list, dictionary or struct publishes,
+/// whole or as its change, or `None` for a null (TYPE-16g). Unlike a scalar's, the change of
+/// such a V is a delta of its own, which can stand where that of the nullable does.
+pub fn composite_payload(value: &Expr) -> Option<Expr> {
+    if let ExprKind::Widen(inner) | ExprKind::NullableValue(inner) = &value.kind {
+        return composite_payload(inner);
+    }
+    match &value.ty {
+        Type::Delta(of) if !matches!(**of, Type::Nullable(_)) => Some(value.clone()),
+        _ => nullable_payload(value),
+    }
+}
+
 /// A leaf of a composite that is written out: a part of a scalar type.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Leaf<'a> {

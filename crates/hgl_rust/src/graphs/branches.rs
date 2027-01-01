@@ -14,7 +14,8 @@
 //!
 //! A result of a selection is a scalar, an enum, a nullable of one, a struct, a tuple, a
 //! list of a fixed length, an `atomic` composite, a set of scalars, or a dictionary of
-//! scalars or of composites. That of a struct leaves its branch as the wires of its fields
+//! scalars or of composites. It can be the nullable of a struct or of a collection of
+//! scalars (TYPE-9). That of a struct leaves its branch as the wires of its fields
 //! ([`Apart`]), since the engine has one form for whatever has parts, and is a
 //! `StructWire` again after the selection. Several results are in `results`.
 
@@ -29,7 +30,9 @@ use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 use super::structs::{silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{Shape, nullable_scalar, port_type, together};
+use crate::composites::{
+    PATH, Shape, nullable_keyed, nullable_scalar, nullable_shape, port_type, together,
+};
 use crate::program::place;
 use crate::windows::Window;
 
@@ -143,9 +146,14 @@ impl Writer<'_> {
     /// What a branch gives that has no value, for a selection whose results are of the
     /// types `results` (CTRL-3).
     pub(super) fn nothing(&mut self, results: &[Type], at: Location) -> String {
-        let mut silent = |ty: &Type| match Shape::of(self.lowered.program, ty) {
-            Some(shape) => silent_wires(&shape),
-            None => self.silent(ty, at),
+        let program = self.lowered.program;
+        let mut silent = |ty: &Type| match (Shape::of(program, ty), nullable_shape(program, ty)) {
+            (Some(shape), _) => silent_wires(&shape),
+            (_, Some(shape)) => {
+                let (null, held) = (silent_wires(&Shape::Leaf("bool")), silent_wires(&shape));
+                format!("{PATH}::Both {{ first: {null}, rest: {held} }}")
+            }
+            _ => self.silent(ty, at),
         };
         match results {
             [] => "wiring.replay::<()>(vec![])".to_owned(),
@@ -171,8 +179,10 @@ impl Writer<'_> {
         let gives = |ty: &Type| {
             whole(ty)
                 || Keyed::of(ty).is_some()
+                || nullable_keyed(ty).is_some()
                 || Entries::of(program, ty).is_some()
                 || Shape::of(program, ty).is_some()
+                || nullable_shape(program, ty).is_some()
         };
         let results: Vec<_> = selection
             .gives
@@ -185,7 +195,9 @@ impl Writer<'_> {
         let several = results.len() > 1;
         // The engine tells what changed in each of several results by its stamp alone. A
         // set or a dictionary among them would need its own change (TYPE-16).
-        let apart = |ty: &Type| whole(ty) || Shape::of(program, ty).is_some();
+        let apart = |ty: &Type| {
+            whole(ty) || Shape::of(program, ty).is_some() || nullable_shape(program, ty).is_some()
+        };
         let result = match results.iter().find(|ty| !gives(ty)) {
             Some(ty) => Err(format!("{what} that gives a connection of `{ty}`")),
             None => match results.iter().find(|ty| several && !apart(ty)) {
@@ -198,7 +210,9 @@ impl Writer<'_> {
         // Rust resolves the type of several results as it does that of a struct.
         let fits = |results: &[Type]| {
             let shapes = results.iter().map(|ty| {
-                let shape = Shape::of(program, ty);
+                let nullable = nullable_shape(program, ty);
+                let nullable = nullable.map(|held| Shape::Members(vec![Shape::Leaf("bool"), held]));
+                let shape = Shape::of(program, ty).or(nullable);
                 shape.unwrap_or(Shape::Leaf("()"))
             });
             results.len() < 2 || Shape::fits(shapes)

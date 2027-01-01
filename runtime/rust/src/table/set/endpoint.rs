@@ -6,7 +6,7 @@
 //! the body on every way out of it (ERR-5).
 
 use super::{KeyChange, Set};
-use crate::collections::SetDelta;
+use crate::collections::{Nullable, SetDelta};
 use crate::piece::{Fault, Place};
 use crate::table::endpoint::Key;
 use crate::table::reads::walked;
@@ -60,6 +60,21 @@ impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
         } else {
             self.take_back();
         }
+    }
+}
+
+impl<K: Key> Nullable for Set<K> {
+    fn is_null(&self) -> bool {
+        self.table.null
+    }
+
+    fn empty(out: &mut Out<'_, Self>, at: Place) -> Result<(), Fault> {
+        let emptied = out.edit().replace(std::iter::empty());
+        emptied.map_err(|code| Fault::new(code, at))
+    }
+
+    fn mark(out: &mut Out<'_, Self>, null: bool) {
+        out.edit().table.null = null;
     }
 }
 

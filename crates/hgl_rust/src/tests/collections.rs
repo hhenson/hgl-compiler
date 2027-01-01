@@ -929,3 +929,50 @@ fn fixed() -> i64 => head([1, 2])
         ],
     );
 }
+
+/// TYPE-9, TYPE-14, TIME-7, TIME-9, ERR-12: a nullable set, dictionary or list has the
+/// connection of its V, and a node tests it, reads it whole or a child of it, and gives one.
+#[test]
+fn a_node_has_a_nullable_collection() {
+    let (text, said) = module(
+        "module m
+fn same(row: set<i64>?) -> set<i64>? { when { return row } }
+fn present(row: list<i64>?) -> bool { when { return row != null } }
+fn size(row: set<i64>?) -> i64 {
+    when {
+        if row == null { return 0 } else { return len(row) }
+    }
+}
+fn entry(row: dict<str, i64>?) -> i64 { when all_valid(row) { return row[\"a\"] } }
+fn made(step: i64) -> list<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return [1, 2] }
+        return delta<list<i64>>(updated: {0: step})
+    }
+}
+fn widened(row: set<i64>) -> i64 => size(row)
+fn nothing() -> i64 => size(null)
+fn either(on: bool, row: set<i64>?) -> set<i64>? => if on { row }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "row: Wire<::hgl_engine::Set<i64>>",
+            "if let Some(temp2) = row.delta() {",
+            "if row.null() == Some(true) { temp0.publish_null(",
+            "temp0.publish_present(|temp0| temp0.apply(temp2, ",
+            "(!(row.null()).ok_or_else(",
+            "(row.null() != Some(true)).then_some(())",
+            "row.all_valid()",
+            "temp0.publish_present(|temp0| temp0.replace_positions(temp2, ",
+            "temp0.publish_present(|temp0| temp0.apply_positions(temp2, ",
+            "wiring.replay_nullable::<::hgl_engine::Set<i64>, \
+             ::hgl_engine::collections::SetEdit<i64>>(vec![(0, \
+             ::hgl_engine::collections::NullEdit::Null)])",
+            "wiring.if_then(",
+        ],
+    );
+}

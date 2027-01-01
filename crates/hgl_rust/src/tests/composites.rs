@@ -394,3 +394,62 @@ test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book
     );
     assert!(!text.contains("fn empty_child_case("));
 }
+
+/// TYPE-9, TYPE-14, TIME-7, TIME-9, ERR-12: a nullable struct has a leaf for its null, in a
+/// node, from a branch and in a trace.
+#[test]
+fn a_nullable_struct_has_a_leaf_for_its_null() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn same(quote: Quote?) -> Quote? { when { return quote } }
+fn taken(quote: Quote) -> Quote? { when { return quote } }
+fn made(bid: f64, on: bool) -> Quote? {
+    when {
+        if !on { return null }
+        if bid < 0.0 { return delta<Quote>(bid: bid) }
+        return Quote(bid: bid, ask: bid)
+    }
+}
+fn spread(quote: Quote?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return 0.0 } else { return quote.ask - quote.bid }
+    }
+}
+fn either(on: bool, quote: Quote?) -> Quote? => if on { quote } else { null }
+test records { eval same([Quote(bid: 1.0, ask: 2.0), null, delta<Quote?>(value: delta<Quote>(bid: 3.0))]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let places = "::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, \
+                  ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, ()>>";
+    let parts = [
+        format!(
+            "type Out = ::hgl_engine::composite::InPlace<::hgl_engine::composite::OrNull<{places}>>;"
+        ),
+        format!(
+            "type In = (::hgl_engine::composite::Group<::hgl_engine::composite::OrNull<{places}>>,);"
+        ),
+        "first: whole.null_or_silent(wiring), rest: ".into(),
+        "[quote.first.node(), quote.rest.first.node(), quote.rest.rest.first.node()]".into(),
+        "temp0.edit_parts::<3>(temp2)".into(),
+        "::EntryParts>::forwarded(&quote)".into(),
+        "::hgl_engine::composite::present_forwarded::<".into(),
+        "::hgl_engine::composite::given_or_null::<".into(),
+        "::hgl_engine::composite::present::<".into(),
+        "::hgl_engine::composite::all_valid_or_null(&quote)".into(),
+        "::hgl_engine::composite::is_null(&quote)".into(),
+        "quote.rest.rest.first.value().cloned()".into(),
+        ".with_null(temp0.first)".into(),
+        "wiring.replay(vec![(0, true)])".into(),
+        format!("wiring.replay_parts::<::hgl_engine::composite::OrNull<{places}>>(vec![(0, "),
+        format!("(1, ::hgl_engine::composite::null::<{places}>())"),
+        "::hgl_engine::composite::PartsOrNull<".into(),
+    ];
+    for part in parts {
+        assert!(text.contains(&part), "no `{part}` in\n{text}");
+    }
+}

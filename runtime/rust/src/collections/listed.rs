@@ -115,8 +115,15 @@ impl<V: Value + PartialEq> ListRecord<V> {
 
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(Value::text);
-        holding(self.change.to_text(), held)
+        let (change, held) = self.texts();
+        holding(change, held)
+    }
+}
+
+impl<V: Value> ListRecord<V> {
+    /// The text of the change, and that of what the list holds.
+    pub(super) fn texts(&self) -> (String, Option<String>) {
+        (self.change.to_text(), self.held.as_ref().map(Value::text))
     }
 }
 

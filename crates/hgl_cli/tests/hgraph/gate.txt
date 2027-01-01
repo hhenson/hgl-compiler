@@ -77,6 +77,7 @@ records::lists_on_the_sdk
 records::map_forms_on_the_sdk
 records::map_lists_on_the_sdk
 records::maps_on_the_sdk
+records::nullables_on_the_sdk
 records::ordinary_values_on_the_sdk
 records::reductions_on_the_sdk
 records::results_on_the_sdk

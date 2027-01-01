@@ -36,7 +36,7 @@ use super::cells::Cells;
 use super::repr::{BYTES, Repr};
 use super::{KEYED_SETTINGS, Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
-use crate::composites::{self, Shape};
+use crate::composites::{self, Shape, nullable_keyed};
 use crate::graphs::{Piece, STR};
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
@@ -355,6 +355,12 @@ impl Writer<'_> {
                 result,
                 joined: Some(format!("let temp0 = wiring.parts(temp0);\n    {made}")),
             };
+        }
+        if nullable_keyed(ty).is_some() {
+            self.decline(
+                at,
+                format_args!("the type `{ty}` of the result of a source"),
+            );
         }
         let wire = self.port(ty, at, "result");
         let result = format!("Wire<{wire}>");
