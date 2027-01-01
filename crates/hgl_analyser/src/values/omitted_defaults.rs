@@ -12,6 +12,7 @@ use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::constants::{FieldDefaults, field_initializer};
 use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::SourceOperands;
 use std::collections::HashMap;
 use std::rc::Rc;
 
