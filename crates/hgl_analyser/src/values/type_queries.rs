@@ -5,8 +5,8 @@
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
-use crate::body::Site;
 use crate::body::terms::Operand;
+use crate::body::{OwnerId, Site};
 use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -408,41 +408,100 @@ pub(crate) fn resolve_declared_type_queries(
 }
 
 /// OPS-2, UNIT-13: works out each `==` of two struct constants that an argument
-/// of a declared or a written type holds, `F<(A == B)>`, once the fields of
-/// every struct are read. Returns `true` where a struct changed, as
+/// of a type holds, `F<(A == B)>`, wherever the type is written, once the
+/// fields of every struct are read. Returns `true` where a struct changed, as
 /// [`resolve_declared_type_queries`] does.
 pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
-    let (updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
-        if !holds_comparison(ty) {
-            return None;
-        }
-        // TST-1: what belongs to no declaration is a test's.
-        let test = match place {
-            SlotPlace::Declaration(position) => module.declarations[position].test_only,
-            SlotPlace::Written(key) => (module.declarations.iter())
-                .find(|declared| declared.owner == Some(key.owner()))
-                .is_none_or(|declared| declared.test_only),
-        };
-        settled_comparisons(program, module, test, ty)
+    let (mut updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
+        settled_comparisons(program, ty, || match place {
+            SlotPlace::Declaration(position) => {
+                let test = module.declarations[position].test_only;
+                crate::TestCandidateScope::of(program, module, test)
+            }
+            SlotPlace::Written(key) => owner_view(program, module, key.owner()),
+        })
     });
+    for (index, module) in program.modules.iter().enumerate() {
+        settle_applied_types(program, (index, module), &mut updates);
+    }
     apply_updates(program, updates);
     struct_changed
 }
 
-/// Whether an argument in `ty` holds a comparison of a named constant.
-fn holds_comparison(ty: &Type) -> bool {
-    ty.any_part(&|_| false, &|constant| {
-        crate::constant::holds_comparison(&constant.value)
-    })
+/// The part of [`settle_declared_comparisons`] that [`changed_slots`] does not
+/// visit: the generic arguments of calls (GEN-8), of each `instantiate` and of
+/// each `serves` (SVC-35), the types of collection keys (TYPE-25) and each
+/// struct with its arguments (GEN-3).
+fn settle_applied_types(
+    program: &Program,
+    (index, module): (usize, &crate::Module),
+    updates: &mut Vec<SlotUpdate>,
+) {
+    let written = |owner: OwnerId, ty: &Type| {
+        settled_comparisons(program, ty, || owner_view(program, module, owner))
+    };
+    let given = |owner: OwnerId, argument: &Argument| {
+        settled_argument(program, argument, || owner_view(program, module, owner))
+    };
+    for (slot, (key, call)) in module.applications().enumerate() {
+        for (position, (_, argument)) in call.arguments.iter().enumerate() {
+            let next = given(key.owner(), argument);
+            updates.extend(next.map(|next| SlotUpdate::Application(index, slot, position, next)));
+        }
+    }
+    for (slot, check) in module.instantiation_checks.iter().enumerate() {
+        for (position, argument) in check.arguments.iter().enumerate() {
+            let next = given(check.owner, argument);
+            updates.extend(next.map(|next| SlotUpdate::Instantiation(index, slot, position, next)));
+        }
+    }
+    for (declaration, all) in module.served.iter().enumerate() {
+        for (slot, served) in all.iter().enumerate() {
+            for (position, (_, argument)) in served.arguments.iter().enumerate() {
+                let next = settled_argument(program, argument, || {
+                    let test = module.declarations[declaration].test_only;
+                    crate::TestCandidateScope::of(program, module, test)
+                });
+                let place = (declaration, slot, position);
+                updates.extend(next.map(|next| SlotUpdate::Served(index, place, next)));
+            }
+        }
+    }
+    for (slot, input) in module.key_type_inputs.iter().enumerate() {
+        let next = written(input.key.owner(), &input.ty);
+        updates.extend(next.map(|ty| SlotUpdate::KeyType(index, slot, ty)));
+    }
+    for (slot, (key, applied)) in module.struct_applications.iter().enumerate() {
+        let next = written(key.owner(), &applied.ty);
+        updates.extend(next.map(|ty| SlotUpdate::StructApplication(index, slot, ty)));
+    }
 }
 
-/// `ty`, written in `module` or in one of its tests, with the comparisons in
-/// it worked out. `None` where none is.
-fn settled_comparisons(
+/// TST-1, UNIT-14: the candidates that what `owner` writes in `module` sees.
+/// An `instantiate`, a `run` or a `store` belongs to no declaration and is no
+/// test's. A `bind` is one's where a test holds it (SVC-11).
+fn owner_view(
     program: &Program,
     module: &crate::Module,
-    test: bool,
+    owner: OwnerId,
+) -> Option<crate::TestCandidateScope> {
+    let declared = (module.declarations.iter()).find(|declared| declared.owner == Some(owner));
+    let test = match declared {
+        Some(declared) => declared.test_only,
+        None => {
+            module.tests.iter().any(|test| test.owner == owner)
+                || (module.binds.iter()).any(|bind| bind.owner == owner && bind.test.is_some())
+        }
+    };
+    crate::TestCandidateScope::of(program, module, test)
+}
+
+/// `ty` with the comparisons in it worked out, by the candidates that `view`
+/// gives. `None` where none is. `view` is asked only where `ty` holds one.
+fn settled_comparisons(
+    program: &Program,
     ty: &Type,
+    view: impl FnOnce() -> Option<crate::TestCandidateScope>,
 ) -> Option<Type> {
     fn settle(program: &Program, constants: &Constants, ty: &mut Type) -> bool {
         let mut changed = false;
@@ -459,10 +518,36 @@ fn settled_comparisons(
         });
         changed
     }
+    if !ty.any_part(&|_| false, &|constant| {
+        crate::constant::holds_comparison(&constant.value)
+    }) {
+        return None;
+    }
     let constants = Constants::default();
-    constants.see(crate::TestCandidateScope::of(program, module, test));
+    constants.see(view());
     let mut settled = ty.clone();
     settle(program, &constants, &mut settled).then_some(settled)
+}
+
+/// [`settled_comparisons`] for a generic argument, a type or a value.
+fn settled_argument(
+    program: &Program,
+    argument: &Argument,
+    view: impl FnOnce() -> Option<crate::TestCandidateScope>,
+) -> Option<Argument> {
+    match argument {
+        Argument::Type(ty) => settled_comparisons(program, ty, view).map(Argument::Type),
+        Argument::Constant(constant) if crate::constant::holds_comparison(&constant.value) => {
+            let constants = Constants::default();
+            constants.see(view());
+            let value = crate::constant::settled_comparison(&constant.value, program, &constants)?;
+            Some(Argument::Constant(Constant {
+                text: constant.text.clone(),
+                value,
+            }))
+        }
+        Argument::Constant(_) | Argument::NoResult => None,
+    }
 }
 
 /// Reads the generic arguments each `serves` writes once what they are
@@ -553,7 +638,7 @@ fn settled_served(
     (settled != *served).then_some(settled)
 }
 
-/// Identifies a declaration-level `Type` slot to update after a pass.
+/// Identifies a slot with a type or a generic argument to update after a pass.
 enum SlotUpdate {
     Constant(usize, usize, Type),
     StructGeneric(usize, usize, usize, Type),
@@ -565,6 +650,14 @@ enum SlotUpdate {
     CallableResult(usize, usize, Type),
     Written(usize, usize, Type),
     DeltaInput(usize, usize, Type),
+    KeyType(usize, usize, Type),
+    StructApplication(usize, usize, Type),
+    /// The argument at a position of the call in this slot.
+    Application(usize, usize, usize, Argument),
+    /// The argument at a position of the `instantiate` in this slot.
+    Instantiation(usize, usize, usize, Argument),
+    /// The argument of a `serves`: its declaration, slot and position.
+    Served(usize, (usize, usize, usize), Argument),
 }
 
 fn has_any_declared_deferred(program: &Program) -> bool {
@@ -861,6 +954,22 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
             }
             SlotUpdate::DeltaInput(module, slot, ty) => {
                 program.modules[module].delta_inputs[slot].payload = ty;
+            }
+            SlotUpdate::KeyType(module, slot, ty) => {
+                program.modules[module].key_type_inputs[slot].ty = ty;
+            }
+            SlotUpdate::StructApplication(module, slot, ty) => {
+                program.modules[module].struct_applications[slot].1.ty = ty;
+            }
+            SlotUpdate::Application(module, slot, position, argument) => {
+                program.modules[module].resolve_application(slot, position, argument);
+            }
+            SlotUpdate::Instantiation(module, slot, position, argument) => {
+                program.modules[module].instantiation_checks[slot].arguments[position] = argument;
+            }
+            SlotUpdate::Served(module, (declaration, slot, position), argument) => {
+                let served = &mut program.modules[module].served[declaration][slot];
+                served.arguments[position].1 = argument;
             }
         }
     }

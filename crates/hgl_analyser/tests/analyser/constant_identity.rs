@@ -1504,3 +1504,154 @@ fn an_equality_of_a_wide_struct_is_worked_out() {
         &[],
     );
 }
+
+/// Two equal struct constants and another one, and a struct with a `bool`
+/// argument, for a comparison written in a type argument. Nine lines.
+const COMPARED: &str = concat!(
+    "struct T { x: i64 }\n",
+    "struct F<const b: bool> { z: i64 = 0 }\n",
+    "const A: T = T(x: 1)\n",
+    "const B: T = T(x: 1)\n",
+    "const C: T = T(x: 2)\n",
+    "const fn only_true<U>(x: i64) -> i64 requires U == F<true> => x\n",
+    "struct Only<U> requires U == F<true> { z: i64 = 0 }\n",
+    "publish sent<T>(value: T) requires T == F<true>\n",
+    "adaptor every<T> serves sent<T> requires T == F<true> { }\n",
+);
+
+/// OPS-2, GEN-3, GEN-5 (#5642): the candidate of a call is chosen by the
+/// result of a comparison in its type argument.
+#[test]
+fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
+    use hgl_analyser::hir::{Callee, ExprKind, Stmt};
+
+    let checked = module(&format!(
+        "{COMPARED}{}",
+        concat!(
+            "operator pick<U>(x: i64) -> i64\n",
+            "impl const fn pick<U>(x: i64) -> i64 requires !(U == F<true>) => x\n",
+            "impl const fn pick<U>(x: i64) -> i64 requires U == F<true> => x + 1\n",
+            "const fn on_true() -> i64 => pick<F<true>>(1)\n",
+            "const fn on_false() -> i64 => pick<F<false>>(1)\n",
+            "const fn on_equal() -> i64 => pick<F<(A == B)>>(1)\n",
+            "const fn on_other() -> i64 => pick<F<(A == C)>>(1)\n",
+        )
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").expect("the module exists");
+    let chosen = |name: &str| {
+        let index = (module.declarations.iter())
+            .position(|declaration| declaration.name == name)
+            .expect("the function exists");
+        let body = module.bodies[index].as_ref().expect("the body is read");
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = body.statements.last()
+        else {
+            panic!("{name} returns no value");
+        };
+        let ExprKind::Call {
+            callee: Callee::Candidate { declaration, .. },
+            ..
+        } = &value.kind
+        else {
+            panic!("{name} calls no candidate: {:?}", value.kind);
+        };
+        *declaration
+    };
+    assert_ne!(chosen("on_true"), chosen("on_false"));
+    assert_eq!(chosen("on_equal"), chosen("on_true"));
+    assert_eq!(chosen("on_other"), chosen("on_false"));
+}
+
+/// OPS-2, UNIT-13, GEN-3 (#5642): a comparison in a type argument is worked
+/// out in every place that gives one. One that holds meets the `requires`, and
+/// one that does not is refused as `F<false>` is.
+#[test]
+fn an_equality_in_a_type_argument_is_worked_out_in_every_place() {
+    for place in [
+        // A call, and a type inside its argument.
+        "const fn go() -> i64 => only_true<F<IS>>(4)\n",
+        concat!(
+            "const fn listed<U>() -> i64 requires U == list<F<true>> => 1\n",
+            "const fn go() -> i64 => listed<list<F<IS>>>()\n",
+        ),
+        // A request for an instance, with a type and with a value.
+        "instantiate only_true<F<IS>>\n",
+        concat!(
+            "const fn flag<const b: bool>() -> i64 requires b == true => 1\n",
+            "instantiate flag<IS>\n",
+        ),
+        // A struct with its arguments, constructed and as a type.
+        "const fn go() -> i64 => Only<F<IS>>(z: 1).z\n",
+        "const fn go(x: Only<F<IS>>) -> i64 => x.z\n",
+        // What an adaptor serves, and an adaptor bound in a test.
+        "adaptor one serves sent<F<IS>> { }\n",
+        "test bound {\n    bind every<F<IS>>\n}\n",
+        // A body that belongs to a test.
+        "test called {\n    assert only_true<F<IS>>(4) == 4\n}\n",
+    ] {
+        let text = |is: &str| format!("{COMPARED}{}", place.replace("IS", is));
+        expect(&text("(A == B)"), &[]);
+        let literal = found(&module(&text("false")));
+        assert!(!literal.is_empty(), "{place}");
+        for finding in &literal {
+            assert!(finding.ends_with(" requires.unmet"), "{place}: {finding}");
+        }
+        let compared = module(&text("(A == C)"));
+        assert_eq!(found(&compared), literal, "{place}\n{}", compared.report);
+        assert!(
+            !compared.report.contains("does not work out"),
+            "{place}\n{}",
+            compared.report
+        );
+    }
+}
+
+/// OPS-2, TYPE-25, GEN-3 (#5642): the records of collection keys and of
+/// structs with their arguments hold the result, and not the comparison.
+#[test]
+fn an_equality_is_worked_out_in_the_records_of_keys_and_structs() {
+    let checked = module(&format!(
+        "{COMPARED}const fn keyed(x: set<F<(A == B)>>) -> i64 => 1\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").expect("the module exists");
+    let keys = module.key_type_inputs.iter().map(|input| &input.ty);
+    let keys: Vec<_> = keys.map(|ty| format!("{ty:?}")).collect();
+    let structs = module.struct_applications.iter().map(|(_, used)| &used.ty);
+    let structs: Vec<_> = structs.map(|ty| format!("{ty:?}")).collect();
+    for records in [keys, structs] {
+        assert!(
+            records.iter().any(|ty| ty.contains("Bool(true)")),
+            "{records:?}"
+        );
+        assert!(
+            !records.iter().any(|ty| ty.contains("Binary(")),
+            "{records:?}"
+        );
+    }
+}
+
+/// TST-1, OPS-2 (#5642): a comparison that a test writes is worked out with
+/// the `compare_` that the test declares. An `instantiate` belongs to no
+/// declaration, and the test's candidate does not change what it asks for.
+#[test]
+fn an_equality_in_a_type_argument_sees_the_candidates_of_its_place() {
+    expect(
+        concat!(
+            "struct M {\n    amount: i64\n    note: str\n}\n",
+            "struct F<const b: bool> { z: i64 = 0 }\n",
+            "const A: M = M(amount: 1, note: \"a\")\n",
+            "const B: M = M(amount: 1, note: \"b\")\n",
+            "const fn only_true<U>(x: i64) -> i64 requires U == F<true> => x\n",
+            "instantiate only_true<F<(A != B)>>\n",
+            "test t {\n",
+            "    impl const fn compare_(a: M, b: M) -> CmpResult =>\n",
+            "        if a.amount == b.amount { .equivalent } else { .less }\n",
+            "    assert only_true<F<(A == B)>>(4) == 4\n",
+            "}\n",
+        ),
+        &[],
+    );
+}

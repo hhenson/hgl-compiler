@@ -547,7 +547,8 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     if values::resolve_declared_type_queries(program, diagnostics) {
         declared::refresh_members(program);
     }
-    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    // OPS-2, UNIT-13: each type whose argument compares two struct constants,
+    // in a declaration, a body or a generic argument.
     if values::settle_declared_comparisons(program) {
         declared::refresh_members(program);
     }
