@@ -34,6 +34,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
+- `absorb(total, entry)` updates a total in place. The operator marks `total`
+  `var`, so each candidate does, and `total_of` requires `absorb(var T, T)`
+  ([FN-15][functions], [GEN-16g][generics]).
 - `advance(count)` increments a mutable integer. In `(count, advance(count))`,
   the first entry keeps the old count. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
@@ -1075,6 +1078,26 @@ test the_kind_of_a_trade_says_when_it_settles {
 }
 ```
 
+An operator can have a candidate for live values. `quoting` is true of any
+input, but for a count of lots that ticks it is a node, which answers at
+each tick. The call selects it by the type of `lots`
+([GEN-4][generics], [GEN-5][generics]):
+
+```hgl
+operator quoting<T>(input: T) -> bool
+impl const fn quoting<T>(input: T) -> bool => true
+impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+```
+
+```hgl
+/** Whether the desk quotes now: it does while it has lots to offer. */
+fn desk_is_quoting(lots: i64) -> bool => quoting(lots)
+
+test a_desk_quotes_while_it_has_lots {
+    assert eval desk_is_quoting(lots: [3, 0, _, 5]) == [true, false, _, true]
+}
+```
+
 A live bid can settle the number type of an ask that is worked out beside
 it. In `stepped_spread` the bid is an `f64`, so `whole_price(100)` gives an
 `f64` and the ask is `101.0` ([GEN-2][generics], [EXPR-5][expressions]):
@@ -1109,12 +1132,14 @@ expects is counted and the program is accepted. Run this from the example
 directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
 finds the source without a directory argument. Both `source` and `tests`
 name directories inside the project, including when reached through a link.
+The warning is about the `set<Trade>` of `batch_desk`: a `MarkedTrade<f64>`
+is a `Trade` too, and its `f64` makes it no key ([TYPE-1][types]).
 To check the file directly, run `hgl check generic_stats.hgl`. This project
 uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 3 files in 3 modules: no errors
+checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```

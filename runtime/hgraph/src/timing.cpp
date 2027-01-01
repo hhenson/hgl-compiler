@@ -327,6 +327,41 @@ std::optional<bool> keyed_tick(const View& child, std::optional<bool> before) {
     return held && lost_to_keys(part.as_dict(), now);
 }
 
+/// `detail::held_nothing`: the record is of the data that `part` shows. None is
+/// kept of a part that was given another source in the cycle.
+template <class View>
+bool was_vacant(const View& part) {
+    const auto now = part.evaluation_time();
+    const auto& data = part.data_view();
+    const auto* link = hgraph::detail::target_link_storage(data);
+    if (link == nullptr) {
+        return detail::ListGrowth::was_vacant(data, now);
+    }
+    return link->structural_transition_time() != now &&
+           detail::ListGrowth::was_vacant(link->producer_view(), now);
+}
+
+/// TIME-7: `changed` of a list that kept its size, whose positions have no parts.
+/// It did not where all that the cycle did was to give values to positions that
+/// had none and take them away again.
+template <class View>
+bool changed_positions(const View& view) {
+    const auto list = view.as_list();
+    const auto modified = list.modified_items();
+    if (modified.begin() != modified.end()) {
+        return true;
+    }
+    const auto count = view.data_view().indexed_child_count();
+    bool cancelled = false;
+    for (const std::size_t index : list.removed_positions()) {
+        if (index >= count || !was_vacant(view.indexed_child_at(index))) {
+            return true;
+        }
+        cancelled = true;
+    }
+    return !cancelled;
+}
+
 /// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
 /// sibling can keep it valid through a resize that published nothing.
 /// Ask each part about its own publication or loss, down to the list
@@ -406,7 +441,7 @@ bool changed(const View& view) {
     }
     if (schema->kind == hgraph::TSTypeKind::TSL &&
         !detail::ListGrowth::tracks_positions(schema->element_ts()->kind)) {
-        return true;
+        return changed_positions(view);
     }
     const auto* positions = schema->kind == hgraph::TSTypeKind::TSL
                                 ? detail::ListGrowth::positions(data, now, false)
@@ -1036,6 +1071,9 @@ bool part_was_held(const hgraph::TSInputView& child) {
 bool detail::lost_its_value(const hgraph::TSInputView& part) { return lost_since_before(part); }
 bool detail::lost_its_value(const hgraph::TSOutputView& part) { return lost_since_before(part); }
 
+bool detail::held_nothing(const hgraph::TSInputView& part) { return was_vacant(part); }
+bool detail::held_nothing(const hgraph::TSOutputView& part) { return was_vacant(part); }
+
 bool detail::entry_was_held(const hgraph::TSDataView& dictionary, std::size_t slot, hgraph::DateTime now) {
     if (!has_sized_entries(*dictionary.schema())) {
         return true;
@@ -1232,7 +1270,16 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
         }
         return lost;
     }
-    return data.valid() ? had_value(data, now, empty) : std::nullopt;
+    if (!data.valid()) {
+        // TIME-3, ERR-8: an empty forwarding endpoint alone supplies no
+        // evidence of a withdrawal after an unrelated failure.
+        const auto source = input.bound_output();
+        if (source.bound() && source.forwarding()) {
+            return false;
+        }
+        return std::nullopt;
+    }
+    return had_value(data, now, empty);
 }
 
 } // namespace hglrt

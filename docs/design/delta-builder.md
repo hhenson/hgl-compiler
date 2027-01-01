@@ -1,17 +1,36 @@
 # The delta builder of the hgraph target
 
-How a node that can write its result more than once in one evaluation gives hgraph one net change (TIME-7, END-5). The design and its parts A1 to A4 are [#2026](https://github.com/hhenson/hgl-compiler/issues/2026). This page says what the code of A1 to A3 is, and of A4's first half, a `ref` result. The rules are in the [ledger](../rules/temporal-model/TIME-7.md).
+How a node that can write its result more than once in one evaluation gives hgraph one net change (TIME-7, END-5). The design and its parts A1 to A4 are [#2026](https://github.com/hhenson/hgl-compiler/issues/2026). This page says what the code of the four parts is. The rules are in the [ledger](../rules/temporal-model/TIME-7.md).
 
-A node that writes once in an evaluation, or writes fields and tuple positions that no two writes share, has no builder and publishes at the write. In any other node the handlers run with a builder in the place of `out_`. They write to it and read from it. When they have ended, or one has failed (ERR-8), it writes hgraph's output once. A write that fails for what its delta names, a position outside a fixed list, is refused before any of it is recorded (`detail::delta_check`), so the writes before it stand.
+A node that writes once in an evaluation, or writes fields and tuple positions that no two writes share, has no builder and publishes at the write. In any other node the handlers run with a builder in the place of `out_`. They write to it and read from it. When they have ended, or one has failed (ERR-8), it writes hgraph's output once. A write that fails for what its delta names, a position outside a list, is refused before any of it is recorded (`detail::delta_check`), so the writes before it stand. Two writes of positions of a list that grows are always held, as each can move its length.
 
 | The result | The builder | What it holds |
 | --- | --- | --- |
 | One endpoint: a scalar, an enum, a nullable of one, an atomic | `hglrt::WholeEvaluation` | The last value, or that it was cleared |
 | A set, a dictionary | `hglrt::KeyedEvaluation` | The writes of each member or key |
-| A struct, a tuple, a fixed list, a nullable of one or of a collection | `hglrt::PartsEvaluation` | For each part with one endpoint or with keys, its writes, or that it was cleared |
+| A struct, a tuple, a list, a nullable of one or of a collection | `hglrt::PartsEvaluation` | For each part with one endpoint or with keys, its writes, or that it was cleared. For a list that grows, its length too |
+| A window | `hglrt::WindowArrival` | The last value that arrives |
 | A `ref` result, of any type | `hglrt::ReferenceEvaluation` | The last designation, or that it was cleared |
 
-A dictionary's entry that is a struct, a tuple or a fixed list is held by `KeyedEvaluation` with the same record of its parts. A result with a growing list or a window in it still writes directly (A4).
+A dictionary's entry that is a struct, a tuple, a list or a window is held by `KeyedEvaluation` with the same record of it.
+
+## A list that grows
+
+The record has three lengths and a record of each position written (`KeyedWrites` of such a list in `part_writes.h`).
+
+- `began`, the length as the evaluation began, which a list with no value has too (TYPE-16h).
+- `size`, the length so far. Each relative resize applies to it (TYPE-16e).
+- `kept`, the least length so far. What the list held from there on was dropped, also where the length came back.
+
+At the end hgraph is given `size` once, where it is not `began`. That holds of a list that began and ends with no value: later writes and a map over the list need the length, and no reader is woken. Then each position written is set once, and each position from `kept` on that was not given again is cleared. So `[10, 20]` extended and cut back is no write, cut and given 20 again is one update of position 1, and cut and regrown is one removal of it.
+
+A position past the end is added by the write, not by naming the place: a write that fails leaves the length as it was (ERR-8). The record follows the positions written and not the length.
+
+What holds a list that keeps positions is not invalidated whole when its last value goes, as that would take the length. `invalidate` of the list or of what holds it does take it (END-4).
+
+## A window in a part
+
+The record has the last value that arrives (TYPE-11), and whether the evaluation dropped what the window held: by a removal, a shrink, a clear or the removal of its entry. A dropped window that is filled again is cleared, with every exit to come, in the one mutation that gives it its arrival: hgraph takes one change of a window in a cycle. A value that leaves by age is hgraph's own change: a cancelled write neither makes nor hides it (END-9).
 
 ## A `ref` result
 
