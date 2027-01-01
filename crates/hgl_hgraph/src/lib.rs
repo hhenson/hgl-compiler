@@ -353,7 +353,8 @@ pub fn application_path(path: &str) -> String {
 /// application that can be.
 ///
 /// `lowered` is [`hgl_lower::lower`]'s value for a program the analyser
-/// accepted, made under [`CALLABLE_LIMITS`]. A form this target does not
+/// accepted, made under the limits that its caller gives
+/// ([`Lowered::limits`]). A form this target does not
 /// write yet is reported to `diagnostics`, and the declaration or the
 /// test it is in is left out of its file, with all that reaches it. The
 /// files are then no whole program; each test says whether it can still
@@ -587,9 +588,7 @@ fn transpile_with(
         // A piece of the program that reaches a piece of core's that is not
         // written is reported with what that piece lacks, once.
         for diagnostic in blocking {
-            if unwritten_in_core.as_slice().contains(&diagnostic)
-                && !diagnostics.as_slice().contains(&diagnostic)
-            {
+            if unwritten_in_core.contains(&diagnostic) {
                 diagnostics.emit(diagnostic);
             }
         }

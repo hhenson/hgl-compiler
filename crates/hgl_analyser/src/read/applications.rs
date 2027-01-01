@@ -1,7 +1,7 @@
 //! Resolves named types and reads generic arguments and constants.
 
 use crate::constant::ConstantSubstitution;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::{
     CollectionMode, CoreName, Head, IterationKind, NameKey, Operand, Policy, Predicate, Primitive,
@@ -770,11 +770,23 @@ impl Reader<'_> {
                         let of = (*module, index);
                         // A count the kinds were judged by has its answer.
                         if !tries.past() && tries.counted != Some(true) {
-                            let before = self.diagnostics.len();
-                            self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                            // A sink of its own says whether the count is
+                            // refused: the reader's does not grow by a report
+                            // that it has already (ERR-9).
+                            let mut reports = Diagnostics::new();
+                            self.argument_count(
+                                name,
+                                of,
+                                list.as_ref(),
+                                position,
+                                &mut tries,
+                                &mut reports,
+                            );
+                            let accepted = reports.is_empty();
+                            self.diagnostics.absorb(reports);
                             // GEN-2a, ERR-9: a rejected application supplies
                             // no type for inference or conformance checks.
-                            if self.diagnostics.len() != before {
+                            if !accepted {
                                 return Type::Unknown;
                             }
                         }
@@ -941,12 +953,13 @@ impl Reader<'_> {
     /// GEN-2: "A generic struct application supplies all arguments ...
     /// Partial applications and `_` struct arguments are not admitted."
     fn argument_count(
-        &mut self,
+        &self,
         name: &TokenSite,
         target: Id,
         list: Option<&GenericList>,
         position: Position,
         tries: &mut Tries,
+        diagnostics: &mut Diagnostics,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
         // How many the type declares: its fixed parameters, and what a
@@ -1036,7 +1049,7 @@ impl Reader<'_> {
                     let given = self.each_given(&whole, &sources);
                     let problem =
                         format!("`{}` takes {takes}, and {given} given", declaration.name);
-                    self.diagnostics.emit(
+                    diagnostics.emit(
                         error(
                             Category::Type,
                             codes::GENERIC_ARGUMENT_COUNT,
@@ -1062,7 +1075,7 @@ impl Reader<'_> {
                 format!("`{}` takes {takes}, and {given} given", declaration.name)
             }
         };
-        self.diagnostics.emit(
+        diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,

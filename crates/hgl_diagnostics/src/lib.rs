@@ -365,6 +365,15 @@ impl Diagnostics {
         true
     }
 
+    /// True where a report equal to `diagnostic` in every field is there.
+    /// It looks at the reports of that place and code alone. To add a
+    /// report once, call [`Diagnostics::emit`], which asks this itself.
+    pub fn contains(&self, diagnostic: &Diagnostic) -> bool {
+        self.said
+            .get(&(diagnostic.primary, diagnostic.code.clone()))
+            .is_some_and(|alike| alike.iter().any(|&index| self.items[index] == *diagnostic))
+    }
+
     /// Appends each of `reports` as [`Diagnostics::emit`] does.
     pub fn extend(&mut self, reports: impl IntoIterator<Item = Diagnostic>) {
         for report in reports {
@@ -447,15 +456,17 @@ impl Diagnostics {
     pub fn remove(&mut self, index: usize) -> Diagnostic {
         let removed = self.items.remove(index);
         self.forget(&removed, index);
-        // Each report after it has moved one place to the left.
-        for other in self.said.values_mut().flatten() {
+        // Each report after it has moved one place to the left. They are
+        // taken in order, so the places of one key keep ascending.
+        for (now, item) in self.items.iter().enumerate().skip(index) {
             #[cfg(test)]
             {
                 self.visited += 1;
             }
-            if *other > index {
-                *other -= 1;
-            }
+            let key = (item.primary, item.code.clone());
+            let alike = self.said.get_mut(&key).expect("each report is indexed");
+            let at = alike.binary_search(&(now + 1)).expect("at its old place");
+            alike[at] = now;
         }
         removed
     }
@@ -591,7 +602,11 @@ mod tests {
         assert!(diagnostics.emit(report(0)));
         assert!(!diagnostics.emit(report(0)));
         assert_eq!(diagnostics.len(), 1);
+        assert!(!diagnostics.contains(&report(0).with_note("another")));
         assert!(diagnostics.emit(report(0).with_note("another")));
+        assert!(diagnostics.contains(&report(0)));
+        assert!(diagnostics.contains(&report(0).with_note("another")));
+        assert!(!diagnostics.contains(&report(1)));
         assert!(diagnostics.emit(report(1)));
 
         // Cut back, then told again. The first of the place is still there.
