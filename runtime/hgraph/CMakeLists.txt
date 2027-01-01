@@ -381,6 +381,7 @@ if(BUILD_TESTING)
         tests/mapped_window_tests.cpp
         tests/nullable_collections_tests.cpp
         tests/ordered_reduce_tests.cpp
+        tests/part_writes_tests.cpp
         tests/publish_crossing_deep_dicts_tests.cpp
         tests/publish_crossing_dict_tuples_tests.cpp
         tests/publish_crossing_dicts_tests.cpp

@@ -125,6 +125,8 @@ mod out_places;
 mod parent_order;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
+#[path = "emit/part_evaluations.rs"]
+mod part_evaluations;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 #[path = "emit/providers.rs"]

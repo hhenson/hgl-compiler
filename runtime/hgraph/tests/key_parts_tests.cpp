@@ -6,9 +6,11 @@
 #include <hglrt/collection_operations.h>
 #include <hglrt/key_parts.h>
 #include <hglrt/keyed.h>
+#include <hglrt/part_writes.h>
 #include <hglrt/sources.h>
 
 #include <doctest/doctest.h>
+#include <hgraph/types/generated.h>
 
 #include <array>
 #include <functional>
@@ -381,6 +383,61 @@ struct Rows {
     }
 };
 
+/// A tuple with a set of such keys in it, whose parts an evaluation holds.
+struct Parted {
+    using Schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", hgraph::TSS<Key>>>;
+    using Value = std::tuple<i64, hglrt::set<Key>>;
+    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
+    static Value value(const Option& what) { return {1, {Key{what}}}; }
+    static Delta removal(const Option& what) { return change(Members<Key>::removal(what)); }
+    static Delta update(const Option& what) { return change(Members<Key>::update(what)); }
+
+  private:
+    static Delta change(const hglrt::set_delta<Key>& members) {
+        Delta made;
+        std::get<0>(made.updated) = i64{1};
+        std::get<1>(made.updated) = members;
+        return made;
+    }
+};
+/// A dictionary whose entry is such a tuple.
+struct PartedRows {
+    using Schema = hgraph::TSD<str, Parted::Schema>;
+    using Value = hglrt::dict<str, Parted::Value>;
+    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
+    static Value value(const Option& what) { return {{"x", Parted::value(what)}}; }
+    static Delta removal(const Option& what) { return row(Parted::removal(what)); }
+    static Delta update(const Option& what) { return row(Parted::update(what)); }
+
+  private:
+    static Delta row(const Parted::Delta& change) {
+        Delta made;
+        made.updated.emplace(str{"x"}, change);
+        return made;
+    }
+};
+/// A dictionary with such keys whose entries have parts.
+struct PartedEntries {
+    using Pair = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", hgraph::TS<i64>>>;
+    using Schema = hgraph::TSD<Key, Pair>;
+    using Value = hglrt::dict<Key, std::tuple<i64, i64>>;
+    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
+    static Value value(const Option& what) { return {{Key{what}, std::tuple<i64, i64>{1, 2}}}; }
+    static Delta removal(const Option& what) {
+        Delta made;
+        made.removed.insert(Key{what});
+        return made;
+    }
+    static Delta update(const Option& what) {
+        typename hglrt::endpoint_read<Pair>::delta_type change;
+        std::get<0>(change.updated) = i64{1};
+        std::get<1>(change.updated) = i64{2};
+        Delta made;
+        made.updated.emplace(Key{what}, change);
+        return made;
+    }
+};
+
 /// The strikes of the options in `value`, wherever in it they are.
 template <class T>
 f64 strike_of(const T& value) {
@@ -400,6 +457,8 @@ f64 strike_of(const T& value) {
             total += strike_of(key) + strike_of(entry);
         }
         return total;
+    } else if constexpr (hglrt::detail::is_tuple<T>::value) {
+        return std::apply([](const auto&... part) { return (strike_of(part) + ... + 0.0); }, value);
     } else {
         return 0;
     }
@@ -454,7 +513,10 @@ struct Rewrites {
     static constexpr auto name = Staged ? "test::key_parts_staged" : "test::key_parts_rewrites";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<typename Form::Schema> out) {
-        if constexpr (Staged) {
+        if constexpr (Staged && hglrt::detail::staged_parts<typename Form::Schema>) {
+            hglrt::PartsEvaluation<decltype(out)> evaluation{out};
+            evaluation.run([&](const auto& out_) { rewrite<Form>(out_, step.value()); });
+        } else if constexpr (Staged) {
             hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
             evaluation.run([&](auto& out_) { rewrite<Form>(out_, step.value()); });
         } else {
@@ -509,6 +571,35 @@ TEST_CASE("an evaluation that holds its writes keeps the same keys (TYPE-25.5, E
     check_rewrites<Scalars<Group>, true>();
     check_rewrites<Members<Key>, true>();
     check_rewrites<Rows<Key>, true>();
+}
+
+TEST_CASE("the parts that an evaluation holds keep the same keys (TYPE-25.5, END-5, TIME-7)") {
+    check_rewrites<Parted, true>();
+    check_rewrites<PartedRows, true>();
+    check_rewrites<PartedEntries, true>();
+}
+
+std::vector<f64> held_within;
+
+/// What an evaluation reads of a key that it writes under another value (TYPE-25.4).
+struct ReadsWithin {
+    static constexpr auto name = "test::key_parts_reads_within";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<PartedEntries::Schema> out) {
+        hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
+        evaluation.run([&](auto& out_) {
+            hglrt::publish(out_, PartedEntries::update(step.value() == 0 ? low : high));
+            held_within.push_back(strike_of(hglrt::checked_whole(out_)));
+        });
+    }
+};
+
+TEST_CASE("an evaluation reads the key held, not the one that its write names (TYPE-25.4, TIME-1)") {
+    held_within.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+        hgraph::wire<ReadsWithin>(wiring, hglrt_test::replayed(wiring, hglrt::testing::Dense<i64>{0, 1}));
+    });
+    CHECK(held_within == std::vector<f64>{1.0, 1.0});
 }
 
 TEST_CASE("a key inside an abstract struct is the one that last came (TYPE-1, TYPE-3, END-5)") {

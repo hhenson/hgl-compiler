@@ -373,6 +373,40 @@ auto& part_of(D& change) {
     }
 }
 
+/// A struct's or a tuple's own parts, and then what the delta of each names.
+template <class S>
+    requires bundle<S>
+struct delta_check<S> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if constexpr (field_count<S> != 0) {
+            check_removed(delta, where);
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (
+                    [&] {
+                        if (const auto& part = part_of<I>(delta); part.has_value()) {
+                            delta_check<typename field_of<I, S>::schema>::of(*part, where);
+                        }
+                    }(),
+                    ...);
+            }(std::make_index_sequence<field_count<S>>{});
+        } else if constexpr (!std::is_same_v<D, schema_value_t<S>>) {
+            check_removed(delta, where);
+        }
+    }
+};
+
+/// A nullable's V: a null names no part.
+template <class S>
+struct delta_check<null_or<S>> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if (delta.value.has_value()) {
+            delta_check<S>::of(*delta.value, where);
+        }
+    }
+};
+
 /// Whether `change` removes its `I`-th part (TYPE-16i).
 template <std::size_t I, class D>
 bool removes_part(const D& change) {
@@ -465,7 +499,13 @@ auto child(const E& view) {
     static_assert(detail::bundle<S> || detail::null_or_schema<S>::value,
                   "hglrt::child: a field of a struct, a position of a tuple or a part of a nullable");
     constexpr auto name = detail::field_of<I, S>::name_sv;
-    if constexpr (detail::is_child<E>::value) {
+    if constexpr (requires { view.template own_child<I>(); }) {
+        // TIME-7: a part of what an evaluation holds (part_writes.h).
+        return view.template own_child<I>();
+    } else if constexpr (requires { view.view().template own_child<I>(); }) {
+        using V = decltype(view.view().template own_child<I>());
+        return view.present() ? Child<V>{view.view().template own_child<I>()} : Child<V>{};
+    } else if constexpr (detail::is_child<E>::value) {
         using V = decltype(view.view().template field<name>());
         if (!view.present()) {
             return Child<V>{};
@@ -879,11 +919,14 @@ struct parts<S> {
     /// END-7: with no valid part left it has lost its value, which hgraph tells
     /// what holds it of the whole alone (END-4). That would clear the size that
     /// a list in it keeps (TYPE-16), so one with such a list is left as where
-    /// the list lost its last value (#2026).
+    /// the list lost its last value (#2026). What an evaluation holds is settled
+    /// when it ends (part_writes.h).
     template <class E>
     static void emptied(const E& view) {
-        if (!keeps_size(view.base())) {
-            fn_invalidate(view);
+        if constexpr (!staged_place<E>) {
+            if (!keeps_size(view.base())) {
+                fn_invalidate(view);
+            }
         }
     }
 };
@@ -939,9 +982,7 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
         if constexpr (!std::is_same_v<V, Whole>) {
             detail::check_removed(value, where);
         }
-        if (!out.valid()) {
-            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
-        }
+        detail::give_empty(out);
     } else if constexpr (std::is_same_v<V, Whole>) {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             if constexpr (detail::is_tuple<Whole>::value) {
@@ -1184,22 +1225,6 @@ bool sets_part(const P& property) {
         return true;
     }
 }
-
-/// Whether hgraph tells that `view`, a struct, a tuple or a part of one, lost a
-/// value in the cycle, its own or one of a part.
-template <class E>
-bool cleared_within(const E& view) {
-    using S = schema_of<E>;
-    if constexpr (bundle<S>) {
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (cleared_within(child<I>(view)) || ...);
-        }(std::make_index_sequence<field_count<S>>{});
-    } else if constexpr (requires { invalidated_in_cycle(view); }) {
-        return invalidated_in_cycle(view);
-    } else {
-        return false;
-    }
-}
 } // namespace detail
 
 /// The endpoint of the V in `view`, the endpoint of a `V?` with parts: its
@@ -1243,12 +1268,6 @@ struct endpoint_read<null_or<S>> {
         return is_null(view) || fn_all_valid(held_view(view));
     }
 
-    /// Whether hgraph tells that it lost its value in the cycle.
-    template <class E>
-    static bool invalidated(const E& view) {
-        return detail::invalidated_in_cycle(child<0>(view)) || detail::cleared_within(held_view(view));
-    }
-
     /// END-3, TYPE-16: the null published, or what V's own children published.
     template <class E>
     static delta_type delta(const E& view) {
@@ -1286,7 +1305,7 @@ struct whole<null_or<S>> {
         if (endpoint_read<null_or<S>>::is_null(view)) {
             return std::optional<Value>{std::in_place, std::nullopt};
         }
-        auto held = whole<S>::read(held_view(view));
+        auto held = detail::read_whole(held_view(view));
         if (!held.has_value()) {
             return std::nullopt;
         }
@@ -1298,7 +1317,10 @@ struct whole<null_or<S>> {
 /// value. Each write to a part of V, or to V, is followed by this.
 template <class O>
 void settle_null(const O& out) {
-    if (const auto mark = child<0>(out); mark.valid() && fn_valid(held_view(out))) {
+    if constexpr (requires { out.within([](const auto&) {}); }) {
+        // A place below an entry reaches what is held through the evaluation.
+        out.within([](const auto& part) { settle_null(part); });
+    } else if (const auto mark = child<0>(out); mark.valid() && fn_valid(held_view(out))) {
         fn_invalidate(mark);
     }
 }
@@ -1309,7 +1331,7 @@ struct publisher<null_or<S>> {
     static void whole(const O& out, const schema_value_t<null_or<S>>& value, std::source_location where) {
         const auto held = held_view(out);
         if (value.has_value()) {
-            publisher<S>::whole(held, *value, where);
+            detail::publisher_of<std::remove_cvref_t<decltype(held)>, S>::type::whole(held, *value, where);
             settle_null(out);
         } else {
             // TIME-3, TIME-9: each valid child loses its value, which wakes what
@@ -1327,7 +1349,8 @@ struct publisher<null_or<S>> {
             return;
         }
         const bool had = fn_valid(out);
-        publisher<S>::change(held_view(out), *delta.value, where);
+        const auto held = held_view(out);
+        detail::publisher_of<std::remove_cvref_t<decltype(held)>, S>::type::change(held, *delta.value, where);
         settle_null(out);
         if constexpr (detail::has_parts<S>) {
             if (had && !fn_valid(out)) {
@@ -1446,8 +1469,10 @@ struct parts<null_or<S>> {
     /// END-7: as a struct's or a tuple's.
     template <class E>
     static void emptied(const E& view) {
-        if (!keeps_size(view.base())) {
-            fn_invalidate(view);
+        if constexpr (!staged_place<E>) {
+            if (!keeps_size(view.base())) {
+                fn_invalidate(view);
+            }
         }
     }
 };
@@ -1463,7 +1488,7 @@ bool readable(const E& view) {
     } else if constexpr (nullable_schema<S>::value) {
         return true;
     } else {
-        return ::hglrt::whole<S>::read(view).has_value();
+        return read_whole(view).has_value();
     }
 }
 
@@ -1476,11 +1501,11 @@ auto value_of(const E& view) {
         // TIME-1: "In the value it reads, an optional child (TIME-9) that is
         // not valid is null".
         using Value = schema_value_t<S>;
-        return fn_valid(view) ? Value{*::hglrt::whole<S>::read(view)} : Value{};
+        return fn_valid(view) ? Value{*read_whole(view)} : Value{};
     } else {
         // A scalar's, an enum's and a list's whole value, as its form reads
         // it (`whole`), which `readable` has said it can.
-        return *::hglrt::whole<S>::read(view);
+        return *read_whole(view);
     }
 }
 
