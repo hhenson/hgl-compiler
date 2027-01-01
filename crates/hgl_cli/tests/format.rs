@@ -1,6 +1,10 @@
 //! Runs `hgl format` the way a user would.
 
 mod common;
+// Only its reader is used here; without this, the rest would be a warning.
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
 
 use std::fs;
 use std::io::Write as _;
@@ -8,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::{PROGRESS, copy_directory, hgl, scratch, text, workspace, write};
+use markdown::read_text;
 
 const UGLY: &str = "module m\nconst fn f( a:i64 )->i64 {\nreturn a+1\n}\n";
 const NEAT: &str = "module m\nconst fn f(a: i64) -> i64 {\n    return a + 1\n}\n";
@@ -99,8 +104,7 @@ fn standard_input_goes_to_standard_output() {
 #[test]
 fn arguments_that_do_not_fit_are_refused() {
     for arguments in [
-        &["format"][..],
-        &["format", "--name", "a.hgl", "b.hgl"],
+        &["format", "--name", "a.hgl", "b.hgl"][..],
         &["format", "--stdin", "b.hgl"],
         &["format", "--width", "39", "b.hgl"],
         &["format", "--width", "401", "b.hgl"],
@@ -108,6 +112,17 @@ fn arguments_that_do_not_fit_are_refused() {
     ] {
         assert_eq!(hgl(arguments).status.code(), Some(2), "{arguments:?}");
     }
+}
+
+/// With no path the project is looked for from the current directory up, so
+/// this runs outside the checkout, which may itself be inside a project.
+/// `--check` writes nothing if there is one all the same.
+#[test]
+fn with_no_path_and_no_manifest_it_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = inside(directory.path(), &["--check"], 2);
+    let errors = text(&output.stderr);
+    assert!(errors.contains("no hgl.toml was found"), "{errors}");
 }
 
 /// Runs `hgl format` with `arguments` in `directory`, and expects `status`.
@@ -146,6 +161,55 @@ fn with_no_path_the_projects_sources_and_tests_are_formatted_to_its_width() {
     // `--width` replaces the setting for one run.
     inside(&directory, &["--width", "120"], 0);
     assert_eq!(fs::read_to_string(&source).unwrap(), LONG);
+}
+
+/// A library's directory may be inside a source root (LIB-7). `units` is one
+/// that only the library `curves` names, and `probe` one for the tests.
+#[test]
+fn with_no_path_a_library_inside_the_project_is_left_as_it_is() {
+    let directory = scratch("nested_library");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n\
+                    [test-dependencies]\nprobe = { path = 'probe' }\n";
+    write(&directory, "hgl.toml", manifest);
+    let library = |name: &str, more: &str| {
+        let manifest = format!("source = ['hgl']\n[library]\nname = '{name}'\n{more}");
+        write(&directory, &format!("{name}/hgl.toml"), &manifest);
+        write(&directory, &format!("{name}/hgl/a.hgl"), UGLY)
+    };
+    let libraries = [
+        library("curves", "[dependencies]\nunits = { path = '../units' }\n"),
+        library("units", ""),
+        library("probe", ""),
+    ];
+    let own = write(&directory, "own.hgl", UGLY);
+    // A manifest alone makes no library of the project.
+    write(&directory, "part/hgl.toml", "");
+    let part = write(&directory, "part/b.hgl", UGLY);
+
+    let output = inside(&directory, &["--check"], 1);
+    let listed = text(&output.stdout);
+    assert!(
+        listed.ends_with("2 files would change, 0 have the layout\n"),
+        "{listed}"
+    );
+    inside(&directory, &[], 0);
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&part).unwrap(), NEAT);
+    for file in &libraries {
+        assert_eq!(fs::read_to_string(file).unwrap(), UGLY, "{file}");
+    }
+
+    // A library is formatted as the project it is in its own directory, also
+    // where it uses the one around it, and where its path is given.
+    write(
+        &directory,
+        "units/hgl.toml",
+        "source = ['hgl']\n[dependencies]\nouter = { path = '..' }\n",
+    );
+    inside(&directory.join("units"), &[], 0);
+    assert_eq!(fs::read_to_string(&libraries[1]).unwrap(), NEAT);
+    inside(&directory, &["curves"], 0);
+    assert_eq!(fs::read_to_string(&libraries[0]).unwrap(), NEAT);
 }
 
 #[test]
@@ -396,12 +460,15 @@ fn an_example_checks_the_same_in_another_layout() {
 }
 
 /// The `hgl format` commands of the trading desk's README print what it shows.
-/// They need no SDK, so they are run here too.
+/// They need no SDK, so they are run here too. The README is read with the
+/// line ends that a checkout on Windows may give it.
 #[test]
 fn the_trading_desk_is_formatted_as_shown() {
     let example = workspace().join("examples/trading-desk");
-    let readme = fs::read_to_string(example.join("README.md")).unwrap();
     let copy = copied(&example, "trading_desk");
+    let readme = read_text(&example.join("README.md")).replace('\n', "\r\n");
+    write(&copy, "README.md", &readme);
+    let readme = read_text(&copy.join("README.md"));
     let mut commands = 0;
     for fence in readme.split("```console\n$ hgl format ").skip(1) {
         let (shown, _) = fence.split_once("```").expect("the fence ends");

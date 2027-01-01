@@ -550,8 +550,9 @@ that adds a file to core fails it until the list has the file.
 `hgl format [PATH...]` rewrites source files in one layout. A path is a file, or
 a directory searched as [above](#finding-source-files). With none, the
 `source` and `tests` directories of the nearest `hgl.toml` are formatted, and
-none of its libraries. Each file is read on its own: no program or core is
-needed.
+none of its libraries: a file in the directory of a `path` library is left
+out, also where that directory is inside `source`. Each file is read on its
+own: no program, lock or core is needed.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts

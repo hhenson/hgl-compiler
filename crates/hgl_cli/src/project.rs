@@ -13,7 +13,7 @@ use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
 use hgl_fetch::{Cache, Event, Missing};
-use hgl_manifest::{MANIFEST_FILE, Manifest, Source, compiler_release, find_manifest};
+use hgl_manifest::{MANIFEST_FILE, Manifest, Requirement, Source, compiler_release, find_manifest};
 
 use crate::{Cli, Command};
 
@@ -151,6 +151,46 @@ pub(super) fn in_cache(path: &Path) -> bool {
         .and_then(|cache| canonical(cache.root()))
         .zip(canonical(path))
         .is_some_and(|(cache, path)| path.starts_with(cache))
+}
+
+/// The directories of the project's `path` libraries, those for its tests and
+/// those that only a library names included (LIB-7, LIB-10). Links are
+/// resolved. No lock is asked for, and a directory that is not there is left
+/// out.
+pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
+    // `chain` goes over both tables. A library's own test table is not read:
+    // it is for that library's tests only.
+    let tables = project.dependencies.values();
+    let mut next = local(
+        project.directory(),
+        tables.chain(project.test_dependencies.values()),
+    );
+    let mut found = BTreeSet::new();
+    while let Some(directory) = next.pop() {
+        let Ok(directory) = directory.canonicalize() else {
+            continue;
+        };
+        // `insert` is false for one that was found before, as in a cycle.
+        if !found.insert(directory.clone()) {
+            continue;
+        }
+        let file = directory.join(MANIFEST_FILE);
+        if file.exists() {
+            let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
+            next.extend(local(&directory, parsed.manifest.dependencies.values()));
+        }
+    }
+    Ok(found)
+}
+
+/// The directories that the `path` entries of the manifest in `base` name.
+fn local<'a>(base: &Path, entries: impl Iterator<Item = &'a Requirement>) -> Vec<PathBuf> {
+    entries
+        .filter_map(|entry| match entry {
+            Requirement::Path { path } => Some(base.join(path)),
+            Requirement::Release { .. } | Requirement::Rev { .. } => None,
+        })
+        .collect()
 }
 
 pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {

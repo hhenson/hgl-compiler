@@ -22,7 +22,7 @@ use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
 
-use crate::project::{failure, in_cache, own_roots};
+use crate::project::{failure, in_cache, own_roots, path_libraries};
 
 /// Arguments of `hgl format`.
 #[derive(Args)]
@@ -166,19 +166,21 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
             None => ExitCode::from(EXIT_FAILED),
         };
     }
-    let roots: Vec<SourcePath> = if arguments.paths.is_empty() {
+    let (roots, libraries) = if arguments.paths.is_empty() {
         match project_roots(arguments.check, &mut widths) {
-            Ok(roots) => roots,
+            Ok(found) => found,
             Err(status) => return status,
         }
     } else {
         let given = arguments.paths.iter().cloned();
-        given.map(SourcePath::given).collect()
+        (given.map(SourcePath::given).collect(), BTreeSet::new())
     };
-    let sources = match discover_sources(&roots, |_, _, _| {}) {
+    let mut sources = match discover_sources(&roots, |_, _, _| {}) {
         Ok(sources) => sources,
         Err(status) => return status,
     };
+    // A library's directory may be inside a source root of the project.
+    sources.retain(|source| !in_library(source, &libraries));
     let mut counts = Counts::default();
     for source in &sources {
         match widths.of(&source.path) {
@@ -199,8 +201,12 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
 }
 
 /// The roots of the project found from the current directory: its `source`
-/// and its `tests`, and no library.
-fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, ExitCode> {
+/// and its `tests`. With them come the directories of its `path` libraries,
+/// whose files are not the project's own.
+fn project_roots(
+    check: bool,
+    widths: &mut Widths,
+) -> Result<(Vec<SourcePath>, BTreeSet<PathBuf>), ExitCode> {
     let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
         return Err(failure(
             "no hgl.toml was found here or in any parent directory: give a PATH to format",
@@ -216,7 +222,30 @@ fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, Ex
         )));
     }
     widths.add(&parsed);
-    own_roots(project, true, &BTreeSet::new()).map_err(failure)
+    let roots = own_roots(project, true, &BTreeSet::new()).map_err(failure)?;
+    Ok((roots, path_libraries(project).map_err(failure)?))
+}
+
+/// Whether the file `source` is a library's: one of `libraries` holds it more
+/// closely than the directory of the project that names its root. A project
+/// inside the directory of a library it uses so keeps its own files.
+fn in_library(source: &SourcePath, libraries: &BTreeSet<PathBuf>) -> bool {
+    let Ok(file) = source.path.canonicalize() else {
+        // Reading it says what is wrong.
+        return false;
+    };
+    let depth = |directory: &Path| {
+        if file.starts_with(directory) {
+            directory.components().count()
+        } else {
+            0
+        }
+    };
+    let project = source.tree.as_ref();
+    let own = project
+        .and_then(|tree| tree.directory.canonicalize().ok())
+        .map_or(0, |directory| depth(&directory));
+    libraries.iter().any(|library| depth(library) > own)
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.
