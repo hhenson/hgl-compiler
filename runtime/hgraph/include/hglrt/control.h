@@ -698,7 +698,7 @@ namespace detail {
 /// (`shown_before`).
 void note_held(const hgraph::TSOutputView& output);
 
-/// The forwarding terminal of a round's window, with erased port types.
+/// [`round_window`] without the type of its ports.
 hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
 
 /// [`selected_result`] without the types of its ports: `result` is the
@@ -711,8 +711,9 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
 } // namespace detail
 
-/// GEN-39g, TYPE-11: give a layout its own terminal while keeping the
-/// window's samples and departure schedule at their original endpoint.
+/// GEN-39g, TYPE-11: give a layout its own terminal while keeping a
+/// window's samples and departure schedule at their original endpoint. `S` is
+/// a window or has one in it, at any depth.
 template <class S>
 hgraph::Port<S> round_window(hgraph::Wiring& wiring, const hgraph::Port<S>& source) {
     return hgraph::Port<S>{wiring, detail::round_window(wiring, source.erased())};

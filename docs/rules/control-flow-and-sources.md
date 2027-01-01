@@ -578,6 +578,8 @@ hgl-rust: partial
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
+- Selecting a map with neither keys nor a value leaves the result invalid.
+  A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
 - Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14

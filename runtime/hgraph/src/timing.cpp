@@ -80,6 +80,7 @@ bool holds_value(const hgraph::TSDataView& data) {
         // An entry written last is the likely one to hold a value.
         for (auto slot = entries.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = entries.next_modified_slot(slot)) {
+            detail::count_slot();
             if (entries.slot_live(slot) && holds_value(entries.at_slot(slot))) {
                 return true;
             }
@@ -88,6 +89,7 @@ bool holds_value(const hgraph::TSDataView& data) {
         auto asked = entries.next_modified_slot();
         const auto capacity = entries.slot_capacity();
         for (std::size_t slot = 0; slot < capacity; ++slot) {
+            detail::count_slot();
             if (slot == asked) {
                 asked = entries.next_modified_slot(slot);
             } else if (entries.slot_live(slot) && holds_value(entries.at_slot(slot))) {
@@ -135,6 +137,7 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
         if (entries.structural_delta_current(now)) {
             for (auto slot = entries.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
                  slot = entries.next_removed_slot(slot)) {
+                detail::count_slot();
                 if (lost_entry(entries, slot, now)) {
                     return true;
                 }
@@ -143,6 +146,7 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
         if (entries.modified(now)) {
             for (auto slot = entries.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
                  slot = entries.next_modified_slot(slot)) {
+                detail::count_slot();
                 if (entries.slot_live(slot) && had_value(entries.at_slot(slot), now, empty) == true) {
                     return true;
                 }
@@ -256,11 +260,13 @@ bool lost_to_keys(const hgraph::TSDDataView& data, hgraph::DateTime now) {
     if (structural) {
         for (auto slot = data.next_membership_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = data.next_membership_added_slot(slot)) {
+            detail::count_slot();
             written += data.slot_live(slot) ? 1 : 0;
         }
     }
     for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
          slot = data.next_modified_slot(slot)) {
+        detail::count_slot();
         written += data.slot_live(slot) && !(structural && data.membership_slot_added(slot)) ? 1 : 0;
     }
     return written == data.size() && !holds_value(data.base());
@@ -345,6 +351,7 @@ bool changed(const View& view) {
         if (structural) {
             for (auto slot = data.next_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
                  slot = data.next_added_slot(slot)) {
+                detail::count_slot();
                 if (!data.slot_occupied(slot)) {
                     return true;
                 }
@@ -355,6 +362,7 @@ bool changed(const View& view) {
             }
             for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
                  slot = data.next_removed_slot(slot)) {
+                detail::count_slot();
                 if (lost_entry(data, slot, now)) {
                     return true;
                 }
@@ -370,7 +378,9 @@ bool changed(const View& view) {
         const auto entries = view.as_dict();
         for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = data.next_modified_slot(slot)) {
+            detail::count_slot();
             if (data.slot_live(slot)) {
+                detail::count_probe();
                 const auto child = entries.at(data.key_at_slot(slot));
                 auto tick = keyed_tick(child, std::nullopt);
                 if (!tick.has_value()) {
@@ -461,13 +471,17 @@ std::vector<hgraph::Value> lost_keys(const View& dictionary) {
     if (structural) {
         for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = data.next_removed_slot(slot)) {
+            detail::count_slot();
             if (!data.slot_occupied(slot)) {
                 continue;
             }
             const auto key = data.key_at_slot(slot);
             // A key can come back in the cycle, or stay as its value leaves.
-            if (data.slot_live(slot) && holds_value(entries.at(key).data_view())) {
-                continue;
+            if (data.slot_live(slot)) {
+                detail::count_probe();
+                if (holds_value(entries.at(key).data_view())) {
+                    continue;
+                }
             }
             if (lost_entry(data, slot, now)) {
                 lost.emplace_back(key);
@@ -479,10 +493,12 @@ std::vector<hgraph::Value> lost_keys(const View& dictionary) {
     }
     for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
          slot = data.next_modified_slot(slot)) {
+        detail::count_slot();
         if (!data.slot_live(slot) || (structural && data.slot_removed(slot))) {
             continue;
         }
         const auto key = data.key_at_slot(slot);
+        detail::count_probe();
         const auto child = entries.at(key);
         if (holds_value(child.data_view())) {
             continue;
@@ -947,6 +963,7 @@ bool entry_held_before(const hgraph::TSDDataView& entries, const hgraph::TSDataV
     if (changed) {
         for (auto slot = entries.next_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = entries.next_added_slot(slot)) {
+            detail::count_slot();
             const auto added = entries.at_slot(slot);
             const auto* link = hgraph::detail::target_link_storage(added);
             if (link != nullptr && !moved_in(*link, now) && link->producer_view().data() == part.data()) {
@@ -1119,6 +1136,57 @@ std::optional<detail::ListBefore> detail::list_before(const hgraph::TSInputView&
         return std::nullopt;
     }
     return result;
+}
+
+namespace {
+
+/// Whether `schema` is a struct, a tuple or a fixed list.
+bool is_fixed_composite(const hgraph::TSValueTypeMetaData* schema) {
+    return schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
+                                 (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()));
+}
+
+/// Calls `visit` with each part, down to the ones with no parts of their own,
+/// that a struct, a tuple or a fixed list followed through a reference has a
+/// link for. Stops where `visit` returns true, and returns whether one did.
+template <class F>
+bool any_linked_part(const hgraph::TSInputView& input, F visit) {
+    const auto& data = input.data_view();
+    if (!is_fixed_composite(input.schema()) || !data.valid() || !hgraph::detail::has_input_children(data)) {
+        return false;
+    }
+    const auto count = data.indexed_child_count();
+    for (std::size_t index = 0; index < count; ++index) {
+        auto part = input.indexed_child_at(index);
+        // A part that is a composite too can follow a reference of its own.
+        const bool found = is_fixed_composite(part.schema()) ? any_linked_part(part, visit)
+                                                             : part.is_bindable() && visit(part);
+        if (found) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+void detail::watch_parts(const hgraph::TSInputView& input, bool watch) {
+    any_linked_part(input, [watch](hgraph::TSInputView& part) {
+        if (watch) {
+            part.make_active();
+        } else {
+            part.make_passive();
+        }
+        return false;
+    });
+}
+
+bool detail::has_unbound_part(const hgraph::TSInputView& input) {
+    return any_linked_part(input, [](const hgraph::TSInputView& part) {
+        // hgraph gives the part's own link here where it has no source.
+        const auto* link = hgraph::detail::target_link_storage(part.input_data_view());
+        return link != nullptr && !link->producer_view().valid();
+    });
 }
 
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
