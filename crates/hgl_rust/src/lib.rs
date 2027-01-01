@@ -19,6 +19,7 @@
 //!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
 //!   `capture` in `graphs::captures`. What a graph does with the run's
 //!   store is in `graphs::store`.
+//! - `homes`: the crate in which each function is written.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
 //!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
@@ -32,7 +33,8 @@
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `reasons`: the named refusals. `graphs`, `graphs::loops`, `graphs::test_body`,
 //!   `nodes::capabilities`, `nodes::parts` and `nodes::values` refuse with them alone, but
-//!   for what the other submodules give as text.
+//!   for what the other submodules give as text, and `program` refuses with one what no crate
+//!   can hold.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
@@ -41,6 +43,7 @@
 mod collections;
 mod composites;
 mod graphs;
+mod homes;
 mod names;
 mod natives;
 mod nodes;

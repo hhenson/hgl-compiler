@@ -944,12 +944,28 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
         }
     }
 
-    /// Whether the publication meets the written expectation.
-    pub fn meets(&self, expected: &Self) -> bool {
-        if expected.change.is_some() {
-            self.change == expected.change
+    /// The publication without the whole value: all that a comparison of two recordings
+    /// reads (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+            valid: self.valid.clone(),
+            names: PhantomData,
+        }
+    }
+
+    /// Whether the publication meets the written expectation, each number `within`
+    /// the tolerance (TST-4).
+    pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
+        if let Some(change) = &expected.change {
+            let seen = self.change.as_ref();
+            seen.is_some_and(|seen| P::close_change(seen, change, D::NAMES, within))
+        } else if let Some(held) = &expected.held {
+            let seen = self.held.as_ref();
+            seen.is_some_and(|seen| seen.near(held, D::NAMES, within))
         } else {
-            self.held == expected.held
+            self.held.is_none()
         }
     }
 

@@ -481,7 +481,7 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "operator choose_member<R, T>(value: T) -> R\n",
             "impl const fn choose_member<T>(value: T) -> T => value\n",
             "operator inspect_any<R>(value: any) -> i64\n",
-            "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+            "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
             "const fn direct_any<T>(value: T) -> i64 => 7\n",
             // The extent of a requested fixed-size list binds the candidate's (TYPE-10).
             "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",

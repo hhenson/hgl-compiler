@@ -132,6 +132,9 @@ hgraph: partial
   not (TYPE-16e.6, #5346).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
+  A struct, tuple or dictionary also names a list that loses its last window
+  value as a sample leaves another window in it (TIME-7, TYPE-16, #5898).
+  Tests: `structs_window_tests.cpp`.
   Two fixed lists in one struct keep their records apart: a first value in one
   does not hide the loss of the same position in the other (#5274).
   Tests: `list_endpoints_tests.cpp`,

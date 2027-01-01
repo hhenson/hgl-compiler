@@ -256,6 +256,14 @@ hgl-rust: partial
   failed continuation when they reach it, even inside another selection.
   Tested in `a_failed_continuation_is_not_wired_twice` and
   `a_nested_branch_stops_at_the_failed_continuation`.
+- Of the calls in what follows that show, those of `write`, the store and the wall clock, the
+  first copy makes each and every later copy takes what it gave, through the graphs that it
+  calls too (FN-3, DBG-2, `hgl_value_rules::once`). Tested in
+  `what_follows_a_selection_acts_once` and `what_follows_a_return_prints_once`.
+- Where a later branch has such calls or can fail, each branch is first wired up to what
+  follows, so the work comes in the order written (`Wiring::switch_in_order`, ERR-17, #5796).
+  Tested in `every_branch_comes_before_what_follows` and, on generated code,
+  `a_generated_graph_prints_once_and_in_order`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6

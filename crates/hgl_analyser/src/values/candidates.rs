@@ -52,7 +52,9 @@ use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
 mod core_comparison;
 mod listed;
-pub(super) use listed::written_bindings;
+pub(super) use listed::{
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+};
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -68,7 +70,7 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    Input, ParameterTypes, StatedValue, Unpaired, callback_result, guarantees_success,
     homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;

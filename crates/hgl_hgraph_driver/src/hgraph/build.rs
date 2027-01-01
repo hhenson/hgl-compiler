@@ -1078,13 +1078,17 @@ impl Workspace {
 /// failed first: its name, the lines with the compiler's errors, and then the
 /// start of the rest, without the command `ninja` prints after the name. An
 /// error can stand far below the notes of the templates that led to it, so
-/// its line comes before them. `form` is that of Ninja's status lines.
+/// its line comes before them. `form` is that of Ninja's status lines, which
+/// can have `FAILED:` in it too.
 fn first_failure(printed: &str, form: &str) -> String {
-    let Some(first) = printed.find("FAILED:") else {
+    let mut lines = printed.lines();
+    let head = lines.find_map(|line| {
+        let at = line.find("FAILED:")?;
+        (!progress::is_status(line, form)).then(|| line[at..].trim_end())
+    });
+    let Some(head) = head else {
         return last_lines(printed, 20);
     };
-    let mut lines = printed[first..].lines();
-    let head = lines.next().unwrap_or_default().trim_end();
     // The step's output ends where `ninja` names another step or stops.
     let (errors, rest): (Vec<&str>, Vec<&str>) = lines
         .skip(1)
@@ -1506,6 +1510,18 @@ mod tests {
                 "{form}"
             );
         }
+    }
+
+    /// The caller's form can begin as the heading of a failed step does.
+    #[test]
+    fn a_status_line_is_no_failed_step() {
+        let printed = "FAILED: [1/2] compile a.cpp\nFAILED: [2/2] compile b.cpp\n\
+                       FAILED: [code=1] obj/b.o\ng++ -c b.cpp\nb.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        assert_eq!(
+            first_failure(printed, "FAILED: [%f/%t] "),
+            "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
+        );
     }
 
     /// A lock that is free is taken with nothing said. One that is held is refused
