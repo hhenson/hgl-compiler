@@ -551,7 +551,7 @@ impl<'a> Typer<'a> {
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
-                            if !crate::constant::worked_out(&constant.value)
+                            if self.has_no_value(&constant.value)
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
@@ -594,6 +594,14 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == before_reports {
             self.check_default_operators(at, declaration, generics, defaulted, found);
         }
+    }
+
+    /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time
+    /// constant: it is not worked out, or holds a comparison whose candidate
+    /// this compiler does not evaluate.
+    fn has_no_value(&self, value: &ConstantValue) -> bool {
+        !crate::constant::worked_out(value)
+            || crate::constant::unsettled_comparison(value, self.env.program, &self.constants)
     }
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`
@@ -1369,10 +1377,11 @@ impl<'a> Typer<'a> {
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
-                                    let place = format!("`{}`", generic.name);
-                                    self.results
-                                        .diagnostics
-                                        .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                    if self.fails_unreported(&constant.value, *at) {
+                                        let place = format!("`{}`", generic.name);
+                                        let why = crate::constant::Refused::Fails;
+                                        self.results.diagnostics.emit(why.report(*at, &place));
+                                    }
                                 }
                                 // GEN-8c, OPS-12: core's answer would be a guess.
                                 // Every `compare_` that can be evaluated here is
@@ -1451,6 +1460,19 @@ impl<'a> Typer<'a> {
                 constant.value = fields;
             }
         }
+    }
+
+    /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
+    /// evaluation fails, has a failure with no report: any but that of a set
+    /// or a dictionary whose repeated member or key is reported there.
+    fn fails_unreported(&self, value: &ConstantValue, at: Location) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        crate::constant::fails_beside_repeats(
+            value,
+            (self.env.program, &self.constants),
+            Some(super::part_equalities::compare_constants),
+            &|repeated| repeated.reported_in(reports, at),
+        )
     }
 
     /// GEN-8: "The value a call gives a generic value parameter is a

@@ -337,27 +337,36 @@ fn a_success_is_made_where_an_instance_gives_a_connection() {
     }
 }
 
-/// GEN-5c, GEN-5d, GEN-7e: an operator given such a value selects in each
-/// instance. A candidate that takes a success, or whose result its place
-/// makes one, takes the connection and not the ordinary value.
+/// GEN-7e, GEN-5d: only the connection is made the success that the one
+/// candidate takes, so the other instance has none.
 #[test]
-fn an_operator_given_what_may_be_a_connection_selects_in_each_instance() {
-    let no_candidate = "operator/operator.no_candidate GEN-5";
+fn success_per_instance() {
     in_either_instance(
         "operator keep<A>(r: A) -> i64\n\
          impl const fn keep(r: result<i64, error>) -> i64 => 1",
         ("i64", "1"),
         ("i64", "return keep(picked)"),
-        [no_candidate, ""],
+        ["operator/operator.no_candidate GEN-5", ""],
     );
+}
+
+/// GEN-7e, GEN-5c: the place takes the i64 of the one candidate as a success
+/// only where the call gives a connection.
+#[test]
+fn output_per_instance() {
     in_either_instance(
         "operator price<A>(r: A) -> i64\n\
          impl const fn price(r: i64) -> i64 => r",
         ("i64", "1"),
         ("result<i64, error>", "return price(picked)"),
-        [no_candidate, ""],
+        ["operator/operator.no_candidate GEN-5", ""],
     );
-    // ERR-12: the ordinary `i64?` is read, and the connection made a success.
+}
+
+/// GEN-7e, ERR-12: the ordinary `i64?` is read, and the connection made a
+/// success.
+#[test]
+fn read_or_success_per_instance() {
     in_either_instance(
         "operator cost<A>(r: A) -> i64\n\
          impl const fn cost(r: i64) -> i64 => 1\n\
@@ -366,12 +375,43 @@ fn an_operator_given_what_may_be_a_connection_selects_in_each_instance() {
         ("i64", "return cost(picked)"),
         ["", ""],
     );
-    // GEN-5c, GEN-5e: the place admits the first candidate for the connection
-    // alone, and there the two cross.
+}
+
+/// Two candidates that cross for two i64 (GEN-5e). A place that asks for a
+/// `result<i64, error>` admits the first for a connection alone (GEN-5c).
+const CROSSED: &str = "operator price<A, B, O>(a: A, b: B) -> O\n\
+                       impl const fn price(a: i64, b: i64?) -> i64 => a\n\
+                       impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)";
+
+#[test]
+fn crossed_connection() {
+    marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{CROSSED}\n\
+             fn wired(x: i64) -> result<i64, error> => price(x, x) \
+             #! operator/operator.ambiguous GEN-5\n"
+        ),
+    )]);
+}
+
+#[test]
+fn crossed_value() {
+    let checked = module(&format!(
+        "{CROSSED}\n\
+         fn plain() -> result<i64, error> {{\n\
+         let x: i64 = 1\n\
+         return price(x, x)\n\
+         }}\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7e: each instance judges the crossed candidates for itself.
+#[test]
+fn crossed_per_instance() {
     in_either_instance(
-        "operator price<A, B, O>(a: A, b: B) -> O\n\
-         impl const fn price(a: i64, b: i64?) -> i64 => a\n\
-         impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)",
+        CROSSED,
         ("i64", "1"),
         ("result<i64, error>", "return price(picked, picked)"),
         ["", "operator/operator.ambiguous GEN-5"],
@@ -592,83 +632,3 @@ fn made(x: i64) -> result<i64, error> => success(x)
 "#,
     );
 }
-
-// PROBE-BEGIN
-fn probe(declarations: &str, given: &str, result: &str, body: &str) {
-    let source = format!(
-        "operator pick<T>(items: T) -> {given}\n\
-         impl const fn pick(items: list<i64>) -> {given} => 1\n\
-         impl fn pick(items: list<f64>) -> {given} {{ when valid(items) {{ return 1 }} }}\n\
-         {declarations}\n\
-         fn read_of<T>() -> {result} requires pick(list<T>) -> {given} {{\n\
-         let items: list<T> = []\n let picked = pick(items)\n {body}\n}}\n\
-         fn ordinary() -> {result} => read_of<i64>()\n\
-         fn temporal() -> {result} => read_of<f64>()\n"
-    );
-    let found = module(&source).summary().join(",");
-    panic!(
-        "{}",
-        found
-            .replace("m.hgl:", "")
-            .replace("operator/operator.", "")
-            .replace("GEN-", "G")
-    );
-}
-const CROSS: &str = "operator price<A, B, O>(a: A, b: B) -> O\n\
-    impl const fn price(a: i64, b: i64?) -> i64 => a\n\
-    impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)";
-#[test]
-fn a() {
-    probe(
-        "operator keep<A>(r: A) -> i64\nimpl const fn keep(r: result<i64, error>) -> i64 => 1",
-        "i64",
-        "i64",
-        "return keep(picked)",
-    );
-}
-#[test]
-fn b() {
-    probe(
-        "operator price<A>(r: A) -> i64\nimpl const fn price(r: i64) -> i64 => r",
-        "i64",
-        "result<i64, error>",
-        "return price(picked)",
-    );
-}
-#[test]
-fn c() {
-    probe(
-        "operator cost<A>(r: A) -> i64\nimpl const fn cost(r: i64) -> i64 => 1\nimpl const fn cost(r: result<i64?, error>) -> i64 => 2",
-        "i64?",
-        "i64",
-        "return cost(picked)",
-    );
-}
-#[test]
-fn d() {
-    probe(
-        CROSS,
-        "i64",
-        "result<i64, error>",
-        "return price(picked, picked)",
-    );
-}
-#[test]
-fn e() {
-    let found = module(&format!(
-        "{CROSS}\nfn wired(x: i64) -> result<i64, error> => price(x, x)\n"
-    ))
-    .summary()
-    .join(",");
-    panic!("{}", found.replace("m.hgl:", ""));
-}
-#[test]
-fn f() {
-    let found = module(&format!(
-        "{CROSS}\nfn plain() -> result<i64, error> {{\n let x: i64 = 1\n return price(x, x)\n}}\n"
-    ))
-    .summary()
-    .join(",");
-    panic!("{}", found.replace("m.hgl:", ""));
-}
-// PROBE-END
