@@ -334,6 +334,10 @@ pub struct Program {
     pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
+    /// names where only a generic argument tells that a struct stands there:
+    /// the `C` of `W<T, C>`. An instance gives the type its fields.
+    pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -1171,11 +1175,15 @@ pub struct Module {
 /// [`Program`] and [`Module`] have a method for each public field of the typing.
 const _: fn(&Program, &Module) = |program, module| {
     let Program {
+        // Declared: set when the program is made.
+        limits: _,
+        tuning: _,
         // Declared.
         module_by_header: _,
         sources: _,
         body_tree: _,
         has_dependent_type_queries: _,
+        struct_constants: _,
         rejected_recursive_fields: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
@@ -2381,6 +2389,15 @@ mod tests {
         ($of:ident, slice: $($name:ident),*) => {
             $(assert!(std::ptr::eq($of.$name(), $of.$name.as_slice()), stringify!($name));)*
         };
+        // Both are there, so a method that always gives `None` fails.
+        ($of:ident, option: $($name:ident),*) => {
+            $(assert!(
+                $of.$name()
+                    .zip($of.$name.as_ref())
+                    .is_some_and(|(read, field)| std::ptr::eq(read, field)),
+                stringify!($name)
+            );)*
+        };
         ($of:ident, cell: $($name:ident),*) => {
             $(assert!(std::ptr::eq(&*$of.$name(), &*$of.$name.borrow()), stringify!($name));)*
         };
@@ -2434,8 +2451,18 @@ mod tests {
         ] {
             *calls = vec![Vec::new()];
         }
-        module.store_body = Some(body.clone());
+        module.store_body = Some(body);
         let at = module.files[0].path_at;
+        module.run_body = Some(Run {
+            real_time: false,
+            locals: Vec::new(),
+            call: crate::hir::Expr::unsettled(
+                crate::hir::ExprKind::Literal(crate::hir::Value::Null),
+                Type::Unknown,
+                at,
+            ),
+            at,
+        });
         module.written = vec![WrittenType {
             at,
             ty: Type::Signal,
@@ -2450,8 +2477,7 @@ mod tests {
             default_selecting, direct_anonymous, graph_return_checks
         );
         reads!(module, cell: warning_reads);
-        assert!(module.run_body().is_none());
-        assert_eq!(module.store_body(), Some(&body));
+        reads!(module, option: run_body, store_body);
         // TYPE-18: the type that typing resolved.
         let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
         assert_eq!(written, [&Type::TypeValue]);
