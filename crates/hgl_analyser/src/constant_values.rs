@@ -11,10 +11,9 @@ use easy_ext::ext;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::Location;
 use hgl_value_rules as rules;
 
-use crate::codes;
 use crate::hir::{BinaryOperator, UnaryOperator, Value};
 use crate::program::Program;
 use crate::type_facts::{contains_query, temporal_type};
@@ -66,23 +65,6 @@ pub(crate) enum Keyed {
 }
 
 impl Keyed {
-    /// The report of a repeated member or key at `again`, the first one
-    /// written at `first` (EXPR-9).
-    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
-        let (code, message) = match self {
-            Self::Member => (
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
-            Self::Key => (
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-        };
-        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
-            .with_related(first, "first written here")
-    }
-
     /// What no two of the collection are the same in: the whole of a
     /// member, and the key of an entry, a tuple of its key and its value.
     pub(crate) fn of(self, part: &ConstantValue) -> &ConstantValue {

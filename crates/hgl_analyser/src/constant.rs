@@ -585,6 +585,25 @@ impl Fault {
     }
 }
 
+impl Keyed {
+    /// The report of a repeated member or key at `again`, the first one
+    /// written at `first` (EXPR-9).
+    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
+        let (code, message) = match self {
+            Self::Member => (
+                codes::SET_DUPLICATE_MEMBER,
+                "this member of the set is the same constant as an earlier member",
+            ),
+            Self::Key => (
+                codes::DICT_DUPLICATE_KEY,
+                "this dictionary key is the same constant as an earlier key",
+            ),
+        };
+        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
+            .with_related(first, "first written here")
+    }
+}
+
 /// What a constant read as `read` is, for a message: `an \`i64\``,
 /// `` `null` ``, `the enum member \`.fast\``.
 pub(crate) fn described(read: &Typed) -> String {

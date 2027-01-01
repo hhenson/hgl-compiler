@@ -348,24 +348,6 @@ const PINS: &[Check] = &[
     },
 ];
 
-/// The analyser's reader of constants from source, by file under
-/// `crates/hgl_analyser/src`, with its lines (#5554). The evaluator of typed code
-/// replaces it, so a count only falls: a change that lowers one lowers its row,
-/// and one that deletes a file deletes its row. New code goes elsewhere. Files below
-/// `constant/tests` are not counted.
-#[cfg(test)]
-const CONSTANT_READER: &[(&str, usize)] = &[
-    ("constant.rs", 4378),
-    ("constant/comparisons.rs", 354),
-    ("constant/computed.rs", 2292),
-    ("constant/configuration.rs", 212),
-    ("constant/given.rs", 158),
-    ("constant/left_out.rs", 374),
-    ("constant/operator_calls.rs", 929),
-    ("constant/parts.rs", 3024),
-    ("constant/refusals.rs", 211),
-];
-
 /// Which checks to run.
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
@@ -593,35 +575,70 @@ fn static_tests_are_those_of_the_one_program() {
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
 }
 
-/// Each row of [`CONSTANT_READER`] is exactly what its file holds.
-#[test]
-fn the_constant_reader_only_shrinks() -> Result<()> {
-    let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser/src");
-    let mut files = vec![source.join("constant.rs")];
-    for entry in walkdir::WalkDir::new(source.join("constant")) {
+/// The files of the analyser's reader of constants from source, by path under `source`,
+/// with their lines: `constant.rs` and what is below `constant/` but for its tests. A
+/// file or directory that is gone has no entry.
+#[cfg(test)]
+fn constant_reader(source: &Path) -> Result<BTreeMap<String, u64>> {
+    let mut files = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(source) {
         let path = entry?.into_path();
-        let tests = path.strip_prefix(&source)?.starts_with("constant/tests");
-        if !tests && path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
+        let file = path.strip_prefix(source)?;
+        let reader = file == Path::new("constant.rs")
+            || file.starts_with("constant") && !file.starts_with("constant/tests");
+        if reader && file.extension().is_some_and(|extension| extension == "rs") {
+            let lines = std::fs::read_to_string(&path)?.lines().count();
+            // A path's parts are joined by `/` on every host.
+            let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+            files.insert(parts.join("/"), u64::try_from(lines)?);
         }
     }
-    let mut actual = BTreeMap::new();
-    for path in files {
-        let lines = std::fs::read_to_string(&path)?.lines().count();
-        // A path's parts are joined by `/` on every host.
-        let parts = path.strip_prefix(&source)?.iter();
-        let parts: Vec<_> = parts.map(|part| part.to_string_lossy()).collect();
-        actual.insert(parts.join("/"), lines);
-    }
-    let rows: BTreeMap<_, _> = CONSTANT_READER
-        .iter()
-        .map(|(file, lines)| ((*file).to_owned(), *lines))
-        .collect();
+    Ok(files)
+}
+
+/// Each row of `[constant_reader]` in [`LAYER_TABLE`] is exactly what its file holds. The
+/// evaluator of typed code replaces that reader, so `analyser_layers` lets a row only fall
+/// or go against the base's table (#5554).
+#[test]
+fn the_constant_reader_only_shrinks() -> Result<()> {
+    let analyser = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser");
+    let table = std::fs::read_to_string(analyser.join("layers.toml"))?;
+    let rows = analyser_layers::Summary::parse(&table)?
+        .constant_reader
+        .ok_or("layers.toml has no section `constant_reader`")?;
     assert_eq!(
-        actual, rows,
-        "the lines of the constant reader (left) differ from CONSTANT_READER (right): lower a \
-         row to what its file holds, and put code that would raise one elsewhere (#5554)"
+        constant_reader(&analyser.join("src"))?,
+        rows,
+        "the lines of the constant reader (left) differ from [constant_reader] in \
+         crates/hgl_analyser/layers.toml (right): lower a row to what its file holds, remove \
+         the row of a deleted file, and put code that would raise one elsewhere (#5554)"
     );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_file_of_the_constant_reader_has_no_entry() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let source = source.path();
+    std::fs::create_dir_all(source.join("constant/tests"))?;
+    for (file, text) in [
+        ("constant.rs", "a\nb\n"),
+        ("constant_values.rs", "a\n"),
+        ("constant/parts.rs", "a\n"),
+        ("constant/tests/mod.rs", "a\n"),
+    ] {
+        std::fs::write(source.join(file), text)?;
+    }
+    let entry = |file: &str, lines| (file.to_owned(), lines);
+    let both = BTreeMap::from([entry("constant.rs", 2), entry("constant/parts.rs", 1)]);
+    assert_eq!(constant_reader(source)?, both);
+    std::fs::remove_dir_all(source.join("constant"))?;
+    assert_eq!(
+        constant_reader(source)?,
+        BTreeMap::from([entry("constant.rs", 2)])
+    );
+    std::fs::remove_file(source.join("constant.rs"))?;
+    assert_eq!(constant_reader(source)?, BTreeMap::new());
     Ok(())
 }
 

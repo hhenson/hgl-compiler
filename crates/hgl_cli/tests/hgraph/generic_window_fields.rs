@@ -5,7 +5,9 @@ use std::fs;
 
 use super::{argument, hgl_in, scratch, text, write};
 
-const PROGRAM: &str = include_str!("fixtures/outputs/demo.generic_window_fields.hgl");
+const PROGRAM: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.generic_window_fields.hgl"
+);
 
 /// TYPE-9 and TYPE-11: a generic struct whose window field takes its value
 /// type and tick count from the struct's parameters, or its value type

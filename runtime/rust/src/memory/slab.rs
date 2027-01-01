@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use super::{Block, Bytes, FrameMut, Layout, Lower, Start};
-use crate::places::{place, slots};
 use crate::views::Time;
 
 /// Frames of one layout, each in a slot. A slot holds a frame or nothing.
@@ -39,8 +38,9 @@ impl Slab {
 
     /// Where a slot begins. Panics if no block has it.
     fn bytes(&self, slot: u32) -> Bytes {
-        let (block, nth) = place(slot);
-        assert!(nth < slots(block), "a slot lies in its block");
+        let slots = self.layout.slots;
+        let (block, nth) = slots.place(slot);
+        assert!(nth < slots.of(block), "a slot lies in its block");
         let begin = self.blocks[block as usize].bytes;
         // SAFETY: the block was made with a stride for each of its slots.
         Bytes(unsafe { begin.0.add(nth as usize * self.stride() as usize) })
@@ -62,7 +62,7 @@ impl Slab {
     ) -> Result<(), E> {
         assert!(!self.holds(slot), "a slot holds one frame");
         while self.made.len() <= slot as usize {
-            let slots = slots(self.blocks.len() as u32);
+            let slots = self.layout.slots.of(self.blocks.len() as u32);
             let block = Block::new(self.stride() * u64::from(slots));
             self.blocks.push(block);
             self.made.resize(self.made.len() + slots as usize, false);

@@ -113,6 +113,20 @@ modes_writers = 1
 program_writers = 20
 results_writers = 1
 
+# The reader of constants from source: each file under `src` and its lines (#5554). The
+# evaluator of typed code replaces it, so a row only falls, or goes with its file, and none
+# is added: new code goes elsewhere. `constant/tests` is not counted.
+[constant_reader]
+"constant.rs" = 4397
+"constant/comparisons.rs" = 354
+"constant/computed.rs" = 2292
+"constant/configuration.rs" = 212
+"constant/given.rs" = 158
+"constant/left_out.rs" = 374
+"constant/operator_calls.rs" = 957
+"constant/parts.rs" = 3024
+"constant/refusals.rs" = 211
+
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
 [layers]
 # 1 to 4 are a crate of their own, one unit here: Cargo refuses a call up from it (#3748).
@@ -136,6 +150,7 @@ results_writers = 1
 "substitution" = 5
 "written_use" = 5
 # 6 Declarations
+"bindings" = 6
 "forms" = 6
 "phases" = 6
 "read" = 6
@@ -169,6 +184,7 @@ results_writers = 1
 "values/typer" = 7
 "values/list_extent" = 7
 # 8 Typing: type relations
+"relation" = 8
 "values/fit" = 8
 "values/callback_bindings" = 8
 "values/held" = 8
