@@ -985,6 +985,17 @@ pub enum IfInference {
     Otherwise,
 }
 
+impl IfInference {
+    /// CTRL-5: which of an `if`'s branches give it its value: one that returns
+    /// does not. `E` is a shared or a mutable reference to a branch, so a check
+    /// and a change of the branches take the same ones.
+    pub fn value_branches<E>(self, then: E, otherwise: Option<E>) -> impl Iterator<Item = E> {
+        let then = (self != Self::Otherwise).then_some(then);
+        let otherwise = otherwise.filter(|_| self != Self::Then);
+        then.into_iter().chain(otherwise)
+    }
+}
+
 /// The members an adaptor reads through an interface's name (SVC-9,
 /// SVC-17, SVC-32, SVC-33, SVC-52).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

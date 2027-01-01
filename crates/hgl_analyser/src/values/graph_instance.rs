@@ -1426,13 +1426,8 @@ fn check_widened_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
             inference,
             ..
         } => {
-            if *inference != IfInference::Otherwise {
-                check_widened_tails(typer, then, expected);
-            }
-            if *inference != IfInference::Then
-                && let Some(otherwise) = otherwise
-            {
-                check_widened_tails(typer, otherwise, expected);
+            for branch in inference.value_branches(&**then, otherwise.as_deref()) {
+                check_widened_tails(typer, branch, expected);
             }
         }
         ExprKind::Construct { .. } | ExprKind::Call { .. } => {

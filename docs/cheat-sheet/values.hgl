@@ -1066,6 +1066,21 @@ fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
 }
 fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
 
+struct Tagged<T> : Shape { tag: T }
+fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(
+        first: Tagged(area: 1.0, tag: 0.5),
+        second: {
+            let side = 3.0
+            Tagged(area: side * side, tag: 1)
+        },
+        third: later,
+    )
+    return trio
+}
+fn whole_tag_trio() -> ShapeTrio<Shape> => tagged_trio(1)
+
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
 const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
