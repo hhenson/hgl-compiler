@@ -22,7 +22,9 @@ use hgl_diagnostics::Location;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::unification::{bare_parameter, infer};
-use crate::declared::{names_parameter, same_type, substitute_with_members};
+use crate::declared::{
+    MemberTypes, names_parameter, same_type, substitute_with_members, types_may_meet,
+};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
@@ -1687,7 +1689,7 @@ pub(super) fn admitting_alternatives(
         let same = same_type(&subject, &ty);
         // TYPE-9, TYPE-16: a type that is still open can take another form.
         let apart = if names_parameter(&subject) || names_parameter(&ty) {
-            !crate::declared::types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
+            !types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
         } else {
             same == Some(false)
         };
