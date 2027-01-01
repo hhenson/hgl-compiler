@@ -1092,7 +1092,10 @@ fn compares_parts(
     *steps = left;
     match ty {
         Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
-        Type::Dict { key, value } => plain_value_type(key) && plain_value_type(value),
+        // COLL-11: a key is found by its own equality, and a value compared.
+        Type::Dict { key, value } => {
+            plain_value_type(key) && compares_parts(program, value, seen, depth, steps)
+        }
         Type::List { element, .. } => compares_parts(program, element, seen, depth, steps),
         Type::Tuple(entries) => entries
             .iter()

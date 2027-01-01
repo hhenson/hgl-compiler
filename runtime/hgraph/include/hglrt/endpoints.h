@@ -1367,9 +1367,10 @@ class Invalidation {
 
     /// Runs `call`, a native's that takes `out` or a part of it as a `var`
     /// endpoint (FN-15). Only the native knows what it writes, so what it
-    /// leaves is looked at once it returns.
+    /// leaves is looked at once it returns. `out` may be an evaluation that holds
+    /// its writes, which only one that is not `const` can clear.
     template <class E, class F>
-    decltype(auto) lend(const E& out, F&& call,
+    decltype(auto) lend(E& out, F&& call,
                         std::source_location where = std::source_location::current()) const {
         if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
             std::forward<F>(call)();
@@ -1425,16 +1426,19 @@ class Invalidation {
     }
 
     template <class E>
-    void returned(const E& out, std::source_location where) const {
+    void returned(E& out, std::source_location where) const {
         if (marked_ && fn_valid(out)) {
             fn_invalidate(out);
             refuse(where);
         }
-        for (const std::vector<i64>& place : places_) {
-            if (detail::valid_at(out, place, where)) {
-                std::vector<i64> cleared;
-                detail::invalidate_at(out, place, cleared, where);
-                refuse_part(where);
+        // END-11: only a form with parts has one invalidated alone.
+        if constexpr (detail::has_parts<schema_of<E>>) {
+            for (const std::vector<i64>& place : places_) {
+                if (detail::valid_at(out, place, where)) {
+                    std::vector<i64> cleared;
+                    detail::invalidate_at(out, place, cleared, where);
+                    refuse_part(where);
+                }
             }
         }
     }

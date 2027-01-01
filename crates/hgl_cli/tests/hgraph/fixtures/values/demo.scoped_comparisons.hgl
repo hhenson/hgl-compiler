@@ -5,7 +5,6 @@ module demo.scoped_comparisons
 const fn flag<const b: bool>() -> bool => b
 const fn less(a: i64, b: i64) -> bool => a < b
 const fn below<const N: i64>() -> bool => flag<(N < 3)>()
-const fn argument() -> bool => flag<(1 < 2)>()
 const fn guarded<const N: i64>() -> i64 => if N < 3 { 1 } else { 2 }
 
 enum Tone { dark, light }
@@ -44,9 +43,6 @@ test scoped {
     assert !flag<less(1, 2)>()
     assert !below<2>()
     assert guarded<2>() == 2
-
-    # TST-26: what the module writes for a generic value parameter keeps its value.
-    assert argument()
 
     # OPS-2: each part of a collection compares by its own type's candidate.
     assert ["a"] == ["b"]

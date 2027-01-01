@@ -36,6 +36,7 @@ use super::forms::Family;
 use super::keyed;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::structs::endpoint_type;
 use super::values::INDENT;
@@ -155,7 +156,10 @@ impl Emitter<'_> {
     /// `invalidate` of `place`, a part of the node's `out` (END-11).
     pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
         let Some(path) = self.part_path(scope, place) else {
-            return self.missing(place.at, "`invalidate` of a dictionary's entry");
+            return self.missing_reason(
+                place.at,
+                reasons::with(&reasons::ENTRY_OPERATION, &[&"invalidate"]),
+            );
         };
         scope.acted = true;
         let at = self.source_location(place.at);
@@ -389,7 +393,7 @@ impl Family for Endpoints {
                         Some(format!("::{lib}::{native}({view}, {at})"))
                     }
                     // Left: an element of a list result.
-                    _ => Some(emitter.missing(value.at, "a read of `out`")),
+                    _ => Some(emitter.missing_reason(value.at, &reasons::OUT_READ)),
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
@@ -469,7 +473,7 @@ impl Family for Endpoints {
                     let view = scope.local(*local);
                     if value.is_narrowed() {
                         return Some(
-                            emitter.missing(value.at, "a read of an input narrowed by a test"),
+                            emitter.missing_reason(value.at, &reasons::NARROWED_INPUT_READ),
                         );
                     }
                     Some(emitter.temporal_read(&declared.ty, &view, value.at))
@@ -520,12 +524,12 @@ impl Family for Endpoints {
                     scope.acted = true;
                     Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))
                 }
-                Role::Out => Some(emitter.missing(value.at, "a read of `out`")),
+                Role::Out => Some(emitter.missing_reason(value.at, &reasons::OUT_READ)),
                 Role::Plain | Role::Connection => None,
             },
             ExprKind::EndpointOf(local) => match emitter.view(locals, *local) {
                 Some(view) => Some(view),
-                None => Some(emitter.missing(value.at, "this endpoint")),
+                None => Some(emitter.missing_reason(value.at, &reasons::ENDPOINT_VIEW)),
             },
             ExprKind::Endpoint { operation, inputs } => Some(endpoint(
                 emitter,
@@ -549,7 +553,7 @@ impl Family for Endpoints {
                     scope.acted = true;
                     Some(emitter.delta_value(locals, inputs[0], true, read.at))
                 }
-                _ => Some(emitter.missing(value.at, "this read of a delta into a `result`")),
+                _ => Some(emitter.missing_reason(value.at, &reasons::CHECKED_DELTA_READ)),
             },
             // CAP-1: "A property is read as an ordinary value": a member
             // function of the library's capability, of the property's
@@ -632,7 +636,7 @@ impl Family for Endpoints {
                     "{indent}const auto {name} = [{captures}]([[maybe_unused]] ::std::source_location {at}{reads}) {{ return {view}; }};\n"
                 ));
             } else {
-                emitter.unsupported(child.at, "this child endpoint binding");
+                emitter.refuse(child.at, &reasons::CHILD_ENDPOINT_BINDING);
             }
             return true;
         }
@@ -682,14 +686,17 @@ fn endpoint(
     inputs: Option<&[usize]>,
 ) -> String {
     if !matches!(emitter.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
-        return emitter.missing(value.at, &format!("`{}` here", operation.name()));
+        return emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERATION, &[&operation.name()]),
+        );
     }
     let locals = &scope.body.locals;
     // TIME-3. Lowering folds modified([]) to true in the selected body.
     // Elsewhere in a handler it negates modified(), including samples.
     let none_modified = operation == EndpointOperation::Modified && inputs == Some(&[]);
     if none_modified && emitter.kind() != Some(Kind::Hook(Hook::When)) {
-        return emitter.missing(value.at, "`modified([])` as a value");
+        return emitter.missing_reason(value.at, &reasons::MODIFIED_NONE_VALUE);
     }
     let every: Vec<usize> = (0..locals.len())
         .filter(|&local| emitter.role(local) == Role::Input)
@@ -710,7 +717,10 @@ fn endpoint(
         })
         .collect();
     let Some(views) = views else {
-        return emitter.missing(value.at, &format!("`{}` of this", operation.name()));
+        return emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERAND, &[&operation.name()]),
+        );
     };
     let native = |name: &str, view: &str| format!("::{}::{name}({view})", runtime::NAMESPACE);
     match operation {
@@ -758,7 +768,10 @@ fn endpoint(
                 .unwrap_or_else(|| native("fn_invalidate", &views[0]));
             emitter.marked(invalidation)
         }
-        _ => emitter.missing(value.at, &format!("`{}` here", operation.name())),
+        _ => emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERATION, &[&operation.name()]),
+        ),
     }
 }
 
@@ -861,7 +874,10 @@ impl Emitter<'_> {
         at: hgl_diagnostics::Location,
     ) -> String {
         let Some(view) = self.metadata_view(locals, local) else {
-            return self.missing(at, "`delta_value` of this");
+            return self.missing_reason(
+                at,
+                reasons::with(&reasons::ENDPOINT_OPERAND, &[&"delta_value"]),
+            );
         };
         let ty = match self.role(local) {
             Role::Out => match self
@@ -870,7 +886,12 @@ impl Emitter<'_> {
                 .and_then(|context| context.result.clone())
             {
                 Some(result) => result,
-                None => return self.missing(at, "`delta_value` of this"),
+                None => {
+                    return self.missing_reason(
+                        at,
+                        reasons::with(&reasons::ENDPOINT_OPERAND, &[&"delta_value"]),
+                    );
+                }
             },
             _ => locals[local].ty.clone(),
         };

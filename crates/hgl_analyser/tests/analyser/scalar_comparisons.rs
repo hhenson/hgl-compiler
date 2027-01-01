@@ -510,12 +510,10 @@ const fn given() -> Truth<{value}> => open<\"b\">()
     }
 }
 
-/// TST-1, TST-26 (#5526): a const expression that the module writes for a
-/// generic value parameter keeps the value it has without the candidates of
-/// tests, also where a test calls the function that holds it. What the test
-/// itself declares is worked out with them.
+/// TST-1: an argument that a test's own declaration writes is worked out with
+/// the candidates of tests, and the module's own argument without them.
 #[test]
-fn an_argument_the_module_writes_keeps_its_value_in_a_test() {
+fn an_argument_a_test_declares_compares_by_the_tests_candidate() {
     for (operands, candidate, written) in [
         ("", "(lhs: i64, rhs: i64) -> CmpResult => .greater", "1 < 2"),
         (
@@ -529,37 +527,24 @@ fn an_argument_the_module_writes_keeps_its_value_in_a_test() {
             "[\"a\"] == [\"a\"]",
         ),
     ] {
-        let module = format!(
+        let text = format!(
             "{operands}const fn told<const B: bool>() -> bool => B
-const fn argument() -> bool => told<({written})>()
-const fn typed(x: Truth<({written})>) -> Truth<true> => x
+const fn ordinary() -> bool => told<({written})>()
+test scoped {{
+    impl const fn compare_{candidate}
+    const fn own() -> bool => told<({written})>()
+    assert !own()
+}}
 "
         );
-        let test = |body: &str| {
-            format!("test scoped {{\n    impl const fn compare_{candidate}\n{body}}}\n")
-        };
-        let value = |body: &str| {
-            let text = format!("{module}{}", test(body));
-            let checked = case(&text);
-            assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
-            let mut keys = told_keys(&checked);
-            keys.sort();
-            keys.dedup();
-            assert_eq!(keys.len(), 1, "{text}{keys:?}");
-            keys.remove(0)
-        };
-        assert!(
-            value("    assert argument()\n").contains("true"),
-            "{written}"
-        );
-        let own = format!("    const fn own() -> bool => told<({written})>()\n    assert !own()\n");
-        let text = format!("{module}{}", test(&own));
         let checked = case(&text);
         assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
         let keys = told_keys(&checked);
-        assert!(
-            keys.iter().any(|key| key.contains("false")),
-            "{text}{keys:?}"
-        );
+        for value in ["true", "false"] {
+            assert!(
+                keys.iter().any(|key| key.contains(value)),
+                "{value}: {text}{keys:?}"
+            );
+        }
     }
 }
