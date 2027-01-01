@@ -100,7 +100,7 @@ impl<'a> Typer<'a> {
                     Type::Result { .. } => {
                         binding.category == ValueCategory::Value || self.deferred_presence(local)
                     }
-                    Type::Unknown => self.deferred_presence(local),
+                    Type::Unknown | Type::Hole => self.deferred_presence(local),
                     _ => false,
                 }
         };

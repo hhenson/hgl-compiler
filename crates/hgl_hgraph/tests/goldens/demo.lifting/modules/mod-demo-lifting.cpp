@@ -747,6 +747,7 @@ struct impl_
 {
     struct read_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:194";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
@@ -764,7 +765,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
-        return ::hgraph::wire<read_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<read_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::message_of_hgl
@@ -784,6 +785,7 @@ struct impl_
 {
     struct read_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:198";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> out_)
         {
@@ -801,7 +803,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
-        return ::hgraph::wire<read_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<read_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::code_of_hgl
@@ -1566,6 +1568,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:323";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1582,7 +1585,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::failed_hgl
@@ -1602,6 +1605,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:325";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1618,7 +1622,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::passed_hgl
@@ -1638,6 +1642,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:327";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1654,7 +1659,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::passed_text_hgl
@@ -1701,6 +1706,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:329";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1717,7 +1723,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::i_::tagged_hgl::of_str_hgl
