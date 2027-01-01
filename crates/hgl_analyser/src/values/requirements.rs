@@ -156,13 +156,14 @@ use facts::{
     CategorySubject, category_facts, conjoined_relations, guaranteed_member, implied_terms,
 };
 pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_sets};
-pub(super) use holds::{
-    CandidateOption, Condition, GuardFacts, LawAnswer, given_law_unmet, holds, required,
-};
 use holds::{
-    ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered, constraint_constant,
-    constraint_key, declared_value_type, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds,
+    AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
+    constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
+    requires_holds, with_open_values,
+};
+pub(super) use holds::{
+    CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
+    queried_values, required,
 };
 use named_operators::{
     Read, Requirement, RequirementType, Stating, names_operator, read_requirement, required_calls,

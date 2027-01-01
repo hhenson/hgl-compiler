@@ -161,6 +161,14 @@ test scalar_traces {
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
 }
 
+# TST-5, TST-16, CEVAL-2: a cell is any ordinary value, and a kept run is an input.
+test computed_cells_and_a_kept_run {
+    let lots = 7
+    assert eval doubled(value: [lots, _, lots + 2]) == [14, _, 18]
+    let kept = eval doubled(value: [lots])
+    assert eval doubled(value: kept) == [28]
+}
+
 struct Share { id: str }
 struct Basket { legs: dict<str, atomic<Share>> }
 struct Crate<T> { legs: dict<str, T> }

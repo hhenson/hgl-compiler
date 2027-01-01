@@ -104,6 +104,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `pass_values(add_<i64>, 2, 3)` | Gives 5. Matching argument and parameter types satisfy the second alternative even when the wrapper states no law | `requires=` | [GEN-7c][gen], [GEN-18b][gen] |
 | `by_law<true>(f, ...args)` | With `<...As, const law: bool = associative(f)>` and `args: ...{As}`, `true` is for `law` | none | [GEN-8][gen], [GEN-18b][gen] |
 | `requires !(!associative(f)) => folded(f, ...args)` | Double negation preserves the law when forwarding the pack. Without the law, the call to `folded` rejects where it is written | `requires=` | [GEN-7c][gen], [GEN-18b][gen], [FN-19][fn] |
+| `requires associative(f) => regrouped(f, ...args)` | The only candidate of the operator `regrouped` asks the law. Without it in the `requires`, the call reports `operator.no_candidate` where it is written | `requires=` | [GEN-7b][gen], [GEN-18b][gen], [FN-19][fn] |
 | `requires U in {i64} && type(Label) == str => labelled<U, Label>(x)` | Both bounds together prove the call for an integer with a string label | none | [GEN-7c][gen], [GEN-13b][gen] |
 | `optional_count<N>()` with `const N: i64` | A receiving `const M: i64?` gives `type(M)` the type `i64?` | none | [GEN-7c][gen], [GEN-13b][gen] |
 | `requires tuple<...Us> == tuple<i64, str> => row_width<...Us>(1, "east")` | The equality supplies two types for the two written values | none | [GEN-29a][gen] |
