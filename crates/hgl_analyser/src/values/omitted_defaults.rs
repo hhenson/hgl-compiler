@@ -1004,7 +1004,7 @@ impl OrdinaryLoop<'_> {
         }
         !matches!(
             self.sequence.ty,
-            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
         )
     }
 }

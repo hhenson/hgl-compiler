@@ -161,7 +161,10 @@ impl DefaultExpr {
                     &|ty| {
                         matches!(
                             ty,
-                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                            Type::Parameter { .. }
+                                | Type::PackMember { .. }
+                                | Type::Unknown
+                                | Type::Hole
                         )
                     },
                     &|_| false,
@@ -245,7 +248,7 @@ impl DefaultExpr {
             // GEN-13b: a value parameter of no stated type is of the type
             // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
-                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty.is_untold()
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;

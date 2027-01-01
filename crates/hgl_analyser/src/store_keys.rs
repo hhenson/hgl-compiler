@@ -580,9 +580,10 @@ fn key_use(
     // itself has no value to compare.
     let unknown = mentions_any(&ty)
         || type_has_instance_query(&ty)
-        || ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-            constant.value.same(&constant.value) != Some(true)
-        });
+        || ty.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Hole),
+            &|constant| constant.value.same(&constant.value) != Some(true),
+        );
     if unknown {
         return None;
     }

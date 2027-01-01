@@ -1111,7 +1111,7 @@ pub(crate) fn fit(
         // `{,}` says no type of its members; an empty constant has its own.
         (ConstantValue::Set(values, _), Type::Set(element))
             if values.is_empty()
-                && !matches!(&read.ty, Some(Type::Set(own)) if **own != Type::Unknown) =>
+                && !matches!(&read.ty, Some(Type::Set(own)) if !own.is_untold()) =>
         {
             let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
             Typed::of(value, Some(expected.clone()))
@@ -1469,7 +1469,7 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
 pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 
@@ -1970,7 +1970,10 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let read = name(key, scope)?;
     let pass_key = is_pack_key(key, scope);
     if !read.ty().map_or(pass_key, |ty| {
-        matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+        matches!(
+            ty,
+            Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+        )
     }) {
         // Leave the key diagnostic to the expression checker.
         return Err(Fault::NotConstant);

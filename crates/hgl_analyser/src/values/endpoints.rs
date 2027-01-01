@@ -630,7 +630,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 self.pack_input_read(pack, key, argument.view(), false);
             }
         }
-        if input.ty == Type::Unknown {
+        if input.ty.is_untold() {
             Type::Unknown
         } else {
             delta
@@ -1098,8 +1098,11 @@ impl Type {
     pub fn all_valid_shape(&self) -> bool {
         let shape = children::of_nullable(self);
         children::collection(shape)
-            || matches!(shape, Type::RollingWindow { .. } | Type::Unknown)
-            || matches!(shape, Type::Nullable(payload) if **payload == Type::Unknown)
+            || matches!(
+                shape,
+                Type::RollingWindow { .. } | Type::Unknown | Type::Hole
+            )
+            || matches!(shape, Type::Nullable(payload) if payload.is_untold())
     }
 
     /// TIME-9a.3: these core calls can use the structure of a list or

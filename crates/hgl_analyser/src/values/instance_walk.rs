@@ -1989,7 +1989,11 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
 /// forwarding body, that of a pack entry read before the entries are, and
 /// elsewhere that of an element whose base has its type in the instance.
 fn reads_pending_entry(call: &Made) -> bool {
-    let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    let unknown = |ty: &Type| {
+        ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        })
+    };
     call.generics
         .iter()
         .any(|argument| matches!(argument, Argument::Type(ty) if unknown(ty)))
