@@ -31,6 +31,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::writes::lent_outputs;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
 use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
@@ -45,7 +46,6 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_lower::wire::{Reading, watches_failure};
-use hgl_lower::writes::lent_outputs;
 
 /// The name of every temporal function's struct, in a namespace of the
 /// function's own name (`Placed`): no member it has, `name`, `eval` or
@@ -210,7 +210,7 @@ impl Context {
             .iter()
             .position(|role| *role == Role::Out)
             .is_some_and(|out| {
-                hgl_lower::writes::stages_writes(
+                hgl_hgraph_plan::writes::stages_writes(
                     program,
                     running
                         .iter()
@@ -1855,7 +1855,7 @@ impl Emitter<'_> {
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
         let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_lower::references::node_split_ref_params(signature, body)
+            hgl_hgraph_plan::references::node_split_ref_params(signature, body)
         } else {
             std::collections::BTreeSet::new()
         };
@@ -2588,7 +2588,7 @@ fn stop_hooks(
     code: &str,
 ) -> bool {
     let indent = INDENT.repeat(2);
-    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+    let readers: Vec<_> = hgl_hgraph_plan::references::stop_inputs(physical, statements)
         .into_iter()
         .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
         .collect();
