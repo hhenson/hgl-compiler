@@ -272,8 +272,9 @@ fn select_comparison(
         })?
     };
     let answer = probe(program, asking, scope, |typer| {
-        let admitted = equality
-            || operator == BinaryOperator::Compare
+        // OPS-12: core's `ne_` negates `eq_` only where it is selected
+        // itself, and not a `ne_` that a program declares.
+        let admitted = matches!(operator, BinaryOperator::Equal | BinaryOperator::Compare)
             || typer.selects_comparison(ty, asking, name);
         admitted.then(|| typer.equality_answer(asking, ty))
     })?;

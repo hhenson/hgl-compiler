@@ -398,7 +398,8 @@ test scoped {{
 /// GEN-5, OPS-14, GEN-8c: a `compare_` or an `eq_` can take two lists of
 /// different sizes. Where one in scope may, the comparison has no value, and is
 /// no guess from their lengths. Two of one size have theirs, but for those that
-/// an `eq_` takes: the compiler works out none that it decides (OPS-12).
+/// an `eq_` takes, or a `ne_` for `!=`: the compiler works out none that one of
+/// these decides, and `!=` is then no negation of `==` (OPS-12).
 #[test]
 fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let unknown = &["type/generic.argument_constant"][..];
@@ -406,6 +407,10 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let compare = "compare_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> CmpResult => .greater";
     let equal = "eq_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => true";
     let equal_lists = "eq_(lhs: list<i64>, rhs: list<i64>) -> bool => false";
+    let unequal_lists = "ne_(lhs: list<i64>, rhs: list<i64>) -> bool => true";
+    let unequal_sizes = "ne_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => false";
+    let unequal_structs = "ne_(lhs: Cell, rhs: Cell) -> bool => true";
+    let unequal_parents = "ne_(lhs: Area, rhs: Area) -> bool => true";
     for (candidate, comparison, expected) in [
         (compare, "(ONE <=> TWO) == .greater", unknown),
         (compare, "ONE != TWO", unknown),
@@ -413,6 +418,12 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
         (equal, "ONE == TWO", unknown),
         (equal_lists, "L == L", unknown),
         (equal_lists, "S == S", none),
+        (unequal_lists, "L != L", unknown),
+        (unequal_lists, "L == L", none),
+        (unequal_sizes, "ONE != TWO", unknown),
+        (unequal_structs, "CELL != CELL", unknown),
+        (unequal_parents, "AREA != AREA", unknown),
+        (unequal_parents, "AREA == AREA", none),
     ] {
         let text = format!(
             r#"{SHARED}
@@ -420,6 +431,11 @@ const ONE: list<i64, 1> = [1]
 const TWO: list<i64, 2> = [1, 2]
 const L: list<i64> = [1]
 const S: tuple<str, str> = ("a", "b")
+struct Cell {{ n: i64 }}
+const CELL: Cell = Cell(n: 1)
+abstract struct Area {{ n: i64 }}
+struct Plot : Area {{}}
+const AREA: Area = Plot(n: 1)
 const fn told<const same: bool>() -> bool => same
 const fn outside() -> Flag<true> => flag<(ONE != TWO)>()
 test scoped {{
