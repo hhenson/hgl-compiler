@@ -130,7 +130,7 @@ impl<'a> Typer<'a> {
         };
         // An unread literal has no type: a set that names it is unknown.
         for literal in &literals {
-            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+            type_packs[literal.slot].types[literal.entry] = Type::Hole;
         }
         let mut found = self.read_pack_literals(&search, type_packs, HashMap::new());
         // GEN-5i: a guard can prune a branch before a later literal
@@ -283,7 +283,7 @@ impl<'a> Typer<'a> {
         }
         for &index in unread.iter() {
             let literal = &search.literals[index];
-            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+            type_packs[literal.slot].types[literal.entry] = Type::Hole;
         }
         if known.as_ref().is_some_and(|(_, types)| types.is_empty()) {
             return;
@@ -303,7 +303,7 @@ impl<'a> Typer<'a> {
             );
             for &index in unread.iter() {
                 let literal = &search.literals[index];
-                type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+                type_packs[literal.slot].types[literal.entry] = Type::Hole;
             }
             return;
         }
@@ -325,7 +325,7 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
-            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+            type_packs[literal.slot].types[literal.entry] = Type::Hole;
             if let Some(at) = at {
                 unread.insert(at, index);
             }

@@ -1101,6 +1101,61 @@ const fn pairs<const a: tuple<Item, i64>, const b: tuple<Item, i64>>() -> bool r
     }
 }
 
+/// GEN-3, TST-1: a `requires` of a module sees a test's `compare_` in a call
+/// that a test makes, and not in one that the module makes. One that the test
+/// itself declares sees it too (#5750).
+#[test]
+fn a_requirement_sees_a_tests_candidate_in_a_tests_call_alone() {
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = r#"
+struct Quote {
+    venue: str
+    price: i64
+}
+const NORTH: Quote = Quote(venue: "north", price: 150)
+const SOUTH: Quote = Quote(venue: "south", price: 150)
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+"#;
+    let own = "    const fn own<const a: list<Quote>, const b: list<Quote>>() -> bool \
+               requires a == b => true\n";
+    for (outcome, other, in_module, in_test) in [
+        (".equivalent", "SOUTH", unmet, &NONE[..]),
+        (".less", "NORTH", &NONE[..], unmet),
+    ] {
+        let candidate = format!(
+            "    impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => {outcome}\n"
+        );
+        let same = format!("same<NORTH, {other}>()");
+        let lists = format!("lists<[NORTH], [{other}]>()");
+        for call in [&same, &lists] {
+            let text = format!(
+                "{declarations}const fn calls() -> bool => {call}\n\
+                 test scoped {{\n{candidate}    assert true\n}}\n"
+            );
+            assert_eq!(codes(&text), in_module, "{text}");
+        }
+        for call in [same, lists, format!("own<[NORTH], [{other}]>()")] {
+            let text =
+                format!("{declarations}test scoped {{\n{candidate}{own}    assert {call}\n}}\n");
+            assert_eq!(codes(&text), in_test, "{text}");
+        }
+    }
+}
+
+/// GEN-3, OPS-2: a collection of scalars written out in a `requires` is
+/// compared by the candidate for its parts (#5769).
+#[test]
+fn a_requirement_compares_a_written_collection_by_its_parts() {
+    let declarations = "const fn only<const N: str>() -> bool requires [N] == [\"a\"] => true\n\
+                        const fn calls() -> bool => only<\"b\">()\n";
+    let alike = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+    for (declared, expected) in [(alike, &NONE[..]), ("", &["constraint/requires.unmet"][..])] {
+        let text = format!("{declarations}{declared}");
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+}
+
 /// GEN-3, GEN-5: a candidate whose own `requires` compares two structs of its
 /// type does not select itself without end.
 #[test]

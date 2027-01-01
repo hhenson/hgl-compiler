@@ -52,7 +52,7 @@ pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnos
 /// type: that its typing is left to a later pass (TYPE-8) does not make
 /// the value optional.
 pub(super) fn required(result: &Type) -> bool {
-    !matches!(result, Type::Unknown)
+    !matches!(result, Type::Unknown | Type::Hole)
 }
 
 /// FN-7: a `return` with no value where the function has a result.
@@ -1006,7 +1006,7 @@ impl<'a> Typer<'a> {
             self.flow.record_provisional(local, projected);
         }
         if annotation.is_none()
-            && let Some(value) = value.as_ref().filter(|value| value.ty == Type::Unknown)
+            && let Some(value) = value.as_ref().filter(|value| value.ty.is_untold())
             && let Some(parameter) = self.untyped_parameter(value)
         {
             self.flow.record_untyped(local, parameter);
@@ -1040,7 +1040,7 @@ impl<'a> Typer<'a> {
     ) {
         if kind == LocalKind::Let
             && let Some(value) = value
-            && value.ty == Type::Unknown
+            && value.ty.is_untold()
             && (self.flow.reads_rejected_local(value)
                 || written.is_some_and(|source| self.reported_within(source)))
         {
@@ -1065,7 +1065,7 @@ impl<'a> Typer<'a> {
     /// side whole, in each hook, a source and a value function. TIME-7
     /// publications take their own path.
     fn fit_assignment(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
-        if !self.modes.graph() && *ty != Type::Unknown && self.reject_window_value(&value) {
+        if !self.modes.graph() && !ty.is_untold() && self.reject_window_value(&value) {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         self.reject_abstract_read(&value);
@@ -1164,7 +1164,7 @@ impl<'a> Typer<'a> {
                     .any(|ty| {
                         !matches!(
                             held_type(self.env.program, ty.omission_removed()),
-                            Type::Nullable(_) | Type::Unknown
+                            Type::Nullable(_) | Type::Unknown | Type::Hole
                         )
                     })
     }
@@ -1558,17 +1558,12 @@ impl<'a> Typer<'a> {
                     };
                     let declaration = &self.env.program.modules[*module].declarations[*first];
                     let what = match declaration.kind {
-                        DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => {
-                            "a function"
+                        // Not judged here: a constant that has no type yet, and
+                        // an interface.
+                        DeclarationKind::Constant | DeclarationKind::Interface(_) => {
+                            return self.unread(node);
                         }
-                        DeclarationKind::Dispatch => "a dispatch",
-                        DeclarationKind::Mesh => "a mesh",
-                        DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
-                        DeclarationKind::Operator => "an operator",
-                        DeclarationKind::Struct
-                        | DeclarationKind::Enum
-                        | DeclarationKind::NativeType => "a type",
-                        _ => return self.unread(node),
+                        kind => kind.article(),
                     };
                     (declaration.at, what, None)
                 }

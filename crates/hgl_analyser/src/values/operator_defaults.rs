@@ -237,7 +237,7 @@ pub(crate) fn fit_operator_default(
     if null {
         if matches!(expected, Type::Nullable(_)) {
             value.ty = expected.clone();
-        } else if !matches!(expected, Type::Unknown | Type::Signal) {
+        } else if !matches!(expected, Type::Unknown | Type::Hole | Type::Signal) {
             diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -280,7 +280,7 @@ pub(crate) fn fit_required_configuration(
     if matches!(value.kind, ExprKind::Literal(Value::Null)) {
         if matches!(expected, Type::Nullable(_)) {
             value.ty = expected.clone();
-        } else if !matches!(expected, Type::Unknown | Type::Signal) {
+        } else if !matches!(expected, Type::Unknown | Type::Hole | Type::Signal) {
             diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,

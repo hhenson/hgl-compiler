@@ -47,7 +47,7 @@ pub(crate) fn read_requires(program: &Program) -> Vec<Vec<Option<Requires>>> {
             let value_type = |at: Location| {
                 let generic = generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
-                    GenericKind::Value(ty) if *ty != Type::Unknown => Some(ty.clone()),
+                    GenericKind::Value(ty) if !ty.is_untold() => Some(ty.clone()),
                     _ => None,
                 }
             };
