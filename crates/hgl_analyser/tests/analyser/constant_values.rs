@@ -4291,7 +4291,11 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
         given.retain(|finding| !finding.ends_with(" operator.sequence_reading"));
         assert_eq!(given, findings, "{}\n{text}", checked.report);
     };
-    let shared = "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n";
+    let shared = concat!(
+        "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n",
+        "struct Box<T> { value: T }\n",
+        "struct Pair<T> {\n    a: T\n    b: T\n}\n",
+    );
     for failing in [
         "[1 // 0, 7][-1]",
         "(1 // 0, 7)[1]",
@@ -4302,10 +4306,21 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
         "[7, 8][1 // 0]",
         "len([1, 1 // 0])",
         "1 + len([[1], [1 // 0]])",
+        // A `len` is not worked out here. What stands beside it still fails.
+        "len([len([1, 2]) + (1 // 0)])",
+        "len([1 // 0 + len([1, 2])])",
+        "len([2 * len([1]) + 1 + (1 // 0)])",
+        "[1 // 0, 7][len([7])]",
+        "[7, 8][len([7]) + 1 // 0]",
+        "len<list<i64>>([1, 1 // 0])",
+        "Box(value: 1 // 0).value",
+        "Box(value: [1 // 0, 7]).value[1]",
+        "Pair(a: 1 // 0, b: 7).b",
+        "len((1 // 0, [7])[1:][0])",
     ] {
         expect(
             &format!("{shared}const X: i64 = {failing}\n"),
-            &["7 constant.failure"],
+            &["12 constant.failure"],
         );
     }
     for sound in [
@@ -4313,13 +4328,36 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
         "P(a: 1, b: 7).b",
         "{1: 1, 2: 7}[2]",
         "len([1, 2])",
+        "len([len([1, 2]) + 1 // 1])",
+        "[3, 7][len([7])]",
+        "len<list<i64>>([1, 2])",
+        "Box(value: 1 // 1).value",
     ] {
         expect(&format!("{shared}const X: i64 = {sound}\n"), &[]);
     }
+    // EXPR-35: a slice evaluates its whole operand, and its ends.
+    for failing in ["(1 // 0, 7)[1:]", "(7, 8)[1:(2 + 1 // 0)]"] {
+        let checked = module(&format!("const X: tuple<i64> = {failing}\n"));
+        let given = found(&checked);
+        assert!(
+            given.contains(&"2 constant.failure".to_string()),
+            "{}",
+            checked.report
+        );
+    }
+    // GEN-8, EXPR-5: `f64` elements divide by zero under `.ieee` (NUM-12), by
+    // the type that the call or the constructor writes.
+    expect(
+        "struct Pair<T> {\n    a: T\n    b: T\n}\n\
+         const X: i64 = len<list<f64>>([1.0, 1 // 0])\n\
+         const Y: f64 = Pair<f64>(a: 1.0, b: 1 // 0).a\n",
+        &[],
+    );
     // EXPR-6: what a connective skips is not evaluated.
     expect(
         "const X: bool = false && [1 // 0, 7][1] == 7\n\
-         const Y: bool = true || len([1 // 0]) == 1\n",
+         const Y: bool = true || len([1 // 0]) == 1\n\
+         const Z: i64 = len([len([7]) == 1 || 1 // 0 == 1])\n",
         &[],
     );
 }

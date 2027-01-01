@@ -163,6 +163,11 @@ pub(crate) struct Constants {
     pub(crate) folded_structs: Rc<RefCell<HashSet<Location>>>,
     /// Set where a call of a value function is followed ([`computed`]).
     followed: Option<computed::Calls>,
+    /// Set while the operands of a read are judged for a failure
+    /// ([`computed::or_failed`]), which goes down to each by itself. A read
+    /// inside one then judges no more, so that nesting is not read over and
+    /// over.
+    judging: bool,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends
@@ -1577,11 +1582,13 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             name(at, scope).map(|read| present_payload(read, expected, scope))
         }
         WrittenForm::ImpliedMember => implied_member(at, expected, scope),
-        WrittenForm::Member => qualified_member(at, scope),
+        WrittenForm::Member => computed::or_failed(at, scope, qualified_member(at, scope)),
         // FN-1: "an entry at a constant index of, a constant".
-        WrittenForm::Index => parts::part(at, scope),
+        WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
+        // ERR-9: a slice is not worked out here, and what it reads can fail.
+        WrittenForm::Slice => computed::or_failed(at, scope, Err(Fault::NotConstant)),
         WrittenForm::Call => match constructed_member(at, scope) {
-            Err(Fault::NotConstant) => computed::call(at, scope),
+            Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
             read => read,
         },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),

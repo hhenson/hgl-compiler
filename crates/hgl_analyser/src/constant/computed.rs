@@ -29,7 +29,7 @@ use super::{
 use crate::body::terms::{
     Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
-use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, WrittenForm, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
@@ -238,6 +238,7 @@ fn follow_calls(
             scope.constants.left_out.borrow().view(),
         )),
         followed: Some(calls),
+        judging: scope.constants.judging,
         settled: scope.constants.settled.clone(),
         ..Constants::default()
     };
@@ -333,6 +334,54 @@ pub(crate) fn fails_in_part(
     let Ok(at) = super::at(scope.program, used) else {
         return false;
     };
+    fails_within(at, expected, false, scope, waiting)
+}
+
+/// What the operand `at` comes to by itself, for [`fails_within`].
+enum Judged {
+    /// Its evaluation fails.
+    Fails,
+    /// It has a value, or waits for an instance. A `bool` that is known is
+    /// given.
+    Told(Option<bool>),
+    /// It is not worked out as a whole.
+    Open,
+}
+
+/// Evaluates `at` as a value of `expected`. What waits for a generic value
+/// parameter is added to `waiting`.
+fn judged(
+    at: At,
+    expected: Option<&Type>,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> Judged {
+    match computed((at.owner, at.used), expected, scope) {
+        Ok(read) if read.failed => Judged::Fails,
+        Ok(read) => match read.value {
+            ConstantValue::Unevaluated => Judged::Open,
+            ConstantValue::Bool(value) => Judged::Told(Some(value)),
+            value => {
+                if symbolic(&value) {
+                    waiting.push(value);
+                }
+                Judged::Told(None)
+            }
+        },
+        Err(_) => Judged::Open,
+    }
+}
+
+/// [`fails_in_part`] of `at`. `alone` says that the place gives `at` no type,
+/// as the operand of a read has none: what is written there then has the type
+/// it has by itself. Otherwise a missing `expected` is a type not known here.
+fn fails_within(
+    at: At,
+    expected: Option<&Type>,
+    alone: bool,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
     // EXPR-1, ERR-9: grouping preserves the context of a constructor.
     let at = at.to(walk::ungrouped(at.body, at.used));
     // ERR-2, ERR-9: constructing either tag evaluates its payload, even
@@ -344,17 +393,12 @@ pub(crate) fn fails_in_part(
         && input.role == Role::Positional
     {
         let side = if success { value } else { error };
-        return fails_in_part((at.owner, input.value), Some(side), scope, waiting);
+        return fails_within(at.to(input.value), Some(side), false, scope, waiting);
     }
-    match computed(used, expected, scope) {
-        Ok(read) if read.failed => return true,
-        Ok(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
-            if symbolic(&read.value) {
-                waiting.push(read.value);
-            }
-            return false;
-        }
-        _ => {}
+    match judged(at, expected, scope, waiting) {
+        Judged::Fails => return true,
+        Judged::Told(_) => return false,
+        Judged::Open => {}
     }
     // EXPR-6: unary operands are mandatory. LEX-7 keeps the magnitude
     // of the least i64 with its minus, as in the whole-expression reader.
@@ -370,34 +414,16 @@ pub(crate) fn fails_in_part(
         {
             return false;
         }
-        return fails_in_part(
-            (at.owner, input.value),
-            super::numeric_hint(expected),
-            scope,
-            waiting,
-        );
+        let hint = super::numeric_hint(expected);
+        return fails_within(at.to(input.value), hint, alone, scope, waiting);
     }
-    // EXPR-6: an unknown operand can prevent evaluation of the whole
-    // expression. Only inspect operands that must be evaluated.
-    if let Ok((left, right, op)) = super::operands(at) {
-        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
-        let [left_hint, right_hint] = super::operand_hints(op, expected, left, right, scope)
-            .map(super::NumericHint::expected);
-        if fails_in_part((left.owner, left.used), left_hint.as_ref(), scope, waiting) {
-            return true;
-        }
-        if let Some(skip) = super::skipping(op)
-            && !matches!(computed((left.owner, left.used), left_hint.as_ref(), scope),
-                Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
-        {
-            return false;
-        }
-        return fails_in_part(
-            (right.owner, right.used),
-            right_hint.as_ref(),
-            scope,
-            waiting,
-        );
+    if super::operands(at).is_ok() {
+        return chain_fails(at, expected, alone, scope, waiting);
+    }
+    if let Some(inside) = read_operands(at, scope) {
+        return inside
+            .into_iter()
+            .any(|(part, ty)| fails_within(part, ty.as_ref(), ty.is_none(), scope, waiting));
     }
     let at = parts::constructor(at);
     if let Term::Select {
@@ -430,7 +456,7 @@ pub(crate) fn fails_in_part(
                         } if steps.is_empty() => tail_expression(at, *tail),
                         _ => return false,
                     };
-                    return fails_in_part((at.owner, given), expected, scope, waiting);
+                    return fails_within(at.to(given), expected, alone, scope, waiting);
                 }
                 ConstantValue::Bool(false) => {}
                 guard => {
@@ -443,14 +469,215 @@ pub(crate) fn fails_in_part(
         }
         return false;
     }
-    let inside = parts::constructed_fields(at, expected, scope)
-        .or_else(|| parts::elements(at, expected))
-        .or_else(|| given_to_a_call(at, scope));
-    // One whose type is not known here is not judged: a literal's value
-    // follows from it (EXPR-5).
-    inside.into_iter().flatten().any(|(part, ty)| {
-        ty.is_some_and(|ty| fails_in_part((part.owner, part.used), Some(&ty), scope, waiting))
-    })
+    if let Some(fields) = parts::constructed_fields(at, expected, scope) {
+        return fields_fail(fields, alone, scope, waiting);
+    }
+    let typed = parts::elements(at, expected).or_else(|| given_to_a_call(at, scope));
+    if let Some(inside) = typed {
+        // One whose type is not known here is not judged: a literal's value
+        // follows from it (EXPR-5).
+        return inside.into_iter().any(|(part, ty)| {
+            ty.is_some_and(|ty| fails_within(part, Some(&ty), false, scope, waiting))
+        });
+    }
+    alone
+        && (parts::entries(at).into_iter().flatten())
+            .any(|(entry, _)| fails_within(entry, None, true, scope, waiting))
+}
+
+/// Whether an operand that the operation `at` of two must evaluate fails.
+/// EXPR-6: an unknown operand can prevent evaluation of the whole expression,
+/// and a connective may skip its right one. A chain, `a + b + c`, is followed
+/// in a loop, as `super::binary` reads one.
+fn chain_fails(
+    at: At,
+    expected: Option<&Type>,
+    alone: bool,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
+    let mut links = Vec::new();
+    let mut link = at;
+    let mut expected = expected.cloned();
+    // What the left operand of the link being looked at is known to be.
+    let mut left_value = loop {
+        let Ok((left, right, op)) = super::operands(link) else {
+            break None;
+        };
+        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
+        let [left_hint, right_hint] =
+            super::operand_hints(op, expected.as_ref(), left, right, scope)
+                .map(super::NumericHint::expected);
+        links.push((op, right, right_hint));
+        let left = left.to(walk::ungrouped(left.body, left.used));
+        if super::operands(left).is_err() {
+            if fails_within(left, left_hint.as_ref(), alone, scope, waiting) {
+                return true;
+            }
+            // Only a connective asks what its left operand is.
+            break match super::skipping(op) {
+                Some(_) => match judged(left, left_hint.as_ref(), scope, &mut Vec::new()) {
+                    Judged::Told(value) => value,
+                    _ => None,
+                },
+                None => None,
+            };
+        }
+        match judged(left, left_hint.as_ref(), scope, waiting) {
+            Judged::Fails => return true,
+            Judged::Told(value) => break value,
+            Judged::Open => {}
+        }
+        link = left;
+        expected = left_hint;
+    };
+    for (op, right, hint) in links.into_iter().rev() {
+        if let Some(skip) = super::skipping(op)
+            && left_value != Some(!skip)
+        {
+            return false;
+        }
+        if fails_within(right, hint.as_ref(), alone, scope, waiting) {
+            return true;
+        }
+        // A link outside this one was not worked out, and nor was this.
+        left_value = None;
+    }
+    false
+}
+
+/// Whether a field that a constructor writes fails. Where it stands `alone`,
+/// one whose type names a generic parameter that it leaves out takes that from
+/// what the fields give (GEN-2). Beside another such field an integer literal
+/// may be an `f64` (EXPR-5), and the field has to fail as that too.
+fn fields_fail(
+    fields: parts::Inside<'_>,
+    alone: bool,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
+    let float = Type::Scalar(Scalar::F64);
+    let inferred: Vec<At> = (fields.iter())
+        .filter(|(_, ty)| ty.is_none())
+        .map(|(field, _)| *field)
+        .collect();
+    let may_be_float = |index: usize| {
+        inferred.iter().enumerate().any(|(other, field)| {
+            other != index
+                && !computed((field.owner, field.used), None, scope).is_ok_and(
+                    |read| matches!(&read.ty, Some(Type::Scalar(ty)) if *ty != Scalar::F64),
+                )
+        })
+    };
+    let known = fields
+        .iter()
+        .filter_map(|(field, ty)| Some((*field, ty.as_ref()?)));
+    for (field, ty) in known {
+        if fails_within(field, Some(ty), false, scope, waiting) {
+            return true;
+        }
+    }
+    alone
+        && inferred.iter().enumerate().any(|(index, field)| {
+            fails_within(*field, None, true, scope, waiting)
+                && (!may_be_float(index)
+                    || fails_within(*field, Some(&float), true, scope, waiting))
+        })
+}
+
+/// What a read of a part, a slice or a call of core's `len` evaluates before
+/// it takes anything (EXPR-2), each with the type it is given there. `None`
+/// for any other expression.
+fn read_operands<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
+    if let Term::Apply {
+        head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+        inputs,
+    } = at.term()
+    {
+        // The name of a member is no expression.
+        let member = at.form() == WrittenForm::Member;
+        return Some(
+            inputs
+                .iter()
+                .filter(|input| match input.role {
+                    Role::Operand(Operand::Key) => !member,
+                    Role::Operand(_) => true,
+                    _ => false,
+                })
+                .map(|input| (at.to(input.value), None))
+                .collect(),
+        );
+    }
+    // COLL-1: `len` is native, and is not followed. Its parameter is of the
+    // collection type `C` alone, which the call may write, `len<list<i64>>(xs)`
+    // (GEN-8), and which gives the argument no type where it does not.
+    let call = named_call(at, scope)?;
+    let (module, declaration) = call.id;
+    let program = scope.program;
+    let declared = &program.modules[module].declarations[declaration];
+    if program.core() != Some(module)
+        || declared.kind != DeclarationKind::Operator
+        || declared.name != "len"
+    {
+        return None;
+    }
+    let written = (call.inputs.iter())
+        .find(|input| input.role == Role::Generic)
+        .and_then(|input| {
+            written_type(
+                (at.owner, at.body, input.value),
+                program,
+                scope.file,
+                scope.constants,
+            )
+        });
+    Some(
+        (call.inputs.iter())
+            .filter(|input| matches!(input.role, Role::Positional | Role::Labelled(_)))
+            .map(|input| (at.to(input.value), written.clone()))
+            .collect(),
+    )
+}
+
+/// `read`, what the read of a part, the slice or the call at `at` comes to, or
+/// a failure where it is not worked out and an operand of it fails: UNIT-13
+/// has each evaluated, though what is taken may be another part (ERR-9).
+///
+/// It is kept out of the reader's own recursion, whose frames nest as deep as
+/// the source does.
+#[inline(never)]
+pub(super) fn or_failed(at: At, scope: &Scope, read: Result<Typed, Fault>) -> Result<Typed, Fault> {
+    let root = at.location(scope.file);
+    if !matches!(read, Err(Fault::NotConstant))
+        || scope.constants.judging
+        || names(at, |name| runtime_name(name, scope, root))
+    {
+        return read;
+    }
+    let Some(inside) = read_operands(at, scope) else {
+        return read;
+    };
+    let constants = Constants {
+        defer_type_queries: scope.constants.defer_type_queries,
+        folded_structs: scope.constants.folded_structs.clone(),
+        defer_comparisons: scope.constants.defer_comparisons,
+        left_out: RefCell::new(super::Followed::in_view(
+            scope.constants.left_out.borrow().view(),
+        )),
+        settled: scope.constants.settled.clone(),
+        judging: true,
+        ..Constants::default()
+    };
+    let judging = Scope {
+        constants: &constants,
+        ..*scope
+    };
+    // An instance decides what waits for its arguments.
+    let mut waiting = Vec::new();
+    let fails = inside
+        .into_iter()
+        .any(|(part, ty)| fails_within(part, ty.as_ref(), ty.is_none(), &judging, &mut waiting));
+    if fails { Ok(failure(None)) } else { read }
 }
 
 /// What the call `at` of a function that is followed gives its parameters,
@@ -1051,12 +1278,7 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let Some((function, inputs)) = Function::called(at, scope) else {
-        return match length_fails(at, scope) {
-            true => Ok(failure(Some(&Type::Scalar(Scalar::I64)))),
-            false => Err(Fault::NotConstant),
-        };
-    };
+    let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     let result = function
         .type_of(function.body.root(Slot::Result), scope)
         .ok_or(Fault::NotConstant)?;
@@ -1073,27 +1295,6 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
             .transpose()?;
         Ok((ty, read))
     })
-}
-
-/// UNIT-13, ERR-9: whether `at` is a call of core's `len` whose argument fails.
-/// The function is native, and is not followed, but EXPR-2 evaluates the
-/// argument first. Its parameter is of any collection (COLL-1), and so gives
-/// the literals in the argument no type.
-fn length_fails(at: At, scope: &Scope) -> bool {
-    let Some(NamedCall {
-        id: (module, declaration),
-        inputs: [input],
-        ..
-    }) = named_call(at, scope)
-    else {
-        return false;
-    };
-    let program = scope.program;
-    let declared = &program.modules[module].declarations[declaration];
-    program.core() == Some(module)
-        && declared.kind == DeclarationKind::Operator
-        && declared.name == "len"
-        && parts::fails_where_written(at.to(input.value), None, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget
