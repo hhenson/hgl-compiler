@@ -1177,7 +1177,7 @@ impl<'a> Writer<'a> {
                     connections.push((
                         slot,
                         natives::Given {
-                            name: &parameter.name,
+                            name: native.operand(slot, &parameter.name),
                             ty,
                             from,
                         },
@@ -1186,7 +1186,7 @@ impl<'a> Writer<'a> {
                 // One operand at least is a connection, and no entry has a third.
                 Some(None) if node.constant.is_none() => {
                     node.constant = Some(natives::Given {
-                        name: &parameter.name,
+                        name: native.operand(slot, &parameter.name),
                         ty,
                         from,
                     });

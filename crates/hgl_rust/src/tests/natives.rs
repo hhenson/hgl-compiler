@@ -213,33 +213,36 @@ fn every_rust_body_has_one_operation() {
 }
 
 /// TYPE-2, NATIVE-7 (#5738): a core that declares `time_after_midnight` gets its body, in
-/// value code and for a connection.
+/// value code and for a connection, whatever it calls the parameter.
 #[test]
 fn a_time_is_made_from_the_duration_since_midnight() {
-    let (output, said) = written(&[
-        (
-            "times.hgl",
+    for parameter in ["since", "elapsed"] {
+        let times = format!(
             "module core part times
-native const fn time_after_midnight(since: duration) -> time
+native const fn time_after_midnight({parameter}: duration) -> time
 
-export const fn day_time(since: duration) -> time => time_after_midnight(since)
-export fn day_times(since: duration) -> time => time_after_midnight(since)
-",
-        ),
-        (
-            "m.hgl",
-            "module m
+export const fn day_time(span: duration) -> time => time_after_midnight(span)
+export fn day_times(span: duration) -> time => time_after_midnight(span)
+"
+        );
+        let used = "module m
 test times {
     assert day_time(9h) == @09:00
     assert eval day_times([9h]) == [@09:00]
 }
-",
-        ),
-    ]);
-    assert_eq!(said, [""; 0]);
-    let text: String = output.files.iter().map(|file| &*file.text).collect();
-    let body = "hgl_value_rules::temporal::Duration::after_midnight(since)";
-    assert_eq!(text.matches(body).count(), 2, "{text}");
+";
+        let (output, said) = written(&[("times.hgl", &times), ("m.hgl", used)]);
+        assert_eq!(said, [""; 0]);
+        let text: String = output.files.iter().map(|file| &*file.text).collect();
+        let body = "hgl_value_rules::temporal::Duration::after_midnight(since)";
+        assert_eq!(text.matches(body).count(), 2, "{text}");
+        for bound in [
+            "(|since: ::hgl_value_rules::temporal::Duration|",
+            "if let Some(&since) = since.value()",
+        ] {
+            assert!(text.contains(bound), "no `{bound}` in\n{text}");
+        }
+    }
 }
 
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an
@@ -570,7 +573,7 @@ const fn told(by: tenor?) -> str => format(\"{}\", by)
     );
     let (_, said) = module("module m\nfn kept(by: tenor) -> tenor => by\n");
     assert_eq!(said, ["2: the type `tenor`"]);
-    // Nor is one a setting of a lifted call: a node holds none of the type.
+    // Nor is one a setting of a lifted call.
     let (_, said) =
         module("module m\nfn show(span: duration) -> str => format(\"{} {}\", span, 3M)\n");
     assert_eq!(said, ["2: the type `tenor`"]);

@@ -49,7 +49,7 @@ pub(super) const WRITTEN: &[Native] = &[
 #[rustfmt::skip]
 pub(super) const AHEAD: &[Native] = &[
     // TYPE-2 (#5738, hgl_core#1046).
-    Native::new("time_after_midnight", &["duration"], "time", "hgl_value_rules::temporal::Duration::after_midnight(since)").raises(),
+    Native::new("time_after_midnight", &["duration"], "time", "hgl_value_rules::temporal::Duration::after_midnight(since)").over(&["since"]).raises(),
 ];
 
 /// Every declaration owned by this family has a body.
