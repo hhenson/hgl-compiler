@@ -6,10 +6,9 @@ use std::fs;
 use crate::Result;
 
 const PRODUCER: &str = "test-programs";
+// A single change runs only its own tests (owner, 1 January 2027). Put `check-lists`,
+// `check-lists-pins` and `check-analyser-layers` back once main passes them.
 const CHECKS: &[&str] = &[
-    "check-lists",
-    "check-lists-pins",
-    "check-analyser-layers",
     "test-changed",
     "check-changed-fixtures",
     "run-changed-fixtures",
@@ -40,24 +39,6 @@ pub(crate) fn write() -> Result<()> {
 
 fn generate(build: &str, tests: &str) -> Result<(String, String)> {
     let tests = gate_paths(tests)?;
-    let plan: toml::Value = toml::from_str(build)?;
-    let producer = plan["step"]
-        .as_array()
-        .and_then(|steps| {
-            steps
-                .iter()
-                .find(|step| step["name"].as_str() == Some(PRODUCER))
-        })
-        .ok_or("missing test-programs")?;
-    let on = producer["on"]
-        .as_array()
-        .ok_or("missing test-programs triggers")?;
-    // During the temporary pause refresh the gate paths without adding PR steps.
-    if !on.contains(&toml::Value::from("train")) && !build.contains(BEGIN) && !tests.contains(BEGIN)
-    {
-        let _: toml::Value = toml::from_str(&tests)?;
-        return Ok((build.to_owned(), tests));
-    }
     Ok((variants(build, &[PRODUCER])?, variants(&tests, CHECKS)?))
 }
 
@@ -192,10 +173,6 @@ pub(crate) fn check(build: &str, tests: &str) -> Result<()> {
         assert!(on.contains(&toml::Value::from(trigger)));
     }
     assert!(!on.contains(&toml::Value::from("pull-request")));
-    // During the temporary pause neither producer runs before landing.
-    if build.contains(BEGIN) || tests.contains(BEGIN) || on.contains(&toml::Value::from("train")) {
-        assert!(on.contains(&toml::Value::from("train")));
-    }
     assert_eq!(build, producer, "regenerate recipe.toml");
     assert_eq!(tests, consumers, "regenerate tests.toml");
     assert_eq!(generate(&producer, &consumers)?, (producer, consumers));

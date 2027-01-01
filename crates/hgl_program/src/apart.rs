@@ -185,6 +185,7 @@ impl Program {
             instance_sites: _,
             pack_branch_reports: _,
             body_tree: _,
+            left_out: _,
         } = self;
         #[cfg(any(test, feature = "test_hooks"))]
         READ_APART.set({
