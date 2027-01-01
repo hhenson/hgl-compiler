@@ -2953,6 +2953,15 @@ fn an_argument_of_a_constraint_call_states_a_modifier() {
         "fn f() requires bump(\n    var T,\n    var\n    T) {}",
         "fn f() requires bump(var T, var T) {}",
     );
+    // LEX-9: `const` is a name where no operand follows it.
+    for text in [
+        "fn f() requires bump(const, T) {}",
+        "fn f() requires bump(const) {}",
+        "fn f() requires bump(const + 1) {}",
+    ] {
+        let tree = declarations(text);
+        assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
+    }
     // One modifier, and an operand after it.
     for text in [
         "fn f() requires bump(var) {}",

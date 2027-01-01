@@ -681,7 +681,13 @@ impl Parser<'_> {
     /// GEN-16g: a modifier asks how the candidate takes the argument. Only
     /// an argument with one has a node of its own, around its operand.
     fn constraint_argument(&mut self) {
-        if !matches!(self.current(), KwVar | KwConst) {
+        // LEX-9: `const` is a modifier only before an operand. In
+        // `f(const)`, `f(const + 1)` and `f(const(x))` it is a name.
+        let next = self.nth(1);
+        let constant = self.at_word("const")
+            && (can_start_type(next) || can_start_expression(next))
+            && !matches!(next, LParen | LBracket | Dot | Minus | KwFn);
+        if !self.at(KwVar) && !constant {
             self.constraint_operand();
             return;
         }

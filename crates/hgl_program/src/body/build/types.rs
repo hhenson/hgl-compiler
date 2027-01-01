@@ -99,7 +99,6 @@ impl Lower<'_> {
                         SyntaxKind::KwRequires,
                         SyntaxKind::Ellipsis,
                         SyntaxKind::KwVar,
-                        SyntaxKind::KwConst,
                     ],
                 );
                 self.missing(node, after)
