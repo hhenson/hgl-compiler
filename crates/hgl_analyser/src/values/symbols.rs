@@ -1149,7 +1149,7 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         }
@@ -1360,7 +1360,7 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         };
@@ -1399,7 +1399,7 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named | Form::Slice => {
+                Form::Named | Form::Slice | Form::Written => {
                     unreachable!("a Boolean symbol has an operator token")
                 }
             };
@@ -2336,7 +2336,7 @@ impl<'a> Typer<'a> {
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Written,
             text: name,
             at,
             rule: "EXPR-33",
@@ -2998,7 +2998,7 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named | Form::Slice => {
+        Form::Named | Form::Slice | Form::Written => {
             unreachable!("a Boolean symbol has an operator token")
         }
     };

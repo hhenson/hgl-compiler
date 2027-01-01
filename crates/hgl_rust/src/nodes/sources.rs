@@ -38,12 +38,13 @@ use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
 use super::cells::Cells;
 use super::repr::{BYTES, Repr};
-use super::{KEYED_SETTINGS, Writer, indent};
+use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
+use crate::roles::MOST_SETTINGS;
 use crate::windows::Window;
 
 /// The field of the piece that holds the engine's `Source`.
@@ -181,7 +182,7 @@ pub(super) fn source(
         };
         writer.decline(refusal.at, what);
     }
-    if settings.len() > KEYED_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
+    if settings.len() > MOST_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
         writer.decline(
             node.at,
             "a source with a text and more than twelve settings",
@@ -352,7 +353,7 @@ impl Writer<'_> {
     fn publishes(&mut self, output: &Output, at: Location) -> Wired {
         let ty = &output.ty;
         if let Some(shape) = self.shape(ty) {
-            if !shape.is_kept() {
+            if !shape.is_kept() || shape.holds_window() {
                 self.decline(
                     at,
                     format_args!("the type `{ty}` of the result of a source"),
@@ -395,6 +396,11 @@ impl Writer<'_> {
         let publishes = if let Some(keyed) = Keyed::of(ty) {
             Publishes::Keyed(keyed)
         } else if let Some(entries) = self.entries(ty) {
+            // TYPE-11. Only a written node gives arrivals to the windows in a part.
+            if entries.shape.holds_window() {
+                let what = format!("the type `{ty}` of the result of a source");
+                self.decline(at, what);
+            }
             Publishes::Entries(entries)
         } else {
             Publishes::Value

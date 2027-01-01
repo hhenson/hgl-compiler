@@ -1150,7 +1150,7 @@ fn runtime_store_slots(
     runtime_slots
 }
 
-pub(crate) use crate::values::{collection_callback, map_bindings};
+use crate::values::{collection_callback, map_bindings};
 
 /// FN-1, FN-17, MAP-2: the named callback of a checked core `map`, with what
 /// the call gives its `const` parameters, in the callback's own slots. Its

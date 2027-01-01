@@ -81,9 +81,9 @@ reason = "R2: a symbol's operator left open is chosen once its operands settle (
 from = "values/lifting"
 function = "record_with"
 to = "values/members"
-call = "Typer::settle_member"
+call = "Typer::settle_projection"
 uses = 1
-reason = "R2: a member left open is read once its base settles (FN-3)"
+reason = "R2: a member or brackets left open are read once what they read settles (FN-3, GEN-7)"
 
 [[doors]]
 from = "values/lifting"
@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 83
 functions_over_400 = 0
-largest_cycle = 109
-largest_cycle_without_doors = 58
+largest_cycle = 102
+largest_cycle_without_doors = 19
 modes_writers = 1
 program_writers = 20
 results_writers = 1
@@ -126,6 +126,7 @@ results_writers = 1
 "constant/left_out" = 5
 "constant/operator_calls" = 5
 "constant/parts" = 5
+"constant/refusals" = 5
 "constant/scalars" = 5
 "constant_terms" = 5
 "known_constants" = 5
@@ -164,6 +165,7 @@ results_writers = 1
 "values/list_extent" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/callback_bindings" = 8
 "values/held" = 8
 "values/held_entries" = 8
 "values/forms" = 8
@@ -313,6 +315,3 @@ results_writers = 1
 
 [exceptions."values/operands"]
 "values/expression_reader" = 1
-
-[exceptions."values/requirements"]
-"const_inputs" = 1

@@ -4,9 +4,9 @@
 use super::settling::has_tails;
 use super::*;
 use crate::declared::is_optional;
-use crate::program::Declaration;
 use crate::types::{NamedKind, StructWidths};
 use crate::values::arguments::applies;
+use crate::values::fit::abstract_construction;
 use crate::values::held::{holds_trace, ordinary_place};
 use hgl_source::FileId;
 
@@ -75,27 +75,6 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// TYPE-3: report construction of an abstract struct at its written site.
-    pub(in crate::values) fn report_abstract_construction(
-        &mut self,
-        declared: &Declaration,
-        at: Location,
-    ) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::STRUCT_ABSTRACT,
-                at,
-                format!(
-                    "`{}` is an abstract struct and is not constructed",
-                    declared.name
-                ),
-                "TYPE-3",
-            )
-            .with_related(declared.at, "declared here"),
-        );
-    }
-
     /// The construction of the struct `declaration` of `module`. `given`
     /// is its generic arguments, when they are written or expected.
     ///
@@ -130,7 +109,9 @@ impl<'a> Typer<'a> {
             } else {
                 Location::new(self.env.file, name.span)
             };
-            self.report_abstract_construction(declared, at);
+            self.results
+                .diagnostics
+                .emit(abstract_construction(declared, at));
         }
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is

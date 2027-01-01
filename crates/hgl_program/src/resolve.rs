@@ -4145,18 +4145,35 @@ impl<'a> Resolver<'a> {
         let Term::Apply { head, inputs } = body.term(parent.term) else {
             return written;
         };
-        let (role, origin) = match edge {
-            Edge::Callee if self.term_form(parent.term) == WrittenForm::BindTarget => {
-                return Place::Adaptor;
+        let (role, expanded) = match edge {
+            // SVC-11: a `bind` names its adaptor as a call names its callee.
+            Edge::Callee => {
+                let target = match body.parents.parent(parent.term) {
+                    Some((bind, Edge::Input(input))) => match body.term(bind.term) {
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Bind),
+                            inputs,
+                        } => inputs[input].role == InputRole::Operand(Operand::Target),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                return if target {
+                    Place::Adaptor
+                } else {
+                    Place::Callee
+                };
             }
-            Edge::Callee => return Place::Callee,
-            Edge::Input(input) => (&inputs[input].role, inputs[input].at),
+            // GEN-10: `...Ts` is an input at the expansion, whose value is at
+            // the type in it.
+            Edge::Input(input) => {
+                let input = &inputs[input];
+                (&input.role, input.at != input.value.at)
+            }
             _ => return written,
         };
         match (head, role) {
-            (_, InputRole::Generic) if body.origin(origin).form == WrittenForm::TypeExpansion => {
-                Place::Expansion
-            }
+            (_, InputRole::Generic) if expanded => Place::Expansion,
             (_, InputRole::Generic) => Place::Generic,
             (_, InputRole::Spread) => Place::Spread,
             (Head::Primitive(Primitive::Store), InputRole::Operand(Operand::Place)) => {

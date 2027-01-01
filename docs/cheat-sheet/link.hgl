@@ -84,6 +84,11 @@ fn held_price(price: f64) -> f64 {
     }
 }
 
+# GEN-6c: a candidate takes an endpoint only for a `var` parameter.
+operator is_quoted<T>(input: T) -> bool
+# expect-error(operator, "impl.parameter")
+native impl const fn is_quoted(input: endpoint<f64>) -> bool
+
 # TIME-9: age borrows one field of out.
 struct AgedBid {
     bid: f64

@@ -100,3 +100,5 @@ test an_inspection_stops_only_its_own_later_work {
     assert eval two_books(a: [3, 7, 1, 4], b: [2, 4, 9, 2], top: [5, 5, 5, 5]) ==
         ["32 13 12", "74 X 24", "19 11 X", "42 24 12"]
 }
+
+# eval-run: compiler, 3 tests: two Hgraph captures run whole at the rank of their host, and a failure restarts only its own #5347

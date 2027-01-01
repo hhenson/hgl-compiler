@@ -166,8 +166,8 @@ export fn opening_venue_quote(backup: bool, primary: Quote, secondary: Quote) ->
 ```hgl
 test the_opening_venue_is_kept {
     assert eval opening_venue_mid(
-        backup:    [false, true, _],
-        primary:   [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
+        backup: [false, true, _],
+        primary: [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
         secondary: [Quote(bid: 98.0, ask: 104.0)],
     ) == [100.0, _, 100.25]
 }
@@ -277,8 +277,12 @@ replayed over the same quotes ([FN-17][functions]). A function and a
 entry of a run ([RUN-1][execution]):
 
 ```hgl
-export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
-                  const skew_bps: f64 = 0.0) -> f64 {
+export fn session(
+    price: fn(f64, f64, f64) -> f64,
+    const bids: list<f64>,
+    const asks: list<f64>,
+    const skew_bps: f64 = 0.0,
+) -> f64 {
     return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 ```
@@ -379,8 +383,8 @@ export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const ve
     map(moved_from, marks, opening_reference(previous_close, venue))
 
 test each_mark_is_measured_from_the_opening_reference {
-    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
-        [[1.0, -2.0], [0.5, 0.0]]
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS")
+        == [[1.0, -2.0], [0.5, 0.0]]
 }
 ```
 
@@ -420,9 +424,9 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 
 ```hgl
 test a_withdrawn_close_is_told_from_one_left_alone {
-    assert eval close_update(reference: [(100.0, "XNYS"),
-                                         delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
+    assert eval close_update(reference: [
+        (100.0, "XNYS"), delta<tuple<f64, str>>(updated: (null, "XLON")), delta<tuple<f64, str>>(removed: {0,})
+    ]) == [100.0, _, null]
 }
 ```
 
@@ -533,7 +537,7 @@ export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == bac
 test two_venues_are_compared_once_their_quotes_are_whole {
     assert eval same_market(
         primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
-        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+        backup: [Quote(bid: 99.0, ask: 101.0), _, _, null],
     ) == [_, true, false, true]
 }
 ```
@@ -630,11 +634,19 @@ export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => 
 # MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
 test one_skew_moves_every_instrument {
     assert eval fair_prices(
-        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
-                   delta<dict<str, f64>>(removed: {"BP",})],
+        mids: [
+            {"VOD": 100.0, "BP": 200.0},
+            delta<dict<str, f64>>(updated: {"VOD": 300.0}),
+            _,
+            delta<dict<str, f64>>(removed: {"BP",}),
+        ],
         skew_bps: [50.0, _, 100.0, _],
-    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
-          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+    ) == [
+        {"VOD": 100.5, "BP": 201.0},
+        delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+        {"VOD": 303.0, "BP": 202.0},
+        delta<dict<str, f64>>(removed: {"BP",}),
+    ]
 }
 ```
 
@@ -660,7 +672,7 @@ export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) ->
 
 test an_instrument_without_a_skew_keeps_its_mid {
     assert eval prices_by_own_skew(
-        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        mids: [{"VOD": 100.0, "BP": 200.0}, _],
         skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
     ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
 }

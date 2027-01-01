@@ -6,7 +6,7 @@
 //! included (an expression statement before its call), and nothing for a
 //! span no node has or a location in another file. An owner's index
 //! covers the owners written inside it too (a test's helpers), as
-//! `node_at`'s scan of the test's syntax does.
+//! a preorder scan of the test's syntax does.
 
 use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
@@ -57,9 +57,8 @@ impl SiteIndex {
         }
     }
 
-    /// The outermost written occurrence at exactly `at`, as
-    /// `Typer::node_at` finds it: `None` for another file and for a span
-    /// no written node has.
+    /// The outermost written occurrence at exactly `at`: `None` for
+    /// another file and for a span no written node has.
     pub fn at(&self, at: Location) -> Option<Site> {
         if self.file != Some(at.file) {
             return None;

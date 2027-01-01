@@ -123,23 +123,32 @@ pub(super) enum CallbackOptionSource<'w> {
 
 /// The result type and known bindings of one receiving declaration.
 pub(super) struct ResultRequirement {
+    /// The receiving declaration: its module and its position there.
     pub(super) declaration: (usize, usize),
+    /// What is known of each of its generic parameters, by position.
     pub(super) known: Vec<Option<Argument>>,
+    /// The positions in `known` that the parameters' own defaults fill (GEN-2d).
     pub(super) defaulted: Vec<usize>,
 }
 
 /// A known static sibling of a reflected callback, by receiving declaration and slot.
 pub(super) struct CallbackLawInput {
+    /// The receiving declaration: its module and its position there.
     pub(super) receiver: (usize, usize),
+    /// The parameter of `receiver` that takes the sibling.
     pub(super) slot: usize,
+    /// What is known of it.
     pub(super) value: CallbackLawValue,
 }
 
 /// What is known of the sibling: its value, that it is an anonymous function,
 /// or the name written for it.
 pub(super) enum CallbackLawValue {
+    /// Its checked value.
     Static(Box<Expr>),
+    /// An anonymous function, which no name identifies.
     Anonymous,
+    /// The name written for it.
     Named(SourceUse),
 }
 

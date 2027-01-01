@@ -180,16 +180,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 &parameters,
                 &constants,
             ) {
-                diagnostics.emit(
-                    error(
-                        Category::Operator,
-                        codes::IMPL_REQUIRES,
-                        candidate.at,
-                        "this candidate cannot satisfy the operator's `requires`".to_string(),
-                        "GEN-6",
-                    )
-                    .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(unmet_requirement(candidate, declared));
             }
         }
     }
@@ -363,6 +354,18 @@ fn shadowed(
                         && diagnostic.code.as_str() == codes::NAME_DUPLICATE
                 })
         })
+}
+
+/// GEN-6: `candidate` cannot satisfy the `requires` of the operator `declared`.
+fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnostic {
+    error(
+        Category::Operator,
+        codes::IMPL_REQUIRES,
+        candidate.at,
+        "this candidate cannot satisfy the operator's `requires`".to_string(),
+        "GEN-6",
+    )
+    .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever
@@ -637,9 +640,9 @@ fn language_members(ty: &Type) -> bool {
 }
 
 /// GEN-6c: a candidate keeps each modifier its operator states, a `const`
-/// and a `var` (FN-15), and may state one that its operator does not. With an
-/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
-/// parameter that the operator marks (condition 5), and for another it would
+/// and a `var` (FN-15), and may state one that its operator does not. An
+/// endpoint stands only for a parameter that the operator marks `var`, as a
+/// `var` `endpoint<L>` (condition 5). For another, marked or plain, it would
 /// bind a generic parameter of the operator to the endpoint.
 fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
@@ -652,8 +655,12 @@ fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 "must keep the operator's `const` modifier"
             } else if parameter.var && !given.var {
                 "must keep the operator's `var` modifier"
-            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
-                "takes an output, and the operator does not mark it `var`"
+            } else if !parameter.var && matches!(given.ty, Type::Endpoint(_)) {
+                if given.var {
+                    "takes an output, and the operator does not mark it `var`"
+                } else {
+                    "takes an endpoint, and the operator gives it a value"
+                }
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value

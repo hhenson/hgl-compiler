@@ -14,7 +14,7 @@ use hgl_diagnostics::nearest::{Allowance, CANDIDATE, nearest};
 use hgl_diagnostics::{Among, CallNames, CallSite, Diagnostics, Location, Section, Sought};
 
 use crate::body::terms::{Head, NameKey, Operand, Primitive, Role, Term, TypeConstructor};
-use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, TermId, Use, WrittenForm, walk};
+use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, TermId, Use, walk};
 use crate::candidate_options::{OperatorOptions, options_of};
 use crate::program::{Binding, DeclarationKind, OperatorRef};
 use crate::types::{Detail, Signature, StructType, Type};
@@ -50,7 +50,7 @@ pub fn suggest(
     let mut finder = Finder {
         program,
         allowance,
-        calls: HashMap::new(),
+        read: HashMap::new(),
         options: HashMap::new(),
         scopes: HashMap::new(),
         importers: HashMap::new(),
@@ -213,7 +213,7 @@ struct Finder<'a> {
     program: &'a Program,
     allowance: &'a Allowance,
     /// Each call asked about.
-    calls: HashMap<CallSite, Written<'a>>,
+    read: HashMap<CallSite, Written<'a>>,
     /// The options of each operator asked about, in each view.
     options: HashMap<(usize, usize, Option<TestCandidateScope>), OperatorOptions<'a>>,
     /// The view of each owner of such a call.
@@ -359,7 +359,7 @@ impl<'a> Finder<'a> {
         };
         let &(module, declaration) = callees.first()?;
         if let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) {
-            let written = &self.calls[&call.call];
+            let written = &self.read[&call.call];
             let free = |near: &str| written.names.iter().all(|&(_, name)| name != near);
             return (call.section == Section::Arguments)
                 .then(|| self.field(read, name, free))
@@ -445,7 +445,7 @@ impl<'a> Finder<'a> {
                 (names.collect(), *positions)
             }
             None => {
-                let written = &self.calls[&call.call];
+                let written = &self.read[&call.call];
                 (written.names.clone(), written.positions)
             }
         };
@@ -520,7 +520,7 @@ impl<'a> Finder<'a> {
     /// The near one of `inputs`, all there are, that the call gives neither by
     /// name nor in position. None of them is named in braces (EXPR-10).
     fn left(&self, call: &CallNames, inputs: Vec<&str>, name: &str) -> Option<String> {
-        let written = &self.calls[&call.call];
+        let written = &self.read[&call.call];
         let cost = (inputs.len() + 1) * (written.names.len() + 1);
         if call.section != Section::Arguments || !self.allowance.take(cost) {
             return None;
@@ -534,7 +534,7 @@ impl<'a> Finder<'a> {
     /// What the call `site` writes.
     fn written(&mut self, site: CallSite) -> &Written<'a> {
         let body = self.program.body_tree.owner(OwnerId(site.0));
-        self.calls
+        self.read
             .entry(site)
             .or_insert_with(|| read_call(body, TermId(site.1)))
     }
@@ -616,7 +616,8 @@ fn read_call(body: &OwnerBody, term: TermId) -> Written<'_> {
     let Term::Apply { head, inputs } = body.term(term) else {
         return written;
     };
-    let keyed = body.origin(body.term_site(term)).form == WrittenForm::Keyed;
+    // EXPR-9: the entries of braces, where a call has arguments.
+    let keyed = matches!(head, Head::Primitive(Primitive::Aggregate(_)));
     for input in inputs {
         match &input.role {
             Role::Labelled(name) => written.names.push((false, &name.text)),

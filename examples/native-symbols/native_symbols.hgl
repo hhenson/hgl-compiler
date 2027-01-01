@@ -10,6 +10,7 @@ export native type Symbol {
     name: str
     written: str
 }
+
 export native const fn symbol_of(text: str) -> Symbol
 
 # The symbol of each order of a venue, however the venue writes it.

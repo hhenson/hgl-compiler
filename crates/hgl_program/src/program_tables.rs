@@ -849,12 +849,15 @@ pub struct ReadSources {
     /// The brackets that a program's candidate may read (GEN-19), each with
     /// its place. The last reading of one says what its place expects.
     pub brackets: Option<Arc<HashMap<(OwnerId, Location), KeptBrackets>>>,
+    /// The dictionaries given to a lifted call whose keys wait for the
+    /// instance (EXPR-33, GEN-7). The last reading of one says whether it is.
+    pub lifted_dictionaries: Option<Arc<HashSet<(OwnerId, Location)>>>,
 }
 
 impl ReadSources {
     /// Whether the lexical graph needs to pass anything to its instances.
     pub fn is_empty(&self) -> bool {
-        self.records.is_none()
+        self.records.is_none() && self.lifted_dictionaries.is_none()
     }
 }
 
@@ -936,16 +939,16 @@ pub struct Selecting {
     /// one, and the value the generic body reads it as.
     pub arguments: Vec<Given>,
     /// The output the call asks of a candidate in the generic body
-    /// (`values::candidates::Wanted::place`).
+    /// (`values::call_terms::Wanted::place`).
     pub place: Option<Type>,
     /// GEN-3, GEN-7: project each result membership before intersecting
     /// them in a trial or an instance.
     pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result (`values::candidates::Wanted::explicit_result`).
+    /// result (`values::call_terms::Wanted::explicit_result`).
     pub explicit_result: bool,
     /// The parameter of a value function that takes the call's result as
-    /// lifting passes it (`values::candidates::Wanted::lifted`).
+    /// lifting passes it (`values::call_terms::Wanted::lifted`).
     pub lifted: Option<LiftedPlace>,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
