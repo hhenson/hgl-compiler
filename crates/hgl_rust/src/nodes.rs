@@ -18,6 +18,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod changes;
 mod entries;
 mod format;
 mod functions;
@@ -322,6 +323,8 @@ struct Updated {
     local: LocalId,
     /// Where the value of the assignment reads it.
     at: Location,
+    /// The Rust that reads it, where more than one step leads to it (`changes`).
+    read: Option<String>,
 }
 
 /// The Rust of a node's `state` and `cache` cells, the fields of its piece.

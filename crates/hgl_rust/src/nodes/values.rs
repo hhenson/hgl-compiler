@@ -655,11 +655,10 @@ impl Writer<'_> {
             unreachable!("a resolved call has a signature");
         };
         if call.stop.is_none()
-            && !declared.exported
-            && !declared.test_only
-            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+            && let Ok(Target::Operation(id)) = call.target
+            && let Some(mutation) = natives::mutation(id)
         {
-            return self.insert_set_member(call, depth);
+            return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
             let form = match argument.pass {
@@ -699,6 +698,9 @@ impl Writer<'_> {
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
+            return self.key_set(call, value, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(

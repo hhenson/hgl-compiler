@@ -8,6 +8,10 @@ hgraph: done
 
 - Passes the list place to native `append` and preserves earlier retained values.
 
+hgl-rust: partial
+
+- `append` to a local (#5199). A place inside one remains unsupported.
+
 ## LIST-2
 
 analyser: done
@@ -17,6 +21,10 @@ analyser: done
 hgraph: done
 
 - Passes the place and ordered update values to native `extend`.
+
+hgl-rust: partial
+
+- `extend` of a local (#5199). A place inside one remains unsupported.
 
 ## LIST-3
 

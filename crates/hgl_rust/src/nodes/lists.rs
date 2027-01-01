@@ -143,14 +143,15 @@ impl Writer<'_> {
                 (index, Box::new(Repr::Scalar("i64")), element)
             }
             ([Step::Key(key)], Some(Repr::Entries(key_ty, value_ty))) => (key, key_ty, value_ty),
-            _ => {
-                let what = format!("an assignment to this part of a local of the type `{ty}`");
-                return self.missing(at, what);
-            }
+            _ => return self.set_deep((local, path, updates), value, at, depth),
         };
         let step = self.fitted(step, Some(&*step_ty), depth + 1);
         // The value can hold another assignment, which has its own part.
-        let updated = updates.map(|at| Updated { local, at });
+        let updated = updates.map(|at| Updated {
+            local,
+            at,
+            read: None,
+        });
         let around = std::mem::replace(&mut self.updated, updated);
         let value = self.fitted(value, Some(&*value_ty), depth + 1);
         if std::mem::replace(&mut self.updated, around).is_some() {
@@ -170,9 +171,12 @@ impl Writer<'_> {
 
     /// EXPR-18. The read at `at` of the part that a compound assignment updates.
     pub(super) fn updated_part(&mut self, at: Location) -> String {
-        let Some(Updated { local, .. }) = self.updated.take() else {
+        let Some(Updated { local, read, .. }) = self.updated.take() else {
             unreachable!("the caller found the part");
         };
+        if let Some(read) = read {
+            return read;
+        }
         if matches!(self.bindings[local].ty, Type::Dict { .. }) {
             // ERR-6. A compound assignment adds no key.
             let name = &self.locals[local];
@@ -248,6 +252,7 @@ impl Writer<'_> {
             {
                 self.locals[local].clone()
             }
+            _ if !changes && let Some(place) = self.property_place(value) => place,
             _ => self.value(value, depth),
         }
     }
