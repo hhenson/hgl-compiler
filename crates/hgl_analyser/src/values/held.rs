@@ -77,7 +77,8 @@ pub(super) fn candidate_holds_connection<'a>(
         .chain(pack_entries)
         .filter(|ty| !matches!(ty, Type::Endpoint(_)));
     for ty in types {
-        if non_ordinary(program, ty)? {
+        // TYPE-12: nor is a `signal`, which is part of no other type.
+        if is_signal(ty) || non_ordinary(program, ty)? {
             return Ok(true);
         }
     }

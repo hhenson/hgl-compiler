@@ -1277,7 +1277,7 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7d: check only the struct facts retained for this subject.
-    fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
+    pub(super) fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
         let over = self.flow.fields().iter().find_map(|field| {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });

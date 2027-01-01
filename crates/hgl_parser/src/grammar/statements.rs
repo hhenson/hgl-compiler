@@ -381,7 +381,8 @@ impl Parser<'_> {
             }
         });
         if assignment == Verdict::Yes {
-            // `assignment = place, assignment_operator, expression ;`
+            // `assignment = place, ( "=" | compound_operator,
+            //  [ operator_configuration ] ), expression ;`
             let mark = self.mark();
             let mut kind = AssignStmt;
             if let Place::Slice(colon) = self.place() {
@@ -390,7 +391,11 @@ impl Parser<'_> {
                 self.expected_behind(colon, "`]`", "EXPR-35", SLICE_IS_NO_PLACE);
                 kind = Error;
             }
+            let compound = !self.at(Eq);
             self.bump();
+            if compound {
+                self.operator_config();
+            }
             self.expression();
             self.wrap(mark, kind);
         } else {
@@ -581,7 +586,18 @@ impl Parser<'_> {
         let before = self.snapshot();
         self.bump();
         let next_is_label = self.complete_switch_label();
+        let on_its_line = !self.nl();
         self.rollback(&before);
+        if next_is_label && on_its_line {
+            // CTRL-6: with no value, `case` would begin a label here.
+            self.retain_label(|parser| {
+                parser.start(SwitchCase);
+                parser.bump();
+                parser.expression();
+                parser.eat(Colon);
+                parser.finish();
+            });
+        }
         !next_is_label
     }
 
