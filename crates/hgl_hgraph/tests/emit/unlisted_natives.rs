@@ -193,6 +193,54 @@ const fn f(name: str) -> result<timezone, error> => find_zone(name)
     }
 }
 
+/// NATIVE-7: a call gives the library's function each generic argument of the
+/// declaration. A declaration with one that the library's does not take is
+/// reported, be it called by name, as a candidate or wired, and not left to
+/// the C++ compiler.
+#[test]
+fn a_generic_argument_that_the_library_does_not_take_is_reported() {
+    for (patch, extra, user, provider, refused) in [
+        (
+            None,
+            "export native const fn timezone_name<const N: i64>(zone: timezone) -> str",
+            "const fn f(zone: timezone) -> str => timezone_name<1>(zone)",
+            "fn_timezone_name",
+            "`timezone_name`",
+        ),
+        (
+            Some((
+                "native impl const fn sqrt(value: f64)",
+                "native impl const fn sqrt<const N: i64 = 1>(value: f64)",
+            )),
+            "",
+            "const fn f(x: f64) -> f64 => sqrt(x)",
+            "sqrt_f64",
+            "sqrt(f64)",
+        ),
+        (
+            Some((
+                "native impl fn keys<K, V>(",
+                "native impl fn keys<K, V, const N: i64 = 1>(",
+            )),
+            "",
+            "fn f(x: dict<str, i64>) -> set<str> => keys(x)",
+            "wire_keys_dict_K__V_",
+            "this call of connections",
+        ),
+    ] {
+        if let Some((from, _)) = patch {
+            assert!(core().any(|(_, text)| text.contains(from)), "{from}");
+        }
+        let user = format!("module m\n{user}\n");
+        let (text, reported) = emitted(patch.as_slice(), extra, &user, &[provider]);
+        assert!(!text.contains(&format!("::hglrt::{provider}")), "{text}");
+        assert!(
+            reported.iter().any(|said| said.contains(refused)),
+            "{reported:?}"
+        );
+    }
+}
+
 /// GEN-8, NATIVE-7: a type parameter is what stands at its position. A core
 /// that spells `V` of `append` as `T` declares the same operation. One that
 /// gives it other types does not, however it spells them.
