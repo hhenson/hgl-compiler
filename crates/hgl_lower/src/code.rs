@@ -131,7 +131,7 @@ pub struct Statement {
     /// CTRL-5. Whether it leaves where its typed form always returns, though it has a
     /// plan: an expression statement of a value function. hgraph writes that form, and
     /// drops what follows it only there.
-    exits_typed: bool,
+    pub(crate) exits_typed: bool,
 }
 
 impl Statement {
