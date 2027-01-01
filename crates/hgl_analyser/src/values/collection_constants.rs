@@ -511,7 +511,7 @@ impl Typer<'_> {
             value,
             self.env.program,
             &self.constants,
-            Some(super::part_equalities::core_equality),
+            Some(super::part_equalities::compare_constants),
         ))
     }
 

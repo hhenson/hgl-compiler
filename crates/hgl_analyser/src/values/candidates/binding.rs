@@ -208,7 +208,7 @@ impl CallbackOption<'_> {
                 arguments,
             } = &self.source
                 && let Ok(value) = typer.instance_default_value(
-                    crate::values::part_equalities::core_equality,
+                    crate::values::part_equalities::compare_constants,
                     node.view(),
                     expected,
                     (generics, arguments),

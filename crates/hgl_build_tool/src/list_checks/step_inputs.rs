@@ -610,12 +610,24 @@ fn the_native_reader_follows_external_modules_and_reads() {
     for (body, reads_child) in [
         (r#"collect(&workspace().join("extra"));"#, true),
         (
-            r#"Command::new("sh").args(["-c", "find ./extra -type f -exec cat {} +"]);"#,
+            r#"Command::new("sh").args(["-c", "find extra -type f -exec cat {} +"]);"#,
             true,
         ),
         (r#"workspace().join("extra").is_dir();"#, false),
         (r#"fs::metadata(workspace().join("extra"));"#, false),
         (r#"workspace().join("extra");"#, false),
+        (
+            r#"workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" });"#,
+            true,
+        ),
+        (
+            r#"workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" }).is_dir();"#,
+            true,
+        ),
+        (
+            r#"let path = workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" });"#,
+            true,
+        ),
     ] {
         let library = format!("fn contents() {{ {body} }}");
         fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();

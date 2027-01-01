@@ -472,7 +472,15 @@ impl File<'_, '_> {
     fn text(&mut self, text: &str) {
         if let Some(folder) = self.walk.reads_from {
             // Command strings can contain paths among other arguments.
-            let command = text.split_whitespace().nth(1).is_some();
+            let mut arguments = text.split_whitespace();
+            let program = arguments
+                .next()
+                .map(|word| word.rsplit('/').next().unwrap());
+            let bare_operands = matches!(
+                program,
+                Some("find" | "cat" | "grep" | "rg" | "tar" | "cp" | "rsync" | "du" | "ls")
+            );
+            let command = arguments.next().is_some();
             let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
             for word in words {
                 let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
@@ -480,7 +488,7 @@ impl File<'_, '_> {
                     if let Some(place) = resolve(root, &word)
                         && (Path::new(&place).starts_with(folder)
                             || (command
-                                && word.contains('/')
+                                && (bare_operands || word.contains('/'))
                                 && Path::new(folder).starts_with(&place)))
                     {
                         self.open(&place);
@@ -498,10 +506,12 @@ impl File<'_, '_> {
     }
 
     /// Find the operand of a metadata probe before visiting it as a read.
-    fn probe(&self, expression: &Expr) -> Option<String> {
+    fn probe_operand(expression: &Expr) -> Option<&Expr> {
         match expression {
-            Expr::MethodCall(call) if PROBES.contains(&plain(&call.method).as_str()) => {
-                self.place(&call.receiver)
+            Expr::MethodCall(call)
+                if call.args.is_empty() && PROBES.contains(&plain(&call.method).as_str()) =>
+            {
+                Some(&call.receiver)
             }
             Expr::Call(call) if call.args.len() == 1 => {
                 let Expr::Path(function) = &*call.func else {
@@ -509,9 +519,33 @@ impl File<'_, '_> {
                 };
                 PROBES
                     .contains(&last_name(&function.path).as_str())
-                    .then(|| self.place(call.args.first()?))?
+                    .then_some(call.args.first())?
             }
             _ => None,
+        }
+    }
+
+    /// Visit computations in a known path without treating the path as a read.
+    fn visit_path_parts(&mut self, expression: &Expr) {
+        match expression {
+            Expr::Group(group) => self.visit_path_parts(&group.expr),
+            Expr::Paren(paren) => self.visit_path_parts(&paren.expr),
+            Expr::Reference(reference) => self.visit_path_parts(&reference.expr),
+            Expr::Try(attempt) => self.visit_path_parts(&attempt.expr),
+            Expr::MethodCall(call) => {
+                self.visit_path_parts(&call.receiver);
+                for argument in &call.args {
+                    if text_of(argument).is_none() {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
+            Expr::Call(call) => {
+                for argument in &call.args {
+                    self.visit_path_parts(argument);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -635,6 +669,11 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             _ => None,
         };
         if let (Some(name), Some(place)) = (&name, place) {
+            if self.walk.reads_from.is_some()
+                && let Some(init) = &local.init
+            {
+                self.visit_path_parts(&init.expr);
+            }
             self.places.insert(name.clone(), place);
             return;
         }
@@ -646,11 +685,13 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
 
     fn visit_expr(&mut self, expression: &'ast Expr) {
         if self.walk.reads_from.is_some()
-            && let Some(place) = self.probe(expression)
+            && let Some(operand) = Self::probe_operand(expression)
+            && let Some(place) = self.place(operand)
         {
             if self.walk.tree.exists(&place) && !self.walk.tree.is_folder(&place) {
                 self.open(&place);
             }
+            self.visit_path_parts(operand);
             return;
         }
         if (self.walk.tests || self.walk.reads_from.is_some())
@@ -658,7 +699,9 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && let Some(place) = self.place(expression)
         {
             self.open(&place);
-            if let Expr::MethodCall(call) = expression {
+            if self.walk.reads_from.is_some() {
+                self.visit_path_parts(expression);
+            } else if let Expr::MethodCall(call) = expression {
                 let made = call.args.iter().filter(|given| text_of(given).is_none());
                 made.for_each(|given| self.visit_expr(given));
             }
@@ -673,6 +716,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && !matches!(expression, Expr::Lit(_))
             && self.place(expression).is_some()
         {
+            self.visit_path_parts(expression);
             return;
         }
         visit::visit_stmt(self, statement);
