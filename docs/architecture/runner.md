@@ -448,9 +448,12 @@ hgl-rust = "conformance/pending/hgl-rust.toml"
 The paths of these files have no `..`. No two of them may be one file, also
 through a link or by names that differ only in case. `--write-expected` makes
 every new file beside its place before it replaces the first, each by a rename.
-If one cannot be replaced, those before it get their old text again, and the
-command names any that could not. A command that is killed between two renames
-leaves each file whole, old or new: run it again.
+A file keeps its permissions, and a link to one stays. If a file cannot be
+replaced, the command puts those before it back. For one that it cannot put
+back, it names the copy of the old file, which it keeps. So each file is whole
+at any time, but the files together are not one step: a command that is killed
+between two renames leaves some old and some new. Run it again. Writers of one
+pack wait for each other by a lock on `pack.toml`.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:

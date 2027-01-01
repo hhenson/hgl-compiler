@@ -97,7 +97,7 @@ impl Options {
     }
 
     /// Writes the expected records, and none unless every folder gives one and
-    /// every file can be written.
+    /// every file can be written. [`publish`] says what a failure leaves.
     fn write(&self, folders: &[&Folder]) -> Result<bool> {
         let mut made = Vec::new();
         let mut clean = true;
@@ -113,7 +113,7 @@ impl Options {
             clean &= problems.is_empty();
         }
         if clean {
-            publish(&made, rename)?;
+            publish(&self.root.join(PACK), &made, rename)?;
             for (path, _) in &made {
                 println!("wrote {}", path.display());
             }

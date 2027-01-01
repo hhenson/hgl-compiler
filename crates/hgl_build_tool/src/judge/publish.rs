@@ -1,31 +1,26 @@
-//! Writes the expected records: each file whole, and all of them or none.
+//! Writes the expected records. Each file is replaced in one step, so it is
+//! whole at any time. Several files are not one step: where a later one cannot
+//! be replaced, the earlier ones are put back as far as that succeeds.
 
-use std::fs;
+use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use tempfile::NamedTempFile;
+use hgl_stamp_and_path::resolve_path;
+use tempfile::{NamedTempFile, PersistError};
 
 use super::Read;
 use crate::Result;
 
-/// The file that `path` names, through its links. Where it is not there yet,
-/// that is its name in the nearest directory above it that is.
+/// The file that `path` names, through its links. The end of the path, or of
+/// what a link names, need not be there yet.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match (path.parent(), path.file_name()) {
-                (Some(parent), Some(name)) => {
-                    // The parent of a bare name is the empty path.
-                    let here = parent.as_os_str().is_empty();
-                    let parent = if here { Path::new(".") } else { parent };
-                    Ok(resolved(parent)?.join(name))
-                }
-                _ => Err(error),
-            }
-        }
-        found => found,
-    }
+    resolve_path(path, |part| match part.symlink_metadata() {
+        Ok(found) if found.is_symlink() => part.read_link().map(Some),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    })
 }
 
 /// Refuses two of `files` that are one file. Names that differ only in case
@@ -45,68 +40,113 @@ pub(super) fn distinct(files: &[PathBuf]) -> Read<()> {
     Ok(())
 }
 
-/// A new file beside `path` with `bytes`, to take its place by a rename.
-fn staged(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
+/// A new file beside `path` with `bytes`, to take its place by a rename. It
+/// gets the `rights` of the file that is there, or those of any new file.
+fn staged(path: &Path, bytes: &[u8], rights: Option<&Permissions>) -> io::Result<NamedTempFile> {
     #[cfg_attr(not(unix), expect(unused_mut, reason = "set on Unix alone"))]
     let mut builder = tempfile::Builder::new();
-    // A temporary file is its owner's alone by default. This one stays, so it
-    // gets the rights of any new file, less the process's mask.
+    // A temporary file is its owner's alone by default, and is so until it has
+    // the rights of the old one. The process's mask applies to a new one.
     #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    if rights.is_none() {
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    }
     let mut file = builder.tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(bytes)?;
+    if let Some(rights) = rights {
+        file.as_file().set_permissions(rights.clone())?;
+    }
     file.as_file().sync_all()?;
     Ok(file)
 }
 
-/// Puts a staged file in its place, in one step.
-pub(super) fn rename(file: NamedTempFile, path: &Path) -> io::Result<()> {
-    file.persist(path).map(drop).map_err(|error| error.error)
+/// Puts a staged file in its place, in one step. An error has the file.
+pub(super) fn rename(file: NamedTempFile, path: &Path) -> std::result::Result<(), PersistError> {
+    file.persist(path).map(drop)
 }
 
-/// Writes each text to its file. Every new file, and a copy of each old one,
-/// is staged before the first is replaced. Where a later `put` fails, the
-/// files that were replaced get their old text again. `put` is [`rename`], or
-/// one that fails in a test.
-pub(super) fn publish(
-    files: &[(PathBuf, String)],
-    mut put: impl FnMut(NamedTempFile, &Path) -> io::Result<()>,
-) -> Result<()> {
-    let mut all = Vec::new();
-    for (path, text) in files {
+/// A file to replace, by its resolved path.
+struct Replacement {
+    path: PathBuf,
+    new: NamedTempFile,
+    /// A copy of the file that is there, if one is.
+    old: Option<NamedTempFile>,
+}
+
+impl Replacement {
+    fn of(path: &Path, text: &str) -> Result<Self> {
         // Through a link, its target is replaced and not the link.
         let path = resolved(path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let old = match fs::read(&path) {
-            Ok(bytes) => Some(staged(&path, &bytes)?),
+        let at = |error: io::Error| format!("{}: {error}", path.display());
+        let rights = match fs::metadata(&path) {
+            Ok(found) => Some(found.permissions()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+            Err(error) => return Err(at(error).into()),
         };
-        let new = staged(&path, text.as_bytes())?;
-        all.push((path, new, old));
+        let old = match &rights {
+            Some(rights) => {
+                let bytes = fs::read(&path).map_err(at)?;
+                Some(staged(&path, &bytes, Some(rights)).map_err(at)?)
+            }
+            None => None,
+        };
+        let new = staged(&path, text.as_bytes(), rights.as_ref()).map_err(at)?;
+        Ok(Self { path, new, old })
     }
-    let mut replaced: Vec<(PathBuf, Option<NamedTempFile>)> = Vec::new();
-    for (path, new, old) in all {
-        let Err(error) = put(new, &path) else {
+}
+
+/// Writes each text to its file. Every new file, and a copy of each old one,
+/// is staged before the first is replaced. Where a later `put` fails, the
+/// files that were replaced are put back. A copy that cannot be put back is
+/// kept, and the error names it. `put` is [`rename`], or one that fails in a
+/// test.
+///
+/// Every writer of the pack locks the file `lock` from before the copies are
+/// made until the last file is in place or back, so that none puts back a copy
+/// over what another has written.
+pub(super) fn publish(
+    lock: &Path,
+    files: &[(PathBuf, String)],
+    mut put: impl FnMut(NamedTempFile, &Path) -> std::result::Result<(), PersistError>,
+) -> Result<()> {
+    // The lock ends as the file is closed, at each return.
+    let held = File::open(lock)?;
+    held.lock()?;
+    let all = files
+        .iter()
+        .map(|(path, text)| Replacement::of(path, text))
+        .collect::<Result<Vec<_>>>()?;
+    let mut replaced = Vec::new();
+    for Replacement { path, new, old } in all {
+        let Err(failed) = put(new, &path) else {
             replaced.push((path, old));
             continue;
         };
-        let mut said = format!("{}: {error}", path.display());
+        let mut said = format!("{}: {}", path.display(), failed.error);
         for (path, old) in replaced {
             let undone = match old {
-                Some(old) => put(old, &path),
-                None => fs::remove_file(&path),
+                Some(old) => put(old, &path).map_err(kept),
+                None => fs::remove_file(&path)
+                    .map_err(|error| format!("it was not there before, and stays: {error}")),
             };
             if let Err(error) = undone {
-                said += &format!(
-                    "\n{}: has its new text, and the old could not be put back: {error}",
-                    path.display()
-                );
+                said += &format!("\n{}: has its new text: {error}", path.display());
             }
         }
         return Err(said.into());
     }
     Ok(())
+}
+
+/// Keeps the copy of an old file that could not be put back, and says where.
+fn kept(failed: PersistError) -> String {
+    let PersistError { error, file } = failed;
+    let path = file.path().to_path_buf();
+    match file.keep() {
+        Ok(_) => format!("the old is kept in {}: {error}", path.display()),
+        Err(lost) => format!("{error}, and the old is lost: {}", lost.error),
+    }
 }

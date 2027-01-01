@@ -16,11 +16,16 @@ const PENDING: &str = "\"a window\" = [\"demo::b\"]\n";
 /// The pack of one folder with the expected record `record`, where hgl-rust
 /// has the list `pending` and hgraph an empty one.
 fn pack_of(record: &str, pending: &str) -> Read<Pack> {
+    pack_with(record, "", pending)
+}
+
+/// The same pack, with the lists of both targets.
+fn pack_with(record: &str, hgraph: &str, rust: &str) -> Read<Pack> {
     Pack::read(&Layout::read(PACK)?, |path| {
         Ok(match path.to_str() {
             Some("demo.txt") => record,
-            Some("rust.toml") => pending,
-            _ => "",
+            Some("rust.toml") => rust,
+            _ => hgraph,
         }
         .to_owned())
     })
@@ -336,37 +341,49 @@ fn todays_hgraph_list_excuses_no_case_that_fails() {
     let list = CoreTarget::Hgraph.unsupported_cases();
     let text = std::fs::read_to_string(list).unwrap();
     let mut list: toml::Table = toml::from_str(&text).unwrap();
-    let tables: Vec<_> = ["rejections", "differences"]
-        .into_iter()
-        .filter_map(|table| list.remove(table))
-        .collect();
+    let mut names = |table: &str| -> Option<Vec<String>> {
+        let table = list.remove(table)?;
+        let table: BTreeMap<String, Vec<String>> = table.try_into().unwrap();
+        Some(table.into_values().flatten().collect())
+    };
+    let (rejections, differences) = (names("rejections"), names("differences"));
     let refused = pending_cases(&text).is_err_and(|error| error.contains("is a table"));
-    assert_eq!(refused, !tables.is_empty());
+    assert_eq!(refused, rejections.is_some() || differences.is_some());
 
     let flat = toml::to_string(&list).unwrap();
     let pending = pending_cases(&flat).unwrap();
-    let failing: BTreeSet<String> = tables
-        .into_iter()
-        .flat_map(|table| table.try_into::<BTreeMap<String, Vec<String>>>().unwrap())
-        .flat_map(|(_, names)| names)
-        .collect();
     let mut expected = "expected\n".to_owned();
     let mut record = expected.clone();
     let mut results = Vec::new();
-    for name in &failing {
+    let mut failed = Vec::new();
+    // Each is listed as `MODULE::FILE::NAME`, and no record has one.
+    for name in rejections.unwrap_or_default() {
+        let (module, case) = name.split_once("::").unwrap();
+        let (file, case) = case.split_once("::").unwrap();
+        let name = format!("{module}::{case}");
+        let mut result = row(CaseKind::Rejection, &name, Status::Failed);
+        result.site.place.file = file.into();
+        result.cause = Some(Cause::Missing);
+        results.push(result);
+        failed.push(Fault::Failed(format!("{file}:3 {case}")));
+    }
+    for name in differences.unwrap_or_default() {
         expected += &format!("test {name}\npassed\n");
         record += &format!("test {name}\nfailed 1\n");
-        results.push(row(CaseKind::Executable, name, Status::Failed));
+        results.push(CaseResult {
+            cause: Some(Cause::Difference),
+            ..row(CaseKind::Executable, &name, Status::Failed)
+        });
+        failed.push(Fault::Failed(name));
     }
     for (name, form) in &pending {
         expected += &format!("test {name}\npassed\n");
         record += &format!("test {name}\nnot run\n");
         results.push(unsupported(name, form));
     }
-    let pack = pack_of(&expected, &flat).unwrap();
-    let verdict = judge(&pack, "hgl-rust", &ran(results, &record)).unwrap();
+    let pack = pack_with(&expected, &flat, "").unwrap();
+    let verdict = judge(&pack, "hgraph", &ran(results, &record)).unwrap();
     assert_eq!((verdict.passed, verdict.pending), (0, pending.len()));
-    let failed: Vec<_> = failing.into_iter().map(Fault::Failed).collect();
     assert_eq!(verdict.faults, failed);
 }
 
@@ -509,43 +526,141 @@ fn the_files_of_a_pack_are_distinct() {
     {
         std::os::unix::fs::symlink(at("a.txt"), at("link.txt")).unwrap();
         std::os::unix::fs::symlink(directory.path(), at("linked")).unwrap();
-        for (one, other) in [("a.txt", "link.txt"), ("b.txt", "linked/b.txt")] {
+        // A link whose target is not there yet, by a path from the link.
+        std::os::unix::fs::symlink("gone/real.txt", at("dangling.txt")).unwrap();
+        for (one, other) in [
+            ("a.txt", "link.txt"),
+            ("b.txt", "linked/b.txt"),
+            ("gone/real.txt", "dangling.txt"),
+        ] {
             assert!(publish::distinct(&[at(one), at(other)]).is_err());
         }
     }
 }
 
-/// A file that cannot be replaced leaves every other as it was, and no
-/// staged file is left behind.
-#[test]
-fn expected_records_are_written_together_or_not_at_all() {
-    use std::fs;
-
-    let directory = tempfile::tempdir().unwrap();
-    let at = |name: &str| directory.path().join(name);
-    let read = |name: &str| fs::read_to_string(at(name)).unwrap();
-    fs::write(at("old.txt"), "old").unwrap();
-    let files = ["old.txt", "new/new.txt", "last.txt"].map(|name| (at(name), "text".to_owned()));
-    let failed = publish::publish(&files, |file, path| {
-        if path.ends_with("last.txt") {
-            return Err(std::io::Error::other("no space"));
+/// Publishes `text` to `names` in `directory`, with its file `lock`. Replacing
+/// one of `failing` fails; so does putting one back.
+fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> Option<String> {
+    let lock = directory.join("lock");
+    std::fs::write(&lock, "").unwrap();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (directory.join(name), text.to_owned()))
+        .collect();
+    // The second time that a file is put, it is put back.
+    let mut put = BTreeSet::new();
+    let done = publish::publish(&lock, &files, |file, path| {
+        // No other writer gets in while files are replaced or put back.
+        let other = std::fs::File::open(&lock).unwrap();
+        assert!(other.try_lock().is_err());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let back = !put.insert(name.to_owned());
+        let name = if back {
+            format!("back {name}")
+        } else {
+            name.into()
+        };
+        if failing.contains(&name.as_str()) {
+            let error = std::io::Error::other("no space");
+            return Err(tempfile::PersistError { error, file });
         }
         publish::rename(file, path)
     });
-    assert!(failed.unwrap_err().to_string().contains("no space"));
-    assert_eq!(read("old.txt"), "old");
-    assert!(!at("new/new.txt").exists() && !at("last.txt").exists());
+    // The next writer does.
+    std::fs::File::open(&lock).unwrap().try_lock().unwrap();
+    done.err().map(|error| error.to_string())
+}
 
-    publish::publish(&files, publish::rename).unwrap();
-    for name in ["old.txt", "new/new.txt", "last.txt"] {
-        assert_eq!(read(name), "text");
-    }
-    // The two files and the directory `new`.
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
+/// The names in `directory`.
+fn listed(directory: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(directory).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A file that cannot be replaced leaves the earlier ones as they were, and no
+/// staged file is left behind.
+#[test]
+fn a_failed_replacement_puts_the_earlier_files_back() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let read = |name: &str| fs::read_to_string(directory.join(name)).unwrap();
+    fs::write(directory.join("old.txt"), "old").unwrap();
+    let names = ["old.txt", "new.txt", "last.txt"];
+    let said = published(directory, &names, "text", &["last.txt"]).unwrap();
+    assert!(
+        said.contains("no space") && !said.contains("new text"),
+        "{said}"
+    );
+    assert_eq!(read("old.txt"), "old");
+    assert_eq!(listed(directory), ["lock", "old.txt"]);
+
+    assert_eq!(published(directory, &names, "text", &[]), None);
+    assert!(names.iter().all(|name| read(name) == "text"));
+    assert_eq!(
+        listed(directory),
+        ["last.txt", "lock", "new.txt", "old.txt"]
+    );
 
     // One that cannot be staged: a directory has its name.
-    fs::create_dir(at("taken")).unwrap();
-    let files = ["old.txt", "taken"].map(|name| (at(name), "other".to_owned()));
-    assert!(publish::publish(&files, publish::rename).is_err());
+    fs::create_dir(directory.join("taken")).unwrap();
+    assert!(published(directory, &["old.txt", "taken"], "other", &[]).is_some());
     assert_eq!(read("old.txt"), "text");
+}
+
+/// Where an old file cannot be put back either, its copy is kept and named.
+#[test]
+fn an_old_file_that_cannot_be_put_back_is_kept() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    fs::write(directory.join("old.txt"), "old").unwrap();
+    let failing = ["last.txt", "back old.txt"];
+    let said = published(directory, &["old.txt", "last.txt"], "text", &failing).unwrap();
+    assert_eq!(
+        fs::read_to_string(directory.join("old.txt")).unwrap(),
+        "text"
+    );
+    let others: Vec<_> = listed(directory)
+        .into_iter()
+        .filter(|name| !["lock", "old.txt"].contains(&name.as_str()))
+        .collect();
+    let [kept] = others.as_slice() else {
+        panic!("{others:?}");
+    };
+    assert_eq!(fs::read_to_string(directory.join(kept)).unwrap(), "old");
+    assert!(said.contains(kept.as_str()), "{said}");
+}
+
+/// A file keeps its rights when it is replaced and when it is put back, and a
+/// link stays one, also where its target is not there yet.
+#[cfg(unix)]
+#[test]
+fn replacing_a_file_keeps_its_rights_and_the_link_to_it() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let at = |name: &str| directory.join(name);
+    fs::write(at("old.txt"), "old").unwrap();
+    // Neither a temporary file's rights nor those of a usual new file.
+    fs::set_permissions(at("old.txt"), fs::Permissions::from_mode(0o640)).unwrap();
+    let names = ["old.txt", "last.txt"];
+    for failing in [&["last.txt"][..], &[]] {
+        published(directory, &names, "text", failing);
+        let mode = fs::metadata(at("old.txt")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640, "{failing:?}");
+    }
+
+    std::os::unix::fs::symlink("gone/real.txt", at("link.txt")).unwrap();
+    assert_eq!(published(directory, &["link.txt"], "text", &[]), None);
+    assert!(at("link.txt").is_symlink());
+    assert_eq!(fs::read_to_string(at("gone/real.txt")).unwrap(), "text");
 }
