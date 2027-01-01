@@ -1092,18 +1092,40 @@ Before child_before_cycle(const E& parent, std::size_t index) {
 [[nodiscard]] bool lost_its_value(const hgraph::TSInputView& part);
 [[nodiscard]] bool lost_its_value(const hgraph::TSOutputView& part);
 
-/// The same of a child, a view or a `Child`. One that is not there lost none.
-template <class E>
-bool child_lost_its_value(const E& child) {
+/// What `ask` says of the hgraph view under `child`, a view or a `Child`, and
+/// false of one that is not there. `ask` names its result type, so that the test
+/// for `base()` can fail without an error.
+template <class E, class F>
+bool ask_child(const E& child, F ask) {
     if (!present(child)) {
         return false;
     }
     const auto& view = viewed(child);
-    if constexpr (requires { lost_its_value(view.base()); }) {
-        return lost_its_value(view.base());
+    if constexpr (requires { ask(view.base()); }) {
+        return ask(view.base());
     } else {
-        return lost_its_value(view);
+        return ask(view);
     }
+}
+
+/// [`lost_its_value`] of a child. One that is not there lost none.
+template <class E>
+bool child_lost_its_value(const E& child) {
+    return ask_child(
+        child, [](const auto& part) -> decltype(lost_its_value(part)) { return lost_its_value(part); });
+}
+
+/// Whether the writer of `part`, a position of a list, recorded in this cycle that
+/// it held no value before its first write (`remember_vacant`). A value that came
+/// and went since is no loss (TIME-7, TYPE-16e.1).
+[[nodiscard]] bool held_nothing(const hgraph::TSInputView& part);
+[[nodiscard]] bool held_nothing(const hgraph::TSOutputView& part);
+
+/// [`held_nothing`] of a child. One that is not there has no record.
+template <class E>
+bool child_held_nothing(const E& child) {
+    return ask_child(
+        child, [](const auto& part) -> decltype(held_nothing(part)) { return held_nothing(part); });
 }
 
 /// Whether the delta of `parent` names its child `child`, at `index`, in

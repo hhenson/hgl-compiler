@@ -792,7 +792,8 @@ impl Typer<'_> {
                 return None;
             };
             let slot = given.parameters.iter().position(|slot| slot.at == *at)?;
-            (given.type_packs.iter()).find(|pack| pack.parameter == slot)
+            let pack = (given.type_packs.iter()).find(|pack| pack.parameter == slot)?;
+            Some((*at, pack))
         });
         // GEN-10a: a pack of the body's own that is passed on may be empty,
         // and then gives no element that could hold.
@@ -805,7 +806,8 @@ impl Typer<'_> {
         let guaranteed = |element: &Argument| match (element, pack) {
             (Argument::Type(ty), Some(_)) => present(ty),
             // A key may be that of an entry which only some instances have.
-            (_, Some(pack)) => pack.types.iter().all(present),
+            (Argument::Constant(key), Some(pack)) => self.always_has_key(pack, &key.value),
+            (Argument::NoResult, Some(_)) => false,
             (_, None) => true,
         };
         let found: Vec<_> = given.generics.iter().cloned().map(Some).collect();

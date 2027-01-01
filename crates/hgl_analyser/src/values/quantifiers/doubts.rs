@@ -7,7 +7,7 @@ use crate::declared::{MemberTypes, substitute_within, types_meet_where};
 use crate::substitution::placed;
 use crate::type_facts::{mentions, mentions_where};
 use crate::values::Typer;
-use crate::values::requirements::{Categories, category_holds};
+use crate::values::requirements::{Categories, admitted_identities, category_holds};
 use crate::values::unification::same_argument;
 
 /// What each generic parameter is bound to, `None` while it is open.
@@ -267,7 +267,9 @@ impl Witnesses<'_, '_> {
     }
 
     /// GEN-3c.3: whether a conjunct lists what `slot` may be, `U in {str}`,
-    /// and of those types or values the conjuncts exclude all but `value`.
+    /// and of those types or values the conjuncts exclude all but `value`. A
+    /// written zero lists both signed zeros, which are two values of a
+    /// parameter (GEN-13, UNIT-13).
     fn siblings_leave_only(
         &self,
         typer: &Typer<'_>,
@@ -283,6 +285,7 @@ impl Witnesses<'_, '_> {
         };
         (siblings.terms.iter())
             .filter_map(|term| self.listed(typer, term, slot, trial))
+            .map(admitted_identities)
             .any(|listed| {
                 (listed.iter()).all(|one| same_argument(one, value) == Some(true) || excluded(one))
             })
@@ -355,6 +358,11 @@ impl Witnesses<'_, '_> {
                 return None;
             }
             let value = typer.source_constant(node, Some(ty)).ok()?;
+            // UNIT-13: a zero inside a list or a tuple has two signs too, and
+            // the values that equal the whole are not listed one by one.
+            if contains_float_zero(&value) && !matches!(value, ConstantValue::Float(_)) {
+                return None;
+            }
             return Some(Argument::Constant(Constant {
                 text: self.generics[slot].name.clone(),
                 value,

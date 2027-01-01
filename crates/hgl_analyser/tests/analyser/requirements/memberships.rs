@@ -885,28 +885,43 @@ fn a_sibling_that_lists_one_type_decides_beside_the_callers_own() {
     };
     inferred(&size("2"));
     unresolved(&size("2, 3"));
+    // GEN-13, UNIT-13: V can be Z<-0.0>, which `k in {0.0}` admits as well.
+    let signed = |written: &str| {
+        format!(
+            "struct Z<const k: f64> {{\n    v: i64\n}}\n\
+             const fn ap<...As, const k: f64>(a: ...As) -> f64 requires any T in types(As) {{ T == Z<k> }} && k in {{{written}}} => k\n\
+             const fn g<V>(x: V, y: Z<{written}>) -> f64 => ap(x, y)\n"
+        )
+    };
+    unresolved(&signed("0.0"));
+    unresolved(&signed("-0.0"));
+    inferred(&signed("1.0"));
 }
 
 /// GEN-10a, GEN-7c: a pack that the caller passes on may be empty, and then
-/// no element satisfies the `any`, whatever the caller equates (#2484).
+/// no element satisfies the `any`, whatever the caller equates. An entry
+/// that the call fixes beside it has its type and its key (GEN-17, #2484).
 #[test]
 fn a_stated_equality_needs_an_element_of_a_forwarded_pack() {
-    let source = |bounds: &str, entries: &str| {
+    let source = |view: &str, bounds: &str, entries: &str| {
         format!(
-            "const fn need<A, B, ...Ts>(a: A, b: B, x: tuple<...Ts>) -> i64 requires any T in types(Ts) {{ A == list<B> }} => 1\n\
+            "const fn need<A, B, ...Ts>(a: A, b: B, x: tuple<...Ts>) -> i64 requires any e in {view}(Ts) {{ A == list<B> }} => 1\n\
              const fn relay<V, W, ...Us{bounds}>(v: V, w: W, x: tuple<{entries}>) -> i64 requires V == list<W> => need(v, w, x)\n"
         )
     };
-    for bounds in ["", "{0:3}"] {
-        let checked = module(&source(bounds, "...Us"));
-        assert!(
-            (checked.findings.iter()).any(|f| f.code == "constraint/requires.unmet"),
-            "{bounds}\n{}",
-            checked.report
-        );
+    for view in ["types", "arg_keys"] {
+        for bounds in ["", "{0:3}"] {
+            let checked = module(&source(view, bounds, "...Us"));
+            assert!(
+                (checked.findings.iter()).any(|f| f.code == "constraint/requires.unmet"),
+                "{view} {bounds}\n{}",
+                checked.report
+            );
+        }
+        inferred(&source(view, "{1:*}", "...Us"));
+        inferred(&source(view, "", "i64, ...Us"));
+        inferred(&source(view, "", "...Us, i64"));
     }
-    inferred(&source("{1:*}", "...Us"));
-    inferred(&source("", "i64, ...Us"));
 }
 
 /// GEN-10a: the proof by a stated equality does not walk every combination
