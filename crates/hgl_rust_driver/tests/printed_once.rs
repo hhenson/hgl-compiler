@@ -10,7 +10,7 @@ use std::process::Command;
 use hgl_engine::Wiring;
 
 // Each crate of the program is a module here, and names the others from this root.
-include!("goldens/printed_once/printed_once.rs");
+include!("goldens/printed_once/printed_once.inc");
 
 /// Set in the process that wires the graph.
 const WIRES: &str = "HGL_TEST_PRINTED_ONCE";

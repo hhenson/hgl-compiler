@@ -12,7 +12,7 @@ use hgl_test_host::{published, simulate};
 use hgl_value_rules::temporal::Duration;
 
 // Each crate of the program is a module here, and names the others from this root.
-include!("goldens/listed_enums/listed_enums.rs");
+include!("goldens/listed_enums/listed_enums.inc");
 
 /// FN-3, FMT-6, #5776: one graph formats a list of each `Side`. Their members have the same
 /// place, and each list has the text of its own module.

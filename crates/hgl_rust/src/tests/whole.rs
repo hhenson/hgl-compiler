@@ -25,7 +25,7 @@ fn within(text: &str, name: &str) -> String {
 }
 
 /// The program `name` of the driver's goldens, of the files `modules`, is written as its
-/// `.rs` says, with each crate as a module.
+/// `.inc` says, with each crate as a module. It is no `.rs`, which a formatter would change.
 fn is_kept(name: &str, modules: &[&str]) {
     let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_rust_driver/tests/goldens")
@@ -54,7 +54,7 @@ fn is_kept(name: &str, modules: &[&str]) {
         }
         let _ = writeln!(whole, "pub mod {} {{\n{text}}}", made.name);
     }
-    let kept = format!("{name}.rs");
+    let kept = format!("{name}.inc");
     assert!(whole == read(&kept), "`{kept}` has to be:\n{whole}");
 }
 
