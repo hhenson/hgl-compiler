@@ -31,7 +31,8 @@ use crate::{
 /// whether its warnings are wanted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
-    /// A production build: no test candidate, all diagnostics.
+    /// A production build: every error of the tests' view (TST-24), no
+    /// warning of a tie with a test's candidate, and no test in the program.
     Production,
     /// The tests' view, all diagnostics.
     Tests,
@@ -583,7 +584,7 @@ fn check_ordinary_inputs(
 }
 
 /// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     let selected = program.body_tree.clone();
     let store = &selected;
     let indexed = read::index(program, diagnostics);
@@ -613,8 +614,11 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     laws::check_requirements(program, store, diagnostics);
     values::check_requirement_operands(program, diagnostics);
     laws::check_properties(program, store, diagnostics);
-    signatures::check_shapes(program, diagnostics, tests);
+    signatures::check_shapes(program, diagnostics);
     signatures::check_parameters(program, store, values::native_relation, diagnostics);
+    // GEN-3: once the types and constants in the clauses are settled.
+    let requires = signatures::read_requires(program);
+    program.keep_requires(requires);
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -635,7 +639,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics, tests);
+    prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program, asked.replaced);
     }
@@ -897,7 +901,7 @@ fn embedded_core_has_no_ties() {
     assert_eq!(program.modules.len(), 1);
     assert_eq!(program.core(), Some(0));
     let dependencies = values::CoreTies::build(&program);
-    prepare_signatures(&mut program, &mut diagnostics, false);
+    prepare_signatures(&mut program, &mut diagnostics);
     dependencies.assert_no_ties(&program, &diagnostics);
 }
 

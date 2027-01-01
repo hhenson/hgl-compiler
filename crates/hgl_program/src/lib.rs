@@ -13,7 +13,8 @@
 //!
 //! * ground: the diagnostic [`codes`], their constructors in this file, and the [`limits`];
 //! * body tree: [`body`], what was written and where;
-//! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
+//! * model: [`types`], a `requires` clause as a tree ([`requires`]), the typed
+//!   tree [`hir`], [`Program`] and its tables
 //!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
 //!   instance identity ([`instance_set`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
@@ -39,6 +40,7 @@ pub mod near_names;
 pub mod octets;
 pub mod program;
 pub mod program_tables;
+pub mod requires;
 pub mod resolve;
 pub mod selections;
 pub mod signals;

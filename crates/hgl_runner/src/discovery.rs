@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hgl_analyser::{Kept, ParsedFile, Program, RejectionChecks, analyse_with, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap};
+use hgl_source::{FileId, SourceMap, Span};
 
 use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
@@ -56,7 +56,7 @@ pub fn inventory(
     for file in files.iter().filter(|file| !file.compiler_supplied) {
         // SDOC-9: a member's example belongs to the omitted outer item too.
         let left_out = omitted.get(&file.file);
-        let survives = |span: hgl_source::Span| {
+        let survives = |span: Span| {
             !left_out
                 .into_iter()
                 .flatten()
@@ -95,7 +95,7 @@ pub struct RejectionSource {
     /// The file containing the owner.
     pub file: FileId,
     /// From the first non-trivia byte through the end of the owner.
-    pub span: hgl_source::Span,
+    pub span: Span,
     /// Bare declaration name, if present.
     pub name: Option<String>,
     /// Description beginning with the declaration keyword.
@@ -122,7 +122,7 @@ pub fn rejection_sources(
             let owner = &found.candidates[index];
             RejectionSource {
                 file: owner.file,
-                span: hgl_source::Span::new(owner.start, owner.span.end),
+                span: Span::new(owner.start, owner.span.end),
                 name: owner.name.clone(),
                 label: owner.label.clone(),
                 integration: owner.integration,
@@ -466,10 +466,13 @@ impl Discovery {
     /// `checks` is the whole surviving source analysed in the tests'
     /// view, which every case is checked beside: a case meets what the
     /// whole program has (TST-13). `baseline` is what that analysis
-    /// reported. It has no error unless the caller checks cases where
-    /// the tests' view rejects the surviving source (a production build,
-    /// TST-1): each such error is then the surviving source's, not a
-    /// case's, and no case is judged by it.
+    /// reported. It has no error unless a documentation example causes one
+    /// and the command reads no example (SDOC-6): each such error is then
+    /// the surviving source's, not a case's, and no case is judged by it.
+    ///
+    /// `passed_over` are the examples in which an error is no case's
+    /// (TST-24): [`surviving_examples`] for a command that reads none, and
+    /// nothing for any other.
     pub fn check_cases(
         &self,
         sources: &SourceMap,
@@ -477,6 +480,7 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
+        passed_over: &Places,
     ) -> CheckedCases {
         #[cfg(test)]
         OWNERS_SENT.set(chosen.len());
@@ -486,6 +490,18 @@ impl Discovery {
         let known: HashSet<Location> = (brackets(baseline)).map(|found| found.primary).collect();
         let judge = |owner, case: &Restored<'_>, mut reported| {
             case.errors(&mut reported);
+            // TST-24: what an owner causes in an example is reported only by
+            // a command that reads the examples.
+            if !passed_over.by_file.is_empty() {
+                let mut kept = Diagnostics::new();
+                let all = reported
+                    .as_slice()
+                    .iter()
+                    .map(|found| (found, found.primary));
+                let outside = all.filter(|(_, at)| !passed_over.contain(at.file, at.span));
+                kept.extend(outside.map(|(found, _)| found.clone()));
+                reported = kept;
+            }
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
             let new: Vec<Diagnostic> = (brackets(&reported))
                 .filter(|found| !known.contains(&found.primary))
@@ -494,6 +510,9 @@ impl Discovery {
             (owner, outcome, expected, new)
         };
         let mut outcomes = self.each_case(files, chosen, checks, threads.min(8), &judge);
+        // The threads have counted in `passed_over`, which they share.
+        #[cfg(test)]
+        PLACE_READS.set(PLACE_READS.get() + passed_over.reads.load(Ordering::Relaxed));
         // Back in the order asked for.
         outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
         // One place warns once, whichever cases met it.
@@ -617,6 +636,72 @@ impl Discovery {
     }
 }
 
+/// Places in files that are looked up by what they contain. Those of one
+/// file do not overlap, so the place that can contain a span is the last one
+/// that starts no later, and a binary search finds it.
+#[derive(Default)]
+pub(crate) struct Places {
+    /// Each file's places, ascending. A file with none is not listed.
+    by_file: HashMap<FileId, Vec<Span>>,
+    /// The places that lookups read, on any thread.
+    #[cfg(test)]
+    reads: AtomicUsize,
+}
+
+impl Places {
+    /// The places `spans` in each file, in any order.
+    fn new(files: impl IntoIterator<Item = (FileId, Vec<Span>)>) -> Places {
+        let mut places = Places::default();
+        for (file, mut spans) in files {
+            if spans.is_empty() {
+                continue;
+            }
+            spans.sort_unstable_by_key(|span| span.start);
+            debug_assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            places.by_file.insert(file, spans);
+        }
+        places
+    }
+
+    /// Whether `span` of `file` is written in one of the places.
+    fn contain(&self, file: FileId, span: Span) -> bool {
+        let Some(places) = self.by_file.get(&file) else {
+            return false;
+        };
+        let after = places.partition_point(|place| {
+            self.count_read();
+            place.start <= span.start
+        });
+        after.checked_sub(1).is_some_and(|last| {
+            self.count_read();
+            span.end <= places[last].end
+        })
+    }
+
+    /// Counts a place read, for the tests of how much work a lookup is.
+    fn count_read(&self) {
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Where the documentation examples of `surviving` are written, the source
+/// that [`Discovery::without`] gives. The example of an owner left out goes
+/// with its owner (SDOC-9), and is none of them: an error in it is its case's.
+pub(crate) fn surviving_examples(surviving: &[ParsedFile]) -> Places {
+    use hgl_parser::HasSpan;
+    let omitted = Places::new(surviving.iter().map(|file| (file.file, file.omit.clone())));
+    let examples = Places::new(surviving.iter().map(|file| {
+        let kept = (file.examples.iter())
+            .filter(|example| !omitted.contain(file.file, example.owner.span()))
+            .map(|example| example.test.span());
+        (file.file, kept.collect::<Vec<_>>())
+    }));
+    #[cfg(test)]
+    PLACE_READS.set(PLACE_READS.get() + omitted.reads.into_inner());
+    examples
+}
+
 /// The warnings `reported` that brackets are read as a set or a dictionary
 /// (EXPR-9).
 fn brackets(reported: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
@@ -664,6 +749,9 @@ thread_local! {
     /// Origins [`Discovery::surviving_among_first`] reads to part the
     /// surviving diagnostics.
     pub(crate) static ORIGIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Places that lookups in [`Places`] read to part the errors in examples
+    /// from the cases', whichever thread judged the case.
+    pub(crate) static PLACE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs `work` on `threads` threads of `stack` bytes each, and gives
@@ -739,7 +827,8 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::on_threads;
+    use super::{Discovery, on_threads, surviving_examples};
+    use crate::test_support::Parsed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The work of a queue of `count` items, each doubled, in order.
@@ -758,6 +847,31 @@ mod tests {
         let mut done = on_threads(threads, stack, &work);
         done.sort_unstable();
         done
+    }
+
+    /// TST-24: a file with no example of a surviving declaration is not in
+    /// the index, so the diagnostics of a case are not copied to be parted.
+    #[test]
+    fn a_file_with_no_surviving_example_is_not_indexed() {
+        let example = "/** One.\n\nExamples:\n    ```hgl\n    assert true\n    ```\n*/\n";
+        let owned = format!(
+            "module m\n# expect-error(type, \"type.mismatch\")\n\
+             {example}const fn owned() -> i64 => \"text\"\n"
+        );
+        let kept = "const fn kept() -> i64 => 1\n";
+        for (text, examples, indexed) in [
+            (format!("{owned}{kept}"), 1, 0),
+            (format!("{owned}{example}{kept}"), 2, 1),
+        ] {
+            let parsed = Parsed::of(&text);
+            assert!(parsed.front_end.is_empty(), "{:?}", parsed.front_end);
+            assert_eq!(parsed.files[0].examples.len(), examples, "{text}");
+            let discovery = Discovery::of(&parsed.sources, &parsed.files, &parsed.front_end);
+            assert_eq!(discovery.owning.len(), 1, "{text}");
+            let surviving = discovery.without(&parsed.files, None);
+            let places = surviving_examples(&surviving);
+            assert_eq!(places.by_file.len(), indexed, "{text}");
+        }
     }
 
     #[test]
