@@ -508,3 +508,15 @@ fn opening_reading(pair: list<i64, 2>?) -> i64 => pair[0]
 test a_missing_pair_clears_the_opening_reading {
     assert eval opening_reading(pair: [[4, 7], null, [6, 8]]) == [4, _, 6]
 }
+
+/** The smoothing span for a batch of one, two or three readings (GEN-3c, EXPR-7). */
+const fn smoothing_span<const N: i64, const Span: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3} && Span == [1, 5, 20][N - 1]
+    => Span
+
+test the_batch_width_selects_its_smoothing_span {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert smoothing_span("morning", pair) == 5
+    assert smoothing_span("evening", trio) == 20
+}
