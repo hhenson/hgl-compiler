@@ -214,8 +214,9 @@ build was reused, then each phase's time and the whole.
 
 In every form, `off` too, `hgl` says on standard error that a first stop
 waits for the native tool under way, and that it waits for another command
-which uses the same workspace. The first line is a best effort: it can be
-missing where the tool ends right after the stop.
+which uses the same workspace. Both lines are a best effort. That of the stop
+can be missing where the tool ends right after it. That of the workspace can
+come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports

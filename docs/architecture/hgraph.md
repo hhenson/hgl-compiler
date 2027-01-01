@@ -787,7 +787,9 @@ as a best effort: where the tool ends right after the stop, `hgl` can exit
 before the line is written. A second stop exits without waiting for the tool.
 Where a stop exits at once, `hgl` waits for at most one second for a stalled
 reader of standard error to take the reason. A command whose workspace another
-one holds says that it waits for it.
+one holds says that it waits for it, also as a best effort: the line does not
+delay the lock, so it can come after the lock is had, or be missing where the
+command ends soon after.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
 precompiled header inherit the toolchain lock. A second descriptor keeps the
 lock available to jobs after Ninja replaces their standard input. On Linux

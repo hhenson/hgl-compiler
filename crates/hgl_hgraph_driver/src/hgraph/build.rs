@@ -137,12 +137,12 @@ impl Interrupt {
                 // The second stop needs this thread, so it waits for no reader.
                 // The line is a best effort: a build that ends right after the
                 // stop can end hgl before it is written.
-                Ok(WAITING) => drop(say_apart(io::stderr(), format!("hgl: {STOPPING}"))),
+                Ok(WAITING) => drop(say(format!("hgl: {STOPPING}"))),
                 Err(FINISHED) => after_build(),
                 _ => {
                     // The reason is given a second to be written: a reader that
                     // has stalled does not keep hgl from exiting.
-                    let said = say_apart(io::stderr(), format!("hgl: {INTERRUPTED_BUILD}"));
+                    let said = say(format!("hgl: {INTERRUPTED_BUILD}"));
                     let _ = said.recv_timeout(Duration::from_secs(1));
                     std::process::exit(i32::from(crate::EXIT_FAILED));
                 }
@@ -316,14 +316,16 @@ pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
 /// As [`lock`], for a workspace: says so where another command holds it, as
 /// the wait lasts for as long as that command's build.
 fn lock_workspace(directory: &Path) -> Result<fs::File, String> {
+    // A reader that has stalled does not keep hgl from taking the lock.
+    lock_workspace_telling(directory, |line| drop(say(line)))
+}
+
+/// [`lock_workspace`], with what it says given to `tell`.
+fn lock_workspace_telling(directory: &Path, tell: impl FnOnce(String)) -> Result<fs::File, String> {
     lock_or_wait(directory, || {
-        // A reader that has stalled does not keep hgl from taking the lock.
-        drop(say_apart(
-            io::stderr(),
-            format!(
-                "hgl: waiting for another command that uses {}",
-                directory.display()
-            ),
+        tell(format!(
+            "hgl: waiting for another command that uses {}",
+            directory.display()
         ));
     })
 }
@@ -336,6 +338,21 @@ fn lock_or_wait(directory: &Path, waits: impl FnOnce()) -> Result<fs::File, Stri
         .map_err(|error| format!("{} could not be locked: {error}", path.display()))
 }
 
+/// Says `text` on standard error, as [`say_apart`] does. It is written to a
+/// descriptor of its own, and not through `io::stderr()`: that has one lock for
+/// the process, which a write to a stalled reader would keep from all others.
+fn say(text: String) -> Receiver<()> {
+    #[cfg(unix)]
+    let own = std::os::fd::AsFd::as_fd(&io::stderr()).try_clone_to_owned();
+    #[cfg(windows)]
+    let own = std::os::windows::io::AsHandle::as_handle(&io::stderr()).try_clone_to_owned();
+    match own {
+        Ok(own) => say_apart(fs::File::from(own), text),
+        // Nothing is said, and the receiver has ended.
+        Err(_) => channel().1,
+    }
+}
+
 /// Writes `text` and a line end to `to` on a thread of its own, as a reader
 /// that has stalled blocks the write. The receiver ends once it is written, or
 /// could not be.
@@ -343,7 +360,8 @@ fn say_apart(mut to: impl io::Write + Send + 'static, text: String) -> Receiver<
     let (written, ends) = channel();
     // Where no thread can be made, nothing is said, and `written` is dropped.
     let _ = std::thread::Builder::new().spawn(move || {
-        let _ = writeln!(to, "{text}");
+        // In one write, as other writers may share what `to` writes to.
+        let _ = to.write_all(format!("{text}\n").as_bytes());
         drop(written);
     });
     ends
@@ -1410,8 +1428,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        Workspace, changed_object_outputs, lock, lock_or_wait, ninja_path, object_prefixes, quoted,
-        say_apart, snapshot_object_outputs,
+        Workspace, changed_object_outputs, lock, lock_or_wait, lock_workspace_telling, ninja_path,
+        object_prefixes, quoted, say_apart, snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
 
@@ -1477,6 +1495,42 @@ mod tests {
         assert_eq!(ended, Err(RecvTimeoutError::Disconnected));
         let bytes: Vec<u8> = written.iter().flatten().collect();
         assert_eq!(bytes, b"stopping\n");
+    }
+
+    /// A workspace is had once its holder lets it go, while what hgl said of
+    /// the wait is still held by a stalled reader.
+    #[test]
+    fn a_stalled_reader_does_not_hold_the_workspace() {
+        let directory = tempdir().unwrap();
+        let held = lock(directory.path()).unwrap();
+        let (release, go) = channel();
+        let (wrote, written) = channel();
+        let (says, said) = channel();
+        let (takes, taken) = channel();
+        let path = directory.path().to_owned();
+        let command = std::thread::spawn(move || {
+            let lock = lock_workspace_telling(&path, move |line| {
+                let _ = says.send(());
+                drop(say_apart(Stalled { go, wrote }, line));
+            });
+            let _ = takes.send(lock.map(drop));
+        });
+        // Limits for a hang. All is let go before the join and any check.
+        let limit = Duration::from_secs(30);
+        let refused = said.recv_timeout(limit);
+        drop(held);
+        let taken = taken.recv_timeout(limit);
+        let stalled = written.try_recv().is_err();
+        drop(release);
+        command.join().unwrap();
+        refused.expect("the lock is refused while it is held");
+        taken
+            .expect("the lock is had while the line is not written")
+            .unwrap();
+        assert!(stalled);
+        let bytes: Vec<u8> = written.iter().flatten().collect();
+        let line = String::from_utf8(bytes).unwrap();
+        assert!(line.starts_with("hgl: waiting for another command that uses "));
     }
 
     /// #3789: the other inventory must not enter an unrelated directory
