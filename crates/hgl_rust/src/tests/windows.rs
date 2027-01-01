@@ -152,3 +152,45 @@ fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price
         assert!(text.contains(part), "{part}\n{text}");
     }
 }
+
+/// TIME-7, TYPE-11. A window passed on gives its arrival, and no list is read. The
+/// result of a duration without `out` is the scalar node beside the engine's own.
+#[test]
+fn a_window_passes_on_what_arrived() {
+    for (window, publish) in [
+        ("rolling_window<i64, 3, 1>", "arrive(temp2)"),
+        ("rolling_window<i64?, 3, 1>", "arrive(temp2)"),
+        ("rolling_window<i64, 2us, 0us>", "write(temp2)"),
+        (
+            "rolling_window<i64?, 2us, 0us>",
+            "update_window(Some(temp2), &mut self.temp6)",
+        ),
+    ] {
+        let source = format!(
+            "module m
+fn named(poke: i64, w: {window}) -> {window} {{
+    when {{
+        let same = w
+        return same
+    }}
+}}
+"
+        );
+        let (text, said) = module(&source);
+        assert_eq!(said, [""; 0], "{window}");
+        let part = format!("if let Some(temp2) = w.arrival().cloned() {{ temp0.{publish}; }}");
+        assert!(text.contains(&part), "{part}\n{text}");
+        assert!(!text.contains("w.read("), "{text}");
+    }
+    let (text, said) = module(
+        "module m
+fn assigned(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { out = w }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let part = "w.arrival().cloned() { temp0.update_window(Some(temp2), &mut self.temp6); }";
+    assert!(text.contains(part), "{text}");
+}
