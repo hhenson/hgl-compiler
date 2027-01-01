@@ -846,6 +846,27 @@ pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
     found
 }
 
+/// The types that each instance of `function` of module `m` gives its locals,
+/// as `local: type`, and then its dictionary literals.
+pub fn types_in_instances(checked: &Checked, function: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    each_instance_body(checked, function, &mut |_, body| {
+        let locals = body.locals.iter();
+        let mut types: Vec<String> = locals
+            .map(|local| format!("{}: {}", local.name, local.ty))
+            .collect();
+        walk_statement_nodes(&body.statements, &mut |node| {
+            if let Node::Expression(value) = node
+                && matches!(value.kind, ExprKind::Pairs(_))
+            {
+                types.push(value.ty.to_string());
+            }
+        });
+        found.push(types);
+    });
+    found
+}
+
 /// The candidates of [`selected_in_instances`] that `body` selects.
 fn candidates_of(program: &Program, body: &Body, found: &mut Vec<String>) {
     walk_statement_nodes(&body.statements, &mut |node| {

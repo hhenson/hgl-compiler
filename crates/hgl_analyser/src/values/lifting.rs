@@ -1905,17 +1905,19 @@ pub(super) fn resolve_contextual_tail(entry: &mut Expr, resolved: (ExprKind, Typ
 
 /// EXPR-33, FN-12: a member, a key, and a value beside a key that is a
 /// connection, is what lifting passes: of an `atomic<V>` its V. `inferred` is
-/// the type that the entries of `literal`, now settled, give it.
+/// the type that the entries of `literal`, now settled, give it. While a key
+/// is unsettled, a value type that turns on it stays open (GEN-7).
 fn pass_entries(program: &Program, locals: &[Local], literal: &Expr, inferred: &mut Type) {
     match (inferred, &literal.kind) {
         (Type::Set(element), _) => **element = held_type(program, element),
         (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
             **key = held_type(program, key);
-            let connects = |(key, _): &(Expr, Expr)| {
-                category(program, locals, key) == ValueCategory::Connection
-            };
-            if entries.iter().any(connects) {
-                **value = held_type(program, value);
+            let keys = (entries.iter()).map(|(key, _)| category(program, locals, key));
+            let turns = |(_, held): &(Expr, Expr)| held_type(program, &held.ty) != held.ty;
+            match keys.fold(ValueCategory::Value, join_categories) {
+                ValueCategory::Connection => **value = held_type(program, value),
+                ValueCategory::Unsettled if entries.iter().any(turns) => **value = Type::Unknown,
+                _ => {}
             }
         }
         _ => {}

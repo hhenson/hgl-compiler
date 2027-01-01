@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::{Checked, call_generics, check, selected, selected_in_instances};
+use common::{Checked, call_generics, check, selected, selected_in_instances, types_in_instances};
 
 /// The operators and functions called below. Each caller is checked on its
 /// own, so that a rejection hides nothing of another.
@@ -639,6 +639,70 @@ fn a_lifted_value_waits_for_its_key() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// EXPR-33, GEN-7, FN-12: the column that a waiting value gives stays open
+/// until the instance knows the keys, with core's candidate alone too.
+#[test]
+fn an_inferred_column_waits_for_its_key() {
+    const CORE: &str = "module m\noperator chosen<T>(x: T) -> i64\nimpl fn chosen(const x: i64) -> i64 { yield 0s: x }\nimpl const fn chosen(x: str) -> i64 => 3\n";
+    const RECENT: &str =
+        "fn recent<V>(value: V) -> rolling_window<V, 2> { when { return value } }\n";
+    for candidates in [CORE, CANDIDATES] {
+        for value in ["w", "recent(v)"] {
+            for (given, column) in [("5", "list<i64>"), ("\"a\"", "rolling_window<i64, 2>")] {
+                let source = format!(
+                    "{candidates}{RECENT}fn late<T>(const x: T, w: rolling_window<i64, 2>, v: i64) -> i64 requires chosen(T) -> i64 {{\n    let d = {{chosen(x): {value}}}\n    return len(d)\n}}\nfn caller(w: rolling_window<i64, 2>, v: i64) -> i64 => late({given}, w, v)\n"
+                );
+                let checked = check(&[("m.hgl", &source)]);
+                assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+                let made = types_in_instances(&checked, "late");
+                assert_eq!(made.len(), 1, "{source}\n{made:?}");
+                let dictionary = format!("dict<i64, {column}>");
+                let local = format!("d: {dictionary}");
+                assert!(
+                    made[0].contains(&local) && made[0].last() == Some(&dictionary),
+                    "{source}\n{made:?}"
+                );
+            }
+        }
+    }
+}
+
+/// EXPR-33, EXPR-9, GEN-7: two windows each give their list where the key is a
+/// connection. Only with ordinary keys do they have to be of one type, and
+/// the instance says which it is. Its place gives the column of the call.
+#[test]
+fn wired_values_are_compared_once_the_keys_settle() {
+    const SIZES: &str = "const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a, 9: b})\nfn caller(a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> i64 => late(GIVEN, a, b)";
+    const PARENT: &str = "abstract struct Base { x: i64 }\nstruct Child: Base { y: i64 }\nconst fn counted(book: dict<i64, Base>) -> i64 => len(book)\nfn late<T>(const x: T, a: atomic<Child>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a})\nfn caller(a: atomic<Child>) -> i64 => late(GIVEN, a)";
+    const NULLABLE: &str = "const fn counted(book: dict<i64, list<i64>?>) -> i64 => len(book)\nfn late<T>(const x: T, a: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a})\nfn caller(a: rolling_window<i64, 2>) -> i64 => late(GIVEN, a)";
+    for (text, given, column) in [
+        (SIZES, "5", Some("list<i64>")),
+        (SIZES, "\"a\"", None),
+        (PARENT, "5", Some("Base")),
+        (PARENT, "\"a\"", Some("atomic<Base>")),
+        (NULLABLE, "5", Some("list<i64>?")),
+    ] {
+        let source = format!("{CANDIDATES}{}\n", text.replace("GIVEN", given));
+        let checked = check(&[("m.hgl", &source)]);
+        let Some(column) = column else {
+            let judged = checked.judged();
+            assert!(
+                judged.len() == 1 && judged[0].contains("type/type.mismatch"),
+                "{source}\n{}",
+                checked.report
+            );
+            continue;
+        };
+        assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+        let made = types_in_instances(&checked, "late");
+        let dictionary = format!("dict<i64, {column}>");
+        assert!(
+            made.len() == 1 && made[0].last() == Some(&dictionary),
+            "{source}\n{made:?}"
+        );
+    }
 }
 
 /// EXPR-33, GEN-7: an instance says whether an entry is a connection, and

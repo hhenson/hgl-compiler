@@ -101,6 +101,7 @@ hgraph: partial
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
 - Left: a member or a key that is or holds a `list<T, N>`, a `timezone`, a `zoned_time`, an `any` or a `tuple<>` is declined (`emit/keyed.rs`, TYPE-1).
+- Left: a dictionary whose values are a nullable struct, tuple, list, set or dictionary, `dict<str, list<i64>?>`, has no temporal value, whatever its key (`entry_form` in `emit/keyed.rs`, `entry` in `emit/nullables.rs`, TYPE-9).
 
 ## COLL-8
 

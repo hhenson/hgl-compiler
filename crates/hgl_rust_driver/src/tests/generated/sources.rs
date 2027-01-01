@@ -3,10 +3,10 @@
 
 use super::*;
 
-/// SOURCE-1 to SOURCE-4, CTRL-2, CTRL-17, MAP-7, TIME-7, GEN-2: state and locals from one
-/// `yield` to the next, loops, a time that has passed, two values at one time, an end, a
-/// failure inside, `start` and `stop`, each type of result, and a source in a branch and
-/// in a member of a `map`. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the
+/// SOURCE-1 to SOURCE-4, CAP-2, CAP-3, CAP-6, CTRL-2, CTRL-17, MAP-7, TIME-7, GEN-2: state
+/// and locals from one `yield` to the next, loops, a time that has passed, two values at one time, an end, a
+/// failure inside, `start` and `stop`, each type of result, a source in a branch and in a
+/// member of a `map`, and the clock, the log and the store in one. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the
 /// same file.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -56,6 +56,26 @@ fn a_failure_in_a_source_names_its_line() {
     ]) {
         assert!(said(outcome).ends_with(what), "{}", said(outcome));
     }
+}
+
+/// CAP-2, SOURCE-1, TIME-5: what a source logs in `start`, on each side of a `yield` and in
+/// `stop`. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the same messages.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_source_logs_from_each_hook() {
+    let source = include_str!("../../../tests/goldens/source_log.hgl");
+    let directory = scratch();
+    let keep = directory.path().join("w");
+    shared_runtime::write_to(&keep);
+    let made = Checked::from_source(directory.path(), source);
+    let output = streams_of(&made, &keep, "demo.source_log::told");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "1us warning tells: noted: starts\n\
+         1us warning tells: noted: before the value\n\
+         2us warning tells: noted: after the value\n\
+         2us warning tells: noted: stops\n"
+    );
 }
 
 /// The other places of a source: a loop in a loop, two blocks that bind one name, a list
