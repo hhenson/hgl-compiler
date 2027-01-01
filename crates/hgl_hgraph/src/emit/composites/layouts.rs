@@ -2,6 +2,7 @@
 
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::TypeValues;
+use hgl_analyser::hir::resolve_index;
 use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::{
@@ -19,7 +20,9 @@ use crate::emit::composites::changes_whole;
 use crate::emit::expressions::integer_literal;
 use crate::emit::names::{self, identifier, module_namespace};
 use crate::emit::reasons;
-use crate::emit::types::{Declaring, cpp_type, cpp_type_in, cpp_type_in_with, enum_member};
+use crate::emit::types::{
+    Declaring, cpp_type, cpp_type_in, cpp_type_in_with, enum_member, template_argument,
+};
 use crate::emit::values::INDENT;
 use crate::runtime;
 
@@ -218,7 +221,7 @@ fn has_temporal_ancestor(program: &Program, ancestors: &[Type], queries: &[Const
     // TYPE-3: the parent arguments can name the leaf template's parameters.
     let within = Declaring {
         queries,
-        delta: true,
+        held: true,
     };
     ancestors
         .iter()
@@ -270,7 +273,7 @@ fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool
     let queries = layout_queries(program, (*module, *declaration));
     let delta = Declaring {
         queries: &queries,
-        delta: true,
+        held: true,
     };
     read.members.iter().all(|member| {
         cpp_type_in_with(
@@ -288,7 +291,7 @@ fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool
 /// where the struct takes a pack the target does not write (`pack_shape`).
 /// Each is written in the template's order (`template_order`), the pack's
 /// types after the others (GEN-10). `delta` where they are the arguments of
-/// the struct's delta ([`delta_argument`]).
+/// the struct's delta ([`type_argument`]).
 fn template_arguments(
     program: &Program,
     struct_of: (usize, usize),
@@ -317,11 +320,7 @@ fn template_arguments(
             .all(|parameter| matches!(parameter.kind, GenericKind::Type | GenericKind::Plain))
         && layout_queries(program, struct_of).is_empty()
     {
-        let pack = if delta {
-            delta_argument(program, ty, within, keeps)
-        } else {
-            cpp_type_in_with(program, ty, within, keeps)
-        }?;
+        let pack = type_argument(program, ty, within, delta, keeps)?;
         return Some(format!("<{pack}...>"));
     }
     let fixed = read.generics.len() - usize::from(shape == PackShape::One);
@@ -347,11 +346,7 @@ fn template_arguments(
         })
         .map(|(generic, argument)| match argument {
             GenericArgument::Type(ty) => {
-                let written = if delta {
-                    delta_argument(program, ty, within, keeps)
-                } else {
-                    cpp_type_in_with(program, ty, within, keeps)
-                }?;
+                let written = type_argument(program, ty, within, delta, keeps)?;
                 Some(if within.is_some() && names_pack(program, ty) {
                     format!("{written}...")
                 } else {
@@ -373,25 +368,44 @@ fn template_arguments(
     Some(format!("<{}>", written.join(", ")))
 }
 
-/// The type argument `ty` of a struct as the template of the struct's delta
-/// is given it. TYPE-3, TYPE-9, TYPE-16: a value of `Box<atomic<Quote>>` is
-/// one of `Box<Quote>`, and the two deltas differ, as an atomic's is the
-/// whole value. An argument that holds an atomic is so given with its own
+/// The type argument `ty` of a struct as its template is given it, or as
+/// its delta's is where `delta`. A parameter of the struct being declared is
+/// passed on as it was given.
+///
+/// TYPE-3, TYPE-11, TYPE-16: a window's value is a list of its samples, which
+/// has neither its bounds nor its delta, the arrival. An argument that holds
+/// one is `hglrt::windowed<V, D, Identity>` for the value and the delta
+/// alike, so that `delta<T>` in either is the arrival.
+///
+/// TYPE-3, TYPE-9, TYPE-16: a value of `Box<atomic<Quote>>` is one of
+/// `Box<Quote>`, and the two deltas differ, as an atomic's is the whole value.
+/// An argument that holds an atomic is so given to the delta with its own
 /// delta, `hglrt::applied_t<V, D>`, which is V where D is V's own: a
 /// parameter of the struct being declared may be given either.
-fn delta_argument(
+fn type_argument(
     program: &Program,
     ty: &Type,
     within: Option<Declaring>,
+    delta: bool,
     keeps: &mut Keeps,
 ) -> Option<String> {
-    if let Type::Parameter { name, .. } = ty
-        && within.is_some()
+    if within.is_some()
+        && let Some(given) = template_argument(ty)
     {
-        return Some(names::template_parameter(name));
+        return Some(given);
     }
     let value = cpp_type_in_with(program, ty, within, keeps)?;
-    if !changes_whole(ty) {
+    if holds_window(ty) {
+        let arrival = cpp_type_in_with(program, &Type::delta(ty.clone()), within, keeps)?;
+        // None for a window of the declared struct's own parameter, whose
+        // identity its template does not know.
+        let identity = type_tag(program, &ConstantValue::Type(Box::new(ty.clone())), None)?;
+        return Some(format!(
+            "::{}::windowed<{value}, {arrival}, {identity}>",
+            runtime::NAMESPACE
+        ));
+    }
+    if !delta || !changes_whole(ty) {
         return Some(value);
     }
     Some(format!(
@@ -417,9 +431,9 @@ fn delta_argument(
 ///   dictionary whose member's delta has no C++ type, `list<Tree<T>>` of a
 ///   `Tree` that holds itself (TYPE-6): the template takes the library's
 ///   default there (`member_delta`), which is of the value the atomic holds.
-/// * A window in a type argument becomes a list of samples in C++.
-///   This loses the window's bounds (TYPE-3, TYPE-11) and gives the
-///   template a list delta where HGL requires the arrival (TYPE-16).
+/// * A window in a type argument, unless the struct has a parameter under
+///   `delta<...>` ([`takes_windows`]) and each field that names the one given
+///   the window has a form that [`keeps_windows`] takes.
 /// * A field written `T?`, or one that holds `T` under an `atomic<...>`,
 ///   whose `T` is given a nullable, `i64?` or `list<i64>?`: HGL keeps one
 ///   nullable for `T?` (TYPE-14: the suffix makes no nullable of a
@@ -549,30 +563,43 @@ fn template_keeps_body(
         return true;
     };
     let members = &read.members;
-    // The arguments the parameter declared at `at` takes, a pack's each.
-    let given_to = |at: Location| {
-        read.generics
+    // The arguments that `part` of a field stands for: those the parameter
+    // it is takes, a pack's each, or the one that a pack's member `Ts[0]`
+    // names. None for any other type.
+    let none: &[GenericArgument] = &[];
+    let given_to = |part: &Type| {
+        let (at, member) = match part {
+            Type::Parameter { at, .. } => (*at, None),
+            Type::PackMember { pack, key, .. } => (*pack, Some(&key.value)),
+            _ => return none,
+        };
+        let given = read
+            .generics
             .iter()
             .position(|generic| generic.at == at)
-            .map_or(&[][..], |slot| {
-                &arguments[read.taken(slot, arguments.len())]
-            })
+            .map_or(none, |slot| &arguments[read.taken(slot, arguments.len())]);
+        match member {
+            None => given,
+            Some(ConstantValue::Int(key)) => resolve_index(*key, given.len())
+                .map_or(none, |position| &given[position..=position]),
+            Some(_) => none,
+        }
     };
     /// The generic parameters `ty` writes `T?` of, at any depth, and each
     /// under an `atomic<...>`: a nullable given `T?` keeps one nullable
     /// (TYPE-14), and one given `atomic<T>` has the atomic's optional
     /// delta (TYPE-16), where the template would hold an optional of an
     /// optional.
-    fn made_nullable(ty: &Type, found: &mut Vec<Location>) {
+    fn made_nullable(ty: &Type, found: &mut Vec<Type>) {
         walk_types(ty, &mut |part| match part {
             Type::Nullable(inner) => {
-                if let Type::Parameter { at, .. } = &**inner {
-                    found.push(*at);
+                if template_argument(inner).is_some() {
+                    found.push((**inner).clone());
                 }
             }
             Type::Atomic(inner) => walk_types(inner, &mut |part| {
-                if let Type::Parameter { at, .. } = part {
-                    found.push(*at);
+                if template_argument(part).is_some() {
+                    found.push(part.clone());
                 }
             }),
             _ => {}
@@ -581,6 +608,12 @@ fn template_keeps_body(
     if arguments
         .iter()
         .any(|argument| matches!(argument, GenericArgument::Type(ty) if holds_window(ty)))
+        && !(takes_windows(program, struct_of)
+            && members
+                .iter()
+                .map(|member| &member.ty)
+                .chain(&read.parents)
+                .all(|ty| keeps_windows(ty, true, &given_to)))
     {
         return false;
     }
@@ -588,20 +621,17 @@ fn template_keeps_body(
         let mut kept = true;
         walk_types(ty, &mut |part| match part {
             Type::Nullable(payload) => {
-                if let Type::Parameter { at, .. } = &**payload
-                    && given_to(*at)
-                        .iter()
-                        .any(|given| matches!(given, GenericArgument::Type(Type::Atomic(_))))
+                if given_to(payload)
+                    .iter()
+                    .any(|given| matches!(given, GenericArgument::Type(Type::Atomic(_))))
                 {
                     kept = false;
                 }
             }
             Type::Delta(of) => walk_types(of, &mut |inner| {
-                if let Type::Parameter { at, .. } = inner
-                    && given_to(*at).iter().any(
-                        |given| matches!(given, GenericArgument::Type(given) if holds_atomic(given)),
-                    )
-                {
+                if given_to(inner).iter().any(
+                    |given| matches!(given, GenericArgument::Type(given) if holds_atomic(given)),
+                ) {
                     kept = false;
                 }
             }),
@@ -618,7 +648,7 @@ fn template_keeps_body(
         let queries = layout_queries(program, struct_of);
         let within = Declaring {
             queries: &queries,
-            delta: true,
+            held: true,
         };
         let mut written = true;
         for member in members {
@@ -654,8 +684,8 @@ fn template_keeps_body(
     for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
         made_nullable(ty, &mut nullable_of);
     }
-    let flattened = nullable_of.iter().any(|at| {
-        given_to(*at).iter().any(|argument| match argument {
+    let flattened = nullable_of.iter().any(|part| {
+        given_to(part).iter().any(|argument| match argument {
             GenericArgument::Type(Type::Atomic(held)) => matches!(**held, Type::Nullable(_)),
             argument => matches!(argument, GenericArgument::Type(Type::Nullable(_))),
         })
@@ -672,8 +702,7 @@ fn template_keeps_body(
         let mut indirect = false;
         walk_types(ty, &mut |part| {
             if let Type::Nullable(payload) = part
-                && let Type::Parameter { at, .. } = &**payload
-                && given_to(*at).iter().any(|argument| {
+                && given_to(payload).iter().any(|argument| {
                     matches!(argument, GenericArgument::Type(given)
                         if indirect_payload(program, given))
                 })
@@ -700,8 +729,8 @@ fn template_keeps_body(
             .iter()
             .flat_map(|argument| match argument {
                 // The struct's own pack passed on whole, `Base<...Ts>`.
-                GenericArgument::Type(Type::Parameter { at, .. }) => {
-                    given_to(*at).iter().cloned().map(Some).collect()
+                GenericArgument::Type(part @ Type::Parameter { .. }) => {
+                    given_to(part).iter().cloned().map(Some).collect()
                 }
                 GenericArgument::Type(ty) => vec![
                     program
@@ -715,6 +744,96 @@ fn template_keeps_body(
             .collect();
         given.is_some_and(|given| template_keeps(program, of, &given, keeps))
     })
+}
+
+/// True where the C++ template of the struct `owner` can be given a window
+/// (TYPE-16, GEN-1a): one of its fields or parents has a parameter under
+/// `delta<...>`, or passes one on to a struct that has. Both its layouts name
+/// the value of a parameter as `hglrt::held_t` of it then (`Declaring::held`).
+pub(in crate::emit) fn takes_windows(program: &Program, owner: Decl) -> bool {
+    let mut seen = vec![owner];
+    let mut next = 0;
+    while let Some(&(module, declaration)) = seen.get(next) {
+        next += 1;
+        let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
+            continue;
+        };
+        let mut found = false;
+        for ty in read
+            .members
+            .iter()
+            .map(|member| &member.ty)
+            .chain(&read.parents)
+        {
+            walk_types(ty, &mut |part| {
+                if let Type::Delta(of) = part {
+                    walk_types(of, &mut |inner| found |= template_argument(inner).is_some());
+                }
+            });
+            visit_structs(ty, &mut |of, given| {
+                let passes_on = given.iter().any(|argument| {
+                    matches!(argument, GenericArgument::Type(ty) if template_argument(ty).is_some())
+                });
+                if passes_on && !seen.contains(&of) {
+                    seen.push(of);
+                }
+            });
+        }
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+/// True where the template says what a field or a parent of type `ty` is, and
+/// its delta, for a parameter given a window (TYPE-11, TYPE-16): `whole` where
+/// `ty` is the field's own type. `given_to` gives the arguments a parameter
+/// stands for.
+///
+/// * `value: T` holds the samples, and its delta is the arrival.
+/// * `delta<T>` is the arrival, at any depth, and its own delta is the
+///   arrival's: a set that arrives changes by its members. `hglrt::delta_t`
+///   of the arrival's C++ type says it unless the arrival holds an atomic.
+/// * `Slot<T>` is that struct's to say (`template_keeps`).
+///
+/// A parameter in any other place, `list<T>` or `delta<list<T>>`, is declined.
+fn keeps_windows<'a>(
+    ty: &Type,
+    whole: bool,
+    given_to: &dyn Fn(&Type) -> &'a [GenericArgument],
+) -> bool {
+    let windows = |part: &Type| {
+        given_to(part)
+            .iter()
+            .filter_map(|given| match given {
+                GenericArgument::Type(given) if holds_window(given) => Some(given),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let free = |ty: &Type| {
+        let mut free = true;
+        walk_types(ty, &mut |part| free &= windows(part).is_empty());
+        free
+    };
+    let inside = |ty: &Type| keeps_windows(ty, false, given_to);
+    match ty {
+        Type::Parameter { .. } | Type::PackMember { .. } => whole || windows(ty).is_empty(),
+        Type::Delta(of) if template_argument(of).is_some() => windows(of)
+            .into_iter()
+            .all(|given| !changes_whole(&Type::delta(given.clone()))),
+        Type::Named { arguments, .. } => arguments.iter().all(|argument| match argument {
+            GenericArgument::Type(ty) => template_argument(ty).is_some() || free(ty),
+            GenericArgument::Constant(_) | GenericArgument::NoResult => true,
+        }),
+        Type::Nullable(inner) | Type::List { element: inner, .. } | Type::Set(inner) => {
+            inside(inner)
+        }
+        Type::Dict { key, value } => inside(key) && inside(value),
+        Type::Tuple(positions) => positions.iter().all(inside),
+        _ => free(ty),
+    }
 }
 
 /// A constant generic argument of a struct (GEN-8) as a C++ template
@@ -1002,8 +1121,9 @@ enum PackShape {
     /// No pack: each parameter takes one argument.
     Plain,
     /// One pack, C++'s `class... Ts_`, written after the other parameters
-    /// (`template_order`). A tuple can expand it in place, and a field
-    /// or a parent can take it as a whole argument list.
+    /// (`template_order`). A tuple can expand it in place, a field or a
+    /// parent can take it as a whole argument list, and either can name
+    /// one member of it by a constant index (GEN-17).
     One,
     /// Any other use of a pack, which the target does not write yet.
     Unsupported,
@@ -1060,24 +1180,25 @@ fn template_order(generics: &[GenericParameter]) -> impl Iterator<Item = usize> 
     places(false).chain(places(true))
 }
 
-/// True where `ty` names the generic parameter declared at `at`, itself
-/// or inside it.
-fn names_parameter(ty: &Type, at: Location) -> bool {
+/// True where `ty` names the pack declared at `at`, itself or inside it,
+/// other than as one member at a known position, `Ts[0]` (GEN-17).
+fn names_open_pack(ty: &Type, at: Location) -> bool {
     let mut found = false;
     walk_types(ty, &mut |part| {
         found |= match part {
             Type::Parameter { at: own, .. } => *own == at,
-            // GEN-17: `Ts[key]` names the pack too.
-            Type::PackMember { pack, .. } => *pack == at,
+            // GEN-17: a key that the application decides has no spelling.
+            Type::PackMember { pack, .. } => *pack == at && template_argument(part).is_none(),
             _ => false,
         };
     });
     found
 }
 
-/// True where `ty` names the parameter declared at `at` only as a
-/// position of a tuple, where a pack expands (`substitute` of the
-/// analyser), and nowhere it would stand for a single type.
+/// True where `ty` names the pack declared at `at` only as a position of a
+/// tuple, where a pack expands (`substitute` of the analyser), or as one
+/// member at a known position, and nowhere the pack would stand for a single
+/// type.
 fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
     match ty {
         Type::Parameter { at: own, .. } => *own != at,
@@ -1086,7 +1207,7 @@ fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
                 || pack_only_in_tuples(position, at)
         }),
         Type::Named { arguments, .. } => arguments.iter().all(|argument| match argument {
-            GenericArgument::Type(inner) => !names_parameter(inner, at),
+            GenericArgument::Type(inner) => !names_open_pack(inner, at),
             _ => true,
         }),
         Type::Nullable(inner)
@@ -1100,9 +1221,9 @@ fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
             error: value,
         } => pack_only_in_tuples(key, at) && pack_only_in_tuples(value, at),
         Type::RollingWindow { value, .. } => pack_only_in_tuples(value, at),
-        // `Ts[key]` (GEN-17) reads one of the pack's types, which a
-        // C++ parameter pack has no spelling for.
-        Type::PackMember { pack, .. } => *pack != at,
+        // `Ts[key]` (GEN-17) reads one of the pack's types, which
+        // `hglrt::member_t` does for a key that is a known position.
+        Type::PackMember { .. } => !names_open_pack(ty, at),
         Type::Scalar(_)
         | Type::TypeValue
         | Type::Signal
@@ -1276,7 +1397,7 @@ impl Emitter<'_> {
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
             queries: &queries,
-            delta: false,
+            held: takes_windows(program, owner),
         };
         let mut members: Vec<(String, String, String)> = Vec::new();
         let mut holds = BTreeSet::new();
@@ -1292,7 +1413,7 @@ impl Emitter<'_> {
                 Some(String::new())
             } else {
                 let delta = Declaring {
-                    delta: true,
+                    held: true,
                     ..value
                 };
                 cpp_type_in(program, &property_type(program, &member.ty), Some(delta))

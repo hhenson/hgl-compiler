@@ -127,7 +127,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false`. The checker accepts it. Execution on hgraph is **not yet** supported ([5241][i5241]) | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
+| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false` | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
+| `struct Ending<...Ts> { change: delta<Ts[LAST]> }`<br>`Ending<i64, rolling_window<f64, 3>>(change: 2.5)` | With `LAST` as -1, the last type of the pack: the field holds one arrival, `2.5` | [GEN-17][gen], [TYPE-16][types] |
+| `samples: T`, `newest: delta<T>` in `struct Sampled<T>`<br>`delta<Sampled<rolling_window<f64, 3>>>(samples: 1.5, newest: 2.5)` | For a window `T`, `samples` holds its list and `newest` one arrival. The delta of each is an arrival. A connection of `Sampled<rolling_window<f64, 3>>` is **not yet** supported on hgraph ([1831][i1831]) | [TYPE-11][types], [TYPE-16][types] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `struct Kept<T> { value: T }`, `kept: Kept<delta<set<str>>>` | A delta as the type argument. As a connection, `kept.value` carries each change whole | [TYPE-16][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
@@ -203,4 +205,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
-[i5241]: https://github.com/hhenson/hgl-compiler/issues/5241
+[i1831]: https://github.com/hhenson/hgl-compiler/issues/1831
