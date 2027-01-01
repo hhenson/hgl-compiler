@@ -72,6 +72,7 @@ use super::keyed::{id, keyable, keyed_by_set};
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
@@ -1466,7 +1467,7 @@ impl Family for Structs {
             return false;
         };
         if operator.is_some() || emitter.kind() != Some(Kind::Hook(Hook::When)) {
-            emitter.unsupported(*at, "this assignment to a part of `out`");
+            emitter.refuse(*at, &reasons::OUT_CHILD_ASSIGNMENT);
             return true;
         }
         let ty = child_type(emitter, scope, place);
@@ -1667,7 +1668,10 @@ fn child_operation(
         EndpointOperation::LastModified => native("fn_last_modified"),
         EndpointOperation::AllValid => native("fn_all_valid"),
         EndpointOperation::DeltaValue => emitter.temporal_delta(ty, view, checked, at),
-        _ => emitter.missing(at, &format!("`{}` of a field", operation.name())),
+        _ => emitter.missing_reason(
+            at,
+            reasons::with(&reasons::FIELD_OPERATION, &[&operation.name()]),
+        ),
     }
 }
 

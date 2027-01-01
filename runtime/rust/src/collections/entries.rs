@@ -272,7 +272,7 @@ mod tests {
         let whole = || -> EntriesEdit<i64, Quote> { EntriesEdit::Whole(bound.clone().into_vec()) };
         let mut place = Stamped::never(Book::default());
         let seen = published(&mut place, 1, &whole());
-        assert!(seen.meets(&EntriesCell::new(whole())));
+        assert!(seen.meets(&EntriesCell::new(whole()), &mut Tolerance::default()));
         assert_eq!(
             seen.to_text(),
             "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 3), \
