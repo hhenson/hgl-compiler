@@ -720,6 +720,11 @@ struct Listed<U> {{
     b: list<U>
     c: U
 }}
+struct Spare<U> {{
+    a: U
+    b: U?
+    c: U
+}}
 const fn as_base() -> Base => Child(count: 2)
 const fn take<U>(a: U, b: U, c: U) -> i64 => 0
 const fn take_tagged<U>(a: U, b: result<U, error>, c: U) -> i64 => 0
@@ -789,6 +794,10 @@ fn widened(const flag: bool) -> i64 => wide(1, flag)"
         ("Tagged", "ok(Child(count: 3))"),
         ("Paired", "(Child(count: 3), 0)"),
         ("Listed", "[Child(count: 3)]"),
+        // So is what takes its type from the field alone.
+        ("Spare", "null"),
+        ("Listed", "[]"),
+        ("Tagged", "err(error(message: \"none\"))"),
     ] {
         let made = format!("{name}(a: Child(count: 1), b: {value}, c: chosen)");
         let named = codes("as_base()", &made);

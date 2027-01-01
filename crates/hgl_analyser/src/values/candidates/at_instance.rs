@@ -339,7 +339,8 @@ impl<'a> Typer<'a> {
     /// 4611686018427387904)` at `M = 4`. ERR-9: "Failure during argument
     /// evaluation precedes later admission checks"; GEN-8: what a call
     /// gives a generic value parameter is a compile-time constant, "Any
-    /// other rejects". It points at the option in the generic body.
+    /// other rejects". It points at the option in the generic body, and at the
+    /// operator's name for one within a type argument.
     pub(in crate::values) fn option_fails(&mut self, selecting: &Selecting) -> Option<Diagnostic> {
         // In composition the candidates are the temporal ones too (GEN-5).
         self.modes.select_in_composition(selecting.graph);
@@ -394,7 +395,21 @@ impl<'a> Typer<'a> {
                 "GEN-8",
             )));
         }
-        None
+        // GEN-7l, TYPE-10: the same for a constant within a type it writes,
+        // `list<i64, 10 // N>` at `N = 0`.
+        let map: Vec<(Location, &Argument)> = (self.env.instance().iter())
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        let name = &program.modules[operator.module].declarations[operator.declaration].name;
+        (selecting.said.iter().flatten().flatten()).find_map(|written| match written {
+            Argument::Type(ty) => crate::values::sizes::argument_size(
+                program,
+                ty,
+                &map,
+                (selecting.name, name.as_str()),
+            ),
+            Argument::Constant(_) | Argument::NoResult => None,
+        })
     }
 }
 

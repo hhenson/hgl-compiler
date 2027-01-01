@@ -781,7 +781,7 @@ impl<'a> Typer<'a> {
         };
         let before = self.results.diagnostics.len();
         let read = |typer: &mut Self| {
-            let read = typer.expression(&node, Some(schema));
+            let read = typer.read_source(&node, Some(schema));
             // ERR-9: what a statement reports is its own reading's.
             typer
                 .results

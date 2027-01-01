@@ -4680,6 +4680,19 @@ impl Typer<'_> {
             self.category(value) == ValueCategory::Unsettled,
         )
     }
+
+    /// GEN-2b, GEN-8: a call with no pending input needs its place
+    /// to decide its open result. It cannot itself supply that place.
+    pub(super) fn call_needs_result(&self, entry: &Expr) -> bool {
+        let ExprKind::Call { arguments, .. } = &entry.kind else {
+            return false;
+        };
+        !whole(&entry.ty)
+            && super::lifting::pending_function_inference(&entry.kind)
+            && !arguments
+                .iter()
+                .any(|argument| waiting_for_input(self, &argument.value))
+    }
 }
 
 /// GEN-7: graph traversal is preorder. Wait for a pending aggregate

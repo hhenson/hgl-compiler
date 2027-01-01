@@ -802,6 +802,22 @@ pub(super) fn branch_size(
     Some(fault.report(written.at, &what, Some("this type")))
 }
 
+/// GEN-7l, ERR-9: the first fault in `written`, a type that a call of the
+/// operator `name` at `at` gives as a generic argument, with what `given` gives
+/// the generic parameters of the declaration that the call is written in.
+pub(super) fn argument_size(
+    program: &Program,
+    written: &Type,
+    given: &[(Location, &Argument)],
+    (at, name): (Location, &str),
+) -> Option<Diagnostic> {
+    let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
+    let mut seen = Vec::new();
+    let fault = fault_in(program, written, (given, &own), (&[], 0), &mut seen, None)?;
+    let what = format!("this call of `{name}`");
+    Some(fault.report(at, &what, Some("a generic argument")))
+}
+
 /// Generic callables with a type written in the body whose list or
 /// window size names one of their generic parameters, directly or
 /// through a struct application: each instance gives those sizes a value

@@ -7,7 +7,7 @@ use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
 use crate::code::{
-    Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
+    Block, Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
 };
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
@@ -257,6 +257,65 @@ fn stay_typed(statements: &[&Statement]) {
     }
 }
 
+/// The block that the plan of a typed statement runs for its effect.
+fn planned_block(statement: &Statement) -> &Block {
+    stay_typed(&[statement]);
+    match statement.plan.as_deref() {
+        Some(StatementKind::Do { value, .. }) => match &value.kind {
+            ValueKind::Do(block, None, _) => block,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// FN-7, CTRL-5, CTRL-10: a call and a block that stand as statements of a hook have a
+/// plan beside the typed form, as the tail of a branch and a tail with a value do.
+#[test]
+fn a_call_and_a_block_of_a_hook_have_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"a\")
+        { write(\"b\")
+            12 // x }
+        if x > 1 { write(\"c\") }
+        return x
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let [call, block, choice, ..] = hook_statements(&lowered, "noted") else {
+        panic!("three statements");
+    };
+    let calls = |statement: &Statement| {
+        stay_typed(&[statement]);
+        assert!(matches!(
+            statement.plan.as_deref(),
+            Some(StatementKind::Do { value, effect: Effect::Void })
+                if matches!(value.kind, ValueKind::Call(_))
+        ));
+    };
+    calls(call);
+    let [inside, tail] = planned_block(block).statements.as_slice() else {
+        panic!("{block:?}");
+    };
+    calls(inside);
+    // The value of a tail is dropped, and its failure is not.
+    stay_typed(&[tail]);
+    assert!(matches!(
+        tail.plan.as_deref(),
+        Some(StatementKind::Do { value, effect: Effect::Drop }) if value.fails
+    ));
+    let StatementKind::If(choice) = &choice.kind else {
+        panic!("{choice:?}");
+    };
+    calls(&choice.then.statements[0]);
+}
+
 /// EXPR-3, CTRL-6, TIME-6: a `switch` of a hook, and an assignment to a part of a
 /// cell or a `var`, have a plan too. That of a part of `out` stays a publication.
 #[test]
@@ -298,8 +357,9 @@ fn kept(k: str, x: i64) -> dict<str, i64> {
     };
     assert_eq!(cases.len(), 2);
     for (_, arm) in cases {
-        let last = &arm.statements.last().unwrap().kind;
-        assert!(matches!(last, StatementKind::Leave));
+        // CTRL-5. The braces of an arm are a block that stands as a statement.
+        let last = planned_block(&arm.statements[0]).statements.last().unwrap();
+        assert!(matches!(last.kind, StatementKind::Leave));
     }
     assert!(matches!(
         statements("kept")[0].plan.as_deref(),

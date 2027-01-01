@@ -2458,7 +2458,8 @@ impl<'a> Typer<'a> {
         // be written in any order (TYPE-5).
         let order = declared_order(&assigned);
         GivenArguments {
-            source_contexts: source_contexts(places, &assigned, found, takes),
+            source_contexts: source_contexts(places, found, takes),
+            replayed_fields: replayed_fields(places, &assigned, takes),
             unfitted: vec![false; assigned.len()],
             dependent_pack: dependent.map(|(pack, _)| pack),
             assigned,
@@ -2587,14 +2588,7 @@ impl<'a> Typer<'a> {
             pattern: side,
             widenable: None,
         };
-        self.learn_from(
-            places,
-            &given.source_contexts,
-            &reading,
-            &offered,
-            learned,
-            takes,
-        );
+        self.learn_from(places, given, &reading, &offered, learned, takes);
     }
 
     /// The first reading of a callback: what its template already says of
@@ -2699,11 +2693,10 @@ impl<'a> Typer<'a> {
             pattern,
             widenable,
         } = *reading;
-        let contexts = &given.source_contexts;
         // A forwarded entry is already typed in the enclosing
         // instance. Its type informs inference like any other input.
         if let Some(value) = &given.values[position] {
-            self.learn_from(places, contexts, reading, value, learned, takes);
+            self.learn_from(places, given, reading, value, learned, takes);
             return None;
         }
         let read_as = first_place(
@@ -2733,7 +2726,7 @@ impl<'a> Typer<'a> {
         // it slices says what T is. It is read there, where it is written.
         if let Some(value) = self.sliced_value(node, &read_as, false) {
             let value = as_given(value);
-            self.learn_from(places, contexts, reading, &value, learned, takes);
+            self.learn_from(places, given, reading, &value, learned, takes);
             return None;
         }
         // With an ordered block among the arguments, every one is read
@@ -2753,7 +2746,7 @@ impl<'a> Typer<'a> {
             if self.may_reread() {
                 let mark = self.mark();
                 let value = as_given(self.read_at_place(places, node, &read_as));
-                self.learn_from(places, contexts, reading, &value, learned, takes);
+                self.learn_from(places, given, reading, &value, learned, takes);
                 self.take_back(mark, false);
             }
             return None;
@@ -2761,7 +2754,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mark = widenable.is_some().then(|| self.mark());
         let value = as_given(self.read_at_place(places, node, &read_as));
-        self.learn_from(places, contexts, reading, &value, learned, takes);
+        self.learn_from(places, given, reading, &value, learned, takes);
         if let Some(mark) = mark
             && self.reads_field_again(&value, widenable, &learned.found, reported)
         {
@@ -2802,7 +2795,7 @@ impl<'a> Typer<'a> {
     fn learn_from<'s>(
         &self,
         places: &Places<'s>,
-        source_contexts: &[&Type],
+        given: &GivenArguments<'s>,
         reading: &FirstReading,
         value: &Expr,
         learned: &mut Learned<'s>,
@@ -2850,7 +2843,9 @@ impl<'a> Typer<'a> {
                 &mut learned.found,
                 |generic, binding, actual| {
                     let at = generics[generic].at;
-                    let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
+                    // GEN-1c: a field without a type of its own is read again
+                    // in the instance, and holds the struct at nothing.
+                    let fixed = given.source_contexts.iter().any(|ty| mentions(ty, &[at]));
                     if self.widen_or_reopen(binding, actual, unsettled && !fixed) {
                         learned.reopened.push(at);
                     }
@@ -2921,7 +2916,7 @@ impl<'a> Typer<'a> {
             }
             if learned.late.contains(&generic.at)
                 && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
-                && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))
+                && !given.reads_at_source(generic.at)
             {
                 // GEN-2 and GEN-12: the earlier unresolved
                 // input gets the first opportunity to bind
@@ -4206,6 +4201,21 @@ struct GivenArguments<'s> {
     /// The types of places that the source pass reads with what the
     /// arguments alone say: a parameter one names is not left for later.
     source_contexts: Vec<&'s Type>,
+    /// The types of the constructor's fields that have no type of their own,
+    /// as of `null` or `ok(1)`. The source pass reads these too, but a struct
+    /// that a later field widens has them read again (`Typer::reopened_field`).
+    replayed_fields: Vec<&'s Type>,
+}
+
+impl GivenArguments<'_> {
+    /// Whether the source pass reads a place that names the parameter
+    /// declared at `at`, which is then not left for the instance to decide.
+    fn reads_at_source(&self, at: Location) -> bool {
+        self.source_contexts
+            .iter()
+            .chain(&self.replayed_fields)
+            .any(|ty| mentions(ty, &[at]))
+    }
 }
 
 /// What the arguments read so far say of a call's generic parameters.
@@ -4540,7 +4550,6 @@ pub(super) fn known_arguments<'r>(
 /// argument inference over the result payload fallback, too.
 fn source_contexts<'s>(
     places: &Places<'s>,
-    assigned: &[Assigned],
     found: &[Option<Argument>],
     takes: Takes,
 ) -> Vec<&'s Type> {
@@ -4561,13 +4570,9 @@ fn source_contexts<'s>(
         .chain(places.result_fallback.iter().map(|(result, _)| *result))
         .collect();
     if takes == Takes::Fields {
-        // Constructor replay completes type arguments and fits
-        // typed fields. Context-only fields and dependent generic
-        // defaults still need their original source reading.
-        contexts.extend(assigned.iter().filter_map(|field| {
-            let slot = field.slot?;
-            field_needs_argument_place(&field.value).then_some(patterns[slot])
-        }));
+        // Constructor replay completes type arguments and fits typed
+        // fields. Dependent generic defaults still need their original
+        // source reading.
         contexts.extend(generics.iter().zip(&places.defaults).filter_map(
             |(generic, default)| match (&generic.kind, default) {
                 (GenericKind::Value(ty), Some(_)) => Some(ty),
@@ -4576,6 +4581,19 @@ fn source_contexts<'s>(
         ));
     }
     contexts
+}
+
+/// The types of the fields that a constructor is given with no type of their
+/// own (`GivenArguments::replayed_fields`).
+fn replayed_fields<'s>(places: &Places<'s>, assigned: &[Assigned], takes: Takes) -> Vec<&'s Type> {
+    if takes != Takes::Fields {
+        return Vec::new();
+    }
+    let fields = assigned.iter().filter_map(|field| {
+        let slot = field.slot?;
+        field_needs_argument_place(&field.value).then_some(places.patterns[slot])
+    });
+    fields.collect()
 }
 
 /// What an argument is read as before its place, `pattern`, is known.
