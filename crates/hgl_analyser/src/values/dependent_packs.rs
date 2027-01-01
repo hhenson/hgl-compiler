@@ -2,13 +2,14 @@
 
 use super::modes::Modes;
 use crate::body::TokenSite;
+use crate::near_names::{among_given, among_names};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::operands::SourceOperands;
 use crate::values::tables::BranchTables;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location, Section};
 
 use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
@@ -156,6 +157,8 @@ pub(super) enum InputMatch {
 pub(super) struct OperatorFault {
     pub(super) callback: usize,
     pub(super) supplied: Vec<usize>,
+    /// The names that the pack's `without` keeps from the callback.
+    pub(super) without: Vec<String>,
     pub(super) fault: Fault,
 }
 
@@ -222,6 +225,7 @@ pub(super) fn operator_packs(
                 OperatorFault {
                     callback,
                     supplied: supplied.clone(),
+                    without: without.iter().map(ToString::to_string).collect(),
                     fault,
                 }
             })?;
@@ -289,6 +293,7 @@ pub(super) fn operator_packs(
                 return Err(OperatorFault {
                     callback,
                     supplied: Vec::new(),
+                    without: Vec::new(),
                     fault: Fault::Cardinality {
                         parameter: index,
                         count,
@@ -578,7 +583,7 @@ impl<'a> Typer<'a> {
                                 (at, entry.name_text())
                             })
                             .collect();
-                        self.dependent_fault((name, list), &callback, &sites, &fault)
+                        self.dependent_fault((name, list), &callback, (&sites, &excluded), &fault)
                     }
                 }
             }
@@ -1163,7 +1168,9 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|&index| (given[index].value.at, given[index].key.name()))
             .collect();
-        self.dependent_fault(call, &given[fault.callback].value, &sites, &fault.fault);
+        let without: Vec<&str> = fault.without.iter().map(String::as_str).collect();
+        let callback = &given[fault.callback].value;
+        self.dependent_fault(call, callback, (&sites, &without), &fault.fault);
     }
 
     /// Report callback matching problems at their original argument.
@@ -1171,7 +1178,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         callback: &Expr,
-        supplied: &[(Location, Option<&str>)],
+        (supplied, without): (&[(Location, Option<&str>)], &[&str]),
         fault: &Fault,
     ) {
         let call = Location::new(self.env.file, name.span);
@@ -1221,6 +1228,10 @@ impl<'a> Typer<'a> {
                     given_name(index)
                 ),
                 "FN-8",
+            )
+            .seeking(
+                given_name(index),
+                among_available(callback, list.owner, supplied, without),
             ),
             Fault::Duplicate(index) => error(
                 Category::Name,
@@ -1453,6 +1464,54 @@ pub(super) fn reflected_argument(
         });
     }
     pack
+}
+
+/// What an unknown name among the arguments `supplied` to `callback` may be: a
+/// parameter of it that neither another argument nor `without` takes (FN-8).
+fn among_available(
+    callback: &Expr,
+    owner: crate::body::OwnerId,
+    supplied: &[(Location, Option<&str>)],
+    without: &[&str],
+) -> Option<Among> {
+    let (ExprKind::StaticCallable(callee), Type::Function(actual)) = (&callback.kind, &callback.ty)
+    else {
+        return None;
+    };
+    let named = supplied.iter().filter_map(|(_, name)| *name);
+    let taken: Vec<String> = named
+        .chain(without.iter().copied())
+        .map(String::from)
+        .collect();
+    let positions = supplied.iter().filter(|(_, name)| name.is_none()).count();
+    let declared = match &**callee {
+        Callee::Function {
+            module,
+            declaration,
+            ..
+        } => (*module, *declaration),
+        // Its inputs have the names of the operator's parameters.
+        Callee::Candidate { operator, .. } => *operator,
+        // Its parameters are written in this call.
+        Callee::Anonymous(_) => {
+            let names = actual.parameters.iter().filter_map(|input| input.name());
+            let free = names.filter(|name| !taken.iter().any(|one| one == *name));
+            return Some(among_names(
+                "the callback",
+                "a parameter",
+                free.skip(positions),
+            ));
+        }
+        _ => return None,
+    };
+    let taken = (taken, positions);
+    Some(among_given(
+        "the callback",
+        declared,
+        owner,
+        Section::Callback,
+        taken,
+    ))
 }
 
 /// Match the compile-time arguments of a dependent call (FN-8). Input

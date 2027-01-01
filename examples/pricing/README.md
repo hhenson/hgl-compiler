@@ -52,6 +52,26 @@ struct Quote {
 }
 ```
 
+A read of a field that the struct has not is rejected ([EXPR-7][expressions]).
+With this line at the end of `pricing.hgl`,
+
+```hgl no-run
+const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
+```
+
+`hgl check .` names the field that was probably meant:
+
+```text
+error[name/member.unknown]: `Quote` has no field `bdi`
+    ┌─ ./pricing.hgl:471:49
+    │
+471 │ const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
+    │                                                 ^^^
+    │
+    = rule EXPR-7
+    = `Quote` has a field `bid`
+```
+
 The arithmetic is in value functions. A `const fn` takes ordinary values
 and gives one ([FN-1][functions]); it knows nothing of time:
 

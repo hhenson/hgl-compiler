@@ -25,6 +25,7 @@
 pub mod apart;
 pub mod assemble;
 pub mod body;
+pub mod candidate_options;
 pub mod canonical;
 pub mod declare;
 pub mod error_codes;

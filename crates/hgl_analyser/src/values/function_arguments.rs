@@ -12,13 +12,13 @@ use super::fit::{
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
-use crate::near_names::among_names;
+use crate::near_names::among_given;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location, Section};
 
 use super::call_terms::{
     CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
@@ -871,27 +871,8 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    let parameters = public.parameters.iter().filter(|parameter| {
-                        let name = Some(parameter.name.as_str());
-                        parameter.pack.is_none()
-                            && !parameter.configuration
-                            && !given.iter().any(|other| other.key.name() == name)
-                    });
-                    let names = parameters.map(|parameter| &parameter.name);
-                    let of = format!("`{}`", name.text);
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Name,
-                            codes::ARGUMENT_UNKNOWN,
-                            argument.value.at,
-                            format!(
-                                "`{}` has no parameter named `{unknown}`",
-                                name.text.as_ref()
-                            ),
-                            "EXPR-2",
-                        )
-                        .seeking(unknown, among_names(of, "a parameter", names)),
-                    );
+                    let at = argument.value.at;
+                    self.unknown_input(name, operator, &given, (unknown, at));
                     return None;
                 }
             }
@@ -904,6 +885,37 @@ impl<'a> Typer<'a> {
             .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
+    }
+
+    /// Reports the input `unknown` of a function type, at `at`, that the
+    /// operator `name` given for it has not (EXPR-2). `given` are all of them.
+    fn unknown_input(
+        &mut self,
+        name: &TokenSite,
+        operator: OperatorRef,
+        given: &[Given],
+        (unknown, at): (&str, Location),
+    ) {
+        let named = given.iter().filter_map(|one| one.key.name());
+        let taken: Vec<String> = named.map(String::from).collect();
+        let positions = given.len() - taken.len();
+        let near = among_given(
+            &format!("`{}`", name.text),
+            (operator.module, operator.declaration),
+            self.env.declaration.typing_owner(),
+            Section::Reference,
+            (taken, positions),
+        );
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::ARGUMENT_UNKNOWN,
+                at,
+                format!("`{}` has no parameter named `{unknown}`", name.text),
+                "EXPR-2",
+            )
+            .seeking(unknown, near),
+        );
     }
 
     /// FN-17, GEN-5: the report of the operator `name`, given at `at` as a
@@ -1567,13 +1579,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|input| input.name() == Some(text))
         };
-        let near = std::cell::OnceCell::new();
         let unknown = |text: &str, at| {
-            let near = near.get_or_init(|| {
-                let inputs = template.parameters.iter();
-                let names = inputs.filter_map(|input| input.name());
-                among_names(format!("`{}`", name.text), "a parameter", names)
-            });
             error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
@@ -1584,7 +1590,6 @@ impl<'a> Typer<'a> {
                 ),
                 "FN-17",
             )
-            .seeking(text, near.clone())
         };
         let before = self.results.diagnostics.len();
         for (_, given, _) in self.call_entries(list) {

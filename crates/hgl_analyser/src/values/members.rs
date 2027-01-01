@@ -7,7 +7,7 @@ use crate::declared::MemberTypes;
 use crate::near_names::{among_members, among_names};
 use crate::obligations::Need;
 use crate::substitution::{substitute_with_members, substitute_within, weight};
-use crate::values::deltas::DeltaProperties;
+use crate::values::deltas::{DeltaProperties, among_properties};
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use std::collections::HashSet;
@@ -604,13 +604,21 @@ impl<'a> Typer<'a> {
             && matches!(resolved.0, ExprKind::Unread)
             && self.results.diagnostics.len() == reported
         {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{ty}` has no field `{name}`"),
-                "EXPR-7",
-            ));
+            let properties = match &ty {
+                Type::Delta(of) => self.env.program.delta_properties(of),
+                _ => None,
+            };
+            let near = properties.map(|properties| among_properties(&ty, &properties));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{ty}` has no field `{name}`"),
+                    "EXPR-7",
+                )
+                .seeking(name, near),
+            );
         }
         resolved
     }

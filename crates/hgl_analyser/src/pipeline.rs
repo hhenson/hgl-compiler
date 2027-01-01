@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::nearest::Allowance;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
@@ -51,6 +52,9 @@ struct Asked<'a> {
     /// Beside `surviving`: a place in the one function or test whose body is
     /// not what it is there (CTRL-6).
     replaced: Option<Location>,
+    /// What the search for near names may still cost, where this is one of
+    /// several readings of a program.
+    allowance: Option<&'a Allowance>,
 }
 
 impl From<View> for Asked<'_> {
@@ -60,6 +64,7 @@ impl From<View> for Asked<'_> {
             reports: None,
             surviving: None,
             replaced: None,
+            allowance: None,
         }
     }
 }
@@ -544,6 +549,10 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     if values::resolve_declared_type_queries(program, diagnostics) {
         declared::refresh_members(program);
     }
+    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    if values::settle_declared_comparisons(program) {
+        declared::refresh_members(program);
+    }
     // SVC-35, TYPE-18: the constants a `serves` writes, once the types
     // their places and their queries have are known.
     values::settle_served_arguments(program, diagnostics);
@@ -569,6 +578,7 @@ fn analyse_store(
     asked: Asked<'_>,
 ) -> (Program, ProgramKeys) {
     let unbound = store;
+    let own_allowance = Allowance::default();
     let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
@@ -626,8 +636,13 @@ fn analyse_store(
     // Every report of this analysis is made. The names are looked for in the
     // store they were resolved in, before the test declarations go. Of a program
     // only supposed (CTRL-6) nobody reads the reports.
+    if separate {
+        // Independent readings replace these below.
+        diagnostics.truncate(before_bodies);
+    }
+    let allowance = asked.allowance.unwrap_or(&own_allowance);
     if asked.replaced.is_none() {
-        near_names::suggest(&program, unbound, diagnostics);
+        near_names::suggest(&program, unbound, allowance, diagnostics);
     }
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
@@ -636,8 +651,7 @@ fn analyse_store(
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
-        // Replace those reports with the ones from independent readings.
-        diagnostics.truncate(before_bodies);
+        // Those reports are gone: the ones from independent readings follow.
         keys.clear();
         for module in program.modules.iter().filter(|unit| unit.application) {
             let mut single = (**unbound).clone();
@@ -659,6 +673,7 @@ fn analyse_store(
                 &mut local,
                 Asked {
                     reports: None,
+                    allowance: Some(allowance),
                     ..asked
                 },
             );

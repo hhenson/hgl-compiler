@@ -4,12 +4,10 @@
 //! stands is the declaration walk's (`declare`), and what two of them
 //! serve is admission's (hgl-compiler#1997).
 
-use crate::near_names::among_names;
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Location};
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use hgl_diagnostics::{Category, Location, Section};
 
 use super::Typer;
 use super::operands::SourceUse;
@@ -201,7 +199,12 @@ impl Typer<'_> {
                     .with_note("an adaptor's own options follow its name")
                     .seeking(
                         word,
-                        among_names("`bind`", "an option", BOUNDS.iter().map(|(name, _)| *name)),
+                        among_unwritten(
+                            "`bind`",
+                            "an option",
+                            BOUNDS.iter().map(|(name, _)| *name),
+                            (node.owner, node.used),
+                        ),
                     ),
                 );
             }
@@ -303,17 +306,6 @@ impl Typer<'_> {
     ) -> ExprKind {
         let mut given: Vec<(usize, Location)> = Vec::new();
         let mut arguments = Vec::new();
-        // The options not given, listed once for the reports of this target.
-        let options = OnceCell::new();
-        let options_of = || {
-            let written: HashSet<String> = target
-                .configuration()
-                .map(|(option, _)| option.text.to_string())
-                .collect();
-            let names = signature.parameters.iter().map(|parameter| &parameter.name);
-            let names = names.filter(|name| !written.contains(*name));
-            among_names(format!("`{}`", name.text), "an option", names)
-        };
         for (option, value) in target.configuration().collect::<Vec<_>>() {
             let at = Location::new(self.env.file, option.span);
             let word = option.text.as_ref();
@@ -328,6 +320,7 @@ impl Typer<'_> {
                     .map(|(_, first)| *first)
             });
             if place.is_none() {
+                let call = (target.owner, target.used);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -336,7 +329,7 @@ impl Typer<'_> {
                         format!("`{}` has no option `{word}`", name.text),
                         "SVC-11",
                     )
-                    .seeking(word, options.get_or_init(options_of).clone()),
+                    .seeking(word, among_call(&name.text, None, call, Section::Options)),
                 );
             }
             if let Some(first) = first {

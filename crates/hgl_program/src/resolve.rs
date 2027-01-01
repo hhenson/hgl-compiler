@@ -34,8 +34,8 @@ use hgl_source::{FileId, Span};
 use crate::RUN_CONFIG;
 use crate::body::origin::Origin;
 use crate::body::terms::{
-    Binder, CollectionMode, CoreName, Head, Input, IterationKind, Match, NameKey, Operand, Policy,
-    Predicate, Primitive, Role as InputRole, StaticChoice, TypeConstructor,
+    Binder, CollectionMode, CoreName, Head, Input, IterationKind, Match, NameKey, Operand, Passing,
+    Policy, Predicate, Primitive, Role as InputRole, StaticChoice, TypeConstructor,
 };
 use crate::body::walk::{self, own};
 use crate::body::{
@@ -607,10 +607,14 @@ impl Search<'_> {
 enum Place {
     /// An ordinary value is read: a local or a constant (UNIT-13).
     Value,
+    /// The place of an assignment (EXPR-3).
+    Assigned,
     /// The receiver of `.member`: a value, or an enum (TYPE-7).
     Receiver,
     /// An argument: a value, or a function or an operator (FN-17).
     Argument,
+    /// A spread argument: a pack, or a value that is spread (FN-19).
+    Spread,
     /// What a call calls or a construction constructs.
     Callee,
     /// A function or an operator, where nothing else can be named: `f<...>`
@@ -618,12 +622,23 @@ enum Place {
     Function,
     /// What an `instantiate` item asks for (GEN-8).
     Instantiation,
-    /// A written type with no generic arguments.
-    Type,
+    /// A written type with no generic arguments. The type of a parameter has
+    /// forms of its own (TYPE-12).
+    Type {
+        /// True where it is the whole type of a parameter.
+        parameter: bool,
+    },
     /// A written type with generic arguments.
-    AppliedType,
+    AppliedType {
+        /// True where it is the whole type of a parameter.
+        parameter: bool,
+    },
     /// A generic argument: a type or a constant (GEN-14).
     Generic,
+    /// A type pack that is expanded, `...Ts` (GEN-10).
+    Expansion,
+    /// The element type of a pack parameter: a type or a type pack (FN-8).
+    PackElement,
     /// A parent of a struct (TYPE-5).
     Parent,
     /// What a `bind` names (SVC-11).
@@ -633,39 +648,16 @@ enum Place {
 }
 
 impl Place {
-    /// True where a declaration of `kind` can stand here.
-    fn takes(self, kind: DeclarationKind) -> bool {
-        let ty = matches!(
-            kind,
-            DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
-        );
-        let constant = kind == DeclarationKind::Constant;
-        match self {
-            Place::Value => constant,
-            Place::Receiver => constant || kind == DeclarationKind::Enum,
-            Place::Argument => constant || names_callable(kind),
-            Place::Callee => {
-                names_callable(kind)
-                    || matches!(kind, DeclarationKind::Struct | DeclarationKind::Enum)
-            }
-            Place::Function => names_callable(kind),
-            Place::Instantiation => names_callable(kind) || kind == DeclarationKind::Struct,
-            Place::Type => ty,
-            // An enum has no generic parameters.
-            Place::AppliedType => ty && kind != DeclarationKind::Enum,
-            Place::Generic => ty || constant,
-            Place::Parent => kind == DeclarationKind::Struct,
-            Place::Adaptor => kind.is_adaptor(),
-            Place::Interface => kind.interface().is_some(),
-        }
-    }
-
-    /// The reserved words that name a type here (TYPE-1). Left out are those
-    /// that only some places take, `signal` and `endpoint` among them.
+    /// The words of the language that name a type here (TYPE-1, TYPE-18).
     fn words(self) -> Vec<&'static str> {
+        let whole = Scalar::ALL.into_iter().map(Scalar::as_str);
         match self {
-            Place::Type | Place::Generic => Scalar::ALL.into_iter().map(Scalar::as_str).collect(),
-            Place::AppliedType => vec![
+            Place::Type { parameter } => whole
+                .chain(["Type", "error"])
+                .chain(parameter.then_some("signal"))
+                .collect(),
+            Place::Generic | Place::PackElement => whole.chain(["Type", "error"]).collect(),
+            Place::AppliedType { parameter } => [
                 "atomic",
                 "tuple",
                 "list",
@@ -674,7 +666,10 @@ impl Place {
                 "rolling_window",
                 "result",
                 "delta",
-            ],
+            ]
+            .into_iter()
+            .chain(parameter.then_some("endpoint"))
+            .collect(),
             _ => Vec::new(),
         }
     }
@@ -1534,6 +1529,8 @@ impl<'a> Resolver<'a> {
         // walk of the body reports what it finds.
         let frames = std::mem::take(&mut self.frames);
         let before = self.diagnostics.len();
+        // What is not found here is looked for where the body is walked.
+        let search = self.search.take();
         let mut found = Vec::new();
         for node in crate::body::walk::written(body, roots) {
             let Term::Apply {
@@ -1577,6 +1574,7 @@ impl<'a> Resolver<'a> {
         }
         self.diagnostics.truncate(before);
         self.frames = frames;
+        self.search = search;
         found
     }
 
@@ -3877,8 +3875,10 @@ impl<'a> Resolver<'a> {
         let file = &self.module.files[self.file];
         let aliases = file.imports.iter().map(|import| import.name.as_str());
         let note = nearest(&alias.text, aliases, search.allowance, |name| {
-            // A local of the name hides the alias.
+            // A local of the name hides the alias, and so does a parameter
+            // that a default cannot read (UNIT-7).
             file.alias(name).is_some()
+                && !self.hidden.contains_key(name)
                 && !self
                     .frames
                     .iter()
@@ -3902,7 +3902,7 @@ impl<'a> Resolver<'a> {
             target,
             &name.text,
             search.allowance,
-            |declared| place.takes(declared.kind),
+            |declared| self.takes(declared, place),
         );
         self.found_near(at, note);
     }
@@ -3938,7 +3938,7 @@ impl<'a> Resolver<'a> {
             return self
                 .public(target, name)
                 .iter()
-                .any(|&index| place.takes(declarations[index].kind))
+                .any(|&index| self.takes(&declarations[index], place))
                 .then(|| format!("`{name}` is imported from module `{}`", import.from));
         }
         let of_test = self.test_declarations(name);
@@ -3948,7 +3948,7 @@ impl<'a> Resolver<'a> {
                 .iter()
                 .map(|&index| &self.module.declarations[index])
                 .find(|declared| {
-                    (self.in_test || !declared.test_only) && place.takes(declared.kind)
+                    (self.in_test || !declared.test_only) && self.takes(declared, place)
                 })?;
             let scope = if of_test.is_some() { "test" } else { "module" };
             let line = self.at_line(declared.at);
@@ -3960,7 +3960,7 @@ impl<'a> Resolver<'a> {
             if !public.is_empty() {
                 return public
                     .iter()
-                    .any(|&index| place.takes(declarations[index].kind))
+                    .any(|&index| self.takes(&declarations[index], place))
                     .then(|| format!("`{name}` is declared in module `{}`", Program::CORE));
             }
         }
@@ -3984,36 +3984,110 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// True where the local bound at `at` can stand at `place`.
-    fn local_stands(&self, at: Location, kind: LocalKind, place: Place) -> bool {
-        let generic = kind == LocalKind::GenericParameter;
+    /// True where `declared` can stand at `place`.
+    fn takes(&self, declared: &crate::Declaration, place: Place) -> bool {
+        let kind = declared.kind;
+        let structure = kind == DeclarationKind::Struct;
+        let constant = kind == DeclarationKind::Constant;
+        let of_type = || match declared.owner {
+            Some(owner) => self.store.owner(owner).declaration.generics.as_slice(),
+            None => &[],
+        };
+        // GEN-2: a generic struct is given all its arguments. A pack alone
+        // may be given none (GEN-10).
+        let bare = || {
+            let of_type = of_type();
+            let pack =
+                |one: &Binder| one.policy == Policy::GenericPack && one.cardinality.is_none();
+            structure && of_type.iter().all(pack)
+                || matches!(kind, DeclarationKind::Enum | DeclarationKind::NativeType)
+        };
+        // SVC-10: an adaptor reads and assigns through an interface's name.
+        let served =
+            || kind.interface().is_some() && self.body().declaration.role == OwnerRole::Adaptor;
         match place {
-            Place::Value | Place::Receiver | Place::Argument => {
-                !generic || self.generic_policy(at) == Some(Policy::GenericValue)
-            }
-            Place::Callee | Place::Function => !generic && self.binds_function(at),
-            Place::Type => generic && self.generic_policy(at) != Some(Policy::GenericValue),
-            Place::Generic => generic,
-            Place::AppliedType
-            | Place::Instantiation
-            | Place::Parent
-            | Place::Adaptor
-            | Place::Interface => false,
+            Place::Value | Place::Spread => constant,
+            Place::Assigned => served(),
+            Place::Receiver => constant || kind == DeclarationKind::Enum || served(),
+            Place::Argument => constant || names_callable(kind),
+            Place::Callee => names_callable(kind) || structure || kind == DeclarationKind::Enum,
+            Place::Function => names_callable(kind),
+            Place::Instantiation => names_callable(kind) || structure,
+            Place::Type { .. } | Place::PackElement => bare(),
+            Place::AppliedType { .. } => structure && !of_type().is_empty(),
+            Place::Generic => constant || bare(),
+            Place::Parent => structure && bare(),
+            Place::Expansion => false,
+            Place::Adaptor => kind.is_adaptor(),
+            Place::Interface => kind.interface().is_some(),
         }
     }
 
-    /// FN-17: whether the local bound at `at` is written as a function: with
-    /// a function type, or as an anonymous function.
-    fn binds_function(&self, at: Location) -> bool {
+    /// True where the local bound at `at` can stand at `place`.
+    fn local_stands(&self, at: Location, kind: LocalKind, place: Place) -> bool {
+        if kind == LocalKind::GenericParameter {
+            let policy = self.generic_policy(at);
+            return match place {
+                Place::Value | Place::Receiver | Place::Argument => {
+                    policy == Some(Policy::GenericValue)
+                }
+                Place::Type { .. } => {
+                    !matches!(policy, Some(Policy::GenericValue | Policy::GenericPack))
+                }
+                Place::PackElement => policy != Some(Policy::GenericValue),
+                Place::Generic => policy != Some(Policy::GenericPack),
+                Place::Expansion => policy == Some(Policy::GenericPack),
+                _ => false,
+            };
+        }
+        // The key of a pack in a requirement is no value (GEN-17).
+        if kind == LocalKind::PackKey {
+            return false;
+        }
+        let binder = self.binder_at(at);
+        let pack = binder.is_some_and(|binder| binder.policy == Policy::Pack);
+        let function = binder.is_some_and(|binder| self.binds_function(binder));
+        let out = kind == LocalKind::Inject(Injectable::Out);
+        match place {
+            // FN-17, FN-19: a function and a pack are no ordinary values, and
+            // of what `inject` binds only `out` is read whole (TIME-7).
+            Place::Value => !pack && !function && (out || kind.injected().is_none()),
+            Place::Receiver => !pack && !function,
+            Place::Argument => !pack,
+            Place::Spread => !function && kind.injected().is_none(),
+            Place::Assigned => {
+                let var = binder.is_some_and(|binder| binder.passing == Passing::Var);
+                out || var || matches!(kind, LocalKind::Var | LocalKind::State | LocalKind::Cache)
+            }
+            Place::Callee | Place::Function => function,
+            _ => false,
+        }
+    }
+
+    /// The binder of the parameter or local bound at `at`, in the owner being
+    /// walked.
+    fn binder_at(&self, at: Location) -> Option<&Binder> {
         let body = self.body();
-        let parameter = parameters(body).into_iter().find(|parameter| {
-            parameter
+        let here = |binder: &&Binder| {
+            binder
                 .parameter_name()
                 .is_some_and(|name| name.span == at.span)
-        });
-        let Some(binder) = parameter.or_else(|| local_at(body, at)) else {
-            return false;
         };
+        let inner = body.terms.iter().filter_map(|term| match term {
+            Term::Lambda { params, .. } => Some(params),
+            _ => None,
+        });
+        parameters(body)
+            .into_iter()
+            .chain(inner.flatten())
+            .find(here)
+            .or_else(|| local_at(body, at))
+    }
+
+    /// FN-17: whether `binder` is written as a function: with a function type,
+    /// or as an anonymous function.
+    fn binds_function(&self, binder: &Binder) -> bool {
+        let body = self.body();
         match (binder.annotation, binder.default) {
             (Some(written), _) => matches!(
                 body.term(own(body, written).term),
@@ -4041,33 +4115,62 @@ impl<'a> Resolver<'a> {
             term,
             at: body.term_site(term),
         };
-        let written = if type_position(body, site) {
-            Place::Type
+        let typed = type_position(body, site);
+        let written = if typed {
+            Place::Type { parameter: false }
         } else {
             Place::Value
+        };
+        // The whole type of a parameter, and whether that is a pack.
+        let of_parameter = |term: TermId| {
+            let mut parameters = parameters(body).into_iter();
+            parameters
+                .find(|one| one.annotation.is_some_and(|written| written.term == term))
+                .map(|one| one.policy == Policy::Pack)
         };
         let (parent, edge) = match body.parents.holder(walk::outer_term(body, term)) {
             Some((Holder::Root(Slot::Base(_)), _)) => return Place::Parent,
             Some((Holder::Root(Slot::Served(_)), _)) => return Place::Interface,
+            Some((Holder::Root(Slot::ParamType(_) | Slot::ConfigType(_)), _)) => {
+                return match of_parameter(term) {
+                    Some(true) => Place::PackElement,
+                    parameter => Place::Type {
+                        parameter: parameter.is_some(),
+                    },
+                };
+            }
             Some((Holder::Term { parent, edge }, _)) => (parent, edge),
             _ => return written,
         };
         let Term::Apply { head, inputs } = body.term(parent.term) else {
             return written;
         };
-        let role = match edge {
+        let (role, origin) = match edge {
             Edge::Callee if self.term_form(parent.term) == WrittenForm::BindTarget => {
                 return Place::Adaptor;
             }
             Edge::Callee => return Place::Callee,
-            Edge::Input(input) => &inputs[input].role,
+            Edge::Input(input) => (&inputs[input].role, inputs[input].at),
             _ => return written,
         };
         match (head, role) {
+            (_, InputRole::Generic) if body.origin(origin).form == WrittenForm::TypeExpansion => {
+                Place::Expansion
+            }
             (_, InputRole::Generic) => Place::Generic,
+            (_, InputRole::Spread) => Place::Spread,
+            (Head::Primitive(Primitive::Store), InputRole::Operand(Operand::Place)) => {
+                Place::Assigned
+            }
+            (
+                Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+                InputRole::Operand(Operand::ElementType),
+            ) => Place::PackElement,
             (Head::Primitive(Primitive::Specialize), InputRole::Operand(Operand::Callee)) => {
-                if written == Place::Type {
-                    Place::AppliedType
+                if typed {
+                    Place::AppliedType {
+                        parameter: of_parameter(parent.term) == Some(false),
+                    }
                 } else {
                     Place::Function
                 }
@@ -4086,7 +4189,7 @@ impl<'a> Resolver<'a> {
             (Head::Identity(CoreName::GetAttr), InputRole::Operand(Operand::Base)) => {
                 Place::Receiver
             }
-            (Head::Callable(_), _) if written == Place::Value => Place::Argument,
+            (Head::Callable(_), _) if !typed => Place::Argument,
             _ => written,
         }
     }

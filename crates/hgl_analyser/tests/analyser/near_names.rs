@@ -113,6 +113,164 @@ fn a_name_already_given_is_no_candidate() {
     );
 }
 
+/// EXPR-2, EXPR-10: an argument with no name takes the first parameter, which
+/// no name then gives, in the parentheses or in the braces.
+#[test]
+fn a_parameter_given_in_position_is_no_candidate() {
+    notes(
+        "const fn less(first: i64, second: i64 = 1) -> i64 => first - second\n\
+         const fn called() -> i64 => less(1, fisrt: 2)\n\
+         const fn braced() -> i64 => less{frist: 2}(1)\n\
+         const fn free() -> i64 => less(1, secnod: 2)\n",
+        &[
+            ("fisrt", None),
+            ("frist", None),
+            ("secnod", Some("`less` has a parameter `second`")),
+        ],
+    );
+}
+
+/// ERR-4: each part of an `error` is given once.
+#[test]
+fn a_part_of_an_error_is_named_once() {
+    notes(
+        "const fn failed() -> result<i64, error> => err(error(mesage: \"late\"))\n\
+         const fn again() -> result<i64, error> => err(error(message: \"late\", messgae: \"x\"))\n",
+        &[
+            ("mesage", Some("`error` has a parameter `message`")),
+            ("messgae", None),
+        ],
+    );
+}
+
+/// GEN-6, UNIT-10: an operator is called as a function is, and an option that
+/// a candidate alone declares is one of its names. Two instances read the
+/// call, and it is one report.
+#[test]
+fn an_operator_and_an_option_of_its_candidate() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         operator merged(left: i64, right: i64) -> i64\n\
+         impl const fn merged(left: i64, right: i64, scale: i64 = 1, offset: i64 = 0) -> i64 =>\n\
+         left * scale + right + offset\n\
+         const fn called() -> i64 => mregd(1, 2)\n\
+         const fn twice<T>(x: T) -> i64 => merged(1, 2, scael: 3)\n\
+         const fn both() -> i64 => twice(1) + twice(\"a\")\n",
+    )]);
+    let callee = report_of(&checked, "mregd");
+    assert_eq!(callee.code, "name/name.unknown");
+    assert_eq!(callee.rule, "UNIT-10");
+    assert_eq!(
+        callee.notes,
+        ["`merged` is declared in this module, at line 2"],
+        "{}",
+        checked.report
+    );
+    let option = report_of(&checked, "scael");
+    assert_eq!(option.code, "name/argument.unknown");
+    assert_eq!(option.notes, ["`merged` has a parameter `scale`"]);
+}
+
+/// FN-8: an argument that reaches a function given to the call. What the
+/// pack's `without` keeps from it is no candidate.
+#[test]
+fn a_parameter_of_a_callback() {
+    notes(
+        "const fn blast(face: str, depth: i64, charge: i64 = 2) -> i64 => depth * charge\n\
+         fn sum<R, ...Ps, ...As, const hold: str = \"face\">(\n\
+         f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n\
+         ) -> i64 => args[\"depth\"]\n\
+         fn near(x: i64) -> i64 {\n\
+         return sum(blast, x, chrage: 1)\n\
+         }\n\
+         fn kept(x: i64) -> i64 {\n\
+         return sum(blast, x, fcae: \"a\")\n\
+         }\n",
+        &[
+            ("chrage", Some("the callback has a parameter `charge`")),
+            ("fcae", None),
+        ],
+    );
+}
+
+/// FN-17: a parameter of a function type is called, and is no value.
+#[test]
+fn a_function_is_a_candidate_only_where_it_is_called() {
+    notes(
+        "const fn called(callback: const fn(x: i64) -> i64) -> i64 => callbcak(1)\n\
+         const fn read(callback: const fn(x: i64) -> i64) -> i64 => callbak + 1\n",
+        &[
+            ("callbcak", Some("`callback` is a parameter, at line 2")),
+            ("callbak", None),
+        ],
+    );
+}
+
+/// GEN-2, TYPE-18: a struct with no generic parameters takes no arguments, and
+/// a type pack is no one type. `Type` names a type of the language.
+#[test]
+fn a_type_fits_its_arguments() {
+    notes(
+        "struct Quote { bid: f64 }\n\
+         struct Holder<T> { value: T }\n\
+         const fn plain(x: Qoute<i64>) -> i64 => 1\n\
+         const fn bare(x: Hodler) -> i64 => 1\n\
+         const fn applied(x: Holdre<i64>) -> i64 => 1\n\
+         const fn packed<...Items>(x: Itmes, rest: ...Items) -> i64 => 1\n\
+         const fn described(x: Tyep) -> i64 => 1\n",
+        &[
+            ("Qoute", None),
+            ("Hodler", None),
+            (
+                "Holdre",
+                Some("`Holder` is declared in this module, at line 3"),
+            ),
+            ("Itmes", None),
+            ("Tyep", Some("`Type` is a type of the language")),
+        ],
+    );
+}
+
+/// TYPE-25: a part of a key is a field of its struct.
+#[test]
+fn a_part_of_a_key() {
+    notes(
+        "struct Bond {\n\
+         code: str\n\
+         rate: f64\n\
+         }\n\
+         fn kept(x: set<Bond with key {.cdoe}>) {}\n",
+        &[("cdoe", Some("`Bond` has a field `code`"))],
+    );
+}
+
+/// UNIT-12, UNIT-3: a `use` binds a name once, and closes no cycle. UNIT-7: a
+/// parameter hides an alias in a default.
+#[test]
+fn what_a_use_cannot_name_is_no_candidate() {
+    let pricing = "module pricing\n\
+                   use m::{own}\n\
+                   export const fn shared() -> i64 => 1\n";
+    let other = "module other\n\
+                 use pricing::{shared, shraed}\n\
+                 use pricing as prices\n\
+                 const fn hidden(prices: i64 = prcies::shared()) -> i64 => prices\n";
+    let source = "module m\n\
+                  use pricng::{shared}\n\
+                  export const fn own() -> i64 => 1\n";
+    let checked = check(&[
+        ("m.hgl", source),
+        ("other.hgl", other),
+        ("pricing.hgl", pricing),
+    ]);
+    assert!(report_of(&checked, "shraed").notes.is_empty());
+    for (written, near) in [("pricng", "`pricing`"), ("prcies", "`prices`")] {
+        let notes = &report_of(&checked, written).notes;
+        assert!(notes.iter().all(|note| !note.contains(near)), "{notes:?}");
+    }
+}
+
 /// TYPE-7: a member of an enum, and the enum itself as the receiver.
 #[test]
 fn members_of_an_enum() {
@@ -230,4 +388,27 @@ fn many_unknown_names_are_all_reported() {
     let noted = (checked.findings.iter()).filter(|finding| !finding.notes.is_empty());
     let noted = noted.count();
     assert!((1..1_000).contains(&noted), "{noted}");
+}
+
+/// So do calls with an unknown argument: a report holds no copy of the
+/// callee's names.
+#[test]
+fn many_unknown_arguments_are_all_reported() {
+    let parameters: Vec<String> = (0..500)
+        .map(|index| format!("parameter{index:04}: i64 = 1"))
+        .collect();
+    let mut source = format!(
+        "module m\nconst fn wide({}) -> i64 => parameter0000\n",
+        parameters.join(", ")
+    );
+    let count = 1_000;
+    for index in 0..count {
+        source += &format!("const fn call{index:04}() -> i64 => wide(paramteer0001: 1)\n");
+    }
+    let checked = check(&[("m.hgl", &source)]);
+    assert_eq!(checked.findings.len(), count);
+    let first = &checked.findings[0];
+    assert_eq!(first.notes, ["`wide` has a parameter `parameter0001`"]);
+    let last = &checked.findings[count - 1];
+    assert!(last.notes.is_empty(), "{:?}", last.notes);
 }

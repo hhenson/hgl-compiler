@@ -201,15 +201,60 @@ pub enum Among {
     Exports(usize),
     /// The fields, members or properties of a declaration of a module.
     Members(usize, usize),
-    /// These names.
+    /// The parameters, options or fields that a call can name.
+    Call(Box<CallNames>),
+    /// These few names.
     Names {
-        /// What has them, as the note writes it: `` `total` ``.
+        /// What has them, as the note writes it: `` `date` ``.
         of: String,
-        /// What each is: `a parameter`.
+        /// What each is: `a property`.
         noun: &'static str,
-        /// The names. `Arc` shares one list between the reports of a call.
-        names: Arc<[String]>,
+        /// The names.
+        names: Vec<String>,
+        /// The call that can write each once, if one does.
+        call: Option<CallSite>,
     },
+}
+
+/// A call as written: the numbers of its owner and its term in the analysed
+/// program.
+pub type CallSite = (u32, u32);
+
+/// An argument of a call under a name that nothing has. It says where the
+/// call and the callee are, and copies no name of theirs: a program can have
+/// as many such calls as its callee has parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallNames {
+    /// The callee as the note writes it: `` `total` ``.
+    pub of: Box<str>,
+    /// The module and declaration of the callee. `None` for the one that the
+    /// callee's name is bound to.
+    pub callee: Option<(usize, usize)>,
+    /// The call, whose other arguments each take a name away.
+    pub call: CallSite,
+    /// Where the name is written.
+    pub section: Section,
+    /// The names that are taken and the number of arguments without one, where
+    /// they are not those that the call writes for the callee.
+    pub taken: Option<(Vec<String>, usize)>,
+}
+
+/// Where a call writes an argument's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// In the parentheses, or a struct's keyed braces.
+    Arguments,
+    /// In the braces before them.
+    Braces,
+    /// In the braces of an operator whose operands stand elsewhere: after its
+    /// symbol, or in a requirement.
+    Configuration,
+    /// In the braces of a service or an adaptor that is named and not called.
+    Options,
+    /// Among the arguments that reach a function given to the call.
+    Callback,
+    /// Among the inputs of a function type that an operator is given for.
+    Reference,
 }
 
 /// The name that was probably meant, before and after it is looked for.
@@ -220,6 +265,20 @@ pub enum Suggestion {
     /// Found: this line is one of the report's notes.
     Note(String),
 }
+
+/// A report's [`Suggestion`], if it has one. It is no part of what the report
+/// is: two readings that differ in it alone report one problem, and a list
+/// that holds the one holds the other.
+#[derive(Debug, Clone, Default)]
+pub struct Suggested(Option<Box<Suggestion>>);
+
+impl PartialEq for Suggested {
+    fn eq(&self, _: &Suggested) -> bool {
+        true
+    }
+}
+
+impl Eq for Suggested {}
 
 /// One reported problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,8 +310,7 @@ pub struct Diagnostic {
     /// and are not what an `expect-error` annotation matches (TST-13).
     pub related: Vec<Related>,
     /// Of a report of an unknown name: the one that was probably meant.
-    /// Boxed, as few reports have one.
-    pub suggestion: Option<Box<Suggestion>>,
+    pub suggestion: Suggested,
 }
 
 impl Diagnostic {
@@ -276,7 +334,7 @@ impl Diagnostic {
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),
-            suggestion: None,
+            suggestion: Suggested::default(),
         }
     }
 
@@ -322,18 +380,18 @@ impl Diagnostic {
     /// Says that `name`, which nothing has, may be a misspelling of one of
     /// `among`. `None` leaves the report as it is.
     pub fn seeking(mut self, name: &str, among: impl Into<Option<Among>>) -> Diagnostic {
-        self.suggestion = among.into().map(|among| {
+        self.suggestion = Suggested(among.into().map(|among| {
             Box::new(Suggestion::Sought(Sought {
                 name: name.into(),
                 among,
             }))
-        });
+        }));
         self
     }
 
     /// The name still to be looked for, where there is one.
     pub fn sought(&self) -> Option<&Sought> {
-        match self.suggestion.as_deref() {
+        match self.suggestion.0.as_deref() {
             Some(Suggestion::Sought(sought)) => Some(sought),
             _ => None,
         }
@@ -371,7 +429,7 @@ impl Diagnostic {
 
     /// The notes, without the one that suggests a name.
     fn own_notes(&self) -> impl Iterator<Item = &String> {
-        let suggested = match self.suggestion.as_deref() {
+        let suggested = match self.suggestion.0.as_deref() {
             Some(Suggestion::Note(note)) => Some(note),
             _ => None,
         };
@@ -476,6 +534,20 @@ impl Diagnostics {
         self.items.remove(index)
     }
 
+    /// Says that the unknown names of `call`, among the diagnostics after the
+    /// first `from`, are of the declaration `callee`. For a struct that its
+    /// place names and the call does not.
+    pub fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
+        for item in self.items.iter_mut().skip(from) {
+            if let Some(Suggestion::Sought(sought)) = item.suggestion.0.as_deref_mut()
+                && let Among::Call(names) = &mut sought.among
+                && names.call == call
+            {
+                names.callee.get_or_insert(callee);
+            }
+        }
+    }
+
     /// Looks for each name still sought, and adds what `find` says of it to
     /// the notes of its report. `find` is given the report's place.
     pub fn settle_suggestions(
@@ -488,7 +560,7 @@ impl Diagnostics {
             };
             let note = find(item.primary, sought);
             item.notes.extend(note.clone());
-            item.suggestion = note.map(|note| Box::new(Suggestion::Note(note)));
+            item.suggestion = Suggested(note.map(|note| Box::new(Suggestion::Note(note))));
         }
     }
 
@@ -648,6 +720,10 @@ mod tests {
         assert!(*found != plain && found.same_report(&plain) && plain.same_report(found));
         assert_eq!((unfound, unsought), (&plain, &plain));
         assert!(!found.same_report(&plain.clone().with_note("more")));
+        // Before it is settled it does not count either.
+        let pending = plain.clone().seeking("totl", Among::Scope);
+        assert_eq!(pending, plain);
+        assert_eq!(pending, plain.seeking("totl", Among::Modules));
     }
 
     #[test]

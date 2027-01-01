@@ -220,6 +220,22 @@ impl Constants {
         }
     }
 
+    /// What reads a declaration that sees the candidates of `view`, for a
+    /// reader that sees others: nothing worked out yet, and the same record of
+    /// folded struct literals. `None` where the reader sees those already.
+    pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
+        if self.left_out.borrow().view() == view {
+            return None;
+        }
+        let apart = Self {
+            defer_type_queries: self.defer_type_queries,
+            folded_structs: self.folded_structs.clone(),
+            ..Self::default()
+        };
+        apart.see(view);
+        Some(apart)
+    }
+
     /// Reads on as a call that sees the candidates of `view` does (TST-1,
     /// UNIT-14). What a constant is computed from may differ in another view,
     /// so what was worked out in the last one is dropped.
@@ -5112,6 +5128,70 @@ fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
+/// Whether `value` holds a comparison of a constructed or named constant.
+pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
+    comparisons_in(value).next().is_some()
+}
+
+/// The left operand of each comparison in `value` that has a constructed or
+/// named constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    computed::copied_parts(value).filter_map(|part| match part {
+        ConstantValue::Binary(operator, left, right)
+            if operator.is_comparison()
+                && *operator != BinaryOperator::Membership
+                && (has_comparison_operand(left) || has_comparison_operand(right)) =>
+        {
+            Some(&**left)
+        }
+        _ => None,
+    })
+}
+
+/// Whether `value` is an operation on a named constant, or a read of an entry
+/// that a comparison of one decides: `XS[(if t == C { 0 } else { 1 })]`. Any
+/// other read of a part is kept as it is (UNIT-13), and so is one whose
+/// comparison the fields do not tell (OPS-14).
+fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
+    match value {
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..) => {
+            has_comparison_operand(value)
+        }
+        ConstantValue::Entry(..) | ConstantValue::Field(..) => {
+            holds_comparison(value) && comparisons_told(value, program)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the reader tells each comparison in `value` of a constructed or
+/// named constant ([`parts::compares_every_part`]).
+fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
+    comparisons_in(value).all(|operand| {
+        given_type(program, operand).is_some_and(|ty| parts::compares_every_part(program, &ty))
+    })
+}
+
+/// OPS-2, UNIT-13: `value`, an argument of a declared type, with each `==` of
+/// two struct constants worked out, now that the fields of structs are read.
+/// `None` where one is left in it. One that names a generic parameter waits for
+/// an instance (GEN-7).
+pub(crate) fn settled_comparison(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<ConstantValue> {
+    if !holds_comparison(value)
+        || crate::type_facts::symbolic(value)
+        || !comparisons_told(value, program)
+    {
+        return None;
+    }
+    let select = program.comparisons.compare;
+    let read = fold_instance_operation(value.clone(), program, constants, select);
+    (!holds_comparison(&read)).then_some(read)
+}
+
 /// OPS-12: settle a scoped read and retain errors for its required place.
 pub(crate) fn compared_read(
     mut read: Typed,
@@ -5119,11 +5199,7 @@ pub(crate) fn compared_read(
     constants: &Constants,
     select: CompareConstants,
 ) -> Typed {
-    if !matches!(
-        read.value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&read.value)
-    {
+    if !awaits_folding(&read.value, program) {
         return read;
     }
     let value = parts::read_out(&read.value, program, constants, Some(select));
@@ -5158,11 +5234,7 @@ pub(crate) fn fold_instance_operation(
     constants: &Constants,
     select: Option<CompareConstants>,
 ) -> ConstantValue {
-    if !matches!(
-        value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&value)
-    {
+    if !awaits_folding(&value, program) {
         return value;
     }
     let read = parts::read_out(&value, program, constants, select);

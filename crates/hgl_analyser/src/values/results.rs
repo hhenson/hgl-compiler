@@ -7,7 +7,7 @@
 use super::Written;
 use super::forms::tagged_side;
 use crate::body::{Term, TokenSite, terms::Literal, walk};
-use crate::near_names::among_names;
+use crate::near_names::{among_names, among_unwritten};
 use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 
@@ -367,6 +367,7 @@ impl<'a> Typer<'a> {
                 "message" => (&mut message, &text, message_place),
                 "code" => (&mut code, &optional, code_place),
                 other => {
+                    let call = (node.owner, node.used);
                     self.results.diagnostics.emit(
                         error(
                             Category::Name,
@@ -377,7 +378,7 @@ impl<'a> Typer<'a> {
                         )
                         .seeking(
                             other,
-                            among_names("`error`", "a parameter", ["message", "code"]),
+                            among_unwritten("`error`", "a parameter", ["message", "code"], call),
                         ),
                     );
                     self.expression_use(value, Some(&Type::Unknown));

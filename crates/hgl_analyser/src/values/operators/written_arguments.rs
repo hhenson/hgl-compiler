@@ -3,6 +3,8 @@
 //! during typing (EXPR-2, EXPR-5, GEN-8).
 
 use super::*;
+use crate::near_names::among_call;
+use hgl_diagnostics::Section;
 
 impl<'a> Typer<'a> {
     /// The arguments of an operator's call as they are written, each
@@ -50,8 +52,6 @@ impl<'a> Typer<'a> {
         };
         let mut positional = Vec::new();
         let mut named = Vec::new();
-        // What an unknown name may be, in parentheses and in braces.
-        let near = [std::cell::OnceCell::new(), std::cell::OnceCell::new()];
         let spreads = if before_spread {
             Vec::new()
         } else if let Some(entries) = supposed {
@@ -202,20 +202,13 @@ impl<'a> Typer<'a> {
                     };
                 if !known && !captured {
                     // After the function a name is one of the function's.
-                    let among = (brace || !function_given).then(|| {
-                        near[usize::from(brace)]
-                            .get_or_init(|| {
-                                let written = self.call_entries(list);
-                                let written = written
-                                    .iter()
-                                    .filter_map(|(_, name, _)| {
-                                        Some(name.as_ref()?.text.to_string())
-                                    })
-                                    .collect();
-                                options.near(&callee.text, &written, Some(public), brace)
-                            })
-                            .clone()
-                    });
+                    let section = if brace {
+                        Section::Braces
+                    } else {
+                        Section::Arguments
+                    };
+                    let among = (brace || !function_given)
+                        .then(|| among_call(&callee.text, None, (list.owner, list.used), section));
                     self.results.diagnostics.emit(
                         error(
                             Category::Name,

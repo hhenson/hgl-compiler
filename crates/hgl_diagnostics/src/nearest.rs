@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 /// What looking at one candidate costs, however short it is: finding it in
 /// its table costs more than comparing its length.
-const CANDIDATE: usize = 16;
+pub const CANDIDATE: usize = 16;
 
 /// How much all the searches of one analysis may cost together, in cells of
 /// edit-distance tables: about a tenth of a second.
@@ -33,7 +33,7 @@ impl Allowance {
     }
 
     /// Takes `cost`, or what is left. False where that was too little.
-    fn take(&self, cost: usize) -> bool {
+    pub fn take(&self, cost: usize) -> bool {
         let left = self.0.get();
         self.0.set(left.saturating_sub(cost));
         cost <= left
@@ -72,7 +72,7 @@ pub fn nearest<'a>(
         if !comparable {
             continue;
         }
-        let distance = strsim::osa_distance(written, candidate);
+        let distance = strsim::damerau_levenshtein(written, candidate);
         if distance == 0 || distance > limit {
             continue;
         }
@@ -107,6 +107,8 @@ mod tests {
         assert_eq!(near("bdi", &["bid", "quantity"]), Some("bid"));
         assert_eq!(near("totl", &["total"]), Some("total"));
         assert_eq!(near("quantiyt", &["quantity"]), Some("quantity"));
+        // Also where another character then goes between the two.
+        assert_eq!(near("abcdca", &["abcdabc"]), Some("abcdabc"));
     }
 
     #[test]

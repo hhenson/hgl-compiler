@@ -5,6 +5,7 @@
 use super::{OperatorRef, RequirementType, SourceUse, names_value_parameter};
 use crate::body::{TokenSite, terms::Role as InputRole};
 use crate::constant::{Fault, Typed};
+use crate::near_names::among_call;
 use crate::program::{Binding, DeclarationKind, Phase, Program};
 use crate::program_tables::{Given, Key, OptionReadings};
 use crate::type_facts::mentions_any;
@@ -24,7 +25,7 @@ use crate::values::requirement_solver::{Asking, Mark, RequiredOption};
 use crate::values::requirements::RequirementSource;
 use crate::values::written::modifier;
 use crate::{TestCandidateScope, codes, error};
-use hgl_diagnostics::{Among, Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location, Section};
 use hgl_source::FileId;
 
 /// EXPR-9, GEN-2b: use the common type of a written list's entries
@@ -202,25 +203,6 @@ pub(super) fn written_options(call: &SourceUse) -> Vec<(TokenSite, SourceUse)> {
         .collect()
 }
 
-/// What an unknown option of the constraint call `call` may be: one that the
-/// operator or a candidate declares.
-fn options_near(
-    program: &Program,
-    scope: Option<TestCandidateScope>,
-    operator: OperatorRef,
-    call: &SourceUse,
-) -> Option<Among> {
-    let owner = &program.modules[operator.module];
-    let Some(Detail::Callable(public)) = owner.details.get(operator.declaration) else {
-        return None;
-    };
-    let name = &owner.declarations[operator.declaration].name;
-    let written = written_options(call).into_iter();
-    let written = written.map(|(name, _)| name.text.to_string()).collect();
-    let candidates = candidates(program, scope, operator);
-    Some(options_of(public, &candidates).near(name, &written, None, true))
-}
-
 /// GEN-16h: rejects, where a requirement is written, an option named twice,
 /// one that no candidate of the operator declares, and one given a type
 /// where it takes a constant or a constant where it takes a type.
@@ -232,7 +214,6 @@ pub(super) fn check_options(
 ) {
     let of = &program.modules[operator.module].declarations[operator.declaration].name;
     let mut named: Vec<String> = Vec::new();
-    let near = std::cell::OnceCell::new();
     for (name, given) in written_options(call) {
         let text = name.text.to_string();
         let at = Location::new(file, name.span);
@@ -251,7 +232,9 @@ pub(super) fn check_options(
             Declared::Constant(_) => true,
             Declared::Type => false,
             Declared::Nowhere => {
-                let near = near.get_or_init(|| options_near(program, scope, operator, call));
+                let callee = (operator.module, operator.declaration);
+                let site = (call.owner, call.used);
+                let near = among_call(of, Some(callee), site, Section::Configuration);
                 diagnostics.emit(
                     error(
                         Category::Name,
@@ -260,7 +243,7 @@ pub(super) fn check_options(
                         format!("no candidate of `{of}` declares an option `{text}`"),
                         "GEN-16h",
                     )
-                    .seeking(&text, near.clone()),
+                    .seeking(&text, near),
                 );
                 named.push(text);
                 continue;

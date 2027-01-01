@@ -1000,6 +1000,67 @@ test entries {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-8b, EXPR-2 (#5320): an operator takes an argument given by name as the
+/// callback's parameter of that name, in whatever order the call writes them.
+#[test]
+fn an_operator_matches_a_callbacks_arguments_by_name() {
+    let declarations = r#"const fn sub(a: f64, b: i64) -> f64 => a
+operator dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64
+impl const fn dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64 => f(...xs)
+operator shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+"#;
+    for operator in ["dependent", "shared"] {
+        for (arguments, admitted) in [
+            ("a: 1.5, b: 2", true),
+            ("b: 2, a: 1.5", true),
+            ("b: 1.5, a: 2", false),
+            ("c: 1.5, b: 2", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}const fn called() -> f64 => {operator}(sub, {arguments})"
+            ));
+            let found = checked.findings.len();
+            assert_eq!(
+                found == 0,
+                admitted,
+                "{operator}({arguments}): {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, GEN-17, EXPR-5 (#5320): a callback with a known input `a` and a tail
+/// of a stated type. `1` is an `f64` only at `a`, and the tail takes an `i64`,
+/// in whatever order the call writes them.
+#[test]
+fn a_forwarded_tail_keeps_its_type_before_a_named_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1, tail: 2", true),
+            ("tail: 2, a: 1", true),
+            ("a: 1, tail: \"x\"", false),
+            ("tail: \"x\", a: 1", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {

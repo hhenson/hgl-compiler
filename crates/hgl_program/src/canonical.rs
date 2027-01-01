@@ -271,8 +271,8 @@ pub fn canonical_value(program: &Program, value: &ConstantValue) -> Option<Strin
 pub enum KeyPathError {
     /// A selector traversed a non-struct.
     Form,
-    /// The struct has no field of this name.
-    Missing(String),
+    /// The struct of this module and declaration has no field of this name.
+    Missing(String, (usize, usize)),
 }
 
 /// TYPE-25.6,10. Use the same nullable traversal and member indices for
@@ -320,7 +320,7 @@ pub fn key_path(
             .members
             .iter()
             .position(|field| field.name == name)
-            .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
+            .ok_or_else(|| KeyPathError::Missing(name.to_string(), (module, declaration)))?;
         order.push(index);
         let Some(field) = member(read, arguments, widths.as_deref(), index) else {
             return Ok(None);
