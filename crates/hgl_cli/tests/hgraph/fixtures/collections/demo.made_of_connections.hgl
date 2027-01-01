@@ -1,5 +1,5 @@
 module demo.made_of_connections
-# eval-run: compiler, 45 tests: a struct, a tuple, a list, a set and a dictionary written with connections, on the hgraph runtime
+# eval-run: compiler, 47 tests: a struct, a tuple, a list, a set and a dictionary written with connections, on the hgraph runtime
 
 struct Quote {
     bid: f64
@@ -391,6 +391,21 @@ test a_dictionary_with_a_connected_key {
 test a_pair_waits_as_its_key_and_its_value_would {
     assert eval maybe(name: ["a", _], bid: [_, 2.0]) == [{"a": null}, {"a": 2.0}]
     assert eval quoted_bid(key: ["a"], quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, 1.0]
+}
+
+# EXPR-33, FN-12: an `atomic<V>` is given as its V, and a window as the list
+# of its values, once it is all valid.
+fn orders(first: atomic<Order>, second: atomic<Order>) -> set<Order> => {first, second}
+fn by_order(order: atomic<Order>, bid: f64) -> dict<Order, f64> => {order: bid}
+fn recent_lots(lots: i64) -> rolling_window<i64, 2> { when { return lots } }
+fn recent_by(key: str, lots: i64) -> dict<str, list<i64>> => {key: recent_lots(lots)}
+
+test an_atomic_entry_is_its_payload {
+    assert eval orders(first: [Order(lots: 1)], second: [Order(lots: 2)]) == [{Order(lots: 1), Order(lots: 2)}]
+    assert eval by_order(order: [Order(lots: 1)], bid: [2.0]) == [{Order(lots: 1): 2.0}]
+}
+test a_window_beside_a_connected_key_is_its_list {
+    assert eval recent_by(key: ["a"], lots: [1, 2]) == [_, {"a": [1, 2]}]
 }
 
 # SET-1: a key that comes or goes with no value, as one of a map's result

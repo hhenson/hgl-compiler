@@ -287,7 +287,7 @@ impl Typer<'_> {
                 _ => ExprKind::DeferredPackRead,
             };
             let ty = match entry_value.ty {
-                Type::Unknown => typer.declared_result(entry).unwrap_or(Type::Unknown),
+                Type::Unknown | Type::Hole => typer.declared_result(entry).unwrap_or(Type::Unknown),
                 ty => ty,
             };
             *read.borrow_mut() = Some(value(kind, ty));

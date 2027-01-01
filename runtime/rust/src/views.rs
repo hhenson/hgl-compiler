@@ -295,9 +295,9 @@ impl<'c, T> In<'c, T> {
     }
 }
 
-/// What a reader finds changed at an input.
+/// What a reader finds changed at an input. It is `pub` only because `Endpoint` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum News {
+pub enum News {
     /// Nothing.
     None,
     /// Only keys came or went that have no value. This wakes a `map` over the
