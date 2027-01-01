@@ -12,6 +12,7 @@ use rustix::io::Errno;
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
 };
+use wait4::Wait4;
 
 use crate::Result;
 
@@ -130,6 +131,16 @@ pub(crate) fn wait(child: Child) -> Result<ExitStatus> {
     GROUPS.wait(child)
 }
 
+/// [`wait`], with the processor time of the child and of the descendants that
+/// it waited for. A child that a stop ended has its time beside the error.
+pub(crate) fn wait_timed(child: Child) -> (Result<ExitStatus>, Option<Duration>) {
+    let mut cpu = None;
+    let status = GROUPS.reap(child, false, &mut cpu, |group, stop| {
+        GROUPS.see_gone(group, stop)
+    });
+    (status, cpu)
+}
+
 /// Whether the group's leader has ended. It stays unreaped, so its process
 /// group ID is still reserved.
 fn leader_ended(group: Pid) -> rustix::io::Result<bool> {
@@ -204,7 +215,7 @@ impl Registry {
                 let killed = killed(group, kill(group), || leader_ended(group))?;
                 // A KILL that reached nobody shows nothing about the others,
                 // however the leader ended.
-                let status = self.reap(child, !killed, see_gone)?;
+                let status = self.reap(child, !killed, &mut None, see_gone)?;
                 // Killing descendants or signaling an already exited leader
                 // does not turn the leader's ordinary exit into a timeout.
                 return Ok((!killed || status.signal() != Some(9)).then_some(status));
@@ -214,21 +225,31 @@ impl Registry {
     }
 
     fn wait(&self, child: Child) -> Result<ExitStatus> {
-        self.reap(child, false, |group, stop| self.see_gone(group, stop))
+        self.reap(child, false, &mut None, |group, stop| {
+            self.see_gone(group, stop)
+        })
     }
 
     /// Reap the leader. See the rest of its group go where the leader failed,
-    /// where a stop came, and always with `verify`.
+    /// where a stop came, and always with `verify`. `cpu` takes the leader's
+    /// processor time once it is reaped, also where an error follows.
     fn reap(
         &self,
-        mut child: Child,
+        child: Child,
         verify: bool,
+        cpu: &mut Option<Duration>,
         see_gone: impl FnOnce(Pid, Option<Instant>) -> Result<()>,
     ) -> Result<ExitStatus> {
-        if !verify && self.0.lock().unwrap().is_none() {
-            return Ok(child.wait()?);
-        }
         let group = Pid::from_child(&child);
+        // Unlike `Child::wait` this also gives what the one child used.
+        let reap = || -> Result<ExitStatus> {
+            let ended = child.wait4()?;
+            *cpu = Some(ended.rusage.utime + ended.rusage.stime);
+            Ok(ended.status)
+        };
+        if !verify && self.0.lock().unwrap().is_none() {
+            return reap();
+        }
         let ended = rustix::io::retry_on_intr(|| {
             waitid(
                 WaitId::Pid(group),
@@ -251,7 +272,7 @@ impl Registry {
             if let Some(groups) = groups.as_mut() {
                 groups.active.retain(|(pid, _)| *pid != group);
             }
-            (child.wait()?, stop_deadline)
+            (reap()?, stop_deadline)
         };
         finish_wait(
             status,

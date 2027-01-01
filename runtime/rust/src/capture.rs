@@ -80,7 +80,7 @@ impl<V: BranchResult> Host<V> {
         })?;
         let mut hints = Hints::new();
         let up = up(host, cx, started, cx.walk, false, &[]);
-        let mut child = Cx::new(cx.now(), InstanceId(0), &mut hints, true).of(plan, cx.given());
+        let mut child = Cx::new(cx.now(), InstanceId(0), &mut hints, true).of(plan, cx.shared());
         if let Err(failed) = graph::start(plan, &mut frame.write().inside(&up), &mut child) {
             state.rollback = failed.stop;
             return Err(Box::new(failed.first));

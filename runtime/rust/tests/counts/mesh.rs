@@ -2,10 +2,12 @@
 //! the book of chains that the bench times.
 //!
 //! Each limit is what it took when this was written, with the figure of `map`
-//! beside it. That is the aim: a limit here may only fall. The allocations are
-//! compared for equality, so that one who saves some has to lower the limit.
+//! beside it. That is the aim: a limit here may only fall. The allocations and
+//! the bytes of an ask are compared for equality, so that one who saves some has
+//! to lower the limit.
 
-use super::common::mesh::{Book, book};
+use super::common::Check;
+use super::common::mesh::{Book, book, book_of};
 use super::{MEMBER, counted, holding, one_key};
 
 /// 1 where a `Mutex` of the standard library puts the system's lock in a block
@@ -27,15 +29,18 @@ const STOP: u64 = 10;
 /// walk twice, as each waits for the one that it asks. `map`: 0.
 const START: u64 = 25 + 7 * BOXED;
 
+/// The bytes that the host holds for an ask, without [`CONTROL`], at every size.
+/// A `map` has no asks.
+const ASK: i64 = 756;
+
 /// The chains, and the most bytes that the host holds for a member beside its
-/// key and frame, and for an ask: without [`LOCK`] and [`CONTROL`]. `map`: 96 a
-/// member. It has no asks.
-const HELD: [(i64, i64, i64); 4] = [
-    (20_000, 487, 758),
+/// key and frame, without [`LOCK`]. `map`: 96.
+const HELD: [(i64, i64); 4] = [
+    (20_000, 487),
     // The lists are full, or have just doubled.
-    (21_846, 851, 756),
-    (38_230, 507, 758),
-    (43_690, 450, 757),
+    (21_846, 851),
+    (38_230, 507),
+    (43_690, 450),
 ];
 
 const ROUNDS: i64 = if cfg!(miri) { 5 } else { 500 };
@@ -121,63 +126,87 @@ fn a_stop_and_a_start_in_a_mesh_allocate_no_more_than_they_did() {
     );
 }
 
-/// What the host holds after the first cycle beside the keys and frames of its
-/// members, three for each chain. Each has a client, so that a book with asks
-/// and one without differ in the asks alone.
-fn held(chains: i64, asks: bool) -> i64 {
-    let Book {
-        mut host,
-        leaf,
-        middle,
-        top,
-        frames,
-    } = book(0);
+/// What a host holds after its first cycle, in which it starts `members` more
+/// for the clients that `request` adds.
+fn held(book: &mut Book, members: i64, request: impl FnOnce(&mut Book)) -> i64 {
     let (work, made) = counted(|| {
+        request(book);
+        book.host.cycle(1).unwrap()
+    });
+    assert_eq!(work.starts as i64, members);
+    book.host.end().unwrap();
+    made.bytes
+}
+
+/// For members of one plan that ask nobody, beside their keys and frames.
+fn held_alone(members: i64) -> i64 {
+    let mut book = book(0);
+    let own = book.frames[0].next_multiple_of(16) as i64 + 8;
+    let all = held(&mut book, members, |book| {
         // Key 0 has another plan.
-        for key in 1..=chains {
-            if asks {
-                for instance in [leaf, middle, top] {
-                    host.request(instance, key);
-                }
-            } else {
-                for third in 0..3 {
-                    host.request(leaf, key + third * chains);
+        for key in 1..=members {
+            book.host.request(book.leaf, key);
+        }
+    });
+    all - members * own
+}
+
+/// For the asks of so many chains, two for each. The other book has as many
+/// members in each slab, with frames of the same size, and no ask: the two
+/// differ in the asks alone. Each member has a client, so none waits for an ask
+/// to start it.
+fn held_by_asks(chains: i64) -> i64 {
+    let silent = book_of(0, |w, _, key| w.node::<Check>(0, (key, key)));
+    let books = [book(0), silent];
+    assert_eq!(books[0].frames, books[1].frames, "frames of the same size");
+    let [asking, silent] = books.map(|mut book| {
+        held(&mut book, 3 * chains, |book| {
+            for key in 1..=chains {
+                for instance in [book.leaf, book.middle, book.top] {
+                    book.host.request(instance, key);
                 }
             }
-        }
-        host.cycle(1).unwrap()
+        })
     });
-    assert_eq!(work.starts as i64, 3 * chains);
-    host.end().unwrap();
-    let frames = if asks { frames } else { [frames[0]; 3] };
-    let own = frames.map(|bytes| bytes.next_multiple_of(16) as i64 + 8);
-    made.bytes - chains * own.iter().sum::<i64>()
+    asking - silent
 }
 
 #[test]
-fn a_member_and_an_ask_of_a_mesh_take_no_more_than_they_did() {
+fn a_member_of_a_mesh_takes_no_more_than_it_did() {
     if cfg!(miri) {
         // Few members do not pay for the lists. This only looks for faults.
-        held(8, true);
+        held_alone(24);
         return;
     }
     let mut over = Vec::new();
-    for (chains, member, ask) in HELD {
-        let (members, asks) = (3 * chains, 2 * chains);
-        let alone = held(chains, false);
-        let asking = held(chains, true) - alone;
+    for (chains, member) in HELD {
+        let members = 3 * chains;
+        let alone = held_alone(members);
         let [without, with] = [false, true].map(|map| holding(one_key(2, members), map).1);
         let frame = (MEMBER as u64).next_multiple_of(16) as i64;
         let map = (with.bytes - without.bytes) as f64 / members as f64 - (frame + 8) as f64;
         let took = format!(
-            "{members} members: {:.2} bytes each, where `map` takes {map:.2}, and {:.2} an ask",
+            "{members} members: {:.2} bytes each, where `map` takes {map:.2}",
             alone as f64 / members as f64,
-            asking as f64 / asks as f64,
         );
         println!("{took}");
-        if alone > (member + LOCK) * members || asking > (ask + CONTROL) * asks {
+        if alone > (member + LOCK) * members {
             over.push(took);
         }
     }
     assert!(over.is_empty(), "over the limits: {over:#?}");
+}
+
+/// To the nearest byte, so that a few for the whole host do not count.
+#[test]
+fn an_ask_of_a_mesh_takes_what_it_did_at_every_size() {
+    if cfg!(miri) {
+        held_by_asks(8);
+        return;
+    }
+    let took = HELD.map(|(chains, _)| {
+        let asks = 2 * chains;
+        (held_by_asks(chains) + asks / 2).div_euclid(asks)
+    });
+    assert_eq!(took, [ASK + CONTROL; 4], "bytes an ask");
 }
