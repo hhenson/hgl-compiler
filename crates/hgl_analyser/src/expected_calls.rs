@@ -900,7 +900,7 @@ pub(crate) fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey
     };
     let entries = match &call.kind {
         ExprKind::Call { arguments, .. } => {
-            let inputs = program.call_pack_inputs(callee, signature, arguments);
+            let inputs = program.call_pack_inputs(callee, generics, signature, arguments);
             Some(inputs)
         }
         _ => {

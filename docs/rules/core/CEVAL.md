@@ -7,6 +7,7 @@ runner: planned
 lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
+- A generic target with a body gives the replays and the record the types of its signature, with the generic arguments of the call and their completed defaults in place. They are the same where the copy limits decline the target (`run_wiring`, FN-17, #4361).
 - An eval of a program given without core is refused (`EVAL_CORE`).
 - Left: the forms the `hgraph` entry lists.
 
