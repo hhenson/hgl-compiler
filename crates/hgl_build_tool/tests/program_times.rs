@@ -126,6 +126,29 @@ fn a_program_ended_by_the_time_limit_has_a_line() {
     assert!(!log.contains("LONGEST_FIRST"), "{log}");
 }
 
+/// A program that cannot start has no time, so the shares of the others are not
+/// those of the whole workspace.
+#[test]
+fn a_missing_program_leaves_out_the_advice() {
+    if is_probe() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let computes = "i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done";
+    unpack(
+        scratch.path(),
+        &[("computes", Some(computes)), ("missing", Some("exit 0"))],
+    );
+    fs::remove_file(scratch.path().join("tree/target/debug/tests/missing")).unwrap();
+    let output = step(scratch.path()).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let log = log(&output);
+    assert!(log.contains("error: could not start"), "{log}");
+    assert!(row(&log, "computes").is_some(), "{log}");
+    assert!(row(&log, "missing").is_none(), "{log}");
+    assert!(!log.contains("LONGEST_FIRST"), "{log}");
+}
+
 /// A real libtest has to take the options and give the times, also with one
 /// thread. The log has nothing of them.
 #[test]
