@@ -495,7 +495,8 @@ struct Quote {
     note: str?
     tags: list<i64> = [for i in 0..<3: i * i]
 }
-struct Slow { speed: i64 = 1 }
+abstract struct Slow { speed: i64 = 1 }
+struct Steady: Slow {}
 struct Fast: Slow { speed = 3 }
 struct Box<T> {
     value: T
@@ -527,16 +528,16 @@ fn quoted(x: f64) -> f64 {
     }
 }
 fn made(x: i64) -> Pair { when { return Pair(a: x) } }
-fn total(p: Pair) -> i64 { when { return p.a + p.b } }
+fn total(p: Pair) -> i64 { when all_valid(p) { return p.a + p.b } }
 fn both(x: i64) -> i64 => total(made(x))
 fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
-fn second(xs: list<i64, 2>) -> i64 { when { return xs[1] } }
+fn second(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[1] } }
 fn walked(x: i64) -> i64 => second(row(x))
 fn day(d: date) -> i64 { when { return d.day } }
 test defaults {
     let q = Quote()
     assert q.bid == 1.5 && q.note == null && q.tags == [0, 1, 4]
-    assert Slow().speed == 1 && Fast().speed == 3
+    assert Steady().speed == 1 && Fast().speed == 3
     assert Box<i64>(value: 1).more == [] && Box<str>(value: "a").value == "a"
     assert Checked(second: 5, first: 1).second == 5
     assert raises("value.index_out_of_range") { Checked(first: past([1])) }
