@@ -15,7 +15,7 @@ use crate::numbers::ByNumber;
 use crate::stored::registered;
 use crate::wants::Wantable;
 use crate::{
-    Cx, Dict, Fault, In, NodeDesc, NodeId, Out, Piece, Place, Set, Stored, Time, Wakes, Wire,
+    Cx, Dict, Fault, In, Key, NodeDesc, NodeId, Out, Piece, Place, Set, Stored, Time, Wakes, Wire,
     Wiring,
 };
 
@@ -44,14 +44,21 @@ impl<T: Stored> Feed<T> {
 
 /// The assigned dictionary and book number at assembly only. The lifetime
 /// keeps calls inside the wiring of the service, before its gather.
-#[derive(Clone, Copy)]
-pub struct Subscription<'s, T> {
-    assigned: Wire<Dict<i64, T>>,
+pub struct Subscription<'s, K, T> {
+    assigned: Wire<Dict<K, T>>,
     book: usize,
     scope: PhantomData<&'s ()>,
 }
 
-impl<T: Stored + Copy + Default> Subscription<'_, T> {
+// By hand: `derive` would ask that `K` and `T` have them, and a text key is not `Copy`.
+impl<K, T> Clone for Subscription<'_, K, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<K, T> Copy for Subscription<'_, K, T> {}
+
+impl<K: Key, T: Stored + Copy + Default> Subscription<'_, K, T> {
     /// Bring the service into a member, watching only the keys it reads.
     pub fn in_member(self, child: &mut Wiring) -> Self {
         Self {
@@ -62,9 +69,9 @@ impl<T: Stored + Copy + Default> Subscription<'_, T> {
 
     /// Send a key and follow its entry, including one that arrives later
     /// (SVC-37, TIME-10). The resolver owns the watch and weak designation.
-    pub fn call(self, graph: &mut Wiring, key: Wire<i64>) -> Wire<T> {
+    pub fn call(self, graph: &mut Wiring, key: Wire<K>) -> Wire<T> {
         let result = graph.select(self.assigned, key);
-        graph.node::<Client>(Index(self.book), (key,));
+        graph.node::<Client<K>>(Index(self.book), (key,));
         result
     }
 }
@@ -82,24 +89,24 @@ impl Wiring {
     /// SVC-23. Wire all clients of one independent dictionary, then gather
     /// their keys for the adaptor to read in this cycle. The first result
     /// is whatever the client wiring returns.
-    pub fn subscription<T: Stored + Copy + Default, R>(
+    pub fn subscription<K: Key, T: Stored + Copy + Default, R>(
         &mut self,
-        assigned: Wire<Dict<i64, T>>,
-        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, T>) -> R,
-    ) -> (R, Wire<Set<i64>>) {
+        assigned: Wire<Dict<K, T>>,
+        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, K, T>) -> R,
+    ) -> (R, Wire<Set<K>>) {
         let book = self.reserve_book();
         self.service(book, None, assigned, clients)
     }
 
     /// SVC-23, CSVC-5. The adaptor's output depends on its keys. Give it
     /// the previous cycle's changes before posting to any client.
-    pub fn feedback_subscription<T: Stored + Copy + Default, R>(
+    pub fn feedback_subscription<K: Key, T: Stored + Copy + Default, R>(
         &mut self,
-        adaptor: impl FnOnce(&mut Wiring, Wire<Set<i64>>) -> Wire<Dict<i64, T>>,
-        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, T>) -> R,
+        adaptor: impl FnOnce(&mut Wiring, Wire<Set<K>>) -> Wire<Dict<K, T>>,
+        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, K, T>) -> R,
     ) -> R {
         let book = self.reserve_book();
-        let entry = self.node::<Keys>(Stage::Entry(book), ());
+        let entry = self.node::<Keys<K>>(Stage::Entry(book), ());
         let assigned = adaptor(self, entry);
         self.service(book, Some(entry), assigned, clients).0
     }
@@ -111,13 +118,13 @@ impl Wiring {
         book
     }
 
-    fn service<T: Stored + Copy + Default, R>(
+    fn service<K: Key, T: Stored + Copy + Default, R>(
         &mut self,
         book: usize,
-        entry: Option<Wire<Set<i64>>>,
-        assigned: Wire<Dict<i64, T>>,
-        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, T>) -> R,
-    ) -> (R, Wire<Set<i64>>) {
+        entry: Option<Wire<Set<K>>>,
+        assigned: Wire<Dict<K, T>>,
+        clients: impl for<'s> FnOnce(&mut Wiring, Subscription<'s, K, T>) -> R,
+    ) -> (R, Wire<Set<K>>) {
         let result = clients(
             self,
             Subscription {
@@ -131,11 +138,11 @@ impl Wiring {
         } else {
             Stage::Direct(book)
         };
-        let keys = self.gather(stage);
+        let keys = self.gather::<K>(stage);
         self.services[book] = Some(Service {
             gather: keys.node(),
             entry: entry.map(Wire::node),
-            book: || Box::new(Book::<i64>::default()),
+            book: || Box::new(Book::<K>::default()),
         });
         (result, keys)
     }
@@ -143,7 +150,7 @@ impl Wiring {
     /// MESH-3. The same for a mesh, whose host takes the changes itself in
     /// the next cycle. All who ask it from outside are wired.
     pub(crate) fn close_book<K: Wantable>(&mut self, book: usize, host: NodeId) {
-        let gather = self.gather(Stage::Close(book)).node();
+        let gather = self.gather::<K>(Stage::Close(book)).node();
         self.services[book] = Some(Service {
             gather,
             entry: Some(host),
@@ -152,7 +159,7 @@ impl Wiring {
     }
 
     /// The node that gathers a book, after every node so far.
-    fn gather(&mut self, stage: Stage) -> Wire<Set<i64>> {
+    fn gather<K: Wantable>(&mut self, stage: Stage) -> Wire<Set<K>> {
         // These are ordering dependencies only. In particular, a host
         // with a silent result need not publish to wake the gather.
         let rank = self
@@ -163,7 +170,7 @@ impl Wiring {
             .max()
             .unwrap_or(0)
             + 1;
-        let keys = self.node::<Keys>(stage, ());
+        let keys = self.node::<Keys<K>>(stage, ());
         self.graph.nodes[keys.node().index as usize].rank = rank;
         keys
     }
@@ -293,21 +300,20 @@ impl<K: Wantable> Book<K> {
             each(key, held);
         }
     }
-}
 
-impl Book<i64> {
-    fn publish(&mut self, out: &mut Out<'_, Set<i64>>) -> Result<(), Fault> {
+    /// CSVC-6. Writes the net changes to the set that the adaptor reads.
+    fn publish(&mut self, out: &mut Out<'_, Set<K>>) -> Result<(), Fault> {
         if out.valid() && self.touched.is_empty() {
             return Ok(());
         }
         let now = out.now();
         let set = out.inside();
         set.begin(now);
-        let keys = self.touched.iter().copied();
-        let added = keys.clone().filter(|k| self.counts[k].held != 0);
-        let removed = keys.filter(|k| self.counts[k].held == 0);
-        set.apply(added, removed)
-            .map_err(|code| Fault::new(code, Keys::DESC.at))?;
+        let keys = self.touched.iter();
+        let added = keys.clone().filter(|k| self.counts[*k].held != 0);
+        let removed = keys.filter(|k| self.counts[*k].held == 0);
+        set.apply(added.cloned(), removed.cloned())
+            .map_err(|code| Fault::new(code, Keys::<K>::DESC.at))?;
         if set.finish() {
             out.publish();
         }
@@ -326,10 +332,10 @@ impl Book<i64> {
 struct Index(usize);
 registered! { [] Index { Self(index) } }
 
-struct Client {
-    held: Option<i64>,
+struct Client<K> {
+    held: Option<K>,
 }
-registered! { [] Client { Self { held } } }
+registered! { [K: Key] Client<K> { Self { held } } }
 
 /// SVC-9. A client of a book leaves the key that it held, and joins the next
 /// one. After the run there is no cycle to tell of it, and no book.
@@ -349,7 +355,7 @@ pub(crate) fn send<K: Wantable>(book: usize, held: &mut Option<K>, next: Option<
     *held = next;
 }
 
-impl Piece for Client {
+impl<K: Key> Piece for Client<K> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "subscribe",
         at: Place {
@@ -360,7 +366,7 @@ impl Piece for Client {
     const SINK: bool = true;
     const STOPS: bool = true;
     type Consts = Index;
-    type In = (i64,);
+    type In = (K,);
     type Out = ();
 
     fn init(_: &Index) -> Result<Self, Fault> {
@@ -370,19 +376,19 @@ impl Piece for Client {
     fn run(
         &mut self,
         index: &Index,
-        (key,): (In<'_, i64>,),
+        (key,): (In<'_, K>,),
         _: &mut Out<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         // CSVC-29. Invalidity leaves the key even without a new value.
-        send(index.0, &mut self.held, key.value().copied(), cx);
+        send(index.0, &mut self.held, key.value().cloned(), cx);
         Ok(())
     }
 
     fn stop(
         &mut self,
         index: &Index,
-        _: (In<'_, i64>,),
+        _: (In<'_, K>,),
         _: In<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -398,12 +404,13 @@ enum Stage {
 }
 registered! { [] Stage { Self::Direct(index), Self::Entry(index), Self::Close(index) } }
 
-struct Keys {
+struct Keys<K> {
     wakes: Wakes,
+    of: PhantomData<fn(K) -> K>,
 }
-registered! { [] Keys { Self { wakes } } }
+registered! { [K: Wantable] Keys<K> { Self { wakes, of } } }
 
-impl Piece for Keys {
+impl<K: Wantable> Piece for Keys<K> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "keys",
         at: Place {
@@ -415,11 +422,12 @@ impl Piece for Keys {
     const SINK: bool = true;
     type Consts = Stage;
     type In = ();
-    type Out = Set<i64>;
+    type Out = Set<K>;
 
     fn init(_: &Stage) -> Result<Self, Fault> {
         Ok(Self {
             wakes: Wakes::new(),
+            of: PhantomData,
         })
     }
 
@@ -439,16 +447,16 @@ impl Piece for Keys {
         &mut self,
         stage: &Stage,
         (): (),
-        out: &mut Out<'_, Set<i64>>,
+        out: &mut Out<'_, Set<K>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         let gathered = cx.state().in_books(|books| match *stage {
             Stage::Direct(i) => {
-                let book = books.of::<i64>(i);
+                let book = books.of::<K>(i);
                 book.gather();
                 book.publish(out)
             }
-            Stage::Entry(i) => books.of::<i64>(i).publish(out),
+            Stage::Entry(i) => books.of::<K>(i).publish(out),
             Stage::Close(i) => {
                 // CSVC-5. Keep a single net delta, including on a rewalk.
                 match books.books[i].close(cx.now() + 1) {
