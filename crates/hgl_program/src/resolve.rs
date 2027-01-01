@@ -42,6 +42,7 @@ use crate::body::{
     TokenSite, Use, WrittenForm,
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
+use crate::limits::grow_stack;
 use crate::program::{
     Binding, Decision, DeclarationKind, HiddenDeclaration, ImportKind, Injectable, InterfaceKind,
     LocalKind, Module, NameUse, PreludeName, Program, WarningRead,
@@ -1707,7 +1708,8 @@ impl<'a> Resolver<'a> {
     /// read. `inline(never)` on those keeps an optimising build from
     /// folding them back in.
     fn walk(&mut self, at: Use, parent: Parent, within: Within) {
-        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(at, parent, within));
+        let program = self.program;
+        grow_stack(&program.tuning, || self.dispatch(at, parent, within));
     }
 
     fn dispatch(&mut self, at: Use, parent: Parent, within: Within) {
@@ -3901,8 +3903,3 @@ fn base_path(body: &OwnerBody, base: Use) -> Option<&[TokenSite]> {
         _ => None,
     }
 }
-
-/// How deep the walk may call itself before it asks for more stack.
-const RED_ZONE: usize = 128 * 1024;
-/// How much more stack it asks for at a time.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;
