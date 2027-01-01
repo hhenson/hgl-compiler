@@ -905,13 +905,13 @@ impl<'c, 'a> Walker<'c, 'a> {
                             break;
                         }
                     }
-                    let after_dot = i > 0 && punct(toks.get(i - 1), '.');
+                    let after_dot = is_member(&toks, i);
                     let call = parenthesis(toks.get(j)) || callee && i == 0 && j == toks.len();
                     if after_dot {
                         if call && segs.len() == 1 {
                             let on_self = i >= 2
                                 && matches!(&toks[i - 2], TokenTree::Ident(s) if s == "self")
-                                && (i < 3 || !punct(toks.get(i - 3), '.'));
+                                && !is_member(&toks, i - 2);
                             let recv = if on_self {
                                 self.self_ty.map_or(Ty::Unknown, Ty::Def)
                             } else {
@@ -933,6 +933,13 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
         }
     }
+}
+
+/// Whether the token at `at` is a member, `a.b`. The dots of a range, `a..b`, come in
+/// twos, and what follows them is an expression of its own.
+fn is_member(tokens: &[TokenTree], at: usize) -> bool {
+    let dot = |t: &&TokenTree| matches!(t, TokenTree::Punct(p) if p.as_char() == '.');
+    tokens[..at].iter().rev().take_while(dot).count() == 1
 }
 
 /// The index of the `>` that closes the generic arguments whose `<` is at `open`, if

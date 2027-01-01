@@ -517,6 +517,10 @@ fn a_door_covers_a_call_however_it_is_written() {
         "m!(a => crate::high::top::<i64>())",
         "m!(a => crate::high::top::<fn() -> Vec<i64>>())",
         "m!(a => (crate::high::top::<i64>)())",
+        "m!(a => 0..crate::high::top::<i64>())",
+        "m!(a => 0..crate::high::top())",
+        "m!(a => 0..=crate::high::top())",
+        "m!(a => ..crate::high::top())",
         "m!(a => x > (crate::high::top)())",
         "m!(a => x >> (crate::high::top)())",
         "m!(a => x < y, z > (crate::high::top)())",
@@ -534,6 +538,7 @@ fn a_door_covers_a_call_however_it_is_written() {
     for name in [
         "m!(a => crate::high::top)",
         "m!(a => crate::high::top::<i64>)",
+        "m!(a => 0..crate::high::top)",
         "m!(a => f(crate::high::top::<i64>)())",
         "m!(a => f(crate::high::top)())",
         "m!(a => f::<T>(crate::high::top)())",
@@ -565,6 +570,29 @@ fn a_type_given_to_a_generic_call_in_a_macro_is_a_use() {
     ]);
     assert_eq!(use_count(&found, "a", "b"), 1);
     assert_eq!(use_count(&found, "a", "c"), 1);
+}
+
+/// After a range's dots `self` is the receiver, as at the start of an expression.
+#[test]
+fn a_method_on_self_after_a_range_in_a_macro_is_charged_to_its_impl() {
+    let found = uses(&[
+        ("lib.rs", "mod a;\nmod b;\nmod c;\npub struct Typer;\n"),
+        (
+            "a.rs",
+            "use crate::Typer;\nimpl Typer { pub fn f(&self) { m!(a => 0..self.end()); } }\n",
+        ),
+        (
+            "b.rs",
+            "use crate::Typer;\nimpl Typer { pub fn end(&self) {} }\n",
+        ),
+        // A second `end`, so the name alone does not tell the unit.
+        (
+            "c.rs",
+            "pub struct Other;\nimpl Other { pub fn end(&self) {} }\n",
+        ),
+    ]);
+    assert_eq!(use_count(&found, "a", "b"), 1);
+    assert_eq!(use_count(&found, "a", "c"), 0);
 }
 
 /// A door inside one unit is told as one that goes to no higher layer.
