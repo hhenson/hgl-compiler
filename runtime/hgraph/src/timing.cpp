@@ -246,17 +246,6 @@ bool changed(const View& view);
 
 bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now);
 
-/// CTRL-13.2: whether the reader of `parent` moved in the cycle from a source that
-/// held a value at `index`. An output does not move.
-template <class View>
-bool left_a_value(const View& parent, std::size_t index) {
-    if constexpr (requires { detail::before_cycle(parent, index); }) {
-        return detail::before_cycle(parent, index) == detail::Before::Held;
-    } else {
-        return false;
-    }
-}
-
 /// Whether the dictionary `data`, which held a value before the cycle `now` and
 /// lost none with an entry, holds none now. It was empty, or was cleared, so the
 /// cycle wrote each key that it has. With a key that the cycle did not write it
@@ -453,7 +442,8 @@ bool changed(const View& view) {
         // A fixed list that a selection forwards part by part has no record. A
         // position that got a value and lost it in the cycle is no change.
         if (lost_part(child) && (positions || schema->kind != hgraph::TSTypeKind::TSL ||
-                                 left_a_value(view, index) || part_held_before(part, now))) {
+                                 detail::child_before_cycle(view, index) == detail::Before::Held ||
+                                 part_held_before(part, now))) {
             return true;
         }
     }
