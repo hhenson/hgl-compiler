@@ -1278,7 +1278,14 @@ pub enum ConstantValue {
     DeferredTypeQuery(Location),
     /// A deferred query supplied by a bare struct application. Its lexical
     /// environment uses the defaults already applied to preceding parameters.
-    DeferredDefaultQuery(Location),
+    DeferredDefaultQuery {
+        /// Where the default is written.
+        at: Location,
+        /// The struct's name where it is applied, for a default that names a
+        /// generic parameter: a failure is that application's (GEN-2d, item 7).
+        /// `None` for what is reported where it is written.
+        applied_at: Option<Location>,
+    },
     /// Not valued: a constant whose value this compiler does not work
     /// out (an operation that overflows, a date moved by a tenor), or
     /// what is no constant at all. It is equal to nothing and unequal to

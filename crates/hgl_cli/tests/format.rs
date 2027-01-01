@@ -259,6 +259,43 @@ fn with_no_path_no_link_in_a_library_is_followed() {
     assert!(errors.contains("cannot resolve"), "{errors}");
 }
 
+/// A directory of a library that may not be searched fails nothing either: a
+/// link of the project's own that leads into it, or through it, is left out.
+#[cfg(unix)]
+#[test]
+fn with_no_path_a_link_into_an_unreadable_directory_of_a_library_is_left_out() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let directory = scratch("unreadable_directory");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    let library = write(&directory, "curves/closed/a.hgl", UGLY);
+    write(&directory, "curves/closed/below/b.hgl", UGLY);
+    let own = write(&directory, "own.hgl", UGLY);
+    for (name, target) in [
+        ("a.hgl", "curves/closed/a.hgl"),
+        ("below", "curves/closed/below"),
+        ("back", "curves/closed/../hgl.toml"),
+    ] {
+        symlink(target, directory.join(name)).unwrap();
+    }
+    let closed = directory.join("curves/closed");
+    let set = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(&directory)
+        .arg("format")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the hgl binary runs");
+    // Before any assertion, so that the next run can clear the directory.
+    set(0o755);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+}
+
 /// A link that the system cannot follow is a fault of the project, also where
 /// its text names a library: `plain` is a file and has no `..`.
 #[cfg(unix)]

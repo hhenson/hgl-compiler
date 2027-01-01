@@ -8,7 +8,7 @@ analyser: partial
 - A generic function rejects a `T?` connection at a parameter `T` or `atomic<T>` whose T is settled and not nullable (FN-11, ERR-15). Left: other parameters and operator candidates still read it when it runs (#2157).
 - A positive `any T in field_types(Row) { T == list<i64, N> }` binds a list size in a bare struct application, before the defaults: the first field that fits where the `any` is the whole `requires`, and otherwise the one size that every fitting field gives. Left: fields that give different sizes beside another conjunct, a `Row` with parents or parameters, a binding of anything but a list size, and a view of a parameter.
 - A later argument widens a parameter to an abstract struct the type decided inherits from. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
-- A struct named bare works out a default or an equality of its `requires` that compares by a `compare_` of the program, or holds a `type(e)`, after the parameters it names, in whatever order they stand (GEN-2d, OPS-12). Tests: `scalar_comparisons` (#5734).
+- A struct named bare works out a default or an equality of its `requires` that compares by a `compare_` of the program, or holds a `type(e)`, after the parameters it names, in whatever order they stand (GEN-2d, OPS-12). A default that names a parameter and fails, or gives no constant, is reported at the struct's name (GEN-2d, item 7). Tests: `scalar_comparisons` (#5734).
 - Left: a struct's default that gives another generic parameter to a value function, `const m: i64 = twice(n)`, has no value where the struct is named bare.
 - Left: packs; temporal bodies
 

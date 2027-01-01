@@ -17,6 +17,7 @@
 use std::ops::Range;
 
 use hgl_diagnostics::Category;
+use hgl_diagnostics::nearest::{Allowance, nearest};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::chapters::{CHAPTERS, Chapter};
@@ -186,8 +187,8 @@ impl Reference {
             .collect()
     }
 
-    /// The rule or code whose name is nearest to one that was not found, if
-    /// at most a third of it differs.
+    /// The rule or code whose name is nearest to one that was not found, as
+    /// [`nearest`] judges it. Capitals and small letters count as the same.
     pub fn nearest(&self, name: &str) -> Option<String> {
         // A known code under another category: the code is what was meant.
         if let Some((_, code)) = name.split_once('/')
@@ -204,12 +205,20 @@ impl Reference {
             }
         });
         let asked = name.to_lowercase();
-        ids.chain(codes)
-            .map(|known| (strsim::osa_distance(&asked, &known.to_lowercase()), known))
-            .filter(|(distance, _)| distance * 3 <= asked.chars().count())
-            // The first of those as near as one another.
-            .min_by_key(|(distance, _)| *distance)
-            .map(|(_, known)| known)
+        // Each name in small letters, and as it is written.
+        let names: Vec<(String, String)> = ids
+            .chain(codes)
+            .map(|known| (known.to_lowercase(), known))
+            .collect();
+        // `nearest` takes the same name for no other, and here it is the one
+        // that was meant.
+        let same = names.iter().find(|(small, _)| *small == asked);
+        let (_, known) = same.or_else(|| {
+            let small = names.iter().map(|(small, _)| small.as_str());
+            let near = nearest(&asked, small, &Allowance::default(), |_| true)?;
+            names.iter().find(|(small, _)| small == near)
+        })?;
+        Some(known.clone())
     }
 }
 

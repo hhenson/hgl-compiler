@@ -343,7 +343,7 @@ impl ConstantValue {
             | V::Unevaluated
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_) => true,
+            | V::DeferredDefaultQuery { .. } => true,
             other => other.symbolic_form(),
         }
     }
@@ -458,12 +458,18 @@ impl ConstantValue {
             (V::Octets { read, .. }, other) => read.compared(other, floats),
             (_, V::Octets { read, .. }) => self.compared(read, floats),
             (
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
                 _,
             )
             | (
                 _,
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
             ) => None,
             (
                 V::InstanceTypeQuery { at, bindings },
@@ -1022,7 +1028,7 @@ impl ConstantValue {
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_)
+            | V::DeferredDefaultQuery { .. }
             | V::Unevaluated
             | V::Unknown => return None,
         })

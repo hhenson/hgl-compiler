@@ -811,7 +811,8 @@ No other command reads them.
 - A code local to this compiler is in no catalogue, and is unknown here.
 
 The exit status is 2 for an unknown rule or code. The message names the
-nearest one, if at most a third of the name differs.
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
 
 `--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
 For a code it has these keys:

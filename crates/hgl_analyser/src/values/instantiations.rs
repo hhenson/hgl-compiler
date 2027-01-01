@@ -552,7 +552,7 @@ fn is_resolved_argument(argument: &Argument) -> bool {
                     ConstantValue::Unknown
                         | ConstantValue::Unevaluated
                         | ConstantValue::DeferredTypeQuery(_)
-                        | ConstantValue::DeferredDefaultQuery(_)
+                        | ConstantValue::DeferredDefaultQuery { .. }
                         | ConstantValue::InstanceTypeQuery { .. }
                 )
         }

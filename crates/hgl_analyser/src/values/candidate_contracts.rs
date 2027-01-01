@@ -593,7 +593,7 @@ fn public_value_types(
                 vec![place(input.given.ty)]
             } else {
                 // `const M: U` takes what its `U` takes in this trial.
-                written_value_types(&place(input.given.ty))
+                written_value_types(program, &place(input.given.ty))
             };
             (!types.is_empty() && types.iter().all(known)).then_some((slot, types))
         })
@@ -608,12 +608,14 @@ fn public_value_types(
 /// GEN-13b, EXPR-5: the types of the constants that a generic value written as
 /// `ty` takes. The operator reads the type of the constant that a call gives,
 /// where it declares none: an `f64` takes the `i64` of `1` too, and an `i64?`
-/// that of its payload. None where a part of `ty` makes that hard to tell.
-fn written_value_types(ty: &Type) -> Vec<Type> {
+/// that of its payload. None where a part of `ty` makes that hard to tell, or
+/// where a struct that inherits from an abstract one in it fits (TYPE-3): any
+/// module can declare another.
+fn written_value_types(program: &Program, ty: &Type) -> Vec<Type> {
     match ty {
         Type::Scalar(Scalar::F64) => vec![ty.clone(), Type::Scalar(Scalar::I64)],
         Type::Nullable(payload) => {
-            let mut types = written_value_types(payload);
+            let mut types = written_value_types(program, payload);
             if !types.is_empty() {
                 types.push(ty.clone());
             }
@@ -628,7 +630,14 @@ fn written_value_types(ty: &Type) -> Vec<Type> {
                         | Type::List { size: Some(_), .. }
                 )
             };
-            if ty.any_part(&converts, &|_| false) {
+            // A literal's parts are fitted one by one, `[C]` to a `list<Base>`.
+            // The type arguments of a struct are its own and do not widen.
+            let inherited = ty.any_part_within(
+                &|part| super::fit::abstract_struct(program, part) == Some(true),
+                &|_| false,
+                &|part| !matches!(part, Type::Named { .. }),
+            );
+            if inherited || ty.any_part(&converts, &|_| false) {
                 Vec::new()
             } else {
                 vec![ty.clone()]

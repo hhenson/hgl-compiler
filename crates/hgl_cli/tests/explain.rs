@@ -327,6 +327,12 @@ fn an_unknown_name_is_an_error_that_names_the_nearest() {
         ("name/type.mismatch", Some("type/type.mismatch")),
         ("expr-5", Some("EXPR-5")),
         ("nothing-like-this", None),
+        // A third of the longer name may differ.
+        ("EXP5", Some("EXPR-5")),
+        // Of several as near as one another none is meant more than the others.
+        ("LEX-0", None),
+        // `TEN-12`, `TIME-12` and `TST-12`.
+        ("TI-12", None),
     ] {
         let output = hgl(&["explain", name]);
         assert_eq!(output.status.code(), Some(2), "{name}");

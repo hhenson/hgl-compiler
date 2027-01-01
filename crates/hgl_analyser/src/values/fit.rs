@@ -3043,7 +3043,7 @@ pub(super) fn rejected(mut ty: Type) -> Type {
             | V::Parameter { .. }
             | V::Named { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_)
+            | V::DeferredDefaultQuery { .. }
             | V::Unevaluated
             | V::Unknown => {}
         }
