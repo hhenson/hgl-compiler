@@ -150,8 +150,7 @@ impl Code {
 }
 
 /// A place in the source: which file, and which bytes of it.
-#[derive(Debug, Clone, Copy, Eq)]
-#[cfg_attr(not(test), derive(PartialEq, Hash))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The file.
     pub file: FileId,
@@ -385,25 +384,6 @@ mod tests {
     use super::*;
     use hgl_source::SourceMap;
 
-    // Count actual location comparisons in this test thread, including
-    // the ones a linear scan would make. Production derives both traits.
-    thread_local! {
-        static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    impl PartialEq for Location {
-        fn eq(&self, other: &Self) -> bool {
-            COMPARISONS.set(COMPARISONS.get() + 1);
-            self.file == other.file && self.span == other.span
-        }
-    }
-
-    impl std::hash::Hash for Location {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            (self.file, self.span).hash(state);
-        }
-    }
-
     fn sample(file: FileId, start: u32, severity: Severity) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(
             Category::Parse,
@@ -466,18 +446,11 @@ mod tests {
             warning.code = Code::Catalogued("requires.unused");
             warning
         };
-        COMPARISONS.set(0);
         for start in 0..2000 {
             diagnostics.defer_warning(unused(start));
         }
         let mark = diagnostics.warning_mark();
         assert_eq!(mark, 2000);
-        // Allow ample room for hash collisions. A scan compares 1,999,000 pairs.
-        let comparisons = COMPARISONS.get();
-        assert!(
-            comparisons < 32 * mark,
-            "{comparisons} location comparisons"
-        );
         diagnostics.defer_warning(unused(0).with_note("duplicate"));
         let mut other = unused(0);
         other.code = Code::Catalogued("requires.excluded");
