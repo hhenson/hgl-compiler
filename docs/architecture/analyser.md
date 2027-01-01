@@ -122,9 +122,13 @@ current program.
 
 The first complete, unchanged bundle resolves in isolation through FN-2
 classification. A report, an import or a second module disables reuse.
-The process keeps the selected GEN-14 owners and the frozen declaration
-scope, name bindings, decisions and phases. Assembly still runs on every
-input. A changed attachment, restored core item or colliding core module
+A `Kept` holds the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Its caller owns it. The
+driver owns one for each program it reads (`Parsed::kept`), which that
+program's rejection cases and replacement reads share. The test helpers that
+analyse many programs each hold theirs in a static, for all the programs of
+the test target. `analyse` uses a new one for each call. Assembly still runs
+on every input. A changed attachment, restored core item or colliding core module
 takes the ordinary path. A user-only TST-13 restoration can reuse the same
 scope. Each program copies the tables, adjusting core's module index in
 both forms of name bindings and GEN-4 operator references.

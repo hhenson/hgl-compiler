@@ -415,6 +415,7 @@ impl Diagnostic {
             primary,
             message,
             unsupported_form,
+            unsupported_reason,
             project_lacks_entry,
             rule,
             notes: _,
@@ -427,6 +428,7 @@ impl Diagnostic {
             && *category == other.category
             && *message == other.message
             && *unsupported_form == other.unsupported_form
+            && *unsupported_reason == other.unsupported_reason
             && *project_lacks_entry == other.project_lacks_entry
             && *rule == other.rule
             && *related == other.related
