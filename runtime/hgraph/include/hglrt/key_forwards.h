@@ -27,15 +27,25 @@ const hgraph::TSOutputView& output_view(const hgraph::Out<S>& out) {
     }
 }
 
+/// CTRL-13.5: retain access to a starting branch's own window arrivals.
+void note_dictionary_terminal(const hgraph::NodeView& node, hgraph::DateTime now);
+
 /// Copies the dictionary a child graph gives to a result of the child's own
 /// (FN-9, MAP-8). The keys are an input too, as those of a map's result can
 /// change without a tick of the dictionary (SET-1, MAP-10).
-template <class K, class V>
+template <class K, class V, bool Selected>
 struct DictionaryForward {
     using Schema = hgraph::TSD<K, V>;
     static constexpr auto name = dictionary_result_name;
 
-    static void start(hgraph::Out<Schema> out) { drop_left_keys(out.base()); }
+    static void start(hgraph::Out<Schema> out, hgraph::NodeView node, hgraph::DateTime now) {
+        drop_left_keys(out.base());
+        if constexpr (Selected) {
+            if (out.base().schema()->contains_window()) {
+                note_dictionary_terminal(node, now);
+            }
+        }
+    }
 
     static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
                      hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
@@ -51,18 +61,20 @@ struct DictionaryForward {
 
 /// The same of a dictionary whose values hold dictionaries: `rows` ticks as the
 /// keys of one of those change.
-template <class K, class V>
+template <class K, class V, bool Selected>
 struct RowsForward {
     using Schema = hgraph::TSD<K, V>;
     static constexpr auto name = dictionary_result_name;
 
-    static void start(hgraph::Out<Schema> out) { drop_left_keys(out.base()); }
+    static void start(hgraph::Out<Schema> out, hgraph::NodeView node, hgraph::DateTime now) {
+        DictionaryForward<K, V, Selected>::start(std::move(out), node, now);
+    }
 
     static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
                      hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
                      hgraph::In<"rows", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::Out<Schema> out) {
-        DictionaryForward<K, V>::eval(std::move(source), std::move(keys), std::move(out));
+        DictionaryForward<K, V, Selected>::eval(std::move(source), std::move(keys), std::move(out));
     }
 };
 
@@ -87,15 +99,15 @@ struct PartsForward {
 };
 
 /// A result of the child's own for the dictionary `source`.
-template <class K, class V>
+template <bool Selected = false, class K, class V>
 hgraph::Port<hgraph::TSD<K, V>> dictionary_result(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
     using Schema = hgraph::TSD<K, V>;
     const hgraph::Port<void> keys{wiring, key_sets_detail::dictionary_keys(source.erased())};
     if constexpr (key_ticks::KeyTicks<V>::any) {
         const hgraph::Port<void> rows{wiring, key_ticks::row_key_ticks<V>(wiring, source.erased())};
-        return hgraph::wire<RowsForward<K, V>>(wiring, source, keys, rows).template as<Schema>();
+        return hgraph::wire<RowsForward<K, V, Selected>>(wiring, source, keys, rows).template as<Schema>();
     } else {
-        return hgraph::wire<DictionaryForward<K, V>>(wiring, source, keys).template as<Schema>();
+        return hgraph::wire<DictionaryForward<K, V, Selected>>(wiring, source, keys).template as<Schema>();
     }
 }
 

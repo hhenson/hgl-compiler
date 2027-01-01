@@ -145,8 +145,19 @@ fn oldest(w: rolling_window<i64, 2>) -> i64 {
     when all_valid(w) { return w[0] }
 }
 fn first_price(what: atomic<Contract>, price: i64) -> i64 => oldest(recent(what, price))
+# A window inside a larger result keeps its samples too.
+struct PriceHistory {
+    last: i64
+    prices: rolling_window<i64, 2>
+}
+dispatch history(what: atomic<Contract>, price: i64) -> PriceHistory {
+    when { return delta<PriceHistory>(last: price, prices: price) }
+}
+impl fn history(what: atomic<Warrant>, price: i64) -> PriceHistory => history(not_null(what.on), price)
+fn first_in_history(what: atomic<Contract>, price: i64) -> i64 => oldest(history(what, price).prices)
 test contract_prices {
     assert eval first_price([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+    assert eval first_in_history([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
 }
 
 # TYPE-12. Such a call can give a `signal` on.
@@ -313,6 +324,14 @@ const fn one_more(x: i64) -> i64 => x + 1
 const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
 const fn passed_on<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
     apply_packed(f, ...args)
+
+# FN-17e. The pack gives on a function that the caller was itself given.
+const fn give_on(f: const fn(i64) -> i64, x: i64) -> i64 => passed_on(apply_to, f, x)
+
+# GEN-6d, GEN-31. Only the result names the pack, so the candidate's result
+# gives its types.
+operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>
+impl const fn labelled_rows(x: i64) -> list<tuple<i64, str>> => [(x, "lot")]
 
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
@@ -538,6 +557,8 @@ test operators_and_packs {
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
     assert passed_on(apply_to, one_more, 2) == 3
+    assert give_on(one_more, 2) == 3
+    assert labelled_rows(3) == [(3, "lot")]
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)

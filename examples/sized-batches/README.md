@@ -36,9 +36,12 @@ missing or of any length, and are totalled too.
   [NUM-1][core-numeric]).
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
-  [FN-1][functions]).
+  [FN-1][functions]). `with_reserve<f64>` is a generic one.
 - The requested size of `flat_prices(1)` determines the unit of the
   price ([GEN-5c][generics], [GEN-5j][generics]).
+- `raised_mean` takes no pair. That excludes the candidate for pairs, so
+  its literal `1` is a price in currency units ([GEN-5j][generics],
+  [GEN-7b][generics]).
 - A comparison of a constant as a generic argument,
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
@@ -52,6 +55,8 @@ missing or of any length, and are totalled too.
   in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
+- `changes_from_pair` gives a live fixed-size pair to the growing `list<i64>`
+  input of `reading_changes` ([TYPE-10][types], [GEN-5d][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
@@ -422,7 +427,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
-([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
+([GEN-8][generics]). `with_reserve<f64>` adds one to that size for
+`reserved`. The same calculation inside `ok` supplies a fixed
 result to `usable_size`. In `backup_batch`, the original batch gives
 `N` its value and `M == N` sets the backup's size to four ([GEN-3c][generics]).
 
@@ -431,6 +437,9 @@ result to `usable_size`. In `backup_batch`, the original batch gives
 const fn readings_for(venues: i64) -> i64 => venues * 2
 
 const VENUES: i64 = 2
+
+/** The size of a batch of `T` readings that has room for one more. */
+const fn with_reserve<T>(readings: i64) -> i64 => readings + 1
 
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
@@ -447,6 +456,9 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    # GEN-8c: a generic function computes the size too.
+    let reserved: list<f64, 5> = flat_batch<with_reserve<f64>(readings_for(VENUES))>(2.5)
+    assert mean(reserved) == 2.5
     let backup = backup_batch(quiet, 1.0)
     assert backup[3] == 1.0
 }
@@ -472,6 +484,32 @@ test the_requested_size_selects_the_price_unit {
     let trio: list<f64, 3> = flat_prices(1)
     assert pair == [0.125, 0.125]
     assert trio == [1.0, 1.0, 1.0]
+}
+```
+
+`moved_mean` counts in ticks for a pair, and in currency units for a
+nonempty batch of any other size. The generic `raised_mean` states
+`N != 0` and `N != 2`, so the candidate that asks `N == 2` takes none of
+its batches ([GEN-7b][generics]). The literal `1` is then the `f64` of the
+other candidate ([GEN-5j][generics]).
+
+```hgl
+/** The mean of a batch, moved by ticks for a pair or by currency units. */
+operator moved_mean<Batch, Step>(prices: Batch, step: Step) -> f64
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, ticks: i64) -> f64 requires N == 2 =>
+    batch_total(prices) / 2.0 + convert<f64>(ticks) * 0.125
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, amount: f64) -> f64 requires N != 0 =>
+    mean(prices) + amount
+
+/** GEN-5j, GEN-7b. No pair comes here, so 1 is a currency unit. */
+const fn raised_mean<const N: i64>(prices: list<f64, N>) -> f64 requires N != 0 && N != 2 =>
+    moved_mean(prices, 1)
+
+test a_batch_that_is_no_pair_moves_by_currency_units {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert moved_mean(pair, 1) == 3.625
+    assert raised_mean(trio) == 4.0
 }
 ```
 

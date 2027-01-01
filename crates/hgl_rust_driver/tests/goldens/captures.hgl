@@ -217,3 +217,5 @@ test a_failure_is_raised {
         eval raised_again([2, 0])
     }
 }
+
+# eval-run: compiler, 15 tests: `capture` of nodes and graphs and their errors, by one record for both targets

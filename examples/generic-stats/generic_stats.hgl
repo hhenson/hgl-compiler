@@ -38,6 +38,22 @@ const fn new_amount_batch(sample: Money) -> list<Money> {
     return batch
 }
 
+# GEN-3, GEN-6d, GEN-31. Only the result names the types of the cells, so the
+# candidate's result gives them.
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
+}
+
+test audit_batch_starts_with_the_opening_amount {
+    assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
+}
+
 /** What a running summary has seen so far. */
 export struct Summary<T> {
     count: i64

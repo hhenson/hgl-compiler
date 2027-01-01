@@ -642,7 +642,7 @@ bool has_own_part(const hgraph::WiringPortRef& result);
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     if constexpr (keyed_detail::is_dictionary_form<S>::value) {
-        return keyed_detail::dictionary_result(wiring, source);
+        return keyed_detail::dictionary_result<true>(wiring, source);
     } else if constexpr (key_ticks::KeyTicks<S>::any) {
         return keyed_detail::parts_result(wiring, source);
     } else {
@@ -676,9 +676,11 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
     // too, and no node drops the keys for a part of it alone.
     if (source.path().empty()) {
         const auto name = type->name();
+        // CTRL-13.5: keep the map's own window publications on the input of
+        // a selected terminal. The switch can sample them on a restart.
         if (type->output_schema != hgraph::schema_descriptor<S>::ts_meta() ||
-            name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name ||
-            name == keyed_detail::parts_result_name) {
+            (name == keyed_detail::published_map_entries_name && !type->output_schema->contains_window()) ||
+            name == keyed_detail::dictionary_result_name || name == keyed_detail::parts_result_name) {
             return source;
         }
     }
@@ -696,7 +698,7 @@ namespace detail {
 /// (`shown_before`).
 void note_held(const hgraph::TSOutputView& output);
 
-/// The forwarding terminal of a round's window, with erased port types.
+/// [`round_window`] without the type of its ports.
 hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
 
 /// [`selected_result`] without the types of its ports: `result` is the
@@ -709,8 +711,9 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
 } // namespace detail
 
-/// GEN-39g, TYPE-11: give a layout its own terminal while keeping the
-/// window's samples and departure schedule at their original endpoint.
+/// GEN-39g, TYPE-11: give a layout its own terminal while keeping a
+/// window's samples and departure schedule at their original endpoint. `S` is
+/// a window or has one in it, at any depth.
 template <class S>
 hgraph::Port<S> round_window(hgraph::Wiring& wiring, const hgraph::Port<S>& source) {
     return hgraph::Port<S>{wiring, detail::round_window(wiring, source.erased())};
