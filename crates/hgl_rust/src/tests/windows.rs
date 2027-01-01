@@ -165,7 +165,7 @@ fn an_eval_records_a_null_that_arrived() {
         let (text, said) = module(&format!(
             "module m
 fn maybe(x: i64?) -> {window} {{ when {{ return x }} }}
-test arrivals {{ assert eval maybe([4, null, 5]) == [4, null, _, 5] }}
+test arrivals {{ assert eval maybe([4, null, _, 5]) == [4, null, _, 5] }}
 "
         ));
         assert_eq!(said, [""; 0], "{window}");
