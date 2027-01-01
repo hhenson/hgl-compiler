@@ -12,7 +12,6 @@ use hgl_lower::Lowered;
 use hgl_lower::code::Propagation;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
-use hgl_lower::reasons::Reason as Refusal;
 
 use crate::composites::{self, Shape, port_type};
 use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
@@ -495,19 +494,13 @@ impl Writer<'_> {
 
     /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
     /// its text has a place for it.
-    fn decline_for(&mut self, at: Location, reason: &'static Refusal, detail: Option<&str>) {
-        self.keep_report(refused(at, reason, detail));
-    }
-
-    /// The same where the Rust of a value is asked for, of which there is none.
-    fn missing_for(
+    fn decline_for(
         &mut self,
         at: Location,
-        reason: &'static Refusal,
+        reason: &'static hgl_lower::reasons::Reason,
         detail: Option<&str>,
-    ) -> String {
-        self.decline_for(at, reason, detail);
-        String::new()
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.

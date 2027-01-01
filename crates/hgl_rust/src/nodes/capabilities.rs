@@ -399,7 +399,7 @@ impl Writer<'_> {
     /// TIME-9, END-5.
     fn waking(&mut self, waking: &Waking, at: Location) -> String {
         let Some(node) = self.node else {
-            return self.missing_for(at, &reasons::QUESTION_OUTSIDE_NODE, None);
+            return self.missing_for(at, &reasons::QUESTION_OUTSIDE, None);
         };
         // TIME-5. It is evaluated before the node has an evaluation.
         if self.starting {

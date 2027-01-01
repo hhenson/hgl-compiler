@@ -8,7 +8,7 @@
 //! analyser dispatches (pinned Core declares no `setattr_`, `setitem_` or
 //! `iadd_`).
 
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, name_before_label};
 
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::owner::LabelReturn;
@@ -215,11 +215,12 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let value = kids.take(|_| true).map(|value| self.lower(&value));
-        if let Some(label) = self.angles.label_after(node)
-            && let Some(value) = value
-        {
-            let name = self.body.origin(value.at).span;
-            self.body.label_returns.push(LabelReturn { name, label });
+        if let Some((name, label)) = name_before_label(node) {
+            self.body.label_returns.push(LabelReturn {
+                at: name.span(),
+                name: name.text().to_string(),
+                label,
+            });
         }
         let target = self.return_scope();
         self.set(id, Term::Leave { target, value });

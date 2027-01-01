@@ -761,7 +761,7 @@ impl Writer<'_> {
         // TIME-9a. A value of another struct would lose its own fields here.
         if self.shape(&value.ty) != shape {
             let ty = value.ty.to_string();
-            return self.missing_for(value.at, &reasons::RESULT_TYPE, Some(&ty));
+            return self.missing_for(value.at, &reasons::RESULT_VALUE_TYPE, Some(&ty));
         }
         // TIME-7. It is published as the change it received, and not whole.
         if self.passed_part(value).is_some() {

@@ -1,7 +1,7 @@
 //! Sources as text (`nodes::sources`). The driver's `generated::sources` compiles and runs
 //! programs of them.
 
-use crate::tests::{module, named};
+use crate::tests::{module, refusals};
 
 /// SOURCE-2, SOURCE-4, ERR-17: the body is a machine with a stage after each `yield`, whose
 /// state is in the piece, and a `yield` has its own line.
@@ -139,7 +139,7 @@ fn plain() -> i64 { yield 1us: 1 }
 /// its name in the catalogue where it has one.
 #[test]
 fn the_other_sources_are_named() {
-    let said = named(
+    let said = refusals(
         "module m
 fn stored(const key: str) -> i64 {
     inject global_state

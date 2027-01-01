@@ -2,7 +2,7 @@
 //! TST-16). The driver's `recordings_match_the_sdk` and
 //! `computed_traces_run_and_fail_in_place` compile and run programs of these forms.
 
-use super::{module, named};
+use super::{module, refusals};
 
 /// The `parts` stand in `text`, each after the one before it.
 pub(super) fn in_order(text: &str, parts: &[&str]) {
@@ -366,7 +366,7 @@ fn a_computed_value_of_endless_parts_is_refused_at_once() {
 /// name in the catalogue.
 #[test]
 fn what_no_trace_takes_is_named() {
-    let said = named(&format!(
+    let said = refusals(&format!(
         "{FUNCTIONS}fn kept(ids: set<i64>) -> set<i64> {{ when {{ return ids }} }}
 test changed {{
     let change = delta<set<i64>>(added: {{1,}})
