@@ -674,7 +674,7 @@ void check_ranks(std::size_t cycles, i64 after) {
 
 template <int After>
 void check_part_ranks() {
-    // The third, the fifth and the last cycle start a part anew.
+    // The third, the fourth and the last cycle start a part anew.
     const Dense<i64> values{1, -1, -2, 3, -4, 5};
     SUBCASE("in the graph of a run") {
         ran.clear();
