@@ -345,6 +345,10 @@ fn the_sources_are_in_the_workspace() -> crate::Result<()> {
         "conformance/pack.toml",
         &PACK.replace("root = \"demo\"", "root = \".\""),
     )?;
+    // The link is now below the root of the sources.
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("linked leads outside"), "{said}");
+    fs::remove_file(pack.at("linked"))?;
     // The compiler names a file by the root that it is given.
     let results = pack.read("results.json")?;
     pack.write(
