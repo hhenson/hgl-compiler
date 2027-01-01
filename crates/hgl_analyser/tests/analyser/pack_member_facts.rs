@@ -1365,6 +1365,13 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R 
         rejects(call, "constraint/requires.unmet");
         accepts(&call.replace(each, "any T in types(Ps) { T == str }"));
     }
+    // GEN-17a: g names the suffix. Only f's fixed str has a known
+    // position when f is reflected by need.
+    let second = forwarded.replace("Us>(f:", "Us>(g: const fn(...{Ps}) -> R, f:");
+    accepts(&second.replace(each, "0 in arg_keys(Ps)"));
+    for asked in ["1 in arg_keys(Ps)", "!(1 in arg_keys(Ps))"] {
+        rejects(&second.replace(each, asked), "constraint/requires.unmet");
+    }
     // GEN-17a/c: the prefix supplies position 0 and shifts the suffix's
     // position 0 to 1, whether the caller states presence or absence.
     for (stated, asked, holds) in [
@@ -1398,6 +1405,21 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R 
         "T == i64 }",
         "T in {str, i64} } && any T in types(Ps) { T == i64 }",
     ));
+}
+
+/// GEN-7c, GEN-17a, FN-8b: a written argument before a named spread
+/// gets its key from the callback. In relay(b: 2), 1 binds to a.
+#[test]
+fn a_written_argument_is_not_a_reflected_position() {
+    rejects(
+        "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires 0 in arg_keys(As) => f(...args)
+const fn plus(a: i64, b: i64) -> i64 => a + b
+const fn relay<...Us>(xs: ...{Us}) -> i64 => need(plus, 1, ...xs)
+",
+        "constraint/requires.unmet",
+    );
 }
 
 /// GEN-7c, GEN-10a, GEN-17: the leading str is fixed. A one-entry

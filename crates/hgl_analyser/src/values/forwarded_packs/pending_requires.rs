@@ -128,26 +128,23 @@ enum WrittenInput {
     Value(Box<Expr>),
 }
 
-/// The callee's pack at `slot` that has the entries `written`, each with its name
-/// where it has one, and then those of the body's packs `sources`. `named` is
-/// whether the keys of those are names, which they keep (GEN-17a).
+/// FN-19b, GEN-17a: append the body's packs after the fixed entries.
+/// Keep the reflection that distinguishes fixed callback inputs from
+/// written arguments whose positions still await binding.
 fn given_pack(
-    slot: usize,
-    written: Vec<(Option<PackKey>, Type)>,
+    mut pack: TypePackArgument,
     sources: Vec<(Location, Type)>,
     named: bool,
 ) -> TypePackArgument {
-    let tuple_sources: Vec<_> = sources.iter().map(|(at, _)| *at).collect();
-    let markers = (sources.into_iter()).map(|(_, marker)| (None, marker));
-    let entries = (written.into_iter().chain(markers).enumerate())
-        .map(|(index, (key, ty))| (key.unwrap_or(PackKey::Position(index)), ty))
-        .collect();
-    let mut pack = TypePackArgument::keyed(slot, entries);
-    pack.forwarded_from = tuple_sources.first().copied();
+    for (at, marker) in sources {
+        pack.tuple_sources.push(at);
+        pack.keys.push(PackKey::Position(pack.types.len()));
+        pack.types.push(marker);
+    }
+    pack.forwarded_from = pack.tuple_sources.first().copied();
     pack.key_source = pack
         .forwarded_from
-        .filter(|_| named && tuple_sources.len() == 1);
-    pack.tuple_sources = tuple_sources;
+        .filter(|_| named && pack.tuple_sources.len() == 1);
     pack
 }
 
@@ -557,15 +554,12 @@ impl Typer<'_> {
                 packs[slot].get_or_insert_with(|| {
                     // GEN-17: only the fixed inputs consumed by the template
                     // disappear. The remaining ones precede the caller's pack.
-                    let prefix = reflect(template, ty)
-                        .into_iter()
-                        .map(|(key, ty)| (Some(key), ty))
-                        .collect();
+                    let prefix = reflected_argument(slot, template, ty, reflect(template, ty));
                     let marker = Type::Parameter {
                         at: source.at,
                         name: source.name.clone(),
                     };
-                    given_pack(slot, prefix, vec![(source.at, marker)], named)
+                    given_pack(prefix, vec![(source.at, marker)], named)
                 });
             }
         }
@@ -926,8 +920,7 @@ impl Typer<'_> {
                 if let Some(rest) = (in_order.as_ref().filter(|_| !all && !named))
                     .and_then(|entries| entries.get(position as usize..))
                 {
-                    let rest = rest.iter().map(|ty| (None, ty.clone())).collect();
-                    packs[slot] = Some(given_pack(slot, rest, Vec::new(), false));
+                    packs[slot] = Some(TypePackArgument::positional(slot, rest.to_vec()));
                 } else if !all
                     && !named
                     && let [
@@ -966,7 +959,8 @@ impl Typer<'_> {
                     }
                     None => Type::Unknown,
                 };
-                given.push((name.map(PackKey::Name), ty));
+                let key = name.map_or(PackKey::Position(given.len()), PackKey::Name);
+                given.push((key, ty));
             }
             // FN-19: the names of a pack bind before its positions.
             let of = |kind: Pack| spreads.iter().filter(move |spread| spread.kind == kind);
@@ -983,7 +977,11 @@ impl Typer<'_> {
             if !given.iter().all(|(_, ty)| whole(ty)) {
                 continue;
             }
-            packs[slot] = Some(given_pack(slot, given, sources, keeps));
+            packs[slot] = Some(given_pack(
+                TypePackArgument::keyed(slot, given),
+                sources,
+                keeps,
+            ));
         }
         nonempty_tail
     }
