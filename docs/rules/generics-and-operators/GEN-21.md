@@ -26,5 +26,7 @@ hgraph: partial
   even if the right operand rebinds the root (EXPR-18).
 - A read of a growing list at a live index is a node that resolves the index against the current
   length (`hglrt::select_element`, #2171).
+- The node of a dictionary entry takes the key in the form it is given, K or `atomic<K>`, in a read and
+  in the nested read of a write (GEN-21a.2, #5364). Tests: `demo.dictionary_selection`.
 - GEN-21g, IDX-7. A plain write through a dictionary or growing list follows the selection and restores what it leaves. Nested writes read intermediate children once (`demo.rebind_place`).
 - Live indices of fixed lists, compound writes through dynamic collections and atomic fields remain unsupported.
