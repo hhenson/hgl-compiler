@@ -55,18 +55,26 @@ bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
-    if (source.size() == 1 && target.data_view().modified(target.evaluation_time())) {
+    const auto now = target.evaluation_time();
+    if (source.size() == 1 && target.data_view().modified(now)) {
         // ERR-8.5, END-9: a value of the window that `target` held until now has left
-        // it in this cycle, by age. hgraph takes one change of a window in a cycle, so
-        // what is left of that one goes with the arrival.
+        // it in this cycle, by age, and hgraph takes one change of a window in a cycle.
         const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
-        auto mutation = owner.as_window().begin_mutation(target.evaluation_time());
-        mutation.clear();
-        mutation.push(source.delta_value());
+        if (owner.as_window().data_view().cleared(now)) {
+            // The handover of a capture has emptied it (`clear_windows`), which hgraph
+            // takes once. Withdrawing what is left admits the arrival, as in
+            // `window_invalidate`.
+            static_cast<void>(owner.begin_mutation(now).invalidate());
+            owner.as_window().begin_mutation(now).push(source.delta_value());
+        } else {
+            auto mutation = owner.as_window().begin_mutation(now);
+            mutation.clear();
+            mutation.push(source.delta_value());
+        }
         return;
     }
     restore_prior(target, source, false);
-    target.as_window().begin_mutation(target.evaluation_time()).push(source.delta_value());
+    target.as_window().begin_mutation(now).push(source.delta_value());
 }
 
 /// The storage that `target` writes. A child's result can be a link to its

@@ -25,6 +25,7 @@ use hgl_lower::wire::{Call, FixedMap, FixedSource, Operand, Unwritten};
 use super::map_forms::UNKNOWN_JOIN;
 use super::structs::struct_of;
 use super::{STR, Writer, indent, scalar_type};
+use crate::composites::Shape;
 use crate::names;
 
 impl Writer<'_> {
@@ -37,7 +38,7 @@ impl Writer<'_> {
         call: &Call,
         at: Location,
     ) -> Option<String> {
-        // TYPE-5: a list of a fixed size has no structs here.
+        // TYPE-5: a position that gives a struct is not written here.
         if map.count == 0 || map.gives.as_ref().is_some_and(|ty| struct_of(ty).is_some()) {
             return None;
         }
@@ -81,13 +82,27 @@ impl Writer<'_> {
                 }
             };
             if split {
-                let element = self.wire_type(&input.ty, at);
+                // TYPE-5: a struct is its wires in a list.
+                let shape = struct_of(&input.ty)
+                    .and_then(|ty| Shape::of(self.lowered.program, ty))
+                    .map(|shape| shape.wires());
+                let whole = self.joined(&name, &input.ty, at);
+                let element = match shape {
+                    Some(wires) => {
+                        self.piece.engine.insert("Wire");
+                        wires
+                    }
+                    None => self.wire_type(&input.ty, at),
+                };
                 let _ = writeln!(
                     before,
                     "{tab}let {name}: &[{element}; {}] = {from};",
                     map.count
                 );
                 let _ = writeln!(text, "{inner}let {name} = {name}[position];");
+                if whole != name {
+                    let _ = writeln!(text, "{inner}let {name} = {whole};");
+                }
             } else {
                 let _ = writeln!(before, "{tab}let {name} = {from};");
             }
