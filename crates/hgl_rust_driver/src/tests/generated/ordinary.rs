@@ -470,7 +470,23 @@ passed
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn defaults_loops_and_properties_compile_and_run() {
-    let source = r#"module m
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", FORMS)]);
+    assert_eq!(made.matches("\npassed\n").count(), 5, "{made}");
+}
+
+/// TST-14, TYPE-5, TYPE-7, EXPR-17, IDX-8. The program of the test before this one checks,
+/// and the target writes all of it.
+#[test]
+fn defaults_loops_and_properties_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, FORMS).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `defaults_loops_and_properties_compile_and_run` runs.
+const FORMS: &str = r#"module m
 enum Side { buy = 4, sell = 7 }
 const fn zero() -> i64 => 0
 const fn past(xs: list<i64>) -> i64 => xs[9]
@@ -551,7 +567,3 @@ test hooks {
     assert eval day([@2024-02-29]) == [29]
 }
 "#;
-    let directory = scratch();
-    let made = record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(made.matches("\npassed\n").count(), 5, "{made}");
-}

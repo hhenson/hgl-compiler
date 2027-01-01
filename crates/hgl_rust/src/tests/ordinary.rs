@@ -188,7 +188,7 @@ fn a_list_is_made_by_a_loop() {
     let (text, said) = module(
         "module m
 const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
-const fn three(by: i64) -> list<f64, 3> => [for i in 0..<3: by]
+const fn three(by: f64) -> list<f64, 3> => [for i in 0..<3: by]
 const fn held(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
 const fn rows(s: set<i64>) -> list<list<i64>> => [for x in s: [for i in 0..<x: i]]
 fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
@@ -201,7 +201,7 @@ fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
             "let mut temp101: ::std::vec::Vec<i64> = ::std::vec::Vec::new();\n",
             "for i in (0_i64)..(n) {\n",
             "::std::vec::Vec<f64> = ::std::vec::Vec::with_capacity(3);\n",
-            "let temp3: f64 = (by as f64);\n",
+            "let temp3: f64 = by;\n",
             "for (k, v) in (d.clone()) {\n",
             "let temp3: ::std::vec::Vec<i64> = {\n",
             "temp101.push(temp3);\n",
