@@ -64,15 +64,16 @@ fn endless() -> i64 { while { yield 1us: 1 } }
 test the_run_ends_it { assert eval{length: 3us} endless() == [_, 1, 1] }
 
 # SOURCE-2: the time, then the value, and only then what the time means.
-fn divides(const after: duration, const by: i64) -> i64 {
+fn divides(const by: i64) -> i64 {
     yield 1us: 1
-    yield after: 6 // by
+    yield 1us: 6 // by
 }
+fn backwards(const by: i64) -> i64 { yield 1us - 2us: 6 // by }
 test a_failure_inside {
-    assert eval divides(after: 1us, by: 2) == [_, 1, 3]
-    assert raises("numeric.division_by_zero") { eval divides(after: 1us, by: 0) }
-    assert raises("numeric.division_by_zero") { eval divides(after: -1us, by: 0) }
-    assert raises("yield.negative_duration") { eval divides(after: -1us, by: 2) }
+    assert eval divides(by: 2) == [_, 1, 3]
+    assert raises("numeric.division_by_zero") { eval divides(by: 0) }
+    assert raises("numeric.division_by_zero") { eval backwards(by: 0) }
+    assert raises("yield.negative_duration") { eval backwards(by: 2) }
 }
 
 # SOURCE-1, TIME-5: `stop` runs wherever the body is.

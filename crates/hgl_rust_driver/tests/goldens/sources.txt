@@ -53,55 +53,55 @@ cell 2 1
 ended
 passed
 test demo.sources::a_failure_inside
-eval 72
+eval 73
 cell 1 1
 cell 2 3
 ended
-eval 73
-broke numeric.division_by_zero
 eval 74
 broke numeric.division_by_zero
 eval 75
+broke numeric.division_by_zero
+eval 76
 broke yield.negative_duration
 passed
 test demo.sources::start_and_stop
-eval 89
+eval 90
 cell 1 5
 cell 2 6
 ended
-eval 90
+eval 91
 broke numeric.division_by_zero
 passed
 test demo.sources::other_types
-eval 99
+eval 100
 cell 1 2.5
 cell 2 2.5
 ended
-eval 100
+eval 101
 cell 1 "x"
 ended
-eval 101
+eval 102
 cell 1 "a0"
 cell 2 "a1"
 ended
 passed
 test demo.sources::wholes_and_changes
-eval 125
+eval 126
 cell 0 1.5
 cell 1 1.75
 ended
-eval 126
+eval 127
 cell 0 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
 cell 1 delta<dict<str, i64>>(updated: {"b": 2}), holding {"a": 1, "b": 2}
 cell 2 delta<dict<str, i64>>(updated: {"b": 3}, removed: {"a",}), holding {"b": 3}
 ended
-eval 127
+eval 128
 cell 0 delta<set<str>>(added: {"a", "b"}), holding {"a", "b"}
 cell 1 delta<set<str>>(removed: {"a",}), holding {"b",}
 ended
 passed
 test demo.sources::a_source_in_a_branch
-eval 138
+eval 139
 cell 0 1
 cell 1 2
 cell 2 7
@@ -112,7 +112,7 @@ cell 6 3
 ended
 passed
 test demo.sources::a_source_in_a_member
-eval 145
+eval 146
 cell 0 delta<dict<str, i64>>(updated: {"a": 11}), holding {"a": 11}
 cell 1 delta<dict<str, i64>>(updated: {"a": 12, "b": 21}), holding {"a": 12, "b": 21}
 cell 2 delta<dict<str, i64>>(updated: {"b": 22}, removed: {"a",}), holding {"b": 22}
