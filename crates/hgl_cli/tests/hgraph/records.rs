@@ -468,18 +468,21 @@ fn results_on_the_sdk() {
     }
 }
 
-/// TYPE-12, TYPE-14, ERR-12, IDX-8, DBG-8. Same record as the generated Rust runner's
+/// TYPE-12, TYPE-14, ERR-12, IDX-8, DBG-8, FN-3. Same record as the generated Rust runner's
 /// `signals_have_one_record_on_both_targets`, and the same lines as its
-/// `a_trigger_writes_its_lines`.
+/// `a_trigger_writes_its_lines` and `equal_reads_of_a_property_feed_one_sink`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn signals_on_the_sdk() {
     if sdk_named() {
         let kept = scratch("records_signals_kept").join("build");
         kept_golden_on_the_sdk("signals/signals", "", 0, Some(&kept));
-        // DBG-8. The lines of a trigger, which no record holds.
+        // No record holds what a case writes. DBG-8: the lines of a trigger.
         let output = streams_of(&kept, "demo.signals", "texts_of_a_trigger");
         assert_eq!(output.stdout, b"at *2\nat 2\n");
+        // FN-3, IDX-8, #5530: two equal reads feed one sink, with one state.
+        let output = streams_of(&kept, "demo.signals", "equal_reads_feed_one_sink");
+        assert_eq!(output.stdout, b"1 2\n2 2\n");
     }
 }
 

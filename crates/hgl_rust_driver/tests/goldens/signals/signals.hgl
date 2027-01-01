@@ -123,7 +123,7 @@ fn seen(month: i64) {
     }
 }
 # Settled by rule FN-3, with IDX-8: the two reads are one connection, so the two calls are one
-# sink, which writes once in a cycle. hgraph writes twice, its fault (hgl-compiler#5530).
+# sink, which writes once in a cycle on both targets (hgl-compiler#5530).
 fn twice(trade: date) -> i64 {
     seen(trade.month)
     seen(trade.month)
