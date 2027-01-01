@@ -1278,7 +1278,8 @@ impl Writer<'_> {
         let same = Entries::of(self.lowered.program, ty).map(|entries| entries.value()) == plain;
         let made = |writer: &Self, whole: &str| {
             if same {
-                return Some(format!("{EDIT}::Whole({whole})"));
+                // COLL-2. Value code holds an index beside them, and the edit does not.
+                return Some(format!("{EDIT}::Whole({whole}.into_vec())"));
             }
             let entry = writer.in_engine_form(held, "held")?;
             Some(format!(

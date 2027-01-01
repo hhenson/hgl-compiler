@@ -309,6 +309,31 @@ test forms {
     );
 }
 
+/// TYPE-9, COLL-2: a dictionary of structs that is worked out is published, and compared,
+/// without the index that value code holds.
+#[test]
+fn a_computed_dictionary_of_structs_is_given_whole() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn booked(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test wholes {
+    let book = {\"a\": Quote(bid: 1.0, ask: 3.0)}
+    assert eval booked(book: [book]) == [book]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "EntriesEdit::Whole(cell0.into_vec())",
+            "EntriesEdit::Whole(cell1.into_vec())",
+        ],
+    );
+}
+
 /// TYPE-5: a struct that holds the one before it twice has 2^40 leaves. It is refused before
 /// any of them is written.
 #[test]
