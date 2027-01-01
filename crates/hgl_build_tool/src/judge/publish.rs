@@ -24,31 +24,37 @@ use crate::core_gate::{Sources, names_source, sources};
 /// leaves or that a last `/` or `.` asks for: without it the system opens no
 /// such path, and what is left once those are dropped names another file.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
-    resolved_with(path, |_| false)
+    resolved_with(path, |_| Later::Nothing)
 }
 
-/// What [`resolved`] will give once each directory that `made` accepts is
-/// there.
-fn resolved_with(path: &Path, made: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
+/// What will be at a path where nothing is yet.
+enum Later {
+    Nothing,
+    Directory,
+    File,
+}
+
+/// What [`resolved`] will give once there is what `later` says of each path.
+/// As the system does, it finds nothing below a file.
+fn resolved_with(path: &Path, later: impl Fn(&Path) -> Later) -> io::Result<PathBuf> {
     resolve_path(path, |part| match part.symlink_metadata() {
         Ok(found) if found.is_symlink() => part.read_link().map(Some),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let directory = match part.file_name() {
-                // `file_name` skips a last `/` or `.`, which the text has.
-                Some(name) => {
-                    let text = part.as_os_str().as_encoded_bytes();
-                    if text.ends_with(name.as_encoded_bytes()) {
-                        return Ok(None);
-                    }
-                    Some(part)
-                }
-                // It ends with `..`, which leaves its parent.
-                None => part.parent(),
+            // `file_name` skips a last `/` or `.`, which the text has. There
+            // is none where the path ends with `..`, which leaves its parent.
+            let name = part.file_name();
+            let text = part.as_os_str().as_encoded_bytes();
+            let named = name.is_some_and(|name| text.ends_with(name.as_encoded_bytes()));
+            // What has to be a directory for the system to look here.
+            let directory = match named || name.is_none() {
+                true => part.parent(),
+                false => Some(part),
             };
-            match directory.is_some_and(&made) {
-                true => Ok(None),
-                false => Err(error),
+            match directory.map_or(Later::Nothing, &later) {
+                Later::File => Err(io::ErrorKind::NotADirectory.into()),
+                Later::Nothing if !named => Err(error),
+                _ => Ok(None),
             }
         }
         Err(error) => Err(error),
@@ -142,7 +148,9 @@ pub(super) fn writable(root: &Path, files: &[PathBuf], known: &Sources) -> Read<
 
 /// Refuses `places` that add to the sources `known` once they are written: by
 /// the name of one in a directory of theirs, or by a link to nothing that leads
-/// to a source from then on. [`publish`] also makes the directories on the way
+/// to a source from then on. A link that would then fail, as one through a
+/// place as if that were a directory, would end each walk of the sources, so it
+/// is refused too. [`publish`] also makes the directories on the way
 /// to a place, and a link can go by one of those, to a directory too. That one
 /// is then walked as the sources are. `route` has the directories that are
 /// being walked so: a link back to one would be a loop, which ends each run.
@@ -164,17 +172,29 @@ fn gives_none(places: &[PathBuf], known: &Sources, route: &mut Vec<PathBuf>) -> 
             return refused(place);
         }
     }
-    let made = |directory: &Path| places.iter().any(|place| within(place, directory));
+    let is_place = |path: &Path| places.iter().any(|place| folded(place) == folded(path));
+    let later = |path: &Path| {
+        if is_place(path) {
+            Later::File
+        } else if places.iter().any(|place| within(place, path)) {
+            Later::Directory
+        } else {
+            Later::Nothing
+        }
+    };
     for link in &known.dangling {
-        // One that still leads nowhere gives nothing.
-        let Ok(end) = resolved_with(link, made) else {
-            continue;
+        let end = match resolved_with(link, later) {
+            Ok(end) => end,
+            // One that still leads nowhere gives nothing.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!("{}: its link would fail: {error}", link.display()));
+            }
         };
         if let Some(place) = source_in(&end) {
             return refused(place);
         }
-        let written = places.iter().any(|place| folded(place) == folded(&end));
-        if names_source(link) && (written || end.is_file()) {
+        if names_source(link) && (is_place(&end) || end.is_file()) {
             return refused(link);
         }
         if end.is_dir() {
@@ -227,15 +247,24 @@ pub(super) struct Lock {
 impl Lock {
     /// Waits for the lock on the file `path`, which is made if need be and
     /// stays. It is no file of the pack: a file that is replaced, as an editor
-    /// does with `pack.toml`, takes its lock with it.
+    /// does with `pack.toml`, takes its lock with it. A link there is not
+    /// followed but refused, as is all else that is no regular file.
     pub(super) fn of(path: &Path) -> io::Result<Self> {
         // Windows locks no file that is open for appending alone.
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            nix::fcntl::OFlag::O_NOFOLLOW.bits(),
+        );
+        // FILE_FLAG_OPEN_REPARSE_POINT: it opens the link itself.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+        let file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("is no regular file"));
+        }
         file.lock()?;
         Ok(Self { _file: file })
     }

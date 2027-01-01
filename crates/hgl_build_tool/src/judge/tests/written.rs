@@ -385,3 +385,114 @@ fn a_record_that_is_cut_short_has_one_exit_status() -> crate::Result<()> {
     }
     Ok(())
 }
+
+/// The lock is a new file as a record is: it gives the sources none, and is
+/// made nowhere else by a link, also by one that is made during the run.
+#[test]
+fn the_lock_is_a_file_of_its_own() -> crate::Result<()> {
+    let outside = tempfile::tempdir()?;
+    let made = outside.path().join("made");
+    let made = made.to_str().unwrap();
+    let lock = "conformance/.judge.lock";
+    for (link, end, wrong) in [
+        ("demo/extra.hgl", "../conformance/.judge.lock", "a source"),
+        (lock, made, "is a link"),
+        (lock, "../made", "is a link"),
+    ] {
+        for during in [false, true] {
+            let pack = Workspace::new()?;
+            if during {
+                pack.write("during", &format!("ln -s '{end}' \"$here/{link}\"\n"))?;
+            } else {
+                symlink(end, pack.at(link))?;
+            }
+            let said = pack.unreadable(&WRITE);
+            assert!(said.contains(wrong), "{link} {during}: {said}");
+            // `exists` follows a link: neither it nor its end is made.
+            assert!(!pack.at(lock).exists() && !pack.at("made").exists());
+            assert!(!Path::new(made).exists() && !pack.at("demo.txt").exists());
+        }
+    }
+    Ok(())
+}
+
+/// A named pipe in the place of a file of the pack is refused. Opening it
+/// would wait for a writer, and a command that waits fails here by the limit.
+#[test]
+fn a_named_pipe_is_not_opened() -> crate::Result<()> {
+    let more = "[[folder]]\nname = \"more\"\nroot = \"demo\"\nexpected = \"more.txt\"\n";
+    let judged = vec!["--target", "hgraph"];
+    for (pipe, arguments) in [
+        ("rust.toml", WRITE.to_vec()),
+        ("rust.toml", judged.clone()),
+        ("more.txt", [&WRITE[..], &["--folder", "demo"]].concat()),
+        ("conformance/pack.toml", judged),
+    ] {
+        let pack = Workspace::new()?;
+        if pipe == "more.txt" {
+            pack.write("conformance/pack.toml", &format!("{more}{PACK}"))?;
+        } else {
+            assert_eq!(pack.run(&WRITE)?, 0);
+            fs::remove_file(pack.at(pipe))?;
+        }
+        nix::unistd::mkfifo(&pack.at(pipe), nix::sys::stat::Mode::S_IRWXU)?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(pack.unreadable(&arguments)));
+        let said = receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .map_err(|error| format!("{pipe}: {error}"))?;
+        assert!(said.contains("is no regular file"), "{pipe}: {said}");
+    }
+    Ok(())
+}
+
+/// The pack is read again under the lock: by a new one, the place of a record
+/// can be that of a pending list.
+#[test]
+fn a_pack_that_changes_during_the_run_is_refused() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let list = "\"a window\" = []\n";
+    pack.write("demo.txt", list)?;
+    let changed = PACK
+        .replace("demo.txt", "new.txt")
+        .replace("rust.toml", "demo.txt");
+    pack.write("changed.toml", &changed)?;
+    pack.write(
+        "during",
+        "cp \"$here/changed.toml\" \"$here/conformance/pack.toml\"\n",
+    )?;
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("changed during the run"), "{said}");
+    assert_eq!(pack.read("demo.txt")?, list);
+    assert!(!pack.at("new.txt").exists());
+    // The next run is by the new pack.
+    assert_eq!(pack.run(&WRITE)?, 0);
+    assert_eq!(pack.read("demo.txt")?, list);
+    assert!(pack.at("new.txt").exists());
+    Ok(())
+}
+
+/// A walk of the sources skips a link that leads nowhere, and ends with an
+/// error at one that goes through a file as if it were a directory. No new
+/// file makes the one into the other.
+#[test]
+fn a_record_breaks_no_link_of_the_sources() -> crate::Result<()> {
+    for (end, expected) in [
+        ("../demo.txt/subdir", "demo.txt"),
+        ("../demo.txt/", "demo.txt"),
+        ("../demo.txt/../lib", "demo.txt"),
+        ("../missing/ref.txt/subdir", "missing/ref.txt"),
+        ("../missing/../notes.txt/subdir", "missing/ref.txt"),
+        ("../conformance/.judge.lock/subdir", "demo.txt"),
+    ] {
+        let pack = Workspace::new()?;
+        pack.write("notes.txt", "notes")?;
+        fs::create_dir(pack.at("lib"))?;
+        symlink(end, pack.at("demo/more"))?;
+        pack.write("conformance/pack.toml", &PACK.replace("demo.txt", expected))?;
+        let said = pack.unreadable(&WRITE);
+        assert!(said.contains("its link would fail"), "{end}: {said}");
+        assert!(!pack.at(expected).exists() && !pack.at("missing").exists());
+    }
+    Ok(())
+}

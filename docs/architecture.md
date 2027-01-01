@@ -293,7 +293,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `strsim` | `hgl_diagnostics` | the edit distance between an unknown name and the one that was probably meant |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
-| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, and makes the named pipe to which a test program writes the times of its tests |
+| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, makes the named pipe to which a test program writes the times of its tests, and opens the lock of a conformance pack without following a link |
 | `wait4` | `hgl_build_tool` on Unix | measures the processor time of each test program, where others run beside it |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |

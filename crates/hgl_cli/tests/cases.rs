@@ -60,6 +60,26 @@ test candidate_rejection {
     }
 }
 
+/// TST-14: a result under the earlier name of a case is none of the case that
+/// is written, though its kind and its place are as before.
+#[test]
+#[should_panic(expected = "unexpected, renamed or duplicate case")]
+fn a_renamed_case_needs_a_result_of_its_own() {
+    let root = scratch("test_case_name");
+    let named = |name: &str| {
+        let text = format!(
+            "module m\ntest {name} {{\n    # expect-error(parse, \"string.unknown_escape\")\n    \
+             assert \"a\\q\" == \"a\"\n}}\n"
+        );
+        write(&root, "m.hgl", &text);
+    };
+    named("earlier");
+    check_rejections(&root);
+    named("later");
+    let json = root.join("results.json");
+    cases::check_results(&root, &json, cases::Suite::Rejections, &[]);
+}
+
 /// A program of rejection cases that pass, with one test to run.
 const PASSING: &str = concat!(
     "module examples.rejection\n",

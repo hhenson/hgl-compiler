@@ -76,6 +76,19 @@ fn ran(results: Vec<CaseResult>, record: &str) -> Ran {
     }
 }
 
+/// Reads the run's record, and judges by it.
+fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
+    super::judge(pack, target, ran, &recorded(&ran.record)?)
+}
+
+/// Reads the run's record, and gives the text of the expected one.
+fn expected_of(ran: &Ran) -> Read<String> {
+    let (text, names) = super::expected_of(ran, &recorded(&ran.record)?)?;
+    // The names handed on are those that the text has.
+    assert_eq!(names, owned_names(&expected_tests(&text)?));
+    Ok(text)
+}
+
 fn faults(target: &str, ran: &Ran) -> Vec<Fault> {
     judge(&pack(), target, ran).unwrap().faults
 }
@@ -522,6 +535,19 @@ fn a_link_through_a_missing_directory_names_no_file() {
     std::fs::create_dir(at("missing")).unwrap();
     let found = publish::resolved(&at("demo.txt")).unwrap();
     assert_eq!(found, publish::resolved(&at("notes.txt")).unwrap());
+}
+
+/// The lock is not taken through a link, which could make its file anywhere.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_is_a_link_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    std::os::unix::fs::symlink("made", at("lock")).unwrap();
+    assert!(publish::Lock::of(&at("lock")).is_err());
+    assert!(!at("made").exists());
+    std::fs::write(at("made"), "").unwrap();
+    assert!(publish::Lock::of(&at("lock")).is_err());
 }
 
 /// Takes the lock on the file `path`, which its writer has given back. A test
