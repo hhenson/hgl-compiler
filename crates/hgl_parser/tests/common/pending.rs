@@ -19,15 +19,8 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
-const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
-
 /// Each fragment that the parser and analyser expect to fail parsing.
 pub const PENDING: &[Pending] = &[
-    Pending {
-        file: GENERICS,
-        opening: "module examples.selection_type_condition",
-        reason: "GEN-5j illustration uses the LEX-10 reserved word `run` as a function name (#5156)",
-    },
     Pending {
         file: DIAGNOSTICS,
         opening: "export operator debug_print<...As, ...Ks>(",

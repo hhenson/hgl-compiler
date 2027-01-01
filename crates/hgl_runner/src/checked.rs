@@ -15,7 +15,8 @@
 
 use hgl_analyser::open_calls::OpenCall;
 use hgl_analyser::{
-    ParsedFile, Program, analyse, analyse_for_rejections, analyse_open_calls, analyse_production,
+    Kept, ParsedFile, Program, analyse_for_rejections, analyse_open_calls, analyse_production,
+    analyse_with,
 };
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
@@ -74,7 +75,8 @@ impl Checked {
 /// of the surviving source for an analysis without the examples, which
 /// neither rejects nor stops a case (SDOC-6), and is one for
 /// [`Analysis::Tests`]. A program with no annotation is analysed once, as
-/// it would be with annotations read as comments.
+/// it would be with annotations read as comments. Each analysis here shares
+/// the core in `kept`.
 ///
 /// Each case is checked in the tests' view of the whole surviving
 /// source, whatever `analysis` is: a case may be a test's (TST-13). That
@@ -85,6 +87,7 @@ impl Checked {
 pub fn check_program(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     examples: &Diagnostics,
     analysis: Analysis,
@@ -106,20 +109,20 @@ pub fn check_program(
     // `hgl check` reads, and serves the cases too.
     let (program, checks) = match analysis {
         Analysis::Tests => {
-            let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+            let (program, checks) = analyse_for_rejections(&surviving_files, kept, &mut surviving);
             (program, Some(checks))
         }
         Analysis::TestsWithoutExamples => (
-            analyse(&without_examples(&surviving_files), &mut surviving),
+            analyse_with(&without_examples(&surviving_files), kept, &mut surviving),
             None,
         ),
         Analysis::Production => (
-            analyse_production(&without_examples(&surviving_files), &mut surviving),
+            analyse_production(&without_examples(&surviving_files), kept, &mut surviving),
             None,
         ),
     };
     let mut problems = discovery.problems.clone();
-    problems.extend(discovery.unaccepted_codes(files, &program));
+    problems.extend(discovery.unaccepted_codes(files, kept, &program));
     let mut cases = Vec::new();
     // TST-14: invalid metadata or a surviving error stops the cases.
     if problems.is_empty() && !surviving.has_errors() && !discovery.owning.is_empty() {
@@ -129,7 +132,7 @@ pub fn check_program(
         let (checks, baseline) = match &checks {
             Some(checks) => (checks, &surviving),
             None => {
-                analysed = analyse_for_rejections(&surviving_files, &mut baseline).1;
+                analysed = analyse_for_rejections(&surviving_files, kept, &mut baseline).1;
                 (&analysed, &baseline)
             }
         };
@@ -164,6 +167,7 @@ pub fn check_program(
 pub fn surviving_program(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     analysis: Analysis,
     diagnostics: &mut Diagnostics,
@@ -174,10 +178,12 @@ pub fn surviving_program(
         diagnostics.emit(diagnostic.clone());
     }
     match analysis {
-        Analysis::Tests => analyse(&surviving_files, diagnostics),
-        Analysis::TestsWithoutExamples => analyse(&without_examples(&surviving_files), diagnostics),
+        Analysis::Tests => analyse_with(&surviving_files, kept, diagnostics),
+        Analysis::TestsWithoutExamples => {
+            analyse_with(&without_examples(&surviving_files), kept, diagnostics)
+        }
         Analysis::Production => {
-            analyse_production(&without_examples(&surviving_files), diagnostics)
+            analyse_production(&without_examples(&surviving_files), kept, diagnostics)
         }
     }
 }
@@ -189,11 +195,12 @@ pub fn surviving_program(
 pub fn open_calls(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
 ) -> Vec<OpenCall> {
     let discovery = Discovery::of(sources, files, front_end);
     let files = without_examples(&discovery.without(files, None));
-    analyse_open_calls(&files, &mut Diagnostics::new()).1
+    analyse_open_calls(&files, kept, &mut Diagnostics::new()).1
 }
 
 /// `files` with no documentation example: what a command that reads none
@@ -234,6 +241,7 @@ mod tests {
         check_program(
             &parsed.sources,
             &parsed.files,
+            &Kept::new(),
             &parsed.front_end,
             &parsed.examples,
             analysis,
