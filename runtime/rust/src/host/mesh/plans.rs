@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::super::{Wanted, number, slot_of};
 use super::order::{self, Links};
-use super::path::{Path, wake};
+use super::path::{Path, Way};
 use crate::failure::caught;
 use crate::flow::Job;
 use crate::graph::{self, Walked};
@@ -635,6 +635,8 @@ pub(crate) struct Joined<K> {
     previous: HashMap<u32, Box<Value>>,
     /// Lent while a member is walked.
     journal: Option<Box<Journal<K>>>,
+    /// To the selections of the members.
+    way: Way,
     /// Whether this turn did anything that one outside can see.
     changed: bool,
     /// ERR-17. A stop that failed after a member that did not start.
@@ -797,6 +799,7 @@ impl<K: Key> Joined<K> {
             work: Work::default(),
             previous: HashMap::new(),
             journal: None,
+            way: Way::default(),
             changed: false,
             unstopped: None,
         }
@@ -1032,7 +1035,8 @@ impl<K: Key> Joined<K> {
         let m = &mut self.members[r as usize];
         let kind = &mut self.kinds[m.kind];
         let edge = m.edges.get_mut(&place).expect("a reader has its edge");
-        wake(&kind.of.plan, kind.slab.one(m.local).0, &mut edge.path);
+        let frame = kind.slab.one(m.local).0;
+        self.way.wake(&kind.of.plan, frame, &mut edge.path);
         self.queue(r)
     }
 
@@ -1282,6 +1286,7 @@ impl<K: Key> Joined<K> {
                     m.snapshot = ask.moving.expect("moving reader").0;
                 }
             }
+            let mut path = ask.path;
             if let Some(edge) = self.members[i].edges.get_mut(&p) {
                 if edge.target == target {
                     edge.asked = self.turn;
@@ -1293,13 +1298,15 @@ impl<K: Key> Joined<K> {
                     }
                     continue;
                 }
+                // The same selection, whose hops may be looked up already.
+                path = std::mem::take(&mut edge.path);
                 lost.push(self.remove_edge(s, p));
             }
             uphill |= !self.lower(s, target);
             self.members[i].edges.insert(
                 p,
                 Edge {
-                    path: ask.path,
+                    path,
                     target,
                     held,
                     input: None,
@@ -1670,6 +1677,7 @@ impl<K: Key> Joined<K> {
         }
         self.work = Work::default();
         self.changed = false;
+        self.way.begin();
         self.keys.begin(now);
         let mut result = caught(|| self.turn(around))
             .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));

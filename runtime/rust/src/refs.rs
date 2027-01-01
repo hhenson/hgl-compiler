@@ -22,6 +22,7 @@ use key::HeldKey;
 use std::any::Any;
 use std::marker::PhantomData;
 
+use crate::beyond::{self, Beyond, Endpoint};
 use crate::flow::{Flow, Job};
 use crate::keep::Kept;
 use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
@@ -353,6 +354,8 @@ pub(crate) trait Entries<T>: Send + Sync {
     fn target<'c>(&self, lower: &Lower<'c>, now: Time, entry: EntryId) -> Option<&'c Stamped<T>>;
     /// Whether the entry was published on this walk (TIME-2, TIME-3).
     fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool;
+    /// The entry for who observes it after the resolver has ended (ERR-8.5).
+    fn endpoint(&self, entry: EntryId) -> Beyond<T>;
     /// Asks the host for the changes of a key of this dictionary, which has the
     /// number `dict` there. Gives whether there is such a key.
     fn want(
@@ -405,6 +408,10 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
         lower.publication(*self, report) == News::Value
             && dict_at(*self, lower, now)
                 .is_some_and(|dict| dict.slots().look(entry.slot).news == News::Value)
+    }
+
+    fn endpoint(&self, entry: EntryId) -> Beyond<T> {
+        Some(Box::new(beyond::Entry { dict: *self, entry }))
     }
 
     fn want(
@@ -558,6 +565,18 @@ impl<T: Selected> Resolver<T> {
             }
             To::Entry { at, entry } => self.entries(at).target(lower, now, entry),
             To::Key { .. } => unreachable!("a resolver finds the entry of a key"),
+        }
+    }
+
+    /// ERR-8.5. The endpoint for who observes it after this resolver has ended.
+    fn beyond(&self, to: To<i64>) -> Beyond<T> {
+        match to {
+            To::At(at) => match &self.candidates[at as usize] {
+                Candidate::At(link) => link.again(),
+                _ => None,
+            },
+            To::Entry { at, entry } => self.entries(at).endpoint(entry),
+            To::Nothing | To::Expired | To::Key { .. } => None,
         }
     }
 
@@ -760,6 +779,12 @@ impl<T: Selected> Called for Resolver<T> {
                 node.own.own.out.replace_stamp(stamp);
             }
             Job::Describe(node) => *node = Some(DESC),
+            Job::Beyond(frame, _, into) => {
+                let name = &frame.split(self.at).1.own.out;
+                if name.stamp() > crate::NEVER {
+                    beyond::tell(self.beyond(name.inside().to), into);
+                }
+            }
             Job::Start(..) | Job::Mesh(..) | Job::Find(..) => {}
         }
         Flow::Idle

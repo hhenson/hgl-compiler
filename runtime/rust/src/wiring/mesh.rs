@@ -497,7 +497,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
             Job::Keep(frame, cx, kept) => {
                 return self.run(frame, readers, cx, kept.at(self.at.link()));
             }
-            Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

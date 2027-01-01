@@ -1425,7 +1425,7 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     let generic = expression.ty.any_part(
         &|part| match part {
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !no_value,
+            Type::Unknown | Type::Hole => !no_value,
             _ => false,
         },
         &|constant| constant.value.key().is_none(),

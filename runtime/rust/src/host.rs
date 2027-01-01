@@ -1440,16 +1440,18 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
                     return Flow::Fail(failure);
                 }
             }
-            Job::Mesh(frame, path) => {
+            Job::Mesh(frame, way) => {
                 let Node { out, own } = frame.split(self.at).1;
                 let (_, slab) = out.inside_mut().members();
-                let slot = path[0].slot(|frame| slab.slot_at(frame));
-                mesh::wake(&self.template.plan, slab.one(slot).0, &mut path[1..]);
+                let slot = way.slot(slab);
+                way.down(&self.template.plan, slab.one(slot).0);
                 own.due.add(slot);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
             }
+            // The dictionary is its own, whatever its members give.
+            Job::Beyond(..) => {}
             Job::Describe(node) => *node = Some(self.template.desc),
         }
         Flow::Idle

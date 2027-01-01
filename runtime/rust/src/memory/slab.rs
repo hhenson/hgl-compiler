@@ -1,5 +1,4 @@
-//! The frames of the members of one host: equal frames, in blocks that never
-//! move.
+//! The frames of the members of one host: equal frames, in blocks that never move.
 //!
 //! The first member is made value by value. Its bytes, before any `start`, are
 //! the image: a later member copies them and makes only the values that own
@@ -8,7 +7,7 @@
 use std::sync::Arc;
 
 use super::{Block, Bytes, FrameMut, Layout, Lower, Start};
-use crate::places::{place, slot_at, slots};
+use crate::places::{place, slots};
 use crate::views::Time;
 
 /// Frames of one layout, each in a slot. A slot holds a frame or nothing.
@@ -33,7 +32,7 @@ impl Slab {
     }
 
     /// The bytes from one slot to the next.
-    fn stride(&self) -> u64 {
+    pub(crate) fn stride(&self) -> u64 {
         self.layout.size.next_multiple_of(super::BLOCK_ALIGN as u64)
     }
 
@@ -51,15 +50,13 @@ impl Slab {
         self.made.get(slot as usize).is_some_and(|made| *made)
     }
 
-    /// The slot whose frame has that [address](Lower::address).
-    pub(crate) fn slot_at(&self, address: usize) -> Option<u32> {
-        let blocks = self.blocks.iter().map(|block| block.bytes.0.addr().get());
-        slot_at(address, blocks, self.stride() as usize)
+    /// Where the frame of a slot [lies](Lower::place), if a block has the slot.
+    pub(crate) fn address(&self, slot: u32) -> Option<usize> {
+        ((slot as usize) < self.made.len()).then(|| self.bytes(slot).0.addr().get())
     }
 
-    /// Makes a frame that starts at `now` in a slot, in any order of the slots:
-    /// see [`Start::frame`]. If it fails, the slot holds nothing. Panics if it
-    /// holds a frame already.
+    /// Makes a frame that starts at `now` in a slot, in any order of the slots: see
+    /// [`Start::frame`]. If it fails, the slot holds nothing. Panics if it holds a frame already.
     pub(crate) fn start<E>(
         &mut self,
         slot: u32,
@@ -97,8 +94,7 @@ impl Slab {
         unsafe { self.bytes(slot).drop_values(&self.layout.drops) }
     }
 
-    /// One slot to write, and all others to read. Panics if the slot holds no
-    /// frame.
+    /// One slot to write, and all others to read. Panics if the slot holds no frame.
     pub(crate) fn one(&mut self, slot: u32) -> (FrameMut<'_>, Others<'_>) {
         assert!(self.holds(slot), "the slot holds no frame");
         // Both keep the exclusive borrow of the slab that this took.

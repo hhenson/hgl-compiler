@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The number of a layout. No two layouts of a process have the same.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct LayoutId(NonZeroU32);
 
 impl LayoutId {
@@ -82,37 +82,9 @@ pub(crate) fn slots(block: u32) -> u32 {
     }
 }
 
-/// The slot that has an address. `blocks` says where each block begins, and a slot
-/// takes `stride` bytes.
-pub(crate) fn slot_at(
-    address: usize,
-    blocks: impl Iterator<Item = usize>,
-    stride: usize,
-) -> Option<u32> {
-    let mut first = 0;
-    for (begin, block) in blocks.zip(0..) {
-        let nth = address.checked_sub(begin).map(|bytes| bytes / stride);
-        if let Some(nth) = nth.filter(|nth| *nth < slots(block) as usize) {
-            return Some(first + nth as u32);
-        }
-        first += slots(block);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{frame_place, place, slot_at, slots};
-
-    /// Blocks lie in any order, and none has what lies between them.
-    #[test]
-    fn an_address_leads_to_its_slot() {
-        // Of 4, 4 and 8 slots, each of 16 bytes.
-        let at = |address| slot_at(address, [1000, 2000, 400].into_iter(), 16);
-        let slots = [1000, 1048, 2000, 400, 512].map(at);
-        assert_eq!(slots, [0, 3, 4, 8, 15].map(Some));
-        assert_eq!([0, 399, 528, 1064, 2064].map(at), [None; 5]);
-    }
+    use super::{frame_place, place, slots};
 
     /// Even two zero-sized values get distinct offsets before the next
     /// aligned value.

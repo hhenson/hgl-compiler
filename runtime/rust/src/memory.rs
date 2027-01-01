@@ -224,16 +224,15 @@ impl Layout {
         }
     }
 
-    /// The number of the value that has the byte at `offset`, in the order of
-    /// the places. One of no size has none.
-    pub(crate) fn holder(&self, offset: u32) -> usize {
-        self.places.partition_point(|at| *at <= offset) - 1
+    /// The number of the value that lies at `at`, or around it.
+    pub(crate) fn number(&self, at: u32) -> usize {
+        self.places.partition_point(|place| *place <= at) - 1
     }
 
     /// The values that need a `drop`, by their numbers in the order of the
     /// places: those that are still to be made in a copy.
     pub(crate) fn owners(&self) -> Box<[u32]> {
-        let number = |dropped: &Dropped| self.places.partition_point(|at| *at < dropped.at) as u32;
+        let number = |dropped: &Dropped| self.number(dropped.at) as u32;
         self.drops.iter().map(number).collect()
     }
 }
@@ -314,8 +313,7 @@ impl<'a> Start<'a> {
     /// another frame of this layout, only the values that need a `drop` are left
     /// to make. If it fails or panics, those made so far are dropped, last first.
     ///
-    /// Safe where `layout.size` bytes are there, aligned as a block, and nothing
-    /// else uses them.
+    /// Safe where `layout.size` bytes are there, aligned as a block, and nothing else uses them.
     unsafe fn frame<E>(
         bytes: Bytes,
         layout: &'a Layout,
@@ -366,9 +364,8 @@ impl<'a> Start<'a> {
             next == Some(at.at),
             "a start makes each value once, in order"
         );
-        // SAFETY: the offset is of this layout, so its place is inside the
-        // frame, aligned for `T` and `T`'s alone. No value is there yet: what an
-        // image left there is another frame's.
+        // SAFETY: the offset is of this layout, so its place is inside the frame, aligned for `T`
+        // and `T`'s alone. No value is there yet: what an image left there is another frame's.
         unsafe { self.bytes.at(at.at).cast::<T>().write(value) }
         self.made += 1;
     }
@@ -547,14 +544,9 @@ impl<'c> Lower<'c> {
         }
     }
 
-    /// Where the frame lies: no two that live have the same.
-    pub(crate) fn address(&self) -> usize {
-        self.bytes.0.addr().get()
-    }
-
-    /// The offset of the node that the frame is split at.
-    pub(crate) fn split_at(&self) -> u32 {
-        self.end as u32
+    /// Where the frame lies, as no other that lives, and the offset that it is split at.
+    pub(crate) fn place(&self) -> (usize, u32) {
+        (self.bytes.0.addr().get(), self.end as u32)
     }
 
     /// When the instance of the frame started.

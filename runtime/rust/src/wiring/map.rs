@@ -254,6 +254,7 @@ impl<K: Key> Called for KeyRecord<K> {
             | Job::Keep(..)
             | Job::Stop(..)
             | Job::Mesh(..)
+            | Job::Beyond(..)
             | Job::Find(..) => {}
         }
         Flow::Idle

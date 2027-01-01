@@ -53,9 +53,8 @@ impl<T> Entry<T> {
 /// The function that stands before a `T`. Safe as [`Call`] says.
 unsafe fn call<'p, T: Called>(block: &'p Block, at: u32, job: Job<'_, '_>) -> Flow<'p> {
     let entry = block.bytes.at(at).cast::<Entry<T>>();
-    // SAFETY: the caller's promise: the entry of a `T` lies there, and
-    // `Records::push` wrote its count and as many readers after it. Nothing
-    // writes to the block while it is borrowed.
+    // SAFETY: the caller's promise: the entry of a `T` lies there, and `Records::push` wrote its
+    // count and as many readers after it. Nothing writes to the block while it is borrowed.
     let (record, readers) = unsafe {
         let readers = entry.cast::<u8>().add(Entry::<T>::READERS).cast::<u32>();
         let count = (*entry).count as usize;
@@ -72,8 +71,7 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    /// Counts a record of type `T` with so many readers. Panics if the block
-    /// would pass 4 GiB.
+    /// Counts a record of type `T` with so many readers. Panics if the block would pass 4 GiB.
     pub(crate) fn add<T: Called>(&mut self, readers: usize) {
         self.size = next::<T>(self.size, readers).1;
         self.records += 1;
@@ -150,10 +148,9 @@ impl Records {
     }
 
     /// The number in the second order of the record that was added as `added`.
-    pub(crate) fn number(&self, added: usize) -> u32 {
+    pub(crate) fn number(&self, added: usize) -> Option<usize> {
         let at = self.places[added];
-        let found = self.sorted.iter().position(|place| *place == at);
-        found.expect("every record has its place in the order") as u32
+        self.sorted.iter().position(|place| *place == at)
     }
 
     /// How many there are.
@@ -167,8 +164,7 @@ impl Records {
         unsafe { self.call_at(self.sorted[n as usize], job) }
     }
 
-    /// Calls the record that was added as number `n`, from 0. Panics if there
-    /// is none.
+    /// Calls the record that was added as number `n`, from 0. Panics if there is none.
     pub(crate) fn call_added(&self, n: usize, job: Job<'_, '_>) -> Flow<'_> {
         // SAFETY: `push` gave this offset.
         unsafe { self.call_at(self.places[n], job) }

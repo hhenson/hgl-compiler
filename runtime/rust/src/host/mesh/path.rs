@@ -4,12 +4,16 @@
 //! No graph on that way knows of it: what a member sees of its host ([`Up`]) says
 //! nothing of a mesh. A selection finds the mesh among the splits around it, and
 //! notes where the frames between them lie. They do not move. Only when it is first
-//! woken are the numbers of the nodes and the slots looked up, and then kept.
+//! woken does the mesh's [`Way`] look up the numbers of the nodes and the slots. The
+//! selection keeps them as long as it holds any member.
+
+use std::collections::{BTreeMap, HashMap};
 
 use super::Access;
 use crate::flow::Job;
-use crate::memory::{FrameMut, Lower};
+use crate::memory::{FrameMut, LayoutId, Lower, Slab};
 use crate::outer::Up;
+use crate::places::slots;
 use crate::plan::Plan;
 
 /// Where a node is in the plan of its frame.
@@ -30,14 +34,6 @@ pub(crate) struct Hop {
 }
 
 pub(crate) type Path = Vec<Hop>;
-
-impl Hop {
-    /// The slot of the child, which `find` looks up by the address of its frame.
-    pub(crate) fn slot(&mut self, find: impl FnOnce(usize) -> Option<u32>) -> u32 {
-        let found = || find(self.child).expect("the child of a live selection");
-        *self.slot.get_or_insert_with(found)
-    }
-}
 
 /// The mesh whose member sees that around it.
 fn mesh_of<'c>(up: &Up<'c>) -> Option<&'c dyn Access> {
@@ -70,26 +66,153 @@ pub(crate) fn find<'c>(lower: &Lower<'c>, seq: u32) -> Option<(&'c dyn Access, P
             return Some((mesh, path));
         }
         path.push(Hop {
-            node: At::Offset(up.host.split_at()),
-            child: frame.address(),
+            node: At::Offset(up.host.place().1),
+            child: frame.place().0,
             slot: None,
         });
         frame = up.host;
     }
 }
 
-/// Mark each host on the path and the actual selection in the last frame.
-pub(crate) fn wake(plan: &Plan, mut frame: FrameMut<'_>, path: &mut [Hop]) {
-    #[cfg(test)]
-    crate::trial::count(|counts| counts.mesh += 1);
-    let hop = &mut path[0];
-    let node = match hop.node {
-        At::Seq(seq) => seq,
-        At::Offset(offset) => plan.holder(offset),
-    };
-    hop.node = At::Seq(node);
-    plan.levels.add(frame.due(), node);
-    if path.len() > 1 {
-        plan.records.call(node, Job::Mesh(frame, path));
+/// How a mesh goes down to the selections that it wakes, one at a time, with what
+/// they share of the lookups.
+#[derive(Default)]
+pub(crate) struct Way {
+    /// The path to the one that is being woken, and how many of its hops were done.
+    path: Path,
+    done: usize,
+    /// The `seq` of each host that was met, by its plan and its offset there.
+    seqs: HashMap<(LayoutId, u32), u32>,
+    blocks: Blocks,
+}
+
+impl Way {
+    /// A new turn. Blocks may have been freed since the last one.
+    pub(crate) fn begin(&mut self) {
+        self.blocks.0.clear();
+    }
+
+    /// Makes the selection at the end of `path` due, and each host on the way to it.
+    pub(crate) fn wake(&mut self, plan: &Plan, frame: FrameMut<'_>, path: &mut Path) {
+        std::mem::swap(&mut self.path, path);
+        self.done = 0;
+        self.down(plan, frame);
+        std::mem::swap(&mut self.path, path);
+    }
+
+    /// The next hop, in the frame that the last one led to.
+    pub(crate) fn down(&mut self, plan: &Plan, mut frame: FrameMut<'_>) {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.mesh += 1);
+        let hop = &mut self.path[self.done];
+        let node = match hop.node {
+            At::Seq(seq) => seq,
+            At::Offset(offset) => {
+                let known = self.seqs.entry((plan.layout.id(), offset));
+                *known.or_insert_with(|| plan.holder(offset))
+            }
+        };
+        hop.node = At::Seq(node);
+        self.done += 1;
+        plan.levels.add(frame.due(), node);
+        if self.done < self.path.len() {
+            plan.records.call(node, Job::Mesh(frame, self));
+        }
+    }
+
+    /// For the host of the last hop: the slot in `slab` of the child that is next.
+    pub(crate) fn slot(&mut self, slab: &Slab) -> u32 {
+        let hop = &mut self.path[self.done - 1];
+        let child = hop.child;
+        *hop.slot
+            .get_or_insert_with(|| self.blocks.find(slab, child))
+    }
+}
+
+/// The blocks of the slabs that a turn looked into: where each begins, and the slot
+/// that is its first. So a turn goes through a slab once, and not once a selection.
+#[derive(Default)]
+struct Blocks(BTreeMap<usize, u32>);
+
+impl Blocks {
+    /// The slot of the frame at `address`, which is one of the slab's.
+    fn find(&mut self, slab: &Slab, address: usize) -> u32 {
+        let known = self.known(slab, address);
+        known.unwrap_or_else(|| {
+            self.add(slab);
+            let found = self.known(slab, address);
+            found.expect("the child of a live selection")
+        })
+    }
+
+    /// The same, if that block is here. The slab itself confirms the slot.
+    fn known(&self, slab: &Slab, address: usize) -> Option<u32> {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.probes += 1);
+        let (begin, first) = self.0.range(..=address).next_back()?;
+        let nth = u32::try_from((address - begin) / slab.stride() as usize).ok()?;
+        let slot = first.checked_add(nth)?;
+        (slab.address(slot) == Some(address)).then_some(slot)
+    }
+
+    fn add(&mut self, slab: &Slab) {
+        let mut first = 0;
+        for block in 0.. {
+            let Some(begin) = slab.address(first) else {
+                return;
+            };
+            #[cfg(test)]
+            crate::trial::count(|counts| counts.probes += 1);
+            // What began in here was freed in this turn.
+            let end = begin + slots(block) as usize * slab.stride() as usize;
+            while let Some((&old, _)) = self.0.range(begin..end).next() {
+                self.0.remove(&old);
+            }
+            self.0.insert(begin, first);
+            first += slots(block);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::Blocks;
+    use crate::memory::{Layout, Slab};
+
+    /// A slab with a frame in each of so many slots.
+    fn slab(frames: u32) -> Slab {
+        let mut layout = Layout::new();
+        let value = layout.place::<i64>();
+        let mut slab = Slab::new(Arc::new(layout));
+        for slot in 0..frames {
+            let made = slab.start(slot, 1, |start| {
+                start.make(value, 0);
+                Ok::<_, ()>(())
+            });
+            made.unwrap();
+        }
+        slab
+    }
+
+    /// Each frame leads to its slot, whichever slab was looked into before, and
+    /// whatever lay there then.
+    #[test]
+    fn an_address_leads_to_its_slot() {
+        let mut blocks = Blocks::default();
+        let slabs = [slab(1), slab(200), slab(9)];
+        for slot in [0, 3, 4, 8, 63, 64, 199] {
+            for slab in slabs.iter().filter(|slab| slab.holds(slot)) {
+                let address = slab.read(slot).place().0;
+                assert_eq!(blocks.find(slab, address), slot);
+            }
+        }
+        // As if another slab had lain in the same bytes.
+        let [_, slab, _] = &slabs;
+        let address = slab.read(100).place().0;
+        blocks.0.insert(address, 7);
+        blocks.0.insert(address - 1, 7);
+        assert_eq!(blocks.find(slab, address), 100);
     }
 }

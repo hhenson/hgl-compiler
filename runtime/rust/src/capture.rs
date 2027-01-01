@@ -1,6 +1,10 @@
-//! ERR-8. Only the host's two outputs and its place in the parent's
-//! wake queue outlive an attempt. A failed part cannot be resumed.
+//! ERR-8. Only the host's two outputs, its place in the parent's wake queue
+//! and the endpoints outside that the result observed (`beyond`) outlive an
+//! attempt. A failed part cannot be resumed.
 
+use std::any::Any;
+
+use crate::beyond::{Reach, Seen};
 use crate::branch::{BranchResult, Told};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
@@ -36,10 +40,17 @@ pub(crate) struct State {
     live: Option<Box<Part>>,
     wakes: Wakes,
     rollback: Option<Box<Failure>>,
+    /// ERR-8.5. What the result of an ended part observed outside it, a
+    /// [`BranchResult::Held`], until the result of a new part has a value. `None`
+    /// where all of it was the part's own.
+    held: Option<Held>,
 }
 
+/// It does not name the type of the result, as [`State`] does not.
+type Held = Box<dyn Any + Send + Sync>;
+
 registered! {
-    [] State { Self { live, wakes, rollback } }
+    [] State { Self { live, wakes, rollback, held } }
 }
 
 struct Part {
@@ -147,6 +158,57 @@ impl<V: BranchResult> Host<V> {
             .unwrap_or(NEVER)
     }
 
+    /// Whether this turn starts a new part. `failed` is the time of the last failure.
+    fn restarts(&self, host: &Lower<'_>, failed: Time, cx: &Cx<'_>) -> bool {
+        let now = cx.now();
+        // As for a switched input, filter before entering the body.
+        // Neither an input loss nor a key-only change restarts a part.
+        // ERR-8.3. Further walks at the failure time are the same cycle.
+        self.restart
+            && failed != now
+            && self
+                .ports
+                .iter()
+                .filter_map(|(_, _, tell)| tell.as_ref())
+                .any(|tell| tell(host, now, cx.report()) == (News::Value, true))
+    }
+
+    /// Walks the part that lives, if any, and copies what its result gave. Where that has
+    /// no value yet or the part has ended, the value goes on with what the result before
+    /// observed outside its part (ERR-8.5).
+    fn turn(
+        &self,
+        host: Lower<'_>,
+        state: &mut State,
+        cx: &Cx<'_>,
+        out: &mut Out<'_, V>,
+        told: &mut Told,
+    ) -> Result<Walked, Box<Failure>> {
+        let mut walked = Ok(Walked::Done);
+        if let Some(part) = &mut state.live {
+            walked = self.walk(host, part, cx, out, told);
+            match &walked {
+                Ok(Walked::Waits) => return walked,
+                Err(failure) if escapes(failure) => return walked,
+                _ if part.replacing => {}
+                Ok(Walked::Done) => state.held = None,
+                Err(_) => state.held = self.reach(part),
+            }
+        }
+        let held = state.held.as_ref();
+        if let Some(held) = held.and_then(|held| held.downcast_ref::<V::Held>()) {
+            V::follow(held, &Seen::new(&host, cx), self.at.link(), out, told);
+        }
+        walked
+    }
+
+    /// What the result of `part` observes outside it, if anything.
+    fn reach(&self, part: &mut Part) -> Option<Held> {
+        let mut from = Reach::new(&self.plan, part.frame.write());
+        let held: Held = Box::new(V::reach(self.result.as_ref()?, &mut from));
+        from.found.then_some(held)
+    }
+
     fn run<'p>(
         &self,
         host: Lower<'_>,
@@ -161,32 +223,22 @@ impl<V: BranchResult> Host<V> {
             own: state,
         } = &mut node.own;
         if state.live.is_none() {
-            // As for a switched input, filter before entering the body.
-            // Neither an input loss nor a key-only change restarts a part.
-            // ERR-8.3. Further walks at the failure time are the same cycle.
-            if !self.restart
-                || error.stamp() == now
-                || !self
-                    .ports
-                    .iter()
-                    .filter_map(|(_, _, tell)| tell.as_ref())
-                    .any(|tell| tell(&host, now, cx.report()) == (News::Value, true))
-            {
+            if self.restarts(&host, error.stamp(), cx) {
+                if let Err(failure) = self.start(host, state, cx, true) {
+                    return Flow::Fail(failure);
+                }
+            } else if state.held.is_none() {
                 return Flow::Idle;
             }
-            if let Err(failure) = self.start(host, state, cx, true) {
-                return Flow::Fail(failure);
-            }
         }
-        let part = state.live.as_mut().expect("the part started");
-        if !part.walking {
+        if state.live.as_ref().is_some_and(|part| !part.walking) {
             state.wakes.before(now);
         }
         let mut told = Told::touching(cx.report().is_some());
         let walked = {
             let after = kept.and_then(|kept| kept.at(self.at.link()));
             let mut out = Evaluation::with(&mut node.out, now, after);
-            self.walk(host, part, cx, &mut out, &mut told)
+            self.turn(host, state, cx, &mut out, &mut told)
         };
         let news = told.news;
         if V::PARTS {
@@ -199,9 +251,13 @@ impl<V: BranchResult> Host<V> {
         let mut failed = false;
         match walked {
             Ok(Walked::Waits) => return Flow::Waits,
-            Ok(Walked::Done) => state.wakes.pending = self.next(part),
+            Ok(Walked::Done) => {
+                if let Some(part) = &mut state.live {
+                    state.wakes.pending = self.next(part);
+                }
+            }
             Err(failure) => {
-                if failure.phase != Phase::Run || failure.code == Failure::PANIC {
+                if escapes(&failure) {
                     return Flow::Fail(failure);
                 }
                 // ERR-8. A failed stop escapes without publishing an error.
@@ -222,7 +278,7 @@ impl<V: BranchResult> Host<V> {
     }
 
     /// One entry of the host in the walk of the graph around.
-    fn turn<'p>(
+    fn enter<'p>(
         &self,
         mut frame: FrameMut<'_>,
         readers: &'p [u32],
@@ -231,7 +287,8 @@ impl<V: BranchResult> Host<V> {
     ) -> Flow<'p> {
         let (host, node) = frame.again().split(self.at);
         let flow = self.run(host, node, cx, readers, kept);
-        if !self.restart && node.own.own.live.is_none() {
+        let State { live, held, .. } = &node.own.own;
+        if !self.restart && live.is_none() && held.is_none() {
             cx.retire(frame.due());
         }
         flow
@@ -260,6 +317,11 @@ impl<V: BranchResult> Host<V> {
         };
         &readers[first..end]
     }
+}
+
+/// ERR-8. Whether the failure leaves the `capture`: one of a hook, or a panic.
+fn escapes(failure: &Failure) -> bool {
+    failure.phase != Phase::Run || failure.code == Failure::PANIC
 }
 
 impl<V: BranchResult> Called for Host<V> {
@@ -295,21 +357,36 @@ impl<V: BranchResult> Called for Host<V> {
                     state.wakes.after(now, cx);
                 }
             }
-            Job::Run(frame, cx) => return self.turn(frame, readers, cx, None),
-            Job::Keep(frame, cx, kept) => return self.turn(frame, readers, cx, Some(kept)),
+            Job::Run(frame, cx) => return self.enter(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => return self.enter(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own.own, cx) {
                     return Flow::Fail(failure);
                 }
             }
-            Job::Mesh(frame, path) => {
+            Job::Mesh(frame, way) => {
                 let state = &mut frame.split(self.at).1.own.own;
                 let part = state.live.as_mut().expect("a live selection");
-                crate::mesh::wake(&self.plan, part.frame.write(), &mut path[1..]);
+                way.down(&self.plan, part.frame.write());
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)
+            }
+            Job::Beyond(frame, output, into) => {
+                let State { live, held, .. } = &mut frame.split(self.at).1.own.own;
+                let at = self.at.link();
+                if let Some(part) = live.as_mut().filter(|part| !part.replacing) {
+                    if let Some(result) = &self.result {
+                        let mut from = Reach::new(&self.plan, part.frame.write());
+                        V::seek(result, &mut from, at, output, into);
+                    }
+                } else if let Some(held) = held
+                    .as_ref()
+                    .and_then(|held| held.downcast_ref::<V::Held>())
+                {
+                    V::give(held, at, output, into);
+                }
             }
             Job::Describe(desc) => *desc = Some(self.desc),
         }
