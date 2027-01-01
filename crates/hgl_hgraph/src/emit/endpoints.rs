@@ -753,7 +753,7 @@ impl Emitter<'_> {
     /// The arguments that give a read the designation of the observed list
     /// `local` (TIME-10, TYPE-16e.1): its observer, and whether the node held a
     /// designation before this evaluation. `None` where the list is not observed.
-    fn observation(&self, local: usize) -> Option<String> {
+    pub(super) fn observation(&self, local: usize) -> Option<String> {
         self.temporal
             .as_ref()
             .is_some_and(|context| context.observed.contains(&local))

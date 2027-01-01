@@ -1167,7 +1167,12 @@ impl<'a> Typer<'a> {
     /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
-    pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+    /// `fixed_list_result` is the destination of a direct publication (TIME-7).
+    pub(super) fn index(
+        &mut self,
+        node: Written<'_>,
+        fixed_list_result: Option<&Type>,
+    ) -> (ExprKind, Type) {
         let (Some(base), Some(index)) = (node.operand(Operand::Base), node.operand(Operand::Key))
         else {
             return (ExprKind::Unread, Type::Unknown);
@@ -1221,12 +1226,13 @@ impl<'a> Typer<'a> {
                     && (key.is_some()
                         || !matches!(self.modes.hook(), Some(Hook::When | Hook::Stop)))
                 {
-                    self.pack_input_read(
-                        pack,
-                        key,
-                        node,
-                        super::children::read_whole_all_valid(&ty),
-                    );
+                    // TIME-7: passing on a fixed-list input uses its delta's
+                    // admission. A whole copy still needs all_valid (TIME-1).
+                    let passes_on = self.reads_children()
+                        && !self.is_reference(pack)
+                        && fixed_list_result == Some(&ty);
+                    let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
+                    self.pack_input_read(pack, key, node, needs_all_valid);
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }

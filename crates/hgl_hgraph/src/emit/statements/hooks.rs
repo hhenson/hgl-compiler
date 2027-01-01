@@ -4,6 +4,7 @@
 
 use super::{Alternatives, Emitter, INDENT, Scope, Type};
 use crate::emit::given::local_leaf;
+use crate::emit::lists::fixed_list;
 use crate::emit::nodes::Role;
 use crate::emit::windows;
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
@@ -181,9 +182,12 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                if let Some(view) = self.passed_on(scope, value, &result) {
+                if let Some((view, observed)) = self.passed_on(scope, value, &result) {
                     let at = self.source_location(statement.at);
-                    text.push_str(&format!("{indent}{}\n", self.pass_on(&view, &at)));
+                    text.push_str(&format!(
+                        "{indent}{}\n",
+                        self.pass_on(&view, &at, observed.as_deref())
+                    ));
                     return true;
                 }
                 if windows::refuses_value(self, value) {
@@ -203,20 +207,28 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// TIME-7, TIME-9a.3. A direct input with a window or an abstract
-    /// struct passes on its delta. Use the declared endpoint type before
-    /// a read can turn a window into its list of samples (TYPE-11).
-    fn passed_on(&mut self, scope: &mut Scope, value: &Value, result: &Type) -> Option<String> {
+    /// TIME-7, TIME-9a.3. A matching fixed-list input or an input that holds
+    /// a window or abstract struct passes on its delta. Use the declared
+    /// endpoint type before a window read turns into a list of samples (TYPE-11).
+    fn passed_on(
+        &mut self,
+        scope: &mut Scope,
+        value: &Value,
+        result: &Type,
+    ) -> Option<(String, Option<String>)> {
         if let ValueKind::Read(local) = value.kind
             && self.role(local) == Role::Input
             && self.input_reader(local).is_none()
             && scope.body.locals[local].ty == *result
             && !matches!(result, Type::RollingWindow { .. })
-            && (self.keeps_given(result) || windows::holds_window(self.program, result))
+            && (fixed_list(result)
+                || self.keeps_given(result)
+                || windows::holds_window(self.program, result))
         {
             scope.read = true;
             scope.acted = true;
-            return self.view(&scope.body.locals, local);
+            let view = self.view(&scope.body.locals, local)?;
+            return Some((view, self.observation(local)));
         }
         if !self.keeps_given(&value.ty) {
             return None;
@@ -231,6 +243,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         self.structure_delta_view(scope, endpoint)
+            .map(|view| (view, None))
     }
 }
 
