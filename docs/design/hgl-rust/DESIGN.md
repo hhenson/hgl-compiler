@@ -122,7 +122,7 @@ pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its
 pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
                                                          // what a run is given
 pub struct Shared { identity: u64, given: Given, state: RunState }      // in the run's Sched; every body and every `stop` reaches it, shared
-pub(crate) struct RunState { books: OnceLock<Arc<RunBooks>> /* by instance, behind a lock: one that is dropped takes its own */, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
+pub(crate) struct RunState { books: RefCell<Option<Arc<OwnBooks>>> /* of the instance that is walked, which owns them */, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
 pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }

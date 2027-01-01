@@ -12,7 +12,7 @@ use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::publications::Publications;
 use crate::sched::{InstanceId, RunState, Sched, Shared};
-use crate::services::RunBooks;
+use crate::services::OwnBooks;
 use crate::wakes::Found;
 use crate::wiring::NodeId;
 
@@ -26,8 +26,8 @@ pub struct Instance {
     id: InstanceId,
     scheduler: u64,
     hints: Option<Weak<RunHints>>,
-    /// Where the books of its services are, if it has some.
-    books: Option<Weak<RunBooks>>,
+    /// The books of its services, if it has some, until it ends.
+    books: Option<Arc<OwnBooks>>,
     plan: Arc<Plan>,
     /// Its values, and which nodes are due.
     frame: Frame,
@@ -102,11 +102,7 @@ impl Instance {
             let pending = queue.len();
             queue.reserve_deadlines(pending);
         }
-        let books = (!plan.services.is_empty()).then(|| {
-            let books = shared.state.make_books();
-            books.lock().open(id, &plan.services);
-            Arc::downgrade(books)
-        });
+        let books = (!plan.services.is_empty()).then(|| Arc::new(OwnBooks::new(&plan.services)));
         Ok(Instance {
             id,
             scheduler: sched.identity(),
@@ -210,9 +206,7 @@ impl Instance {
         self.completed = false;
         self.now = now;
         self.begins = false;
-        if !self.plan.services.is_empty() {
-            self.enter_services(now, &shared.state);
-        }
+        self.enter_services(now, &shared.state);
         let mut cx = Cx::running(now, self.id, hints, true).of(&self.plan, shared);
         cx.walk = self.walk;
         if self.walk != 0 {
@@ -221,10 +215,9 @@ impl Instance {
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
-        if !self.plan.services.is_empty()
-            && let Some(mut books) = shared.state.books()
-        {
-            books.leave(matches!(walked, Ok(Walked::Waits)));
+        if let Some(books) = &self.books {
+            shared.state.leave();
+            books.lock().paused = matches!(walked, Ok(Walked::Waits));
         }
         // Those that the walk did not reach wait for the next one.
         #[cfg(test)]
@@ -246,9 +239,11 @@ impl Instance {
     /// SVC-23. A gather runs after its hosts even when a member left
     /// without changing the host's result. A wait resumes the same due set.
     fn enter_services(&mut self, now: Time, state: &RunState) {
-        let mut books = state.books().expect("it started with books");
-        let paused = books.enter(self.id);
-        if !paused {
+        let Some(own) = self.books.clone() else {
+            return;
+        };
+        let books = own.lock();
+        if !books.paused {
             for index in 0..self.plan.services.len() {
                 let service = self.plan.services[index];
                 if let Some(entry) = service.entry
@@ -259,6 +254,8 @@ impl Instance {
                 self.wake(service.gather);
             }
         }
+        drop(books);
+        state.enter(own);
     }
 
     /// The result of the run as the last cycle left it, or `None` where the
@@ -295,20 +292,16 @@ impl Instance {
             "an instance uses its own scheduler"
         );
         self.ended = true;
-        self.retire();
+        self.retire_hints();
+        // CRUN-6. No cycle comes any more in which a key could reach an adaptor.
+        self.books = None;
         let frame = &mut self.frame.write();
         graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, shared)
     }
 
-    /// Takes what the run holds for it: its hints, and the books of its services, as no
-    /// cycle comes any more in which a key could reach an adaptor (CRUN-6).
-    fn retire(&self) {
+    fn retire_hints(&self) {
         if let Some(hints) = self.hints.as_ref().and_then(Weak::upgrade) {
             hints.lock().retire(self.id);
-        }
-        if let Some(books) = self.books.as_ref().and_then(Weak::upgrade) {
-            let closed = books.lock().close(self.id);
-            drop(closed);
         }
     }
 }
@@ -316,7 +309,7 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         if !self.ended {
-            self.retire();
+            self.retire_hints();
         }
     }
 }
@@ -329,9 +322,10 @@ mod tests {
     use crate::common::refs::{keyed, row};
     use crate::{FOREVER, Instance, Sched, Wiring};
 
-    /// CRUN-6. An instance that is only dropped leaves no book behind, as one that ends.
+    /// CRUN-6. An instance that is only dropped leaves no books behind, as one that ends.
+    /// It may go while a book of another one is in use, as from the code of a key there.
     #[test]
-    fn a_dropped_instance_takes_its_books() {
+    fn an_instance_goes_with_its_books_alone() {
         let mut wiring = Wiring::new();
         let assigned = keyed(&mut wiring, &[]);
         let key = row(&mut wiring, "7");
@@ -341,17 +335,16 @@ mod tests {
         wiring.result(keys);
         let plan = Arc::new(wiring.plan());
         let mut sched = Sched::new(START, FOREVER);
-        let kept = Instance::start(&plan, START, &mut sched).expect("it starts");
-        for ends in [false, true, false] {
-            let mut part = Instance::start(&plan, START, &mut sched).expect("it starts");
-            assert_eq!(sched.given().state.books().expect("made").roots(), 2);
-            if ends {
-                part.end(sched.given()).expect("it stops");
-            }
-            drop(part);
-            assert_eq!(sched.given().state.books().expect("made").roots(), 1);
-        }
-        drop(kept);
-        assert_eq!(sched.given().state.books().expect("made").roots(), 0);
+        let mut start = || Instance::start(&plan, START, &mut sched).expect("it starts");
+        let (walked, dropped, mut ended) = (start(), start(), start());
+        let books = |part: &Instance| Arc::clone(part.books.as_ref().expect("it has some"));
+        let left = [&dropped, &ended].map(|part| Arc::downgrade(&books(part)));
+        let state = &sched.given().state;
+        state.enter(books(&walked));
+        let used = state.in_books(|_| drop(dropped));
+        state.leave();
+        assert!(used.is_some() && state.in_books(|_| ()).is_none());
+        ended.end(sched.given()).expect("it stops");
+        assert!(left.iter().all(|books| books.upgrade().is_none()));
     }
 }

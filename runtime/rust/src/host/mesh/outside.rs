@@ -61,11 +61,10 @@ impl<K: Key> Host<K> {
         own.before(now);
         let mut out = Out::new(out, now);
         let joined = &mut *out.inside().0;
-        if let Some(mut books) = cx.state().books()
-            && let Some(book) = books.of::<Address<K>>(self.book)
-        {
+        cx.state().in_books(|books| {
+            let book = books.of::<Address<K>>(self.book);
             book.deliver(now, |address, join| joined.request(address, join));
-        }
+        });
         let around = Around {
             host,
             shared: cx.shared(),

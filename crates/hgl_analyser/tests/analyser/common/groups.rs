@@ -77,13 +77,23 @@ const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
 ];
 
 /// Examples whose document shows them compiled together with applications:
-/// the document, the module and the applications. UNIT-14's module declares
-/// an operator, and each application gives it its candidate.
-const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[(
-    "hgl_spec/spec/language/units-and-names.md",
-    "examples.charges",
-    &["examples.charges.retail", "examples.charges.wholesale"],
-)];
+/// the document, the module and the applications. Of UNIT-14's two modules,
+/// one has an entry whose setting the application gives, and the other an
+/// operator for which the application declares a candidate. The text has that
+/// candidate rejected, with no annotation (UNIT-16): the compiler accepts it
+/// until #5575, whose change states the rejection in `example_lists.toml`.
+const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[
+    (
+        "hgl_spec/spec/language/units-and-names.md",
+        "examples.sessions",
+        &["examples.sessions.fast"],
+    ),
+    (
+        "hgl_spec/spec/language/units-and-names.md",
+        "examples.charges",
+        &["examples.charges.retail"],
+    ),
+];
 
 /// The number of files in the primary module and all inputs of its program.
 pub type Group<'a> = (usize, Vec<(&'a str, &'a str)>);

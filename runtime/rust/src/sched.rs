@@ -9,14 +9,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, MutexGuard, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use crate::failure::{Failure, Phase, Step};
 use crate::given::Given;
 use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
-use crate::services::{Books, RunBooks};
+use crate::services::{Books, OwnBooks};
 use crate::views::Time;
 use crate::wakes::Found;
 
@@ -128,9 +128,9 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// shared.
 #[derive(Default)]
 pub(crate) struct RunState {
-    /// The books of the services, once an instance has some. It reaches them without its
-    /// scheduler too, as it is dropped.
-    books: OnceLock<Arc<RunBooks>>,
+    /// The books of the instance that is walked. Between two walks there are none, nor in
+    /// the walk of one without services.
+    books: RefCell<Option<Arc<OwnBooks>>>,
     /// Each failure as a graph stopped, in their order: see [`stop_failed`](Self::stop_failed).
     stops: RefCell<Vec<Failure>>,
     /// Which of these the run reports, where it reports one of them first.
@@ -138,14 +138,21 @@ pub(crate) struct RunState {
 }
 
 impl RunState {
-    /// The books of the run, or `None` where no instance had a service so far.
-    pub(crate) fn books(&self) -> Option<MutexGuard<'_, Books>> {
-        self.books.get().map(|books| books.lock())
+    /// A walk of an instance begins that has these books.
+    pub(crate) fn enter(&self, books: Arc<OwnBooks>) {
+        self.books.replace(Some(books));
     }
 
-    /// The same for an instance that starts with services.
-    pub(crate) fn make_books(&self) -> &Arc<RunBooks> {
-        self.books.get_or_init(Arc::default)
+    /// That walk is over.
+    pub(crate) fn leave(&self) {
+        self.books.replace(None);
+    }
+
+    /// Does `act` with the books of the instance that is walked, for a node at any depth
+    /// of it. Gives `None` outside a walk, so also as the run ends (CRUN-6).
+    pub(crate) fn in_books<R>(&self, act: impl FnOnce(&mut Books) -> R) -> Option<R> {
+        let books = self.books.borrow();
+        Some(act(&mut books.as_ref()?.lock()))
     }
 
     /// How many failures [`stop_failed`](Self::stop_failed) noted so far.
