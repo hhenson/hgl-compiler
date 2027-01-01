@@ -45,8 +45,12 @@ fn arrived<'c, W: Rolling>(view: In<'c, W>) -> Option<&'c W::Item> {
 }
 
 impl<W: Rolling> SnapshotParts for Rolled<W> {
-    fn snapshot_parts(&self, at: Spot<Self>, only: Option<u32>) -> Self {
-        Rolled(self.0.snapshot_parts(at.window(), only))
+    fn snapshot_parts(&self) -> Self {
+        Rolled(self.0.snapshot_parts())
+    }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        self.0.snapshot_part(at.window(), part)
     }
 }
 

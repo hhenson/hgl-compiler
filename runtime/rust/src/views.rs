@@ -2,6 +2,7 @@
 //! and writes its output. They are references to one value and a time: where
 //! the value lies is the business of [`memory`](crate::memory).
 
+use std::any::Any;
 use std::ops::{Deref, DerefMut};
 
 use crate::memory::{Link, Stored};
@@ -334,11 +335,9 @@ impl<T: Stored> In<'_, T> {
 // displaced value. Erase its type at setup so write stays generic.
 struct Retain<'a, T> {
     mesh: &'a dyn crate::mesh::Access,
-    /// Where the output lies.
-    at: Link<T>,
-    /// TYPE-5. The offset of the part of it that is the result. `None` where that is
-    /// the whole output.
-    part: Option<u32>,
+    /// TYPE-5. Where the output lies, and the offset of the part of it that is the
+    /// result. `None` where the result is the whole output.
+    part: Option<(Link<T>, u32)>,
     save: fn(&Self, T),
     edit: fn(&Self, &T, Time),
 }
@@ -431,7 +430,6 @@ impl<'c, T> Out<'c, T> {
             if result == link.offset() {
                 self.retain = Some(Retain {
                     mesh,
-                    at: link,
                     part: None,
                     save: |keep, old| keep.mesh.save(Box::new(old)),
                     edit: |keep, old, stamp| keep.mesh.before_edit(old, stamp),
@@ -439,15 +437,14 @@ impl<'c, T> Out<'c, T> {
             } else if link.inside().holds(result) {
                 self.retain = Some(Retain {
                     mesh,
-                    at: link,
-                    part: Some(result),
+                    part: Some((link, result)),
                     save: |keep, old| {
-                        let part = keep.part.and_then(|part| old.into_part(keep.at, part));
+                        let part = keep.part.and_then(|(at, part)| old.into_part(at, part));
                         if let Some(old) = part {
                             keep.mesh.save(old);
                         }
                     },
-                    // An output with parts is edited through `inside_saving`.
+                    // An output with parts is edited through `save_part`.
                     edit: |_, _, _| {},
                 });
             }
@@ -521,17 +518,27 @@ impl<'c, T> Out<'c, T> {
     }
 
     /// CTRL-13. An edit that knows how to preserve the old value can do so
-    /// here, even when the output type alone cannot supply a snapshot. `save` is told
-    /// where the output lies, and the offset of the one part that is needed, if so.
-    pub(crate) fn inside_saving(
-        &mut self,
-        save: impl FnOnce(&mut T, Link<T>, Option<u32>) -> T,
-    ) -> &mut T {
+    /// here, even when the output type alone cannot supply a snapshot.
+    pub(crate) fn inside_saving(&mut self, save: impl FnOnce(&mut T) -> T) -> &mut T {
         if let Some(keep) = self.retain.take() {
-            let old = save(&mut self.place.value, keep.at, keep.part);
-            (keep.save)(&keep, old);
+            (keep.save)(&keep, save(&mut self.place.value));
         }
         &mut self.place.value
+    }
+
+    /// CTRL-13, TYPE-5. Where one part of the output is the retained result, `copy`
+    /// saves that part alone before an edit. It is given where the output lies and the
+    /// offset of the part.
+    pub(crate) fn save_part(
+        &mut self,
+        copy: impl FnOnce(&T, Link<T>, u32) -> Option<Box<dyn Any + Send + Sync>>,
+    ) {
+        if let Some(keep) = self.retain.take_if(|keep| keep.part.is_some())
+            && let Some((at, part)) = keep.part
+            && let Some(old) = copy(&self.place.value, at, part)
+        {
+            keep.mesh.save(old);
+        }
     }
 
     /// What lies there, valid or not. Only the engine sees it.

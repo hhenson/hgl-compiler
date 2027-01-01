@@ -672,15 +672,23 @@ pub trait BranchWires: Connection + Copy {
     /// What the host has for them.
     #[doc(hidden)]
     type Out: BranchResult;
-    /// Those of the host.
+    /// Those of a host that wakes only the readers of the parts that changed.
     #[doc(hidden)]
     fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
+    /// Those of a host that wakes the readers of every part: a node for each part keeps
+    /// from them what another one did (TIME-3).
+    #[doc(hidden)]
+    fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
 }
 
 impl<V: Single> BranchWires for Wire<V> {
     type Out = V;
 
     fn of(whole: Self, _: &mut Wiring) -> Self {
+        whole
+    }
+
+    fn followed(whole: Self, _: &mut Wiring) -> Self {
         whole
     }
 }
@@ -692,6 +700,10 @@ macro_rules! composites {
             type Out = InPlace<<Self as Apart>::Places>;
 
             fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
+                wiring.parts(whole)
+            }
+
+            fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
                 wiring.parts(whole).follow(wiring)
             }
         }

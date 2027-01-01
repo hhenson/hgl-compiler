@@ -887,6 +887,42 @@ fn moving_from_a_part_of_an_output_uses_its_old_value() {
     );
 }
 
+// CTRL-13, ERR-7. The result is one part of a captured value, which the host
+// writes in place.
+#[test]
+fn moving_from_a_part_of_a_capture_uses_the_old_part() {
+    moves_from(
+        3,
+        |w, _| {
+            let x = w.replay(vec![(0, 1_i64), (1, 10)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
+}
+
+// CTRL-13, ERR-8.5. The same as the captured part has ended, and the host goes on
+// with what its result observed outside.
+#[test]
+fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
+    moves_from(
+        3,
+        |w, _| {
+            let zero = w.replay(vec![(0, 0_i64)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture_with_restart(MAP, false, |part| {
+                let zero = part.outer(zero);
+                [part.node::<Div>((), (zero,)), part.outer(y)]
+            });
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
+    said();
+}
+
 // ERR-8. The error is written by the host but has a different
 // output link and notification node from the captured value.
 #[test]

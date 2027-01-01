@@ -114,7 +114,7 @@ registered! {
             let lost = out.was_valid() || out.last == -now;
             // CTRL-13. Transfer even non-cloneable leaves to a moving reader.
             // Carry their cycle baselines into the empty replacement.
-            let value = out.inside_saving(|current, _, _| {
+            let value = out.inside_saving(|current| {
                 let old = std::mem::take(current);
                 current.0.carry(Some(&old.0), now);
                 old
@@ -131,48 +131,65 @@ impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
 /// for a moving reader before the first in-place change.
 #[doc(hidden)]
 pub trait SnapshotParts: Placed {
-    /// Copy the current leaves without publishing them. With `only` that is the leaf at
-    /// this offset, and each other one is left empty. `at` is where these parts lie.
-    fn snapshot_parts(&self, at: Spot<Self>, only: Option<u32>) -> Self;
+    /// Copy the current leaves without publishing them.
+    fn snapshot_parts(&self) -> Self;
+    /// Copy the value of the leaf at the offset `part` alone, where it has one. `at` is
+    /// where these parts lie.
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
 }
 
 impl<T: Stored + Default + crate::mesh::SnapshotField> SnapshotParts for Stamped<T> {
-    fn snapshot_parts(&self, at: Spot<Self>, only: Option<u32>) -> Self {
-        if only.is_some_and(|part| part != at.link().offset()) {
-            return Self::never(T::default());
-        }
+    fn snapshot_parts(&self) -> Self {
         Stamped::with(*self.history(), self.inside().snapshot_field())
+    }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let held = at.link().offset() == part && self.stamp() > NEVER;
+        held.then(|| Box::new(self.inside().snapshot_field()) as _)
     }
 }
 
 impl SnapshotParts for () {
-    fn snapshot_parts(&self, _: Spot<Self>, _: Option<u32>) {}
+    fn snapshot_parts(&self) {}
+
+    fn snapshot_part(&self, _: Spot<Self>, _: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 }
 
 impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
-    fn snapshot_parts(&self, at: Spot<Self>, only: Option<u32>) -> Self {
+    fn snapshot_parts(&self) -> Self {
         Both {
-            first: self.first.snapshot_parts(at.first(), only),
-            rest: self.rest.snapshot_parts(at.rest(), only),
+            first: self.first.snapshot_parts(),
+            rest: self.rest.snapshot_parts(),
+        }
+    }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        match at.side(part) {
+            Side::First(at) => self.first.snapshot_part(at, part),
+            Side::Rest(at) => self.rest.snapshot_part(at, part),
         }
     }
 }
 
 impl<P: SnapshotParts, const N: usize> SnapshotParts for Row<P, N> {
-    fn snapshot_parts(&self, at: Spot<Self>, only: Option<u32>) -> Self {
-        let copy = |nth: usize| self.0[nth].snapshot_parts(at.nth(nth), only);
-        Row(std::array::from_fn(copy))
+    fn snapshot_parts(&self) -> Self {
+        Row(self.0.each_ref().map(SnapshotParts::snapshot_parts))
+    }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let (nth, at) = at.element(part)?;
+        self.0[nth].snapshot_part(at, part)
     }
 }
 
 impl<P: SnapshotParts> Out<'_, InPlace<P>> {
     /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
-    /// leaf, the values of the others are not copied.
+    /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
-        let copy = |old: &mut InPlace<P>, whole: Link<InPlace<P>>, only| {
-            InPlace(old.0.snapshot_parts(whole.inside().parts(), only))
-        };
-        &mut self.inside_saving(copy).0
+        self.save_part(|old, whole, part| old.0.snapshot_part(whole.inside().parts(), part));
+        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
     }
 }
 
