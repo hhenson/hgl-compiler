@@ -503,6 +503,9 @@ hgraph: partial
   #4161; CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
   `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- After a selected set or dictionary loses its value, a branch that makes its own
+  collection gives a first sample with no removals (CTRL-13.6, `SelectedResult`
+  in `control.cpp`, #5357). Tests: `review.moved_collections`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
