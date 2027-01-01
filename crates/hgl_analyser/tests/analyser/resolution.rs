@@ -1321,9 +1321,8 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
         "const fn listed(a: i64) -> list<bool> => [a<limit, a<call<limit>(3)]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    // A generic call beside the comparison, or inside it, is still one. The
-    // value of such a call is not worked out here, however it is written
-    // (GEN-8), and nothing else is reported.
+    // A generic call beside the comparison, or inside it, is still one, and
+    // its value is the argument's, however it is written (GEN-8, #4908).
     for argument in [
         "count<i64>(3) + limit<3",
         "(count<i64>(3) + limit < 3)",
@@ -1336,12 +1335,7 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
              const fn count<T>(n: i64) -> i64 => n\n\
              const fn a() -> bool => flagged<{argument}>()\n"
         ));
-        assert_eq!(
-            checked.summary(),
-            ["m.hgl:5:33 type/generic.argument_constant GEN-8"],
-            "{argument}\n{}",
-            checked.report
-        );
+        assert_eq!(checked.summary(), NONE, "{argument}\n{}", checked.report);
     }
 }
 
@@ -1416,15 +1410,14 @@ fn a_comparison_after_a_generic_call_keeps_its_parenthesized_operand() {
         assert!(arguments.is_empty());
     }
 
-    // GEN-8: a generic inner call stays an application. Its value is
-    // not worked out as a constant argument.
+    // GEN-8: a generic inner call stays an application, and its value is
+    // the constant argument (#4908).
     let nested = module(concat!(
         "const fn limit<const n: i64>() -> bool => n < 4\n",
         "const fn count_of<const on: bool>(value: i64) -> i64 => value\n",
         "const fn tight(other: i64) -> i64 => count_of<limit<3>() >(other)\n",
     ));
-    assert_eq!(nested.findings.len(), 1, "{}", nested.report);
-    assert_eq!(nested.findings[0].code, "type/generic.argument_constant");
+    assert_eq!(nested.summary(), NONE, "{}", nested.report);
 }
 
 /// GEN-14: attached comparisons before an attached call in one list keep
