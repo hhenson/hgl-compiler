@@ -113,7 +113,10 @@ hgraph: partial
   held a value before evaluation and ends without one (#2813, #2816, #2907).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
-  Tests: `list_endpoints_tests.cpp`.
+  Two fixed lists in one struct keep their records apart: a first value in one
+  does not hide the loss of the same position in the other (#5274).
+  Tests: `list_endpoints_tests.cpp`,
+  `review.lost_children::a_row_lost_beside_the_first_of_another_list`.
 - The wake check of TIME-3 and `modified` follow nested parts for a
   publication or loss, including inside dictionary entries and lists of
   dictionaries. An entry losing its last value wakes the dictionary reader
