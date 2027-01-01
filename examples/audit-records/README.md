@@ -60,6 +60,7 @@ const fn wide_column<...Ts>(cells: ...Ts) -> i64
 const fn fits_layout<...Ts>(cells: ...Ts) -> bool
     requires each key in arg_keys(Ts) { (8, 24)[key] != 0 }
     => true
+
 # expect-error(type, "tuple.index")
 const fn overfull_row() -> bool => fits_layout("GBP", 500, "London")
 

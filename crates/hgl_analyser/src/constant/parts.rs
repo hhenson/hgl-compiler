@@ -40,7 +40,7 @@ use super::{
     written_type,
 };
 use crate::body::terms::{
-    Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -520,7 +520,18 @@ fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)
         .filter(move |at| !inner.contains(&at.used.at))
         .filter_map(|at| Some((at, required_literal(at)?)))
         // The one read of a list takes no element of a tuple.
-        .filter(|(_, (literal, reads))| literal.form() != WrittenForm::Sequence || reads.len() > 1)
+        .filter(|(_, (literal, reads))| is_tuple(*literal) || reads.len() > 1)
+}
+
+/// True where `literal` constructs a tuple, and not a list.
+fn is_tuple(literal: At<'_>) -> bool {
+    matches!(
+        literal.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            ..
+        }
+    )
 }
 
 /// The reads that [`outside_literal_tuple`] judges in the `requires` written
