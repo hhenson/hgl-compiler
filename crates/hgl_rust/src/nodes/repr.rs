@@ -40,8 +40,8 @@ pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
     /// ERR-2. A success with a scalar, or a failure as data. A checked read is one
-    /// too (ERR-14).
-    Checked(&'static str),
+    /// too, also of the change of an input (ERR-14).
+    Checked(Box<Repr>),
     /// ERR-4. An `error`, or the context of one.
     Error,
     /// A nullable.
@@ -78,7 +78,10 @@ impl Repr {
         *left = left.checked_sub(1)?;
         Some(match ty {
             Type::Result { value, error } if **error == Type::Error => {
-                Self::Checked(scalar_type(value)?)
+                Self::Checked(Box::new(match &**value {
+                    Type::Delta(_) => Self::read(program, value, left)?,
+                    value => Self::Scalar(scalar_type(value)?),
+                }))
             }
             Type::Error | Type::ErrorContext => Self::Error,
             Type::Nullable(inner) => Self::Optional(Box::new(Self::read(program, inner, left)?)),
@@ -156,10 +159,10 @@ impl Repr {
     fn depth(&self) -> usize {
         match self {
             Self::Moves(Entries { shape, .. }) | Self::Moved(shape) => 1 + shape.depth(),
-            Self::Scalar(_) | Self::Checked(_) | Self::Error | Self::Delta(_) | Self::Composite => {
-                1
+            Self::Scalar(_) | Self::Error | Self::Delta(_) | Self::Composite => 1,
+            Self::Checked(of) | Self::Optional(of) | Self::Elements(of) | Self::Members(of) => {
+                1 + of.depth()
             }
-            Self::Optional(of) | Self::Elements(of) | Self::Members(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
             Self::Parts(parts) => {
@@ -174,7 +177,7 @@ impl Repr {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Scalar(ty) => (*ty).into(),
-            Self::Checked(ty) => format!("{OUTCOME}<{ty}>"),
+            Self::Checked(of) => format!("{OUTCOME}<{}>", of.text()),
             Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),

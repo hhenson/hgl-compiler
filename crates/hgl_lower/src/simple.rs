@@ -14,7 +14,7 @@ use hgl_analyser::hir::{Argument, Expr, ExprKind, Form, LocalId, UnaryOperator, 
 use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
-use crate::types::{fields_of, fixed_list_size};
+use crate::types::{fields_of, fixed_list_size, parts_of};
 use crate::wire::Operand;
 
 /// An ordinary value that is evaluated by naming it: it cannot fail, and it
@@ -282,7 +282,7 @@ fn removed_parts(
     let ExprKind::Sequence(names) = &removed.value.kind else {
         return None;
     };
-    let parts = parts_of(program, of)?;
+    let parts = few_parts(program, of)?;
     let part = |name: &Expr| {
         let name = match scalar_literal(name) {
             Some(Value::Str(name)) => name.clone(),
@@ -296,32 +296,18 @@ fn removed_parts(
     names.iter().map(part).collect()
 }
 
-/// Each part of the composite `of`, with its step in a path. `None` for a list of more than
-/// [`LOST`] elements.
-fn parts_of(program: &Program, of: &Type) -> Option<Vec<(String, Type)>> {
-    Some(match of {
-        Type::Tuple(positions) => {
-            let positions = positions.iter().enumerate();
-            positions
-                .map(|(place, ty)| (place.to_string(), ty.clone()))
-                .collect()
-        }
-        Type::List { element, size } => {
-            let ConstantValue::Int(length) = fixed_list_size(size.as_ref())?.value else {
-                return None;
-            };
-            if usize::try_from(length).is_ok_and(|length| length > LOST) {
-                return None;
-            }
-            (0..length)
-                .map(|place| (place.to_string(), (**element).clone()))
-                .collect()
-        }
-        _ => {
-            let fields = fields_of(program, of)?.into_iter();
-            fields.map(|(field, ty)| (field.name.clone(), ty)).collect()
-        }
-    })
+/// The parts of the composite `of` ([`parts_of`]). `None` for a list of more than [`LOST`]
+/// elements.
+fn few_parts(program: &Program, of: &Type) -> Option<Vec<(String, Type)>> {
+    if let Type::List { size, .. } = of {
+        let ConstantValue::Int(length) = fixed_list_size(size.as_ref())?.value else {
+            return None;
+        };
+        usize::try_from(length)
+            .ok()
+            .filter(|length| *length <= LOST)?;
+    }
+    parts_of(program, of)
 }
 
 /// Each leaf of a part of the type `ty`, to which `path` leads, as lost. `None` where there
@@ -338,7 +324,7 @@ fn lost_leaves(
         found.push((path.clone(), Leaf::Lost));
         return Some(());
     }
-    for (name, ty) in parts_of(program, ty)? {
+    for (name, ty) in few_parts(program, ty)? {
         path.push(name);
         lost_leaves(program, &ty, path, found, left)?;
         path.pop();
@@ -792,7 +778,7 @@ impl Operand {
             &crate::calls::DefaultValue::Declared(value),
             false,
         );
-        Some((crate::code::locals(&body), value))
+        Some((crate::code::locals(lowered.program, &body), value))
     }
 }
 

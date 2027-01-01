@@ -46,9 +46,17 @@ impl Writer<'_> {
         Some(self.held_whole(local, value.at))
     }
 
+    /// TIME-1. Even a size or key lookup reads the dictionary whole. Entries
+    /// with parts need the same check as a loop. The TIME-9a exception for
+    /// plain abstract structs lies outside the shapes that `entries_of` accepts.
     fn held_whole(&self, local: LocalId, at: Location) -> String {
         let view = self.view(local);
-        self.take(format!("{view}.value()"), "value.unset_read", at)
+        let read = if self.entries_of(local).is_some() {
+            "whole_value"
+        } else {
+            "value"
+        };
+        self.take(format!("{view}.{read}()"), "value.unset_read", at)
     }
 
     /// TIME-1. `local` read whole, as an indexed snapshot. `None` where it is no

@@ -6,13 +6,43 @@ use hgl_analyser::{Scalar, Type};
 
 use crate::composites::{Shape, member, together};
 use crate::tests::traces::in_order;
-use crate::tests::{lowered, module};
+use crate::tests::{lowered, module, written};
 
 /// Each of `parts` is in `text`.
 fn holds(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "{part}\n{text}");
     }
+}
+
+/// TIME-1. A node checks the whole dictionary before counting or looking up
+/// a key. A loop reads the entries themselves.
+#[test]
+fn a_dictionary_read_checks_each_composite_entry() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
+    );
+    let (output, said) = written(&[("demo.dictionary_whole_reads.hgl", source)]);
+    assert!(said.is_empty(), "{said:?}");
+    let module = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("fn contains_a("))
+        .unwrap();
+    assert_eq!(
+        module.text.matches("(d.whole_value()).ok_or_else(").count(),
+        3
+    );
+    holds(
+        &module.text,
+        &[
+            "i64::try_from((d.whole_value()).ok_or_else(",
+            "let temp3 = (d.whole_value()).ok_or_else(",
+            "temp3.has(&temp4)",
+            "?.valid_keys().collect::<",
+            "((d.wholes()).ok_or_else(",
+        ],
+    );
 }
 
 /// TYPE-5: the parts have one form in a value, in an output and as connections.
@@ -689,6 +719,20 @@ fn checked(x: i64, t: i64) -> bool {
         return is_ok(got)
     }
 }
+fn heard(x: i64?, t: i64) -> bool {
+    when modified(t) && valid(x) {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+fn kept(q: Quote, t: i64) -> bool {
+    when modified(t) && valid(q) {
+        let got: result<delta<Quote>, error> = delta_value(q)
+        return is_ok(got)
+    }
+}
+fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_value(r) } }
+fn raised(e: error) -> error { when { return delta_value(e) } }
 ",
     );
     assert_eq!(said, [""; 0]);
@@ -703,6 +747,13 @@ fn checked(x: i64, t: i64) -> bool {
             "::hgl_engine::composite::lost::<",
             "let got: ::std::option::Option<i64> = (if x.modified() {",
             "::hgl_engine::Outcome::from(((if x.modified() {",
+            "let got: ::hgl_engine::Outcome<::std::option::Option<i64>> = ",
+            &format!(
+                "let got: ::hgl_engine::Outcome<<{quote} as ::hgl_engine::composite::EntryParts>\
+                 ::Change> = ::hgl_engine::Outcome::from("
+            ),
+            "(if r.modified() { Some((r.value().cloned()).ok_or_else(",
+            "(if e.modified() { Some((e.value().cloned()).ok_or_else(",
         ],
     );
 }
@@ -753,10 +804,10 @@ fn held(x: i64) -> tuple<i64, i64> {
 }
 
 /// TYPE-16f, END-3: a change that is not written where it stands does not fail there, so a
-/// computed position is refused in it. The change of a list that grows has no form.
+/// computed position is refused in it, and so in a change that lies in another one.
 #[test]
 fn every_other_form_of_a_delta_is_named() {
-    let (_, said) = module(
+    let (_, mut said) = module(
         "module m
 struct Inner { a: i64 }
 struct Outer {
@@ -775,13 +826,23 @@ fn deep(o: Outer) -> i64 {
         return 1
     }
 }
+struct Quote { bid: i64 }
+const fn left(name: str) -> set<str> =>
+    delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(removed: {name,})}, removed: {\"b\",}).removed
+fn inside(name: str) -> Outer {
+    when { return delta<Outer>(inner: delta<Inner>(removed: {name,}), b: 1) }
+}
 ",
     );
+    // A value function and a node are not written in the order of the text.
+    said.sort();
     assert_eq!(
         said,
         [
-            "9: a computed position in a change that is not written at once",
             "15: the local type `delta<Outer>`",
+            "21: a computed position in a change that is not written at once",
+            "23: a computed position in a change that is not written at once",
+            "9: a computed position in a change that is not written at once",
         ]
     );
 }

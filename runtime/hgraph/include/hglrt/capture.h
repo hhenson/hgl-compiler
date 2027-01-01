@@ -58,7 +58,7 @@ hgraph::Port<Field> captured_field(const hgraph::Port<captured<S, E>>& boundary,
 /// and no failure."
 template <class S>
 hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
-    if constexpr (detail::plain_abstract<S>) {
+    if constexpr (detail::holds_abstract<S>) {
         return field_port<0>(boundary);
     } else {
         return detail::captured_field<S>(boundary, 0);
@@ -69,7 +69,7 @@ hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
 /// which ticks with each failure of an evaluation the boundary covers.
 template <class S>
 hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<captured<S>>& boundary) {
-    if constexpr (detail::plain_abstract<S>) {
+    if constexpr (detail::holds_abstract<S>) {
         return field_port<1>(boundary);
     } else {
         return detail::captured_field<hgraph::TS<error>>(boundary, 1);
@@ -705,9 +705,9 @@ struct CaptureSlot {
     decltype(auto) receive(hgraph::Wiring&, A&& value) const { return std::forward<A>(value); }
 };
 
-template <plain_abstract S>
+template <crosses_given S>
 struct CaptureSlot<hgraph::Port<S>> : Crossing<S> {
-    using Type = hgraph::Port<Delivery>;
+    using Type = hgraph::Port<CrossingSlot<S>>;
 };
 
 /// TIME-9a.1, ERR-8.3: both hosts take the same typed slots. The schema
@@ -790,7 +790,8 @@ struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : CaptureRoutes<G, R> {
 };
 } // namespace detail
 
-/// ERR-7: the boundary of a graph that takes or gives a plain abstract struct.
+/// ERR-7: the boundary of a graph that takes or gives a plain abstract struct, or
+/// the nullable of one.
 template <class G, class... A>
 auto given_capture(hgraph::Wiring& wiring, bool restart, const A&... args) {
     detail::GivenCapture<G> frame;

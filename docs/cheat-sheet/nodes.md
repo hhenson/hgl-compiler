@@ -29,6 +29,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |
 | `fn retain<T>(input: T) { when modified([]) { } }` | A generic sink keeps its input live without waking. It works on hgl-rust for `i64`, `f64` and `bool`, including through a direct graph call whose result is unread | `@sink_node`, `active=()` | [GEN-2][gen], [FN-3][fn], [TIME-3][time] |
 | `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
+| `inject clock`<br>`{ yield 1us: clock.evaluation_time }` | A source that reads the clock as its body runs, here one step before the value is out. It can also inject `logger` and `global_state`. With an `inject`, every yield belongs in one block. On both targets | `@generator` with `CLOCK` | [SOURCE-1][ctrl], [CAP-3][cap] |
 | `requires T in {duration, i64} && T != i64`<br>`cache n: i64 = 7`<br>`{ yield t: n }` | Only `duration` remains for `t: T`. With a cache, every yield belongs in the generator block. | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl], [GEN-7][gen] |
 | `start { append(seen, 0) }`, `stop { write("done\n", .err) }` | Run once, as the node starts and as it stops | `@f.start`, `@f.stop` | [TIME-5][time] |
 | `valid()`, `modified()` | Select every temporal input. In `start` they reject with `input.lifecycle` if the node has a temporal input. `valid([])` and `modified([])` select none. With no temporal inputs an alarm handler reads `modified()` as false and `modified([])` as true | `valid`, `modified` | [TIME-3][time], [TIME-5][time] |
@@ -61,7 +62,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added. Works in a handler on hgraph and hgl-rust | `print_` | [OUT-1][out], [OUT-2][out] |
 | `when {`<br>`{ let fee = price + 1`<br>`write(format("fee {}\n", fee), .err) }`<br>`return price }` | A block as a statement of a handler. Its names end with it and the value of its last line is dropped. Works on hgraph and hgl-rust | none | [CTRL-5][ctrl], [FN-7][fn] |
-| `keys(book)` | The keys of a dictionary as a `set`. It ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
+| `keys(book)` | The keys of a dictionary as a `set`. In a node, a held quote with a missing price makes the read fail with `value.unset_read`. The set ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [TIME-1][time], [END-10][end] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

@@ -70,3 +70,15 @@ cell 0 delta<tuple<i64, i64>>(updated: (1, 2)), holding (1, 2)
 cell 1 delta<tuple<i64, i64>>(updated: (5, null), removed: {1,})
 ended
 passed
+test demo.composite_deltas::a_checked_delta
+eval 97
+cell 0 true
+cell 1 true
+cell 2 false
+ended
+eval 98
+cell 0 false
+cell 1 true
+cell 2 true
+ended
+passed

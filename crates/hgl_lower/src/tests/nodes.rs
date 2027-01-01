@@ -326,6 +326,17 @@ fn hook_statements<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l [Stat
     &handlers[0].body.code.statements
 }
 
+/// What the first statement of that handler publishes.
+fn published<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l Value {
+    match &hook_statements(lowered, name)[0].kind {
+        StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } => value,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The C++ writer reads each of `statements` as it is typed, beside its plan.
 fn stay_typed(statements: &[&Statement]) {
     for statement in statements {
@@ -615,20 +626,7 @@ fn kept(x: i64) -> Quote { when { return delta<Quote>(ask: x) } }
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
-    let module = program.module_index("m").unwrap();
-    let published = |name: &str| -> &Value {
-        let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
-            panic!("a node with handlers")
-        };
-        match &handlers[0].body.code.statements[0].kind {
-            StatementKind::Publish {
-                change: Change::Whole(value),
-                ..
-            } => value,
-            other => panic!("{other:?}"),
-        }
-    };
+    let published = |name: &str| published(&lowered, name);
     for name in ["scalar", "parts"] {
         let plan = published(name).collection.as_deref();
         assert!(matches!(plan, Some(Collection::Received(0))), "{plan:?}");
@@ -681,22 +679,9 @@ fn cleared(x: i64) -> i64 {
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
-    let module = program.module_index("m").unwrap();
-    let statements = |name: &str| {
-        let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
-            panic!("a node with handlers")
-        };
-        &handlers[0].body.code.statements
-    };
-    let published = |name: &str| match &statements(name)[0].kind {
-        StatementKind::Publish {
-            change: Change::Whole(value),
-            ..
-        } => value,
-        other => panic!("{other:?}"),
-    };
-    let [write, clear, choice, change, ..] = statements("kept").as_slice() else {
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let published = |name: &str| published(&lowered, name);
+    let [write, clear, choice, change, ..] = statements("kept") else {
         panic!("four statements");
     };
     assert!(matches!(write.kind, StatementKind::Typed(_)));

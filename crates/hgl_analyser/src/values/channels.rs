@@ -9,13 +9,12 @@ use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::operands::SourceUse;
-use super::services::core_type;
 use super::{Typer, Written};
 use crate::body::{Slot, TokenSite};
 use crate::channels::{STATUS, called};
 use crate::hir::ServiceMember;
 use crate::program::DeclarationKind;
-use crate::services::signature_of;
+use crate::services::{core_type, signature_of};
 use crate::types::Type;
 use crate::{codes, local_error};
 

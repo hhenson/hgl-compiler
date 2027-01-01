@@ -440,8 +440,7 @@ impl<'a> Writer<'a> {
         depth: usize,
     ) -> String {
         if let Source::Default(scope) = &argument.source {
-            let locals = scope.locals();
-            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
@@ -459,27 +458,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Notes a call at `at` of a function of `module`, which can stand in a crate that uses
-    /// this one: an instance of a generic function stands in the crate of its own module and
-    /// can call a candidate of a module that it does not import (GEN-2, GEN-16). Whether the
-    /// crates would then use each other is known once all are written
-    /// (`program::decline_cycles`). `false` where the call is declined here: nearly every
-    /// crate uses that of core.
+    /// GEN-16: see [`Piece::calls`](crate::graphs::Piece::calls). `false` where the call is
+    /// declined here.
     pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let program = self.lowered.program;
-        if module == self.module || self.names.core == Some(module) {
-            return true;
-        }
-        if self.names.core == Some(self.module) {
-            self.decline(at, "a core specialization that calls back into the program");
-            return false;
-        }
-        let mut files = program.modules[self.module].files.iter();
-        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
-        if !imported {
-            self.piece.unimported.push((module, at));
-        }
-        true
+        let noted = self
+            .piece
+            .calls(self.lowered, self.names.core, self.module, (module, at));
+        noted.map_err(|what| self.decline(at, what)).is_ok()
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a

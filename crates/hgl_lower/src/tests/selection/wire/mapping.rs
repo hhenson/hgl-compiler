@@ -754,7 +754,12 @@ fn picked(xs: list<i64, 2>, const n: i64) -> list<i64, 2> => map{join: choose(n)
 "#,
     )]);
     let map = |name: &str| {
-        let run = steps(&program, name);
+        // MAP-10, FN-7: a map of a function with no result gives none, so it is
+        // a statement and no returned value.
+        let run = match name {
+            "checks" => At::new(&program, name, 0).lower(0).steps,
+            _ => steps(&program, name),
+        };
         let mut calls = run.iter().filter_map(|step| match step {
             Step::Wire(wire) => match &wire.what {
                 Wired::Call { call, .. } => Some(call.clone()),

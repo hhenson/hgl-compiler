@@ -889,7 +889,8 @@ hgraph: partial
   from a delta and routes its reply by that key.
 - Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
   `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
-  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
+  a comparison and a lifted test read its whole value, or the null. It keeps the struct through a
+  capture and an ordered `reduce`, and into a `dispatch`, whose result has the declared one. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -910,8 +911,8 @@ hgraph: partial
   (TYPE-16, #1605).
 - A delta that removes a field or a position withdraws it alone, and the last one
   takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
-- Left: a `Shape?` connection given to or by a `capture` or an ordered `reduce`, or given to a
-  `dispatch` (#5250), and the nullable of an abstract struct with no field;
+- Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
+  gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -1063,7 +1064,7 @@ hgl-rust: partial
   of `size_modified`, a change of a dictionary of anything else, and one of a list that
   grows in a node. A change of a composite is held in a local, and its properties are read,
   only where each part is a scalar. A computed position is refused in a change that is not
-  written where it stands. A loss inside a part that has parts itself is not expected by a
+  written where it stands, and in one that lies in another change. A loss inside a part that has parts itself is not expected by a
   trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a

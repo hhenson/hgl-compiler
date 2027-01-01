@@ -31,7 +31,7 @@ use super::Writer;
 use super::parts::literal;
 use super::repr::Repr;
 use crate::collections::PATH as COLLECTIONS;
-use crate::composites::{OUTCOME, PATH, Shape, member, nullable_scalar, together};
+use crate::composites::{OUTCOME, PATH, Shape, failure_type, member, nullable_scalar, together};
 use crate::graphs::{STR, single_type};
 use crate::program::place;
 
@@ -42,8 +42,9 @@ impl Writer<'_> {
         let Some(read) = self.published(input, value.at) else {
             return self.no_delta(input, value.at);
         };
-        let result = |ty: &Type| matches!(ty, Type::Result { .. });
-        if !result(&value.ty) || result(&self.bindings[input].ty) {
+        // TYPE-16a. An input that is a `result` publishes one, which is no checked read.
+        let own = self.bindings[input].ty.omission_removed() == &value.ty;
+        if own || !matches!(value.ty, Type::Result { .. }) {
             return self.take(read, "value.unset_read", value.at);
         }
         let at = place(self.lowered, self.module, value.at);
@@ -88,6 +89,7 @@ impl Writer<'_> {
         let ty = &self.bindings[input].ty;
         let whole = single_type(ty).is_some()
             || nullable_scalar(ty).is_some()
+            || failure_type(ty).is_some()
             || matches!(ty, Type::Atomic(_));
         whole.then(|| {
             let read = self.read(input, at);
@@ -137,7 +139,7 @@ impl Writer<'_> {
                     let found = format!("{PATH}::slot({length}, {at})");
                     let found = self.take(found, "value.index_out_of_range", position.at);
                     let position = self.fitted(position, Some(&Repr::Scalar("i64")), depth);
-                    let change = self.entry_change(element, change, depth);
+                    let change = self.entry_change(element, change, false, depth);
                     let ty = element.entry_parts();
                     let _ = write!(
                         text,

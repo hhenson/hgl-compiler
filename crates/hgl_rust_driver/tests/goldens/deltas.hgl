@@ -76,4 +76,26 @@ test a_written_change {
     assert eval swapped([0, 5]) == [(1, 2), delta<tuple<i64, i64>>(updated: (5, null), removed: {1,})]
 }
 
-# eval-run: compiler, 4 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets
+# ERR-14, TYPE-16a, TYPE-16g: a checked read tells a published null from silence, and a `result`
+# publishes itself, a failure too.
+fn heard(x: i64?, tick: i64) -> bool {
+    when modified(tick) && valid(x) {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+fn outcome(x: i64) -> result<i64, error> {
+    when {
+        if x < 0 { return err(error(message: "below")) }
+        return ok(x)
+    }
+}
+fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_value(r) } }
+fn failed(r: result<i64, error>) -> bool { when { return is_err(r) } }
+fn relayed(x: i64) -> bool => failed(passed(outcome(x)))
+test a_checked_delta {
+    assert eval heard([2, null, _], [1, 2, 3]) == [true, true, false]
+    assert eval relayed([1, -1, -1]) == [false, true, true]
+}
+
+# eval-run: compiler, 5 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

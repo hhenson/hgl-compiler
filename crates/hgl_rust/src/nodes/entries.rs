@@ -149,7 +149,7 @@ impl Writer<'_> {
             };
         }
         let change = match value {
-            Some(value) => self.entry_change(&shape, value, depth + 1),
+            Some(value) => self.entry_change(&shape, value, true, depth + 1),
             None => format!("{}::removed()", shape.entry_parts()),
         };
         let _ = writeln!(
@@ -174,7 +174,16 @@ impl Writer<'_> {
     /// What `value`, written to a place of the shape `shape` in an entry, does to its
     /// parts: a value gives each of them, a change those that it names, and an input
     /// passed on what it received (TIME-7).
-    pub(super) fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
+    ///
+    /// `written` says that it is the whole of what is written there. In a change that lies in
+    /// another one, which can be read and never written, a position is not looked up.
+    pub(super) fn entry_change(
+        &mut self,
+        shape: &Shape,
+        value: &Value,
+        written: bool,
+        depth: usize,
+    ) -> String {
         let parts = shape.entry_parts();
         if shape.is_leaf() {
             let from = self.fitted(value, Some(&Repr::part(shape)), depth);
@@ -187,7 +196,7 @@ impl Writer<'_> {
             return match (&value.make, value.collection.as_deref()) {
                 (Some(make), _) => self.make_change(make, shape, depth),
                 (None, Some(Collection::Moves(moves))) => {
-                    self.moves(moves, shape, value, true, depth)
+                    self.moves(moves, shape, value, written, depth)
                 }
                 // END-3. What an input published, whatever its parts are.
                 (None, Some(Collection::Received(_))) => self.value(value, depth),
@@ -273,14 +282,14 @@ impl Writer<'_> {
                     None => false,
                 };
                 if published {
-                    self.entry_change(shape, given, depth)
+                    self.entry_change(shape, given, false, depth)
                 } else if null(given) {
                     "::std::default::Default::default()".to_owned()
                 } else {
                     self.missing(part.at, "this change of a nullable field")
                 }
             }
-            _ => self.entry_change(shape, part, depth),
+            _ => self.entry_change(shape, part, false, depth),
         }
     }
 
@@ -342,7 +351,7 @@ impl Writer<'_> {
                     };
                     let updated = updated.iter().map(|(key, change)| {
                         let key = self.fitted(key, Some(&Repr::Scalar(key_ty)), depth);
-                        let change = self.entry_change(&entries.shape, change, depth);
+                        let change = self.entry_change(&entries.shape, change, false, depth);
                         format!("({key}, {change})")
                     });
                     let updated: Vec<_> = updated.collect();

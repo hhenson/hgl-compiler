@@ -30,7 +30,9 @@ use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::selection::{Form, Key};
 use hgl_lower::simple::{self, Leaf, Simple, Written};
-use hgl_lower::types::{applied_ancestors, field_of, fields_of, fixed_list_size, recursive_struct};
+use hgl_lower::types::{
+    applied_ancestors, field_of, fields_of, fixed_list_size, parts_of, recursive_struct,
+};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
@@ -1483,31 +1485,14 @@ impl Writer<'_> {
         }
     }
 
-    /// The parts of a composite, each with its step in a path of [`Leaves`].
+    /// The parts of a composite, each with its step in a path of [`Leaves`]. A list that has
+    /// no [`Shape`], which holds it to a size, has none.
     fn parts_of(&self, ty: &Type) -> Vec<(String, Type)> {
-        match ty {
-            Type::Tuple(positions) => {
-                let positions = positions.iter().enumerate();
-                positions
-                    .map(|(place, ty)| (place.to_string(), ty.clone()))
-                    .collect()
-            }
-            Type::List { element, .. } => {
-                let Some(Shape::List(_, length)) = Shape::of(self.lowered.program, ty) else {
-                    return Vec::new();
-                };
-                (0..length)
-                    .map(|place| (place.to_string(), (**element).clone()))
-                    .collect()
-            }
-            _ => {
-                let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
-                fields
-                    .into_iter()
-                    .map(|(field, ty)| (field.name.clone(), ty))
-                    .collect()
-            }
+        let program = self.lowered.program;
+        if matches!(ty, Type::List { .. }) && Shape::of(program, ty).is_none() {
+            return Vec::new();
         }
+        parts_of(program, ty).unwrap_or_default()
     }
 
     /// The type of the field or the position at `place` of `ty`.
