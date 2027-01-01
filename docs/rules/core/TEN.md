@@ -12,9 +12,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- The native table covers tenor arithmetic, comparison and the optional
-  `business_days` count. Operand emission and the HGL candidates for reversed
-  scaling and date movement (2b) remain open.
+- Value code writes each pairing, and a node keeps a tenor in a cell. Tests:
+  `a_tenor_is_written_in_value_code`, `natives_of_core_compile_and_run`.
+- Left: a connection or a setting of a tenor.
 
 ## TEN-2
 
@@ -22,11 +22,10 @@ hgraph: done
 
 - Uses the native count arithmetic, including mixed-unit and range errors.
 
-hgl-rust: partial
+hgl-rust: done
 
-- Value rules check each count and report `tenor.mixed_units` or
-  `numeric.out_of_range`. The analyser folds the same operations. The Rust
-  target still needs to emit tenor arithmetic.
+- Value code checks each count and raises `tenor.mixed_units` or `numeric.out_of_range`.
+  The analyser folds the same operations.
 
 ## TEN-3
 
@@ -35,11 +34,10 @@ hgraph: done
 - Uses count-wise tenor comparison, preserving the unordered result for incompatible
   counts or forms.
 
-hgl-rust: partial
+hgl-rust: done
 
-- Count-wise comparison gives all four `CmpResult` outcomes, including
-  unordered for crossed counts and different forms. Emitting these values
-  and calling the HGL comparison defaults (2b) remain open.
+- Count-wise comparison gives all four `CmpResult` outcomes, including unordered for
+  crossed counts and different forms. The Boolean comparisons read it.
 
 ## TEN-4
 
@@ -48,11 +46,10 @@ hgraph: done
 - Calls core's calendar movement candidate and its month-then-day native with checked
   final dates.
 
-hgl-rust: partial
+hgl-rust: done
 
-- `moved` clamps the day after shifting months, adds days and checks only
-  the final date. Emitting the date and tenor operands and calling the HGL
-  calendar functions (2b) remain open.
+- `moved` clamps the day after shifting months, adds days and checks only the final date.
+  Value code calls core's calendar functions with it.
 
 ## TEN-5
 
@@ -68,8 +65,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- `weekend` identifies Saturday and Sunday. Calendar arguments and
-  `business_day` calls await HGL value functions (2b).
+- Value code moves a date on core's `Weekdays`.
+- Left: a calendar of a program's own, which a function of core would call back (#5517).
 
 ## TEN-6
 
@@ -77,6 +74,11 @@ hgraph: done
 
 - Emits core's calendar candidate for movement by business days, including the starting
   business-day choice.
+
+hgl-rust: partial
+
+- Value code writes core's counts of business days on `Weekdays`.
+- Left: a calendar of a program's own (#5517).
 
 ## TEN-7
 
@@ -97,8 +99,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- `same_month` compares both year and month. Rolling candidates await HGL
-  value functions (2b) and `rolling_number` needs enum representation (3c).
+- Value code rolls a date by core's four rules on `Weekdays`. `rolling_number` is the
+  member's own number.
+- Left: a calendar or a rule of a program's own (#5517).
 
 ## TEN-9
 
@@ -107,11 +110,10 @@ hgraph: done
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
 
-hgl-rust: partial
+hgl-rust: done
 
-- The value conversion writes the largest units with each count's sign
-  and preserves `0B` and `0D`. The transpiler still needs to emit the
-  `tenor` to `str` conversion.
+- Writes the largest units with each count's sign and keeps `0B` and `0D`, by `convert<str>`
+  and in `format`.
 
 ## TEN-10
 
@@ -119,6 +121,11 @@ hgraph: partial
 
 - Writes core's `end_of_month` for dates, UTC instants and civil datetimes
   in value code. Lifted calls still need coverage.
+
+hgl-rust: unscheduled
+
+- Core's `end_of_month` reads the day of a `date`, a property that value code does not write
+  yet (IDX-8, #5306).
 
 ## TEN-11
 

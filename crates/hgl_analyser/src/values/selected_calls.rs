@@ -98,6 +98,7 @@ pub(crate) fn select_in_instance(
                     .zip(generics.iter().cloned())
                     .collect(),
             ),
+            type_packs: Some(packs),
             ..Default::default()
         },
         ..super::Env::new(
@@ -268,7 +269,7 @@ struct CalledCandidate<'c> {
 
 impl CalledCandidate<'_> {
     /// The key of the argument `given` in the pack at `index`, where
-    /// `bound` is a place in one.
+    /// `bound` is a place in one: that of its own entry (FN-8b).
     fn pack_key(&self, bound: Place, index: usize, given: &Given) -> Option<hir::PackKey> {
         let Place::Pack(_, position) = bound else {
             return None;
@@ -874,6 +875,21 @@ impl<'a> Typer<'a> {
                 );
             }
         }
+    }
+
+    /// GEN-6d: whether the call at `at`, whose candidate each instance
+    /// selects (GEN-7), gives no result: a candidate gives "none where the
+    /// operator declares none", whichever is selected.
+    pub(super) fn deferred_without_result(&self, callee: &Callee, at: Location) -> bool {
+        matches!(callee, Callee::Unread | Callee::DeferredValue)
+            && self
+                .results
+                .selections()
+                .iter()
+                .rev()
+                .find(|call| call.at == at)
+                .and_then(|call| program_callable(self.env.program, call.operator))
+                .is_some_and(|public| public.result.is_none())
     }
 
     /// GEN-7: the call that each instance selects a candidate for, as

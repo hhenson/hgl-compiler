@@ -20,11 +20,15 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("same_month", &["date", "date"], "bool", "hgl_value_rules::tenors::same_month(lhs, rhs)"),
 ];
 
-/// TEN-8: reading the independent member number needs the enum representation.
+/// Every declaration of this family is written.
 #[cfg(test)]
-pub(super) const DEFERRED: &[super::Deferred] = &[(
+pub(super) const DEFERRED: &[super::Deferred] = &[];
+
+/// TEN-8: the member's own number, as its place in the declaration gives it.
+#[cfg(test)]
+pub(super) const ELSEWHERE: &[super::Elsewhere] = &[(
     "native const fn rolling_number(value: Rolling) -> i64",
-    "Enum representation (3c)",
+    "Written in value code (`nodes::enums`)",
 )];
 
 /// TEN-1 to TEN-5, TEN-8, TEN-9: exercise every written native in both

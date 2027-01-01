@@ -81,9 +81,9 @@ reason = "R2: a symbol's operator left open is chosen once its operands settle (
 from = "values/lifting"
 function = "record_with"
 to = "values/members"
-call = "Typer::settle_member"
+call = "Typer::settle_projection"
 uses = 1
-reason = "R2: a member left open is read once its base settles (FN-3)"
+reason = "R2: a member or brackets left open are read once what they read settles (FN-3, GEN-7)"
 
 [[doors]]
 from = "values/lifting"
@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 83
 functions_over_400 = 0
-largest_cycle = 108
-largest_cycle_without_doors = 57
+largest_cycle = 101
+largest_cycle_without_doors = 19
 modes_writers = 1
 program_writers = 20
 results_writers = 1
@@ -164,6 +164,7 @@ results_writers = 1
 "values/list_extent" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/callback_bindings" = 8
 "values/held" = 8
 "values/held_entries" = 8
 "values/forms" = 8
@@ -199,6 +200,7 @@ results_writers = 1
 "values/nullable_ties" = 9
 "values/quantifiers" = 9
 "values/quantifiers/alternatives" = 9
+"values/quantifiers/doubts" = 9
 "values/operator_defaults" = 9
 "values/reports" = 9
 "values/law_calls" = 9
@@ -287,6 +289,7 @@ results_writers = 1
 "core_base" = 17
 "pipeline" = 17
 "rejection_cases" = 17
+"return_labels" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
@@ -311,6 +314,3 @@ results_writers = 1
 
 [exceptions."values/operands"]
 "values/expression_reader" = 1
-
-[exceptions."values/requirements"]
-"const_inputs" = 1

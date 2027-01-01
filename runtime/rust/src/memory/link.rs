@@ -5,7 +5,7 @@
 use std::{marker::PhantomData, mem::offset_of};
 
 use super::{LayoutId, Off, Stamped, Stored};
-use crate::composite::{Both, InPlace, Row};
+use crate::composite::{Both, InPlace, Rolled, Row};
 use crate::table::endpoint::{Dict, Key};
 
 /// What a node has in a frame: its output, which others read, and its own.
@@ -126,6 +126,12 @@ impl<T> Spot<T> {
 impl<P> Spot<InPlace<P>> {
     pub(crate) fn parts(self) -> Spot<P> {
         self.field(offset_of!(InPlace<P>, 0))
+    }
+}
+
+impl<W> Spot<Rolled<W>> {
+    pub(crate) fn window(self) -> Spot<Stamped<W>> {
+        self.field(offset_of!(Rolled<W>, 0))
     }
 }
 

@@ -1337,3 +1337,70 @@ const fn n<T, const on: bool = true || probe(1, 1, nothing<T>())>() -> bool => o
     assert_eq!(bad.findings[0].code, "operator/operator.ambiguous");
     assert!(bad.findings[0].at.starts_with("m.hgl:8:"), "{}", bad.report);
 }
+
+/// GEN-2a.4, GEN-2d.8 (#5324): a struct's default that a value function or an
+/// `if` computes has its one value where the struct is named bare, where it is
+/// constructed and beside the same argument written out.
+#[test]
+fn a_struct_default_that_a_call_computes_is_its_value() {
+    for default in ["three()", "if C3 == 3 { 3 } else { 4 }", "(three() + 0)"] {
+        let shared = format!(
+            "const C3: i64 = 3\n\
+             const fn three() -> i64 => 3\n\
+             struct K<const n: i64 = {default}> {{ v: list<i64, n> }}\n\
+             struct G<const n: i64 = {default}> {{ v: i64 }}\n\
+             const fn gn<const n: i64>(x: G<n>) -> i64 => n\n"
+        );
+        let accepted = module(&format!(
+            "{shared}const fn bare() -> K => K(v: [1, 2, 3])\n\
+             const fn written(x: K<three()>) -> K => x\n\
+             const fn literal(x: K) -> K<3> => x\n\
+             const fn constructed() -> G<3> {{\n    let g = G(v: 1)\n    return g\n}}\n\
+             const fn inferred() -> i64 => gn(G(v: 1))\n"
+        ));
+        assert!(
+            accepted.summary().is_empty(),
+            "{default}\n{}",
+            accepted.report
+        );
+        let rejected = module(&format!(
+            "{shared}const fn bare(x: K) -> K<4> => x\n\
+             const fn constructed() -> G<4> {{\n    let g = G(v: 1)\n    return g\n}}\n"
+        ));
+        let lines: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| (finding.at.as_str(), finding.code.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("m.hgl:7:32", "type/type.mismatch"),
+                ("m.hgl:10:12", "type/type.mismatch")
+            ],
+            "{default}\n{}",
+            rejected.report
+        );
+    }
+}
+
+/// GEN-2d.8, TST-1 (#5324): a struct's default has the value its declaration
+/// gives it, where a test that declares a candidate of its own names the
+/// struct bare and where it constructs one.
+#[test]
+fn a_tests_candidate_does_not_change_a_struct_default() {
+    let checked = module(concat!(
+        "operator kind<T>(value: T) -> i64\n",
+        "impl const fn kind(value: any) -> i64 => 3\n",
+        "struct G<const n: i64 = kind(7)> { v: i64 }\n",
+        "const fn bare(x: G) -> G<3> => x\n",
+        "test t {\n",
+        "    impl const fn kind(value: i64) -> i64 => 1\n",
+        "    let made = G(v: 1)\n",
+        "    let named: G = made\n",
+        "    let three: G<3> = named\n",
+        "    assert bare(three).v == 1\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

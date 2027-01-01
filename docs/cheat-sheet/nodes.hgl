@@ -443,6 +443,9 @@ test references_and_signals {
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
 
+# TIME-1, SET-1. A node reads the whole dictionary to get its keys.
+fn quoted_keys(book: dict<str, TwoSided>) -> set<str> { when { return keys(book) } }
+
 fn hold_book(poke: i64, ref book: dict<str, i64>) -> ref dict<str, i64> {
     when modified(poke) { return book }
 }
@@ -464,6 +467,9 @@ fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(
 fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
 
 test the_keys {
+    assert raises("value.unset_read") {
+        eval quoted_keys(book: [delta<dict<str, TwoSided>>(updated: {"a": delta<TwoSided>(bid: 7)})])
+    }
     assert eval names(book: [{"a": 1}, {"a": 2}]) == [{"a",}, _]
     assert eval saved_book_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
     assert eval saved_keys_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
@@ -542,6 +548,16 @@ fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
 }
 
 test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
+
+# SOURCE-1, CAP-3. The body reads the clock before the value is out.
+fn stamped_source() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+
+test a_source_reads_its_clock {
+    assert eval{start: @2026-01-05T09:30:00Z} stamped_source() == [_, @2026-01-05T09:30:00Z]
+}
 
 # TIME-3, EXPR-6. On the first tick the output has no value yet.
 fn ordered(n: i64) -> i64 {
@@ -626,6 +642,22 @@ struct Recent { prices: rolling_window<i64, 2> }
 fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices) { return r } }
 fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
 fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
+
+# TIME-7, TYPE-9, ERR-14. Each name has its own window. One entry passes on its arrivals.
+fn last_named(name: str, price: i64) -> dict<str, rolling_window<i64, 2>> {
+    when modified(price) { return delta<dict<str, rolling_window<i64, 2>>>(updated: {name: price}) }
+}
+fn hall_window(d: dict<str, rolling_window<i64, 2>>) -> rolling_window<i64, 2> {
+    when valid(d["hall"]) {
+        let w = d["hall"]
+        return w
+    }
+}
+fn hall_prices(name: str, price: i64) -> rolling_window<i64, 2> =>
+    hall_window(last_named(name, price))
+test an_entry_passes_on_its_arrivals {
+    assert eval hall_prices(name: ["hall", "lab", "hall"], price: [1, 9, 3]) == [1, _, 3]
+}
 
 test a_list_of_window_structs {
     assert eval forwarded_rise([1, 3, 6]) == [_, _, 3]

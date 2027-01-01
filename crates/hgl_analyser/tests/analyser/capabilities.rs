@@ -894,31 +894,43 @@ test conflict { eval twice(key: "shared") }
     );
 }
 
-/// TIME-12, CAP-6, GEN-7: a direct anonymous call uses the payload
-/// type of the enclosing instance, with the conflict at the later call.
+/// TIME-12, CAP-6, GEN-7: a direct anonymous call uses the payload type of
+/// the enclosing instance, as a function given to a parameter and the body
+/// itself do, with the conflict at the later call. Each writes the captured
+/// `v`: a parameter would be a connection (FN-7, FN-9).
 #[test]
 fn a_direct_anonymous_store_write_uses_the_instance_type() {
-    let source = r#"module m
-fn saves<T>(const v: T) {
-    (fn(n: T) {
-        inject global_state
-        put(global_state, "k", n)
-    })(v)
-}
-fn both() {
-    saves(1)
-    saves("a")
-}
-"#;
-    let checked = check(&[("m.hgl", source)]);
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:10:5 injectable/store.key_type TIME-12"],
-        "{}",
-        checked.report,
-    );
-    let same = check(&[("m.hgl", &source.replace(r#"saves("a")"#, "saves(2)"))]);
-    assert!(same.findings.is_empty(), "{}", same.report);
+    let put = "inject global_state\n        put(global_state, \"k\", v)";
+    let mut wrong = String::new();
+    for (form, write) in [
+        ("the body itself", put.to_string()),
+        ("no argument", format!("(fn() {{\n        {put}\n    }})()")),
+        (
+            "an argument",
+            format!("(fn(x: i64) {{\n        {put}\n    }})(7)"),
+        ),
+        (
+            "given",
+            format!("visit(fn(x: i64) {{\n        {put}\n    }}, 7)"),
+        ),
+    ] {
+        let source = format!(
+            "module m\nfn visit(f: fn(i64), x: i64) {{ f(x) }}\n\
+             fn saves<T>(const v: T) {{\n    {write}\n}}\n\
+             fn both() {{\n    saves(1)\n    saves(\"a\")\n}}\n"
+        );
+        let line = source.lines().count() - 1;
+        let conflict = format!("m.hgl:{line}:5 injectable/store.key_type TIME-12");
+        let checked = check(&[("m.hgl", &source)]);
+        if checked.summary() != [conflict] {
+            wrong += &format!("{form}: {:?}\n{}\n", checked.summary(), checked.report);
+        }
+        let same = check(&[("m.hgl", &source.replace("saves(\"a\")", "saves(2)"))]);
+        if !same.findings.is_empty() {
+            wrong += &format!("{form}, one type: {}\n", same.report);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// TIME-12, GEN-7: a fixed key in a generic body binds the payload type of

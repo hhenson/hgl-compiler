@@ -50,15 +50,16 @@ fn what_is_not_written_is_named() {
     let (_, said) = module(
         "module m
 const fn quoted(x: str) -> str => format(\"{:>10?}\", x)
-const fn moved(x: tenor) -> str => format(\"{}\", x)
+const fn moved(x: zoned_datetime) -> str => format(\"{}\", x.year)
+const fn told(x: tenor) -> str => format(\"{}\", x)
 ",
     );
     assert_eq!(
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            // A tenor has no Rust form yet, so its function is left out before `format`.
-            "3: the parameter type `tenor` of `moved`",
+            // A zoned time has no Rust form yet, so its function is left out. A tenor is written.
+            "3: the parameter type `zoned_datetime` of `moved`",
         ]
     );
 }

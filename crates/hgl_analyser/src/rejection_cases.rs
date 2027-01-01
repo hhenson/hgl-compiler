@@ -24,21 +24,30 @@
 //! that the program writes (GEN-39d): see [`meets_dispatch`]. An import adds
 //! the structs of every module it leads to, named or not (GEN-39d.1). A case
 //! that this page does not answer for is read whole.
+//!
+//! The same holds where the body of one function or test is replaced, as the
+//! warning of `return_labels` asks (CTRL-6): that owner is the item. A test has
+//! its own functions with it, and one of those has its test.
+//!
+//! The names of a program answer one more question of `pipeline`: what the
+//! modules' own tests reach ([`ModuleTests`], UNIT-14).
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::FileId;
 
 use crate::body::{OwnerId, Slot};
+use crate::cycles::Needed;
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program};
-use crate::store_keys::KeyTypes;
+use crate::store_keys::ReadKeys;
 use crate::types::Detail;
 
-/// The types of each store key in each program of an analysis: one for each
-/// application, by its file, where they are read apart (UNIT-14), or else the
-/// one program of all the files.
-pub(crate) type ProgramKeys = Vec<(Option<FileId>, KeyTypes)>;
+/// The uses of the store keys in each program of an analysis: one for each
+/// application, by its file, where they are read apart (UNIT-14), after one for
+/// the modules alone where their tests need it, or else the one program of all
+/// the files. Where the modules' tests use a key, each has their uses.
+pub(crate) type ProgramKeys = Vec<(Option<FileId>, ReadKeys)>;
 
 /// What the analysis of the surviving source leaves for its cases.
 ///
@@ -75,36 +84,45 @@ impl Surviving {
     }
 
     /// The types of each store key, without the rest.
-    pub(crate) fn into_keys(self) -> ProgramKeys {
+    pub(crate) fn into_program_keys(self) -> ProgramKeys {
         self.keys
     }
 
     /// The functions and tests of the case `program` whose bodies are left
     /// unread: none where the whole case is to be read. Asked once the names
-    /// are bound and the signatures read.
-    pub(crate) fn left_out(&self, program: &Program) -> HashSet<OwnerId> {
-        self.unread(program).unwrap_or_default()
+    /// are bound and the signatures read. `replaced` is a place in a function
+    /// or test that the surviving source has with another body.
+    pub(crate) fn left_out(
+        &self,
+        program: &Program,
+        replaced: Option<Location>,
+    ) -> HashSet<OwnerId> {
+        self.unread(program, replaced).unwrap_or_default()
     }
 
     /// TIME-12: whether the key uses of a case that left bodies unread say
     /// all that the whole case would: in each program, each key that the
     /// surviving source uses too has the type it has there. Two applications
     /// can give one key two types (UNIT-14), so none answers for another.
-    pub(crate) fn agrees(&self, case: &[(Option<FileId>, KeyTypes)]) -> bool {
+    pub(crate) fn agrees(&self, case: &[(Option<FileId>, ReadKeys)]) -> bool {
         self.keys.len() == case.len()
-            && (self.keys.iter().zip(case)).all(|((of, known), (at, types))| {
+            && (self.keys.iter().zip(case)).all(|((of, known), (at, keys))| {
                 of == at
-                    && (types.iter())
-                        .all(|(key, types)| known.get(key).is_none_or(|known| known == types))
+                    && (keys.types.iter()).all(|(key, types)| {
+                        (known.types.get(key)).is_none_or(|known| known == types)
+                    })
             })
     }
 
     /// [`Self::left_out`], or `None` where the whole case is to be read.
-    fn unread(&self, program: &Program) -> Option<HashSet<OwnerId>> {
+    fn unread(&self, program: &Program, replaced: Option<Location>) -> Option<HashSet<OwnerId>> {
         if !self.without_errors {
             return None;
         }
-        let Restored { owners, changed } = self.restored(program)?;
+        let Restored { owners, changed } = self.restored(program, replaced)?;
+        if replaced.is_some() && owners.is_empty() {
+            return None;
+        }
         let names = Names::of(program);
         // What reads a changed thing is changed by it, at any depth: a call
         // is judged by its callee's signature, requirements and constants.
@@ -135,13 +153,13 @@ impl Surviving {
 
     /// What the case puts back, and what that changes for the rest. `None`
     /// for an item whose effect is not in names and candidates alone.
-    fn restored(&self, program: &Program) -> Option<Restored> {
+    fn restored(&self, program: &Program, replaced: Option<Location>) -> Option<Restored> {
         let mut restored = Restored {
             owners: HashSet::new(),
             changed: HashSet::new(),
         };
         for index in 0..program.modules.len() {
-            self.restored_in(program, index, &mut restored)?;
+            self.restored_in(program, index, replaced, &mut restored)?;
         }
         // A name of another module is bound to the item by an import.
         for (reader, binding) in bindings(program) {
@@ -155,10 +173,27 @@ impl Surviving {
     }
 
     /// Adds what the case puts back in the module at `index` to `restored`.
-    fn restored_in(&self, program: &Program, index: usize, restored: &mut Restored) -> Option<()> {
+    fn restored_in(
+        &self,
+        program: &Program,
+        index: usize,
+        replaced: Option<Location>,
+        restored: &mut Restored,
+    ) -> Option<()> {
         let module = &program.modules[index];
-        let is_new = |owner: OwnerId| !self.owners.contains(&written_at(program, owner));
-        let new: HashSet<OwnerId> = owners(module).filter(|&owner| is_new(owner)).collect();
+        let is_new = |owner: OwnerId| {
+            let at = written_at(program, owner);
+            !self.owners.contains(&at) || replaced.is_some_and(|place| holds(at, place))
+        };
+        let mut new: HashSet<OwnerId> = owners(module).filter(|&owner| is_new(owner)).collect();
+        // TST-1: a test's own declarations come with it.
+        for declaration in &module.declarations {
+            if let Some(test) = declaration.test_owner
+                && new.contains(&module.tests[test].owner)
+            {
+                new.extend(declaration.owner);
+            }
+        }
         // UNIT-14: another application is another view of the whole program.
         let new_file = module
             .files
@@ -235,6 +270,137 @@ impl Surviving {
         restored.changed.extend(readers.map(|(owner, _, _)| owner));
         restored.owners.extend(new);
         Some(())
+    }
+}
+
+/// What the tests of a program's modules reach by name (UNIT-10). An
+/// application's declarations are private to it (UNIT-14), so none is here.
+///
+/// An [`OwnerId`] means the same in each program made from one body store.
+pub(crate) struct ModuleTests {
+    /// The tests, and what is declared for testing alone (TST-1).
+    tests: HashSet<OwnerId>,
+    /// Those, and all that they may reach by name or by a symbol. What they
+    /// do evaluate, [`Needed`] says of the typed program.
+    pub(crate) reached: HashSet<OwnerId>,
+    /// The owners that name each owner.
+    readers: HashMap<OwnerId, Vec<OwnerId>>,
+    /// Where each owner of the modules is written.
+    places: Vec<(OwnerId, Location)>,
+}
+
+impl ModuleTests {
+    /// `None` for a program without an application, or whose modules have no
+    /// test.
+    pub(crate) fn of(program: &Program) -> Option<Self> {
+        if !program.modules.iter().any(|module| module.application) {
+            return None;
+        }
+        let core = program.core();
+        let modules = || {
+            (program.modules.iter().enumerate())
+                .filter(move |&(index, module)| !module.application && Some(index) != core)
+                .map(|(_, module)| module)
+        };
+        let tests: HashSet<OwnerId> = modules()
+            .flat_map(|module| {
+                let helpers = (module.declarations.iter())
+                    .filter(|declaration| declaration.test_only)
+                    .filter_map(|declaration| declaration.owner);
+                module.tests.iter().map(|test| test.owner).chain(helpers)
+            })
+            .collect();
+        if tests.is_empty() {
+            return None;
+        }
+        // GEN-5, OPS-2: a symbol selects a candidate of core's operator
+        // without naming it.
+        let by_symbol = modules()
+            .flat_map(|module| &module.declarations)
+            .filter(|declaration| {
+                matches!(declaration.kind.candidate(), Some((_, Some(operator)))
+                    if Some(operator.module) == core)
+            })
+            .filter_map(|declaration| declaration.owner);
+        let mut names = Names::of(program);
+        let mut readers = names.readers();
+        // GEN-4: an operator is there without a candidate, and no candidate
+        // without its operator.
+        for declaration in modules().flat_map(|module| &module.declarations) {
+            if let Some((_, Some(operator))) = declaration.kind.candidate()
+                && let Some(candidate) = declaration.owner
+                && let Some(operator) =
+                    program.modules[operator.module].declarations[operator.declaration].owner
+            {
+                if let Some(readers) = readers.get_mut(&candidate) {
+                    readers.retain(|&reader| reader != operator);
+                }
+                readers.entry(operator).or_default().push(candidate);
+            }
+        }
+        let private: HashSet<OwnerId> = (program.modules.iter())
+            .filter(|module| module.application)
+            .flat_map(owners)
+            .collect();
+        for named in names.reads.values_mut() {
+            named.retain(|owner| !private.contains(owner));
+        }
+        Some(Self {
+            reached: reach(tests.iter().copied().chain(by_symbol), &names.reads),
+            readers,
+            places: modules()
+                .flat_map(owners)
+                .map(|owner| (owner, written_at(program, owner)))
+                .collect(),
+            tests,
+        })
+    }
+
+    /// The tests, and what is declared for testing alone.
+    pub(crate) fn owners(&self) -> impl Iterator<Item = OwnerId> + '_ {
+        self.tests.iter().copied()
+    }
+
+    /// Whether `at` is in a test, or in what is declared for testing alone.
+    pub(crate) fn are_at(&self, at: Location) -> bool {
+        self.around(at).any(|owner| self.tests.contains(&owner))
+    }
+
+    /// The declarations that `report` is in, where the tests need none of
+    /// them, and what names those. Empty for a report in one they need.
+    pub(crate) fn unneeded(&self, report: &Diagnostic, needed: &Needed) -> HashSet<OwnerId> {
+        let needs = |owner: &OwnerId| self.tests.contains(owner) || needed.has(*owner);
+        let around: Vec<_> = self.around(report.primary).collect();
+        if around.iter().any(needs) {
+            return HashSet::new();
+        }
+        let mut found = reach(around, &self.readers);
+        found.retain(|owner| !needs(owner));
+        found
+    }
+
+    /// Whether `report` is in something that the tests evaluate. A declaration
+    /// they need can have a value that they do not.
+    pub(crate) fn holds(&self, report: &Diagnostic, needed: &Needed) -> bool {
+        !needed.in_unread_value(report.primary)
+            && (self.around(report.primary))
+                .any(|owner| self.tests.contains(&owner) || needed.has(owner))
+    }
+
+    /// Whether `report` is in a file of the modules and in nothing declared.
+    pub(crate) fn in_no_declaration(&self, report: &Diagnostic) -> bool {
+        self.around(report.primary).next().is_none()
+    }
+
+    /// The owners that `at` is written in.
+    fn around(&self, at: Location) -> impl Iterator<Item = OwnerId> + '_ {
+        (self.places.iter())
+            .filter(move |(_, place)| {
+                place.file == at.file
+                    && place.span.start <= at.span.start
+                    && at.span.end <= place.span.end
+            })
+            .map(|&(owner, _)| owner)
     }
 }
 
@@ -426,7 +592,7 @@ fn declared<'a>(program: &'a Program, binding: &'a Binding) -> impl Iterator<Ite
 }
 
 /// The owners of what `module` declares and states.
-fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
+pub(crate) fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
     let listed = |list: &'_ [(usize, OwnerId)]| -> Vec<OwnerId> {
         list.iter().map(|&(_, owner)| owner).collect()
     };
@@ -445,6 +611,11 @@ fn written_at(program: &Program, owner: OwnerId) -> Location {
     let store = &program.body_tree;
     let body = store.owner(owner);
     Location::new(store.files[body.key.file as usize].file, body.span())
+}
+
+/// Whether `place` is in what is written at `at`.
+fn holds(at: Location, place: Location) -> bool {
+    at.file == place.file && at.span.start <= place.span.start && place.span.end <= at.span.end
 }
 
 #[cfg(test)]

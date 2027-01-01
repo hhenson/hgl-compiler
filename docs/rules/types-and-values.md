@@ -301,6 +301,8 @@ hgl-rust: partial
 - A member is its place and its name, on a connection and in value code. A node takes, keeps and
   gives one, a branch gives one, and a test's trace and record have one (#5200).
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
+- A member converts from and to its number, and to its name, in value code and lifted
+  (OPS-6, OPS-7). A lifted function takes a member as a setting.
 - Left: a member as a key, and as a `const` argument of a node or a
   graph; and a construction from a number or a name.
 
@@ -586,6 +588,9 @@ hgl-rust: partial
   dictionary is one too, in the form of value code, and so is one of a list that grows. A
   graph reads a list in it, and an element of a list at a literal index. A test gives one and
   records it, in any order of a set or a dictionary in it (#5302).
+- A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
+  scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
+  its own, and lies in place in the result of a node (`composite::rolled`, #5316).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
   that is a set or a dictionary, and an index that is no literal.
 
@@ -769,8 +774,14 @@ hgl-rust: partial
 - A window also holds nullable scalars, lists, sets and dictionaries of scalars,
   tuples and structs with supported fields. A scalar window supplies a lifted
   list reader and an arrival trace (#4524).
-- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
-  traces of non-scalar arrivals.
+- A window that is a field or an entry is read as the list that it holds, by index and by length,
+  from its minimum on. Those of a duration share one wake of the node that writes them (#5316).
+- A window holds the members of an enum too. A test replays, records and compares arrivals that
+  are scalars, members of an enum or the nullable of one, a null among them (TST-16, #5316).
+- Left: a window in a fixed list, in a trace or a record of what holds it, in the result of a
+  source, and in what a branch, a `capture` or a split `map` takes or gives. Also a window of a
+  collection or a composite as a part, `CmpResult`, arbitrary nested payloads and traces of
+  arrivals that are collections or composites.
 
 ## TYPE-12
 
@@ -889,7 +900,8 @@ hgraph: partial
   from a delta and routes its reply by that key.
 - Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
   `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
-  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
+  a comparison and a lifted test read its whole value, or the null. It keeps the struct through a
+  capture and an ordered `reduce`, and into a `dispatch`, whose result has the declared one. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -910,8 +922,8 @@ hgraph: partial
   (TYPE-16, #1605).
 - A delta that removes a field or a position withdraws it alone, and the last one
   takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
-- Left: a `Shape?` connection given to or by a `capture` or an ordered `reduce`, or given to a
-  `dispatch` (#5250), and the nullable of an abstract struct with no field;
+- Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
+  gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -1060,8 +1072,9 @@ hgl-rust: partial
   anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
-  window input on by its arrival, a null too (TIME-7, #5252). Written deltas of a window and
-  propagating its deltas to parents remain open (#5316).
+  window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that
+  is a part is in the change of its parent, and a value that only leaves one is not (#5316).
+  Written deltas of a window of nullable values remain open.
 
 ## TYPE-17
 
@@ -1078,8 +1091,9 @@ hgraph: done
 hgl-rust: partial
 
 - The lexer, analyser and Rust value rules share `Tenor` and its two forms
-  with signed 64-bit counts. The Rust target still needs to emit tenor
-  values and calls.
+  with signed 64-bit counts. Value code writes the literals, the values and core's
+  operations on them (TEN-1), and a node keeps one in a cell.
+- Left: a connection, a setting and a trace of a tenor.
 
 ## TYPE-18
 
