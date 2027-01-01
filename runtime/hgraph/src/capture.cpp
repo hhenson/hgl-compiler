@@ -1,6 +1,9 @@
-// The lifetime of a captured part (ERR-8, CTRL-2). Each running switch
-// has its own selector in its enclosing graph, even when the same wiring
-// runs in many map members. No mutable state belongs to the wiring.
+// The lifetime of a captured part (ERR-8, CTRL-2). Each capture that runs has
+// its own selector in its enclosing graph, even when the same wiring runs in
+// many map members. No mutable state belongs to the wiring.
+//
+// TIME-2: the two hosts read the selector by an edge that gives no rank, so
+// the arguments alone give them theirs. What chooses a new part is in the second.
 #include "capture_run.h"
 #include "map_entries.h"
 
@@ -36,7 +39,8 @@ namespace hglrt::detail {
 
 namespace {
 
-constexpr const char* selector_name = "hgl.capture_key";
+constexpr const char* selector_name = "hgl.capture_attempt";
+constexpr const char* choice_name = "hgl.capture_key";
 
 /// ERR-8.5: what the result designated as its part ended. A reference made of
 /// separate ones (EXPR-9) can name outside and local endpoints together, so
@@ -55,6 +59,8 @@ struct Attempt {
     hgraph::DateTime sampled_at = hgraph::MIN_DT;
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
+    // How many parts were started after the first.
+    i64 number = 0;
     bool initial = true;
     bool ended = false;
 
@@ -71,6 +77,8 @@ struct Attempt {
     EndedEndpoint end;
     std::optional<hgraph::NodePtr> reader;
     std::optional<hgraph::NodePtr> holder;
+    // The node in the restart host that chooses the part its switch runs.
+    std::optional<hgraph::NodePtr> choice;
     std::optional<error> replacement;
 
     void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now,
@@ -93,30 +101,46 @@ struct Attempt {
         return *static_cast<Attempt*>(selector.runtime_cache());
     }
 
-    void publish(const hgraph::NodeView& selector, hgraph::DateTime now) const {
-        const hgraph::Value value{key};
-        static_cast<void>(selector.output(now).begin_mutation(now).copy_value_from(value.view()));
-    }
-
     static void start(const hgraph::NodeView& selector, hgraph::DateTime) {
         of(selector) = Attempt{};
     }
 
-    static void evaluate(const hgraph::NodeView& selector, hgraph::DateTime now) {
-        auto& state = of(selector);
-        if (!state.ended) {
+    /// It has no input and asks for no evaluation. Its output only tells its
+    /// readers where the lifetime is.
+    static void evaluate(const hgraph::NodeView&, hgraph::DateTime) {}
+};
+
+/// The selector that the first input of `reader` comes from.
+hgraph::NodeView selector_read(const hgraph::NodeView& reader, hgraph::DateTime now) {
+    return reader.input(now).indexed_child_at(0).bound_output().owner_node();
+}
+
+/// ERR-8.3: the key of the switch in the restart host: 0 for no part, else 1 and
+/// 2 in turn, so that each new part is another branch.
+struct AttemptChoice {
+    static void start(const hgraph::NodeView& choice, hgraph::DateTime now) {
+        Attempt::of(selector_read(choice, now)).choice = choice.pointer();
+    }
+
+    static void evaluate(const hgraph::NodeView& choice, hgraph::DateTime now) {
+        auto& attempt = Attempt::of(selector_read(choice, now));
+        // ERR-8: nothing starts a part in the cycle in which one failed. The two
+        // hosts have one rank, so the first can have failed just before this.
+        if (!attempt.ended || attempt.ended_at == now) {
             return;
         }
         // A real input tick can select a successor directly. Otherwise
         // detach the stopped child before the switch processes any input.
-        if (selector.input(now).indexed_child_at(0).modified()) {
-            state.initial = false;
-            state.key = state.key == 1 ? 2 : 1;
-            state.ended = false;
+        if (choice.input(now).indexed_child_at(1).modified()) {
+            attempt.initial = false;
+            attempt.key = attempt.key == 1 ? 2 : 1;
+            ++attempt.number;
+            attempt.ended = false;
         } else {
-            state.key = 0;
+            attempt.key = 0;
         }
-        state.publish(selector, now);
+        const hgraph::Value value{attempt.key};
+        static_cast<void>(choice.output(now).begin_mutation(now).copy_value_from(value.view()));
     }
 };
 
@@ -198,8 +222,11 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             }
             throw;
         }
-        if (!attempt.initial && run) {
-            run->retire(selector);
+        if (!attempt.initial && run && attempt.choice) {
+            // The host is evaluated for the choice in it to be.
+            const hgraph::NodeView choice{*attempt.choice};
+            run->retire(choice.graph().as_nested().parent_node());
+            run->retire(choice);
         }
     }
 }
@@ -235,6 +262,8 @@ void follow_ended(const hgraph::TSOutputView& held, const hgraph::TSInputView& o
 /// member, including dictionary key removal and window history.
 struct CaptureResult {
     bool following = false;
+    // The part that `following` is of, as `Attempt::number` counts them.
+    i64 attempt = 0;
     // A successor that fails before publishing leaves this observation intact.
     EndedEndpoint end;
     // The part held a value as this started, which is still to be published.
@@ -288,7 +317,7 @@ struct CaptureResult {
         if (failed) {
             publish_error(output.indexed_child_at(1), failure, key, now);
         }
-        if (key.modified()) {
+        if (std::exchange(state.attempt, attempt.number) != attempt.number) {
             state.following = false;
         }
         const auto value = source.indexed_child_at(0);
@@ -339,8 +368,8 @@ struct CaptureResult {
     }
 };
 
-// ERR-8: both the fixed host and the switch take their own selector
-// first. Check its type before accessing the private lifetime cache.
+// ERR-8: the fixed host takes the selector first, and the switch the choice,
+// which takes it first. Check the type before accessing the private cache.
 hgraph::NodeView find_selector(const hgraph::GraphView& live, hgraph::DateTime now) {
     if (live.parent_kind() != hgraph::GraphParentKind::Nested) {
         return {};
@@ -351,12 +380,18 @@ hgraph::NodeView find_selector(const hgraph::GraphView& live, hgraph::DateTime n
         inputs.schema()->field_count() == 0) {
         return {};
     }
-    auto selector = inputs.indexed_child_at(0).bound_output().owner_node();
-    if (selector.valid() && selector.schema() && selector.schema()->display_name &&
-        std::string_view{selector.schema()->display_name} == selector_name) {
-        return selector;
+    const auto named = [](const hgraph::NodeView& node, std::string_view name) {
+        return node.valid() && node.schema() && node.schema()->display_name &&
+               std::string_view{node.schema()->display_name} == name;
+    };
+    auto selector = selector_read(host, now);
+    if (named(selector, choice_name)) {
+        selector = selector_read(selector, now);
     }
-    return {};
+    if (!named(selector, selector_name)) {
+        return {};
+    }
+    return selector;
 }
 
 hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now) {
@@ -375,6 +410,10 @@ bool host_sampled(const hgraph::NodeView& host, hgraph::DateTime now) {
     // The first input is the selector of the attempt.
     for (std::size_t i = 1; i < inputs.schema()->field_count(); ++i) {
         const auto input = inputs.indexed_child_at(i);
+        // A designation is no value of an input (TIME-10).
+        if (input.schema()->kind == hgraph::TSTypeKind::REF) {
+            continue;
+        }
         if (input.valid() && (input.delta_is_sampled_rebind() ||
                               (input.modified() && !input.data_view().modified(now)))) {
             return true;
@@ -443,14 +482,16 @@ void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::Ti
 }
 
 void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now) {
-    const auto selector = holder.input(now).indexed_child_at(0).bound_output().owner_node();
-    Attempt::of(selector).holder = holder.pointer();
+    Attempt::of(selector_read(holder, now)).holder = holder.pointer();
 }
 
 const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
                                                                    hgraph::DateTime now) {
-    const auto selector = holder.input(now).indexed_child_at(0).bound_output().owner_node();
-    return Attempt::of(selector).designation;
+    return Attempt::of(selector_read(holder, now)).designation;
+}
+
+i64 attempt_number(const hgraph::NodeView& reader, hgraph::DateTime now) {
+    return Attempt::of(selector_read(reader, now)).number;
 }
 
 namespace {
@@ -650,7 +691,8 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<hgraph::CanonicalError>> 
     }
 }
 
-/// Cached compute nodes accept invalid inputs and observe every input.
+/// Cached compute nodes accept invalid inputs and observe every input. One
+/// with no `inputs` is a source.
 template <class State>
 static hgraph::NodeTypeDescriptor cached_compute(const char* name,
                                                   const hgraph::TSValueTypeMetaData* inputs,
@@ -658,15 +700,17 @@ static hgraph::NodeTypeDescriptor cached_compute(const char* name,
                                                   std::size_t count) {
     hgraph::NodeTypeMetaData schema;
     schema.display_name = name;
-    schema.node_kind = hgraph::NodeKind::Compute;
+    schema.node_kind = inputs ? hgraph::NodeKind::Compute : hgraph::NodeKind::PullSource;
     schema.input_schema = inputs;
     schema.output_schema = output;
-    std::vector<std::size_t> active;
-    for (std::size_t i = 0; i < count; ++i) {
-        active.push_back(i);
+    if (inputs) {
+        std::vector<std::size_t> active;
+        for (std::size_t i = 0; i < count; ++i) {
+            active.push_back(i);
+        }
+        schema.active_inputs = std::move(active);
+        schema.valid_inputs = std::vector<std::size_t>{};
     }
-    schema.active_inputs = std::move(active);
-    schema.valid_inputs = std::vector<std::size_t>{};
     const std::array cache{hgraph::NodeStorageField{
         .name = hgraph::node_runtime_cache_field,
         .plan = &hgraph::MemoryUtils::plan_for<State>(),
@@ -674,6 +718,7 @@ static hgraph::NodeTypeDescriptor cached_compute(const char* name,
     hgraph::NodeTypeDescriptor descriptor;
     descriptor.storage_plan = &hgraph::node_storage_plan_for(schema, cache);
     descriptor.schema = std::move(schema);
+    descriptor.callbacks.start = &State::start;
     descriptor.callbacks.evaluate = &State::evaluate;
     return descriptor;
 }
@@ -757,20 +802,53 @@ hgraph::WiringPortRef capture_boundary(hgraph::Wiring& wiring, std::span<const h
     return wiring.add_unique_node(typeid(CapturedPart), with_part_evaluator(built), plan.inputs, hgraph::Value{});
 }
 
-hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks) {
+hgraph::WiringPortRef capture_host_node(hgraph::Wiring& wiring, const char* name, hgraph::CompiledSubGraph graph,
+                                        std::vector<hgraph::WiringPortRef> inputs) {
+    namespace wired = hgraph::subgraph_wiring_detail;
+    auto plan = wired::bind_subgraph_inputs(wiring, std::move(inputs), std::move(graph));
+    hgraph::NodeTypeMetaData schema;
+    schema.display_name = name;
+    schema.input_schema = plan.input_schema;
+    schema.output_schema = plan.compiled.output_schema;
+    hgraph::SingleNestedGraphNodeSpec spec;
+    spec.graph_builder = std::move(plan.compiled.graph_builder);
+    spec.input_bindings = std::move(plan.compiled.input_bindings);
+    spec.output_binding = std::move(plan.compiled.output_binding);
+    auto builder = hgraph::single_nested_graph_node(std::move(schema), std::move(spec));
+    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(plan.input_schema, plan.inputs));
+    // TIME-2: the selector is no step before the host. In a child graph, whose
+    // inputs have no producer, an edge that ranks would put the host after one.
+    std::vector<hgraph::WiringInputRef> sources;
+    sources.reserve(plan.inputs.size());
+    for (auto& input : plan.inputs) {
+        sources.push_back({.source = std::move(input), .rank_dependency = !sources.empty()});
+    }
+    struct CaptureHost {};
+    return wiring.add_unique_node(typeid(CaptureHost), std::move(builder),
+                                  std::span<const hgraph::WiringInputRef>{sources}, hgraph::Value{});
+}
+
+hgraph::Port<CaptureKey> capture_attempt(hgraph::Wiring& wiring) {
     if (CaptureRun::active) {
         CaptureRun::active->needed = true;
     }
-    const std::array inputs{ticks.erased()};
+    auto builder = hgraph::NodeBuilder::from_descriptor(cached_compute<Attempt>(
+        selector_name, nullptr, hgraph::schema_descriptor<CaptureKey>::ts_meta(), 0));
+    return hgraph::Port<CaptureKey>{wiring, wiring.add_unique_node(
+        typeid(Attempt), std::move(builder), std::span<const hgraph::WiringPortRef>{}, hgraph::Value{})};
+}
+
+hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& attempt,
+                                     const hgraph::Port<CaptureKey>& ticks) {
+    const std::array inputs{attempt.erased(), ticks.erased()};
     auto& types = hgraph::TypeRegistry::instance();
-    auto descriptor = cached_compute<Attempt>(selector_name, types.un_named_tsb({{"ticks", inputs[0].schema}}),
-                                              inputs[0].schema, inputs.size());
-    descriptor.callbacks.start = &Attempt::start;
-    auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
+    auto builder = hgraph::NodeBuilder::from_descriptor(cached_compute<AttemptChoice>(
+        choice_name, types.un_named_tsb({{"attempt", inputs[0].schema}, {"ticks", inputs[1].schema}}),
+        inputs[1].schema, inputs.size()));
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(
         builder.type().schema()->input_schema, inputs));
     return hgraph::Port<CaptureKey>{wiring, wiring.add_unique_node(
-        typeid(Attempt), std::move(builder), inputs, hgraph::Value{})};
+        typeid(AttemptChoice), std::move(builder), inputs, hgraph::Value{})};
 }
 
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
@@ -802,7 +880,6 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
     }
     const auto active = inputs.size() - (references ? 1 : 0);
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, output, active);
-    descriptor.callbacks.start = &CaptureResult::start;
     auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema, inputs));
     return hgraph::graph_wiring_detail::add_concrete_node(

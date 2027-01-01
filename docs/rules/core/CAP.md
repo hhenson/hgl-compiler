@@ -138,7 +138,11 @@ analyser: partial
 lowering: partial
 
 - A child's plan lists the outer names of the run store it binds (`hgl_lower::selection`).
-- Left: the forms the `hgraph` entry lists.
+- `store::Keys::of` projects keys fixed by a node's or source's configuration
+  for attachment checks (TIME-8, TIME-12). It follows helper calls and
+  defaults and identifies core's recorder separately (CRUN-8).
+- Left: keys used only in helpers' `expect` conditions (#3440). The target
+  checks each operation at evaluation.
 
 hgraph: partial
 

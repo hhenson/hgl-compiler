@@ -1,0 +1,108 @@
+module demo.out_entry_fields
+
+# eval-run: compiler, 6 tests: fields and properties of dictionary output entries #5360
+
+struct Quote {
+    x: i64
+    y: i64
+}
+
+# TIME-1, TIME-7: the guard admits x alone. The read sees the write
+# in this evaluation even though y has never held a value.
+fn copied(a: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        out["c"].x = a
+        if valid(out["c"].x) { out["d"].x = out["c"].x + 1 }
+    }
+}
+test field_written_now {
+    assert eval copied([1, 2]) == [
+        delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: 1), "d": delta<Quote>(x: 2)}),
+        delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: 2), "d": delta<Quote>(x: 3)}),
+    ]
+}
+
+# TIME-1, TIME-7: a field retained from the previous cycle is still readable.
+fn retained(a: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        if a == 1 { out["c"].x = a }
+        if a == 2 && valid(out["c"].x) { out["d"].x = out["c"].x + 1 }
+    }
+}
+test field_written_earlier {
+    assert eval retained([1, 2]) == [
+        delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: 1)}),
+        delta<dict<str, Quote>>(updated: {"d": delta<Quote>(x: 2)}),
+    ]
+}
+
+# TIME-1, TIME-7: a delta and a field write make one change.
+fn changed(a: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        out = delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: a)})
+        if valid(out["c"].x) { out["d"].x = out["c"].x + 1 }
+    }
+}
+test field_written_by_delta {
+    assert eval changed([1, 2]) == [
+        delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: 1), "d": delta<Quote>(x: 2)}),
+        delta<dict<str, Quote>>(updated: {"c": delta<Quote>(x: 2), "d": delta<Quote>(x: 3)}),
+    ]
+}
+
+struct Order {
+    q: Quote
+    size: i64
+}
+
+# TIME-1, TIME-7: neither the entry nor its quote is read whole.
+fn nested(a: i64) -> dict<str, Order> {
+    inject out
+    when {
+        out["c"].q.x = a
+        if valid(out["c"].q.x) { out["d"].q.x = out["c"].q.x + 1 }
+    }
+}
+test field_inside_a_field {
+    assert eval nested([1, 2]) == [
+        delta<dict<str, Order>>(updated: {"c": delta<Order>(q: delta<Quote>(x: 1)), "d": delta<Order>(q: delta<Quote>(x: 2))}),
+        delta<dict<str, Order>>(updated: {"c": delta<Order>(q: delta<Quote>(x: 2)), "d": delta<Order>(q: delta<Quote>(x: 3))}),
+    ]
+}
+
+# TIME-1, TIME-7: a whole read takes both fields once all_valid admits it.
+fn whole(a: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        out["c"].x = a
+        out["c"].y = a + 1
+        if all_valid(out["c"]) {
+            var held = out["c"]
+            out["d"] = Quote(x: held.x, y: held.y)
+        }
+    }
+}
+test whole_entry {
+    assert eval whole([1, 2]) == [
+        {"c": Quote(x: 1, y: 2), "d": Quote(x: 1, y: 2)},
+        {"c": Quote(x: 2, y: 3), "d": Quote(x: 2, y: 3)},
+    ]
+}
+
+# IDX-8, TIME-1, TIME-7: year is a property of the date read from the entry.
+fn dated(day: date) -> dict<str, date> {
+    inject out
+    when {
+        out["a"] = day
+        if valid(out["a"]) && out["a"].year == 2024 { out["leap"] = day }
+    }
+}
+test property_of_an_entry {
+    assert eval dated([@2024-02-29, @2025-03-01]) == [
+        {"a": @2024-02-29, "leap": @2024-02-29},
+        delta<dict<str, date>>(updated: {"a": @2025-03-01}),
+    ]
+}
