@@ -490,6 +490,7 @@ dependencies = [
 name = "hgl_driver"
 version = "2026.12.18"
 dependencies = [
+ "blake3",
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_lexer",
@@ -497,6 +498,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "hgl_stamp_and_path",
  "hgl_test_paths",
  "nix",
  "same-file",
