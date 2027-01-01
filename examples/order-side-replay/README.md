@@ -11,6 +11,7 @@ A trader wants to replay a buy or sell signal without editing the application.
 - An argument override uses a contextual enum member ([RUN-2][run], [TYPE-7][types]).
 - A node keeps the side before in a `state`, which is null until there is one
   ([TIME-6][temporal], [TYPE-14][types]).
+- A test keeps the recording of one run and replays it in another ([TST-16][tests]).
 
 ## How it works
 
@@ -39,6 +40,15 @@ when {
 }
 ```
 
+A test can keep what a run recorded, compare it, and give it to another run at
+the same times.
+
+```hgl
+let turns = eval turned_from([Side.buy, Side.sell, Side.buy])
+assert turns == [_, Side.buy, Side.sell]
+assert eval turned_from(turns) == [_, _, Side.buy]
+```
+
 ## Run it
 
 ```console
@@ -55,6 +65,7 @@ passed   executable  examples.order_side_replay.market::a_repeated_side_is_no_tu
 ```
 
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
+[tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

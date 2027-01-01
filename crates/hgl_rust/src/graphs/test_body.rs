@@ -16,7 +16,7 @@ use hgl_lower::wire::Operand;
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
-use crate::composites::{PATH, Shape, nullable_scalar};
+use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
 use crate::names::{self, STARTED};
 use crate::nodes::{Code, ordinary_type};
 use crate::program::place;
@@ -54,6 +54,8 @@ pub(super) struct Computed {
     /// They stand where a run is wired, whose failure such a value is (RUN-4). Elsewhere
     /// it is one of the test's statement.
     wiring: bool,
+    /// RUN-3. That run is in real time.
+    real_time: bool,
     /// The times of the trace at hand, each with its place.
     times: Vec<(String, Location)>,
     /// One of these is known only as the test runs, and so is whether they rise.
@@ -414,6 +416,7 @@ impl Writer<'_> {
             Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
                 self.expected_parts(cells, ty, start)
             }
+            Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
             _ => {
                 let rust = recorded.and_then(scalar_recording).unwrap_or_default();
                 let nullable = matches!(recorded, Some(Type::Nullable(_)));
@@ -524,6 +527,7 @@ impl Writer<'_> {
         let (config, start) = self.config(plan);
         self.inputs.clear();
         self.works_at(true, depth + 1);
+        self.computed.real_time = plan.mode == Mode::RealTime;
         let (mut wired, mut replays) = (String::new(), String::new());
         for given in &plan.given {
             let into = (&mut wired, &mut replays);
@@ -767,12 +771,36 @@ impl Writer<'_> {
                 let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
                 name
             }
+            // EXPR-2, FN-15. What follows can change a `var` that it reads, and can fail.
+            Given::Held { value, ty, .. } if let Some(name) = self.held_argument(value, ty) => {
+                wired.push_str(&std::mem::take(&mut self.computed.before));
+                name
+            }
             Given::Held { value, .. } => self.operand(value, at),
             _ => {
                 self.decline(at, "an unrecognized `eval` argument form");
                 String::new()
             }
         }
+    }
+
+    /// An ordinary argument of a run, worked out where it is written unless it is the same
+    /// wherever it stands. `None` where it is no scalar or the call takes it in another form.
+    fn held_argument(&mut self, value: &Operand, ty: &Type) -> Option<String> {
+        let Operand::Value { value, .. } = value else {
+            return None;
+        };
+        let value = &value.value;
+        let rust = super::scalar_type(ty)?;
+        if value.widened || value.ty != *ty {
+            return None;
+        }
+        if let Some(written) = self.settled_literal(value) {
+            return Some(written);
+        }
+        let name = self.worked_out(value, ty)?;
+        let clone = if rust == super::STR { ".clone()" } else { "" };
+        Some(format!("{name}{clone}"))
     }
 
     /// The engine's own `replay` of a trace written out or kept (CEVAL-1, CEVAL-2). Core's
@@ -783,7 +811,7 @@ impl Writer<'_> {
             return self.parts_replay(replayed, start);
         }
         if let Type::Atomic(whole) = &replayed.ty
-            && Shape::of(program, whole).is_some()
+            && atomic_type(program, whole).is_some()
         {
             return self.atomic_replay(replayed, whole, start);
         }
@@ -891,7 +919,7 @@ impl Writer<'_> {
                 continue;
             };
             if nullable {
-                let value = self.nullable_cell(published, rust);
+                let value = self.nullable_cell(published);
                 written.push(format!("({time}, {value})"));
                 continue;
             }
@@ -908,7 +936,7 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, TST-5. A null is a publication in either spelling.
-    fn nullable_cell(&mut self, value: &Expr, rust: &str) -> String {
+    pub(super) fn nullable_cell(&mut self, value: &Expr) -> String {
         let Some(plain) = simple::nullable_payload(value) else {
             return "None".into();
         };
@@ -916,10 +944,13 @@ impl Writer<'_> {
         match self.settled_literal(&plain) {
             Some(data) if optional => data,
             Some(data) => format!("Some({data})"),
-            None if optional => self.fitting(&plain, &plain.ty, rust),
             None => {
-                let ty = Type::Nullable(Box::new(plain.ty.clone()));
-                self.fitting(&plain, &ty, rust)
+                let ty = match optional {
+                    true => plain.ty.clone(),
+                    false => Type::Nullable(Box::new(plain.ty.clone())),
+                };
+                let rust = nullable_scalar(&ty).unwrap_or_default();
+                self.fitting(&plain, &ty, &rust)
             }
         }
     }
@@ -944,7 +975,7 @@ impl Writer<'_> {
         ty: &Type,
         start: i64,
         edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
-        made: impl Fn(&str) -> String,
+        made: impl Fn(&Self, &str) -> Option<String>,
     ) -> Vec<(String, String)> {
         let read = |published| simple::entries(ty, published);
         self.each_cell(cells, start, read, edit, made)
@@ -959,7 +990,7 @@ impl Writer<'_> {
         start: i64,
         read: impl Fn(&'c Expr) -> Option<C>,
         edit: impl Fn(&mut Self, C, bool) -> String,
-        made: impl Fn(&str) -> String,
+        made: impl Fn(&Self, &str) -> Option<String>,
     ) -> Vec<(String, String)> {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
@@ -973,7 +1004,10 @@ impl Writer<'_> {
             let Some(entries) = read(published) else {
                 if whole {
                     let name = self.fitting(published, &published.ty, plain.unwrap_or_default());
-                    written.push((time, made(&name)));
+                    match made(self, &name) {
+                        Some(made) => written.push((time, made)),
+                        None => self.decline(published.at, NO_LITERAL),
+                    }
                 } else {
                     self.decline(published.at, "a change in a trace that is not written out");
                 }
@@ -982,6 +1016,14 @@ impl Writer<'_> {
             written.push((time, edit(self, entries, whole)));
         }
         written
+    }
+
+    /// EXPR-2. That list, where it is written before what the change gives.
+    pub(super) fn removed_before(&mut self, entries: &mut simple::Entries<'_>) -> Option<String> {
+        let removed = entries
+            .removed_first
+            .then(|| std::mem::take(&mut entries.removed));
+        removed.map(|removed| self.removed_keys(removed))
     }
 
     /// The list of the keys or the members that a change takes away.
@@ -994,7 +1036,8 @@ impl Writer<'_> {
     /// a change, to be published or to be compared with what was.
     fn keyed_cells(&mut self, cells: &[Cell], (ty, keyed): (&Type, Keyed), start: i64) -> String {
         let plain = ordinary_type(self.lowered.program, ty);
-        let edit = |writer: &mut Self, entries: simple::Entries<'_>, whole: bool| {
+        let edit = |writer: &mut Self, mut entries: simple::Entries<'_>, whole: bool| {
+            let removed = writer.removed_before(&mut entries);
             let given = entries.changed.into_iter().map(|(key, value)| {
                 let key = writer.held_literal(key);
                 match value {
@@ -1007,11 +1050,11 @@ impl Writer<'_> {
                 return whole_edit(keyed, &given);
             }
             let given = format!("vec![{}]", given.join(", "));
-            let removed = writer.removed_keys(entries.removed);
+            let removed = removed.unwrap_or_else(|| writer.removed_keys(entries.removed));
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         };
-        let made = |whole: &str| format!("{}({whole})", keyed.made("Edit::Whole"));
+        let made = |_: &Self, whole: &str| Some(format!("{}({whole})", keyed.made("Edit::Whole")));
         let written = self.edits((cells, plain.as_deref()), ty, start, edit, made);
         timed(&written)
     }
@@ -1102,6 +1145,12 @@ impl Writer<'_> {
                     self.decline(time.at, "a time of a trace past the year 9999");
                     return None;
                 }
+                // TYPE-2. Whether the start and the offset make an instant is known only
+                // once the start is. A `run` in real time takes its own from the clock.
+                let Computed {
+                    wiring, real_time, ..
+                } = self.computed;
+                self.computed.late |= self.unknown_start && wiring && !real_time;
                 micros.to_string()
             }
             None => {
@@ -1130,6 +1179,11 @@ impl Writer<'_> {
         if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
             let name = self.describe(ty);
             return format!("{PATH}::PartsRecord<{}, {name}>", shape.places());
+        }
+        if let Type::Atomic(whole) = ty
+            && let Some(record) = self.atomic_record(whole)
+        {
+            return record;
         }
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");

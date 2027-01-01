@@ -568,18 +568,11 @@ fn places_and_changes_on_the_sdk() {
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn recordings_on_the_sdk() {
-    if !sdk_named() {
-        return;
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/recordings");
+        let [source, record] = ["recordings.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("recordings", (&source, &record), "", 0);
     }
-    let root = workspace().join("crates/hgl_rust_driver/tests/goldens/recordings");
-    let record = scratch("records_recordings").join("record.txt");
-    let output = record_on_sdk(&argument(&root.join("recordings.hgl")), &record);
-    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    assert_eq!(output.status.code(), Some(0), "{said}");
-    assert_eq!(
-        fs::read_to_string(record).unwrap(),
-        fs::read_to_string(root.join("hgraph.txt")).unwrap()
-    );
 }
 
 /// FN-1, OPS-2, TYPE-14, UNIT-13. Same record as the generated Rust runner's

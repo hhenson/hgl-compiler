@@ -201,6 +201,131 @@ test wholes {
     );
 }
 
+/// EXPR-2, FN-15: a `const` argument of a run that holds its parts is worked out before the
+/// cells that follow it, and a `var` is read there.
+#[test]
+fn a_held_argument_is_read_where_it_is_written() {
+    let text = written(
+        "fn scaled(x: i64, const scale: i64, const by: i64) -> i64 => x * scale + by
+test held {
+    var n = 2
+    n += 1
+    eval scaled(scale: n, by: twice(3), x: [twice(1), twice(2)])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let cell0: i64 = match (|| -> ::std::result::Result<i64, ::hgl_engine::Fault> { Ok(n) })()",
+            "let cell1: i64 = match",
+            "let cell2: i64 = match",
+            "let cell3: i64 = match",
+            "vec![(0, cell2), (1, cell3)]",
+            ", cell0, cell1)",
+        ],
+    );
+}
+
+/// EXPR-2, TYPE-16c: the properties of a change are worked out in the order written, which
+/// need not be that of the edit.
+#[test]
+fn a_change_is_worked_out_as_written() {
+    let text = written(
+        "struct Quote { bid: i64 }
+fn kept(ids: set<i64>) -> i64 { when { return len(ids) } }
+fn grown(xs: list<i64>) -> list<i64> => xs
+fn priced(book: dict<i64, Quote>) -> i64 { when { return len(book) } }
+test changes {
+    eval kept(ids: [delta<set<i64>>(removed: {twice(1),}, added: {twice(2),})])
+    eval kept(ids: [delta<set<i64>>(added: {twice(1),}, removed: {twice(2),})])
+    eval grown(xs: [delta<list<i64>>(removed: {twice(1),}, updated: {0: twice(2)})])
+    eval priced(book: [delta<dict<i64, Quote>>(removed: {twice(1),}, updated: {7: Quote(bid: twice(2))})])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "added: vec![cell1], removed: vec![cell0]",
+            "added: vec![cell2], removed: vec![cell3]",
+            "updated: vec![(0, cell5)], removed: vec![cell4]",
+            "Moved::Given(cell7)",
+            "removed: vec![cell6]",
+        ],
+    );
+}
+
+/// TYPE-2, CEVAL-2: whether a literal offset still gives an instant depends on a start that
+/// only the test knows.
+#[test]
+fn a_literal_offset_is_checked_against_a_computed_start() {
+    let text = written(
+        "test far {
+    let opening = @2026-01-05T09:30:00Z
+    eval{start: opening} passed(x: [253402300799999998us: 1])
+}
+",
+    );
+    let check = "::hgl_test_host::input_times(&[(253402300799999998, crate::at(9))], _started)";
+    assert!(text.contains(check), "{text}");
+}
+
+/// TYPE-9, TYPE-10, TYPE-14: a fixed list in an entry or an `atomic` has another form in
+/// the engine than in value code, and a nullable part takes a value of its payload.
+#[test]
+fn a_computed_value_takes_the_form_of_its_trace() {
+    let text = written(
+        "struct Tag { size: i64? }
+struct Row { sides: list<i64, 2> }
+fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
+fn tagged(tag: Tag) -> i64 { when { return 1 } }
+fn whole(row: atomic<Row>) -> i64 { when { return 1 } }
+test forms {
+    let book: dict<str, list<i64, 2>> = {\"a\": [1, 2]}
+    assert eval rows(book: [book]) == [book]
+    eval tagged(tag: [Tag(size: twice(1))])
+    let row = Row(sides: [1, 2])
+    eval whole(row: [row])
+}
+",
+    );
+    let entry = "into_iter().map(|(key, held)| (key, ::hgl_engine::composite::Row([held[0].clone(), \
+                 held[1].clone()]))).collect())";
+    in_order(
+        &text,
+        &[
+            &format!("EntriesEdit::Whole(cell0.{entry}"),
+            &format!("EntriesEdit::Whole(cell1.{entry}"),
+            "let cell2: ::std::option::Option<i64> = match",
+            "(0, cell2)",
+            "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+        ],
+    );
+}
+
+/// TYPE-5: a struct that holds the one before it twice has 2^40 leaves. It is refused before
+/// any of them is written.
+#[test]
+fn a_computed_value_of_endless_parts_is_refused_at_once() {
+    let mut source = String::from("module m\nstruct S0 { v: i64 }\n");
+    for depth in 1..=40 {
+        let held = depth - 1;
+        source.push_str(&format!(
+            "struct S{depth} {{\n    a: S{held}\n    b: S{held}\n}}\n"
+        ));
+    }
+    source.push_str("const fn none() -> list<S40> => []\n");
+    source.push_str("fn seen(x: S40) -> i64 => 1\n");
+    source.push_str("test large { eval seen(x: [none()[0]]) }\n");
+    let (_, said) = module(&source);
+    assert!(
+        said.iter()
+            .any(|said| said.ends_with(": a cell of a trace that is no literal")),
+        "{said:?}"
+    );
+}
+
 /// Each form that stays is named where it stands.
 #[test]
 fn what_no_trace_takes_is_named() {

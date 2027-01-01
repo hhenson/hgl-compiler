@@ -13,7 +13,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `impl const fn lot_size(item: str) -> i64 => 10`, `assert filled(3) == 30` inside one test | The omitted `size: i64 = lot_size("tea")` takes the test's candidate, 10. The constant `TEA_LOT` keeps 100 | [TST-1][tst], [UNIT-8][unit] |
 | `const fn costed() -> i64 => 1`, `assert costed() == 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. The declaration alone is reported, not its uses. | [UNIT-12][unit], [TST-2][tst], [ERR-9][err] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
-| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. A cell can be any ordinary value, such as a local or a call, on both targets | [TST-6][tst] |
+| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick | [TST-6][tst] |
+| `let lots = 7`<br>`assert eval doubled(value: [lots, _, lots + 2]) == [14, _, 18]` | A cell can be any ordinary value, on both targets. Each is worked out once, in the order written | [TST-5][tst], [EXPR-2][expr] |
+| `let kept = eval doubled(value: [lots])`<br>`assert eval doubled(value: kept) == [28]` | On both targets, a kept run is an input of another at its recorded instants | [TST-16][tst], [CEVAL-2][ceval] |
 | `assert eval price([null, _, 7]) == [null, _, 7]` | On both targets, a nullable scalar publishes null, skips a tick, then publishes 7 | [TST-5][tst], [TYPE-14][types] |
 | `assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]` | On both targets, a whole tuple, fixed list or struct checks the held value. A delta checks the exact change, here only the second position | [TST-5][tst], [TYPE-16][types] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
