@@ -32,7 +32,6 @@
 //! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
-use crate::values::reports::EqualityRecords;
 use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -109,6 +108,8 @@ mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
 mod constants;
+#[cfg(test)]
+pub(crate) use constants::SCOPES;
 // Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
 mod defaults;
 pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
@@ -134,6 +135,8 @@ mod traces;
 mod expressions;
 // The central reader: each form handed to its module, and `capture` (EXPR-5, ERR-7).
 mod expression_reader;
+#[cfg(test)]
+pub(crate) use expression_reader::READS;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
 mod format_calls;
@@ -535,6 +538,7 @@ pub(crate) fn check(
 ) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
+    program.comparisons.settle();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
     }
@@ -1696,10 +1700,12 @@ fn read_instance_body<'e>(
             ReadSources::default(),
         )
     };
-    if let Some((scope, reports)) = comparison
-        && let Some(equalities) = &mut program.instance_set.borrow_mut().test_equalities
-    {
-        equalities.record(scope, reports);
+    if let Some((scope, reports)) = comparison {
+        // The table is free again before it is written.
+        let wanted = program.instances().test_equalities.is_some();
+        if wanted {
+            program.observe_equalities(reports::direct_equalities(scope, reports));
+        }
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();

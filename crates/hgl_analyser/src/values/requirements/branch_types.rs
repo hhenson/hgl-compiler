@@ -131,7 +131,7 @@ impl Typer<'_> {
         if self.env.instance().is_empty() && self.modes.judges_for_instances() {
             let program = self.env.program;
             let site = tables::branch_site(program, branch.owner, branch.used);
-            program.skipped_branches.borrow_mut().insert(site);
+            program.skip_branch(site);
         }
     }
 }

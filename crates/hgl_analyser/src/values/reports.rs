@@ -2,7 +2,6 @@
 //! call or read its payload. Keep those observations append-only so that
 //! Results can undo them and a cached reading can replay them (#1039).
 
-use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,19 +22,18 @@ use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
 
-/// The equalities the tests of a program use.
-#[ext(EqualityRecords)]
-impl TestEqualities {
-    pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
-        for call in reports.finish(None) {
-            if direct_equality(&call) {
-                self.0.insert(
-                    (scope, call.enclosing.identity.at),
-                    (call.requested, call.outcome),
-                );
-            }
-        }
-    }
+/// The equality that each concrete inequality default called in a reading for
+/// the candidates of `scope` ([`TestEqualities`]).
+pub(super) fn direct_equalities(
+    scope: TestCandidateScope,
+    reports: Reports,
+) -> impl Iterator<Item = ((TestCandidateScope, Location), Decision)> {
+    (reports.finish(None).into_iter())
+        .filter(direct_equality)
+        .map(move |call| {
+            let at = (scope, call.enclosing.identity.at);
+            (at, (call.requested, call.outcome))
+        })
 }
 
 /// Why a call whose selection no reading has completed is not judged.
