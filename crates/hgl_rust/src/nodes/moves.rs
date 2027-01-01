@@ -304,7 +304,7 @@ pub(super) fn computed(part: &Move) -> Option<Location> {
 /// that the analyser has checked each.
 fn written_out(parts: &Value) -> bool {
     use hgl_lower::code::ValueKind;
-    let Some(Collection::Set(parts)) = parts.collection.as_deref() else {
+    let Some(Collection::Set(parts)) = parts.collection() else {
         return false;
     };
     let constant = |part: &Value| matches!(part.kind, ValueKind::Literal(_));

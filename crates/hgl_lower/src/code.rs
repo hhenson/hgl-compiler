@@ -13,11 +13,11 @@ mod part;
 mod value;
 pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
-pub(crate) use call::isolated;
 pub use call::{
     Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
+pub(crate) use call::{isolated, isolated_statements};
 pub use collection::{Changes, Collection, Move};
 pub use element::{Element, ElementHold};
 pub use format::{
@@ -25,7 +25,7 @@ pub use format::{
     FormatOption, FormatPart,
 };
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
-pub(crate) use function::{locals, within_checks};
+pub(crate) use function::{locals, standing_alone, within_checks};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
@@ -137,7 +137,8 @@ impl Statement {
     }
 
     /// What it does: the plan of one that stays typed, where it has one.
-    fn action(&self) -> &StatementKind {
+    /// A target asks this, and not where lowering keeps the plan.
+    pub fn action(&self) -> &StatementKind {
         match (&self.kind, &self.plan) {
             (StatementKind::Typed(_), Some(plan)) => plan,
             (kind, _) => kind,
