@@ -421,6 +421,7 @@ pub(crate) fn is_tolerance(parameter: &str) -> bool {
     matches!(parameter, "abs" | "rel")
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "natives_tests.rs"]
+#[path = "tests/natives.rs"]
 mod tests;

@@ -295,6 +295,7 @@ fn by_position(ty: &str, generics: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "operations_tests.rs"]
+#[path = "tests/operations.rs"]
 mod tests;

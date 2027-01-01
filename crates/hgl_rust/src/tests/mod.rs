@@ -2,6 +2,17 @@
 //! lowered as `hgl` does it. `crates/hgl_rust_driver` compiles and runs some
 //! of them with Cargo.
 
+mod branches;
+mod collections;
+mod composites;
+mod format;
+mod maps;
+mod ordinary;
+mod reductions;
+mod sources;
+mod structs;
+mod windows;
+
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
@@ -1289,7 +1300,7 @@ fn chosen(live: bool, id: str) -> result<f64, error> =>
 /// compiled and recorded by the driver's generated workspace test.
 #[test]
 fn scalar_functions_and_tests_are_reachable() {
-    let source = include_str!("../../hgl_rust_driver/tests/goldens/desk.hgl");
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/desk.hgl");
     let (output, said) = written(&[("desk.hgl", source)]);
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(output.tests.len(), 4);

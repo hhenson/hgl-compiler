@@ -32,37 +32,17 @@
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
-#[cfg(test)]
-mod branches_tests;
 mod collections;
-#[cfg(test)]
-mod collections_tests;
 mod composites;
-#[cfg(test)]
-mod composites_tests;
-#[cfg(test)]
-mod format_tests;
 mod graphs;
-#[cfg(test)]
-mod maps_tests;
 mod names;
 mod natives;
 mod nodes;
-#[cfg(test)]
-mod ordinary_tests;
 mod program;
-#[cfg(test)]
-mod reductions_tests;
 pub mod runtime;
-#[cfg(test)]
-mod sources_tests;
-#[cfg(test)]
-mod structs_tests;
 #[cfg(test)]
 mod tests;
 mod windows;
-#[cfg(test)]
-mod windows_tests;
 
 use std::time::Duration;
 

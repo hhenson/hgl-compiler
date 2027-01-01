@@ -99,7 +99,7 @@ test gives { eval pair([1]) }
 /// The absent change stays a result across a call.
 #[test]
 fn checked_changes_reach_the_value_function() {
-    let source = include_str!("../../../runtime/rust/tests/baseline/windows.hgl");
+    let source = include_str!("../../../../runtime/rust/tests/baseline/windows.hgl");
     let (text, said) = module(source);
     assert!(said.is_empty(), "{said:?}");
     for part in [
