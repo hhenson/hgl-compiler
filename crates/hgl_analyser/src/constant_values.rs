@@ -22,11 +22,10 @@ use crate::types::{
     ConstantValue, Detail, EntryOrigin, EnumOf, MemberOf, NamedKind, ProjectionType, Scalar, Type,
 };
 
-mod scalars;
-use scalars::{
+use crate::constant_scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
 };
-pub(crate) use scalars::{negated_or_not, ordered};
+pub(crate) use crate::constant_scalars::{negated_or_not, ordered};
 
 /// TYPE-14: after substitution a lifted nullable may turn out to be
 /// absent. Only a nullable held whole can have a null inside the box.
@@ -1158,7 +1157,7 @@ impl ConstantValue {
 
 /// The set or dictionary of `parts`, once parameters among them are given
 /// values. EXPR-9: one in which two members or keys then are the same
-/// constant has no value (`constant::repeated_when_given`).
+/// constant has no value ([`fails_when_given`]).
 pub(crate) fn distinct(
     kind: Keyed,
     parts: Vec<ConstantValue>,

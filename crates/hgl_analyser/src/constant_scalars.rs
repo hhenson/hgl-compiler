@@ -42,7 +42,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
 }
 
 /// OPS-10: apply core's checked date arithmetic and return the civil parts.
-pub(super) fn displaced_date(
+pub(crate) fn displaced_date(
     date: &Temporal,
     micros: i64,
     operator: BinaryOperator,
@@ -75,7 +75,7 @@ pub(super) fn displaced_date(
 /// result rounded to the nearest duration the type holds, a tie to the
 /// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
 /// and for a quotient out of range.
-pub(super) fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+pub(crate) fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
     // An `i128` holds every step, the least `i64` by -1 included.
     let sign = i128::from(divisor.signum());
     let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
@@ -123,7 +123,7 @@ fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option
 /// one out of range, and for a NaN or an infinity, which is out of range
 /// too. Worked out as the runtime library works it out
 /// (`runtime/hgraph/src/temporal.cpp`).
-pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
+pub(crate) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
     if !factor.is_finite() {
         return None;
     }
@@ -149,7 +149,7 @@ pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
 /// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
 /// (NUM-12), for a NaN or an infinity, and for a quotient out of range
 /// (OPS-10).
-pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
+pub(crate) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
     if !divisor.is_finite() || divisor == 0.0 {
         return None;
     }
@@ -177,7 +177,7 @@ pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
 
 /// An `f64` result as a constant: a NaN and an infinity too (UNIT-13:
 /// "any two NaNs, `0.0 / 0.0` among them, are one constant").
-pub(super) fn float(value: f64) -> Option<ConstantValue> {
+pub(crate) fn float(value: f64) -> Option<ConstantValue> {
     Some(ConstantValue::Float(value))
 }
 
@@ -185,7 +185,7 @@ pub(super) fn float(value: f64) -> Option<ConstantValue> {
 /// which OPS-2 gives no `==`: `1` and `"a"`, two enums' members, a date
 /// and a time, lists of those. An `i64` and an `f64` compare (OPS-2,
 /// "an `i64` with an `f64` included").
-pub(super) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
+pub(crate) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
     use ConstantValue as V;
     match (left, right) {
         (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => true,

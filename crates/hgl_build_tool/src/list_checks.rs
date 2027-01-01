@@ -355,9 +355,11 @@ const PINS: &[Check] = &[
 /// `constant/tests` are not counted.
 #[cfg(test)]
 const CONSTANT_READER: &[(&str, usize)] = &[
-    ("constant.rs", 4845),
+    ("constant.rs", 4378),
+    ("constant/comparisons.rs", 354),
     ("constant/computed.rs", 2292),
     ("constant/configuration.rs", 212),
+    ("constant/given.rs", 158),
     ("constant/left_out.rs", 374),
     ("constant/operator_calls.rs", 929),
     ("constant/parts.rs", 3024),

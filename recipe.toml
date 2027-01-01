@@ -278,7 +278,6 @@ paths = [
     "crates/*/Cargo.toml", "runtime/rust/Cargo.toml", "runtime/rust/*/Cargo.toml",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs",
     "crates/hgl_analyser/src/*.rs", "crates/hgl_analyser/src/constant/*.rs",
-    "crates/hgl_analyser/src/constant_values/*.rs",
     "crates/hgl_analyser/src/cycles/**", "crates/hgl_analyser/src/known_constants/**",
     "crates/hgl_analyser/src/ordinary/**", "crates/hgl_analyser/src/read/**",
     "crates/hgl_analyser/src/signatures/**", "crates/hgl_analyser/src/values/*.rs",
