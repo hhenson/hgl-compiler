@@ -1,0 +1,18 @@
+#!/bin/sh
+# changed-runtime-tests: prints the files runtime/hgraph/tests/*_tests.cpp that the change adds
+# or edits, as the list HGLRT_TEST_FILES of runtime/hgraph/CMakeLists.txt (#5317). It prints
+# nothing, which builds every test, where there is no base or the change only removes files.
+set -eu
+tests=runtime/hgraph/tests
+every() {
+  echo "changed-runtime-tests: $1: every test is built" >&2
+  exit 0
+}
+ref=${HGL_AI_BASE_SHA:-none}
+[ "$ref" != none ] || every "no build base"
+base=$(git merge-base HEAD "$ref") || every "no merge base with $ref"
+files=$(git diff --name-only --no-renames --diff-filter=AMT "$base" HEAD -- ":(glob)$tests/*_tests.cpp")
+[ -n "$files" ] || every "no test file is added or edited"
+echo "changed-runtime-tests: only these are built:" >&2
+echo "$files" >&2
+echo "$files" | sed "s|^$tests/||" | paste -sd ';' -
