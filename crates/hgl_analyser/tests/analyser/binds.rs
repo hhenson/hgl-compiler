@@ -318,3 +318,22 @@ fn bind_is_a_name_in_a_function() {
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// UNIT-14, RUN-6: only a preceding explicit injection supplies the option.
+#[test]
+fn an_application_bind_reads_the_injected_configuration() {
+    application(
+        r#"inject run_config
+bind market::socket{host: if run_config.start == null { "a" } else { "b" }, port: 9876}
+"#,
+    );
+    application(
+        r#"bind market::socket{host: if run_config.start == null { "a" } else { "b" }} #! name/name.unknown UNIT-10
+"#,
+    );
+    application(
+        r#"bind market::socket{host: if run_config.start == null { "a" } else { "b" }} #! name/name.used_before_declaration UNIT-6
+inject run_config
+"#,
+    );
+}

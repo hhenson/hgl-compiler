@@ -2,4 +2,4 @@
 
 diagnostics: done
 
-- The catalogue lists type code `delta.size_mismatch` and execution code `value.size_mismatch`. Emission remains under TYPE-16 (#5075).
+- The catalogue lists type code `delta.size_mismatch` and execution code `value.size_mismatch`. The analyser checks constant sizes and hgraph checks publication (TYPE-16e).

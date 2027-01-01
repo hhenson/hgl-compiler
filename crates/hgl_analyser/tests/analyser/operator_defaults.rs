@@ -667,7 +667,7 @@ fn a_narrowed_input_must_admit_the_inherited_value() {
     for default in ["1.5", "X", "\"text\""] {
         let source = format!(
             "const X: f64 = 1.5
-operator f<T>(v: T, z: T = {default}) -> i64
+operator f<T>(v: T, z: T? = {default}) -> i64
 impl const fn f(v: i64, z: i64) -> i64 => z
 const fn given() -> i64 => f(2, 3)
 const fn omitted() -> i64 => f(2)"
@@ -691,14 +691,14 @@ const fn omitted() -> i64 => f(2)"
 #[test]
 fn an_incompatible_default_leaves_a_fallback_candidate() {
     let checked = module(
-        "operator scaled<T, R>(value: T, by: T = 1.5) -> R
+        "operator scaled<T, R>(value: T, by: T? = 1.5) -> R
 impl const fn scaled(value: i64, by: i64) -> i64 => by
 impl const fn scaled<T>(value: T, by: T? = null) -> str => \"any\"
 const fn use_it() -> str {
     let r = scaled(2)
     return r
 }
-operator optional<T>(x: T, y: T = 1.5) -> i64?
+operator optional<T>(x: T, y: T? = 1.5) -> i64?
 impl const fn optional(x: i64, y: i64?) -> i64? => y
 const fn omitted() -> i64? => optional(1)",
     );
@@ -727,7 +727,7 @@ const fn use_it() -> i64 => f()",
 fn a_call_default_leaves_a_fallback_candidate() {
     let checked = module(
         "const fn half() -> f64 => 1.5
-operator scaled<T, R>(value: T, by: T = half()) -> R
+operator scaled<T, R>(value: T, by: T? = half()) -> R
 impl const fn scaled(value: i64, by: i64) -> i64 => by
 impl const fn scaled<T>(value: T, by: T? = null) -> str => \"fallback\"
 const fn use_it() -> str {

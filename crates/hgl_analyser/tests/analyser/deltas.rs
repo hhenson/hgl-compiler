@@ -1365,3 +1365,31 @@ fn the_delta_of_a_box_has_no_constructor() {
         );
     }
 }
+
+/// TYPE-10, TYPE-16e, ERR-18: a position error takes precedence in the same phase.
+#[test]
+fn a_constant_size_change_rejects_a_fixed_delta() {
+    let checked = module(
+        "test t {
+    let kept = delta<list<i64, 2>>(size_modified: 2)
+    let smaller = delta<list<i64, 2>>(size_modified: 1)
+    let reduced = delta<list<i64, 2>>(size_modified: -1)
+    let outside = delta<list<i64, 2>>(updated: {1: 9}, size_modified: 1)
+}",
+    );
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "type/delta.size_mismatch",
+            "type/delta.size_mismatch",
+            "type/delta.index_bounds"
+        ],
+        "{}",
+        checked.report
+    );
+}
