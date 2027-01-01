@@ -11,7 +11,7 @@ use test_inputs::{built, parsed};
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Code, Diagnostics, Location, Severity};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, HasSpan, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -514,11 +514,70 @@ fn types_and_calls_read_only_the_published_term_bindings() {
         module.written.clear();
         module.call_arguments.clear();
     }
-    let _ = crate::read::read(&mut program, &mut diagnostics);
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let reread = program.module("z").expect("the consumer");
     assert_eq!(reread.written, written);
     assert_eq!(reread.call_arguments, calls);
+}
+
+/// GEN-13, TYPE-7: the index numbers every enum and settles every kind
+/// before the types of any declaration are read. `Outer` stands in the
+/// module read first, and only `Inner` of the later one says what `N` is.
+#[test]
+fn every_declaration_is_indexed_before_one_is_complete() {
+    use crate::types::{Detail, GenericKind};
+
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "use b as lib\n",
+                "export struct Outer<N> { inner: lib::Inner<N> }\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "b.hgl",
+            concat!(
+                "module b\n",
+                "export struct Inner<N> { items: list<f64, N> }\n",
+                "export enum Side { buy, sell }\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for module in &mut program.modules {
+        module.details.clear();
+        module.written.clear();
+    }
+
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    for module in &program.modules {
+        assert!(module.written.is_empty(), "{:?}", module.written);
+    }
+    let details = |path: &str| &program.module(path).expect("a module").details[..];
+    assert!(matches!(details("a"), [Detail::Plain]));
+    let [Detail::Plain, Detail::Enum(side)] = details("b") else {
+        panic!("only the enum has its detail: {:?}", details("b"));
+    };
+    let numbers: Vec<_> = side.members.iter().map(|member| member.value).collect();
+    assert_eq!(numbers, [Some(0), Some(1)]);
+
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let outer = program.module("a").expect("the first module");
+    assert!(!outer.written.is_empty());
+    let [Detail::Struct(read)] = &outer.details[..] else {
+        panic!("a struct: {:?}", outer.details);
+    };
+    assert!(matches!(read.generics[0].kind, GenericKind::Value(_)));
 }
 
 /// Builds and analyses an operator whose callable parameter is
@@ -986,10 +1045,19 @@ fn readings_do_not_multiply_with_nesting() {
     let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
          fn nested(d: dict<str, i64>, x: i64) -> dict<str, i64> => NESTED\n";
     let map = "map(same, HELD)";
+    // GEN-5: each level is tried as both lists, but its result is an `i64` in
+    // each, so its reading is kept (#1039).
+    let closed = "operator wrap<T>(values: T) -> i64\n\
+         impl const fn wrap(values: list<i64>) -> i64 => 0\n\
+         impl const fn wrap(values: list<f64>) -> i64 => 0\n\
+         const fn nested() -> i64 => NESTED\n";
     for (text, level, innermost, rejected) in [
         (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
         (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        // EXPR-33: a key that is a connection makes each level a call.
+        (nesting::LATE_VALUE, "{k: HELD}", "late", None),
         (mapped, map, "d", None),
+        (closed, "wrap([HELD])", "1", None),
         // A name that is not defined, and a value that `map` cannot split (MAP-3).
         (mapped, map, "missing", Some(codes::NAME_UNKNOWN)),
         (mapped, map, "x", Some(codes::OPERATOR_NO_CANDIDATE)),
@@ -1012,6 +1080,47 @@ fn readings_do_not_multiply_with_nesting() {
             second > first && third - second <= 4 * (second - first),
             "{level} around {innermost}: {first}, {second} and {third} readings \
              at 12, 16 and 20 levels"
+        );
+    }
+}
+
+/// EXPR-5: where each level has to be read again, the readings of a statement
+/// are counted and stop at its allowance. A value read before a generic
+/// struct's arguments are found is read again once they are (GEN-2), and an
+/// argument whose place decides its type is read for each candidate (GEN-5).
+#[test]
+fn readings_of_one_statement_are_bounded() {
+    use crate::values::READS;
+
+    // The allowance is some 10,000 readings again, each of at most the hundred
+    // or so expressions of the statement. Without it, 24 levels that double
+    // the work need more than 16 million readings: that ends, and fails here.
+    const DEPTH: usize = 24;
+    const BOUND: usize = 2_000_000;
+    let counted = |text: &str| analyse_with_core(text, || READS.set(0), || READS.get());
+    let (_, core) = counted("");
+    // The entries of two types give the sequence no type at any level.
+    let boxed = "struct Box<T> { value: T }\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    let picked = "operator pick<T>(values: list<T>) -> T\n\
+         impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+         impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    for (text, level, innermost) in [
+        (boxed, "Box(value: [HELD])", "1, \"x\""),
+        (picked, "pick([HELD])", "1"),
+    ] {
+        let text = nesting::nested(text, (level, innermost), DEPTH);
+        let (diagnostics, reads) = counted(&text);
+        // The statement is judged, not cut off by the parser.
+        assert!(
+            (diagnostics.as_slice().iter()).all(|report| report.category != Category::Parse),
+            "{diagnostics:?}"
+        );
+        let reads = reads - core;
+        assert!(
+            (DEPTH..BOUND).contains(&reads),
+            "{level}: {reads} readings at {DEPTH} levels"
         );
     }
 }

@@ -580,7 +580,8 @@ fn check_ordinary_inputs(
 fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
     let selected = program.body_tree.clone();
     let store = &selected;
-    let ordinary_inputs = read::read(program, diagnostics);
+    let indexed = read::index(program, diagnostics);
+    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -944,7 +945,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
     drop(apart);
     values::take_core_searches();
     // The same semantic passes against the same unbound store, with just
-    // scope reuse disabled.
+    // scope reuse disabled, search Core again and find the same scope.
     let (fresh, _) = analyse_store(
         &checks.store,
         &checks.omitted,
