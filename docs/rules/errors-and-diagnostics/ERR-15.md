@@ -23,3 +23,9 @@ hgraph: partial
 - `ok(x)` of a connection publishes a success while `x` is whole (`hglrt::whole_if_held`), and clears the result with no failure while it is not (#4072). The SDK cases are a struct, a nested struct, a tuple, a fixed list, a gap of an unsized list and a dictionary's entry (`hgl_cli`'s `hgraph/fixtures/validity/demo.whole_success.hgl`).
 - Left: a connection of T given where `result<T, error>` is expected, without `ok`, is not verified. Nor is a success of a T that has a window in it: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)
+
+hgl-rust: partial
+
+- Value code and a node take a `result<T, error>` with a scalar T whole, as its T or as its
+  `T?`, and a node reads a connection of one (`nodes::outcomes`, `graphs::captures`, #5191).
+- Left: a call that publishes the form that its place takes, and `ok` of a connection.

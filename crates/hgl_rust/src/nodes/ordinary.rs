@@ -341,7 +341,8 @@ impl Writer<'_> {
             self.names.core,
         );
         let path = self.names.path(self.module, id, instance);
-        let called = format!("{path}({left}.clone(), {right}.clone())?");
+        let placed = self.placed_call(function, at);
+        let called = format!("{path}({left}.clone(), {right}.clone()){placed}?");
         if of.outcome {
             format!("({called} == {CMP}::Equivalent)")
         } else {
