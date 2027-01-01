@@ -129,6 +129,35 @@ pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
     }
 }
 
+/// The element of `list` at `index`, which counts from the end where it is below zero
+/// (EXPR-7).
+pub fn element<T>(list: &[T], index: i64) -> Option<&T> {
+    list.get(position(list.len(), index)?)
+}
+
+/// As [`element`], as a place to write (EXPR-3).
+pub fn element_mut<T>(list: &mut [T], index: i64) -> Option<&mut T> {
+    let at = position(list.len(), index)?;
+    list.get_mut(at)
+}
+
+fn position(length: usize, index: i64) -> Option<usize> {
+    let from = if index < 0 { length as i64 } else { 0 };
+    usize::try_from(from + index).ok()
+}
+
+/// The value of the entry of `key` in `entries` (EXPR-7).
+pub fn entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
+    let found = entries.iter().find(|(held, _)| held == key);
+    found.map(|(_, value)| value)
+}
+
+/// As [`entry`], as a place to write a part of the value (EXPR-3).
+pub fn entry_mut<'a, K: PartialEq, V>(entries: &'a mut [(K, V)], key: &K) -> Option<&'a mut V> {
+    let found = entries.iter_mut().find(|(held, _)| held == key);
+    found.map(|(_, value)| value)
+}
+
 /// The value of the entry of `key` in `entries`, or `fallback` where there is none
 /// (IDX-4).
 pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
@@ -350,18 +379,17 @@ pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]
     by_key(one) == by_key(other)
 }
 
-/// The two values of each key, where two dictionaries have the same keys: for values that
-/// Rust's `==` does not compare as the language does (OPS-2). `None` for other keys.
+/// The two values of each key of `one`, in its order: for values that Rust's `==` does
+/// not compare as the language does (OPS-2). `None` stands for a key that `other` has not.
+/// A key is looked up when its turn comes, so a comparison that fails comes before a later
+/// key that is not there (OPS-14). The caller compares the lengths first.
 pub fn by_key<'a, K: Eq + Hash, V>(
     one: &'a [(K, V)],
     other: &'a [(K, V)],
-) -> Option<Vec<(&'a V, &'a V)>> {
-    if one.len() != other.len() {
-        return None;
-    }
-    let found: HashMap<&K, &V> = other.iter().map(|(key, value)| (key, value)).collect();
-    let pair = |(key, value): &'a (K, V)| Some((value, *found.get(key)?));
-    one.iter().map(pair).collect()
+) -> impl Iterator<Item = Option<(&'a V, &'a V)>> {
+    let found: HashMap<&'a K, &'a V> = other.iter().map(|(key, value)| (key, value)).collect();
+    one.iter()
+        .map(move |(key, value)| Some((value, *found.get(key)?)))
 }
 
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
@@ -498,6 +526,15 @@ mod tests {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    /// OPS-14: the values of a key come before a later key that is not there.
+    #[test]
+    fn the_values_of_a_key_come_before_a_later_missing_key() {
+        let one = [("a", 1), ("b", 2), ("c", 3)];
+        let other = [("c", 30), ("x", 20), ("a", 10)];
+        let pairs: Vec<_> = by_key(&one, &other).collect();
+        assert_eq!(pairs, [Some((&1, &10)), None, Some((&3, &30))]);
     }
 
     /// COLL-8, COLL-11. Insertion keeps the first equal value and an older snapshot.
@@ -716,6 +753,35 @@ mod tests {
         );
     }
 
+    /// EXPR-3, EXPR-7. A part of an ordinary value is found in place, by an index from
+    /// either end or by its key.
+    #[test]
+    fn a_part_is_a_place() {
+        let mut rows = vec![(1, vec![10, 20]), (2, vec![])];
+        *element_mut(entry_mut(&mut rows, &1).unwrap(), -1).unwrap() = 21;
+        assert_eq!(entry(&rows, &1), Some(&vec![10, 21]));
+        assert_eq!(element(&rows[0].1, 0), Some(&10));
+        for outside in [2, -3, i64::MIN, i64::MAX] {
+            assert_eq!(element(&rows[0].1, outside), None);
+        }
+        assert_eq!(entry(&rows, &3), None);
+        assert!(entry_mut(&mut rows, &3).is_none());
+    }
+
+    /// END-8. A key whose entry lost its value is not among those of the value.
+    #[test]
+    fn the_keys_of_a_value_have_values() {
+        let mut place = Stamped::never(Book::default());
+        let (ended, _) = cycle(&mut place, 1, |out| {
+            out.replace(vec![(1, 10), (2, 20)], AT)?;
+            out.invalidate_entry(1);
+            Ok(())
+        });
+        assert_eq!(ended, Ok(()));
+        let held = In::new(&place, 1).value().unwrap().valid_keys();
+        assert_eq!(held.collect::<Vec<_>>(), [2]);
+    }
+
     /// OPS-2. Neither a set nor a dictionary has an order.
     #[test]
     fn members_and_entries_are_compared_without_an_order() {
@@ -723,15 +789,14 @@ mod tests {
         assert!(!same_members(&[1, 2], &[1, 3]));
         assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
         assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
-        assert_eq!(
-            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
-            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        assert!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')])
+                .eq([Some((&'a', &'d')), Some((&'b', &'c')),])
         );
         let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
         assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
         assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
-        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
-        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
+        assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.

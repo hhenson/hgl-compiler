@@ -153,6 +153,9 @@ const fn booked_lots(order: Order, previous: i64?) -> i64 {
 /** Each order's outcome formatted as a line of text. */
 export fn described(order: atomic<Order>) -> str => describe(order, outcomes(order))
 
+/** The lots held of each instrument, as one line of the desk's log. */
+export fn position_line(lots_held: dict<str, i64>) -> str => format("lots held: {}", lots_held)
+
 /** The lots of each accepted order, with refusals stopped at a capture boundary. */
 export fn accepted_lots(order: atomic<Order>) -> i64 {
     let gate = capture(accepted, order)
@@ -276,6 +279,10 @@ test outcomes_are_published_as_data {
         "a3: refused: quantity must be positive",
         "a4: refused: the dictionary has no value for the key",
     ]
+}
+
+test positions_are_one_line {
+    assert eval position_line(lots_held: [{"AAPL": 3}]) == ["lots held: {\"AAPL\": 3}"]
 }
 
 test a_nullable_read_publishes_null {

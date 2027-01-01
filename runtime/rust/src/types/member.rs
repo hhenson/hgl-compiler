@@ -10,20 +10,31 @@ use crate::stored::registered;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Member {
     index: u32,
-    /// For the path of a failure (ERR-4).
+    /// With its enum's: `Side.buy`.
     name: &'static str,
 }
 
 registered! { [] Member { Self { index, name } } }
 
 impl Member {
-    /// The member at `index`, whose name is `name`.
+    /// The member at `index`, which a program names as `name`: `Side.buy`.
     pub const fn new(index: u32, name: &'static str) -> Self {
         Self { index, name }
     }
 
-    /// Its name.
-    pub const fn name(self) -> &'static str {
+    /// Its place in the declaration.
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
+    /// Its own name, `buy`, for the path of a failure (ERR-4).
+    pub fn name(self) -> &'static str {
+        let own = self.name.rsplit_once('.');
+        own.map_or(self.name, |(_, own)| own)
+    }
+
+    /// The member as the language writes it, `Side.buy` (TYPE-7).
+    pub const fn text(self) -> &'static str {
         self.name
     }
 }

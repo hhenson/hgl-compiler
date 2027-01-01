@@ -117,7 +117,12 @@ macro_rules! own_cell {
         }
     )*};
 }
-own_cell!((), hgl_value_rules::compare::CmpResult);
+own_cell!(
+    (),
+    hgl_value_rules::compare::CmpResult,
+    Member,
+    Option<Member>
+);
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
@@ -125,7 +130,7 @@ use hgl_engine::collections::{
     SetRecord,
 };
 use hgl_engine::composite::{Described, EntryParts, PartsRecord};
-use hgl_engine::types::Str;
+use hgl_engine::types::{Member, Str};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
 macro_rules! recorded {
@@ -187,6 +192,23 @@ impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
 
     fn cell_text(&self) -> String {
         self.to_text()
+    }
+}
+
+// TYPE-7, TST-4. A member is written with its enum's name.
+impl Recorded for Member {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        Member::text(*self).to_owned()
+    }
+}
+
+impl Recorded for Option<Member> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.map_or("null", Member::text).to_owned()
     }
 }
 

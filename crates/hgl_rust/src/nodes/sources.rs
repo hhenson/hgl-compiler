@@ -32,8 +32,9 @@ use hgl_lower::code::{Block, Over, StatementKind, Value};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
-use super::repr::{BYTES, MEMBER, Repr};
-use super::{Cells, Writer, indent};
+use super::cells::Cells;
+use super::repr::{BYTES, Repr};
+use super::{KEYED_SETTINGS, Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
@@ -47,8 +48,6 @@ const SOURCE: &str = "temp6";
 const STAGE: &str = "temp7";
 /// The number of the first field of a loop. Each loop has two.
 const LOOPS: usize = 8;
-/// The most settings that a key of a shared call holds, where one is a text.
-const KEYED_SETTINGS: usize = 12;
 /// How deep the statements of a stage stand.
 const DEPTH: usize = 6;
 
@@ -394,22 +393,6 @@ impl Writer<'_> {
         }
     }
 
-    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
-    /// `None` where the bits of the settings are enough.
-    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
-        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
-            let mut key = String::new();
-            for &(local, ty) in settings {
-                let name = &self.locals[local];
-                let _ = match ty {
-                    STR => write!(key, "{name}.clone(), "),
-                    _ => write!(key, "Wiring::setting_bits({name}), "),
-                };
-            }
-            key
-        })
-    }
-
     /// TIME-5, SOURCE-1. `start`, which also asks for the first evaluation, and `stop`.
     /// A `return` in `start` leaves that alone.
     fn hooks(&mut self, given: &str) -> String {
@@ -731,7 +714,7 @@ impl Writer<'_> {
     }
 
     /// Whether [`keep`](Self::keep) made a field of `local`.
-    fn is_field(&self, local: LocalId) -> bool {
+    pub(super) fn is_field(&self, local: LocalId) -> bool {
         let name = &self.locals[local];
         name.starts_with("self.") || name.starts_with("(*self.")
     }
@@ -773,7 +756,7 @@ fn loop_fields(nth: usize) -> [String; 2] {
 /// `Vec` there but behind a pointer.
 fn in_frame(repr: Option<&Repr>) -> bool {
     match repr {
-        Some(Repr::Scalar(ty)) => !matches!(*ty, BYTES | MEMBER),
+        Some(Repr::Scalar(ty)) => *ty != BYTES,
         Some(Repr::Optional(of)) => matches!(**of, Repr::Scalar(_)) && in_frame(Some(of)),
         Some(Repr::Composite) => true,
         _ => false,

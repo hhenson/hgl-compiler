@@ -1,14 +1,23 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
-use crate::nodes;
+use crate::nodes::{self, Cycle};
 use crate::windows::Window;
 use hgl_analyser::Type;
 use hgl_lower::code::FormatPart;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
 
+mod collections;
+
+/// What the piece of a lifted call is made of.
 #[derive(Default)]
-struct Ports {
+pub(super) struct Ports {
+    /// The statements that bind the connections of an input with parts.
+    before: String,
+    /// An input has parts, whose views have no name of their own.
+    grouped: bool,
+    /// The body names the time of the cycle.
+    timed: bool,
     types: String,
     names: String,
     views: String,
@@ -19,8 +28,10 @@ struct Ports {
     fields: String,
     settings: String,
     keys: String,
-    shape: String,
-    arguments: Vec<String>,
+    pub(super) shape: String,
+    pub(super) arguments: Vec<String>,
+    /// How the output takes the result, where that is a collection.
+    publish: Option<&'static str>,
 }
 
 impl Writer<'_> {
@@ -58,10 +69,12 @@ impl Writer<'_> {
             .take(function.parameters)
             .map(|l| &l.ty)
             .collect::<Vec<_>>();
-        let Some(ports) = self.ports(lifted, name, &types) else {
+        let Some(mut ports) = self.ports(lifted, name, &types) else {
             return String::new();
         };
-        let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
+        let result = function.result.as_ref();
+        let result = result.map(|ty| self.lifted_result(ty, at, &mut ports));
+        let result = result.as_deref();
         let key = format!(
             "{}:{}:{}",
             id.0,
@@ -106,20 +119,29 @@ impl Writer<'_> {
                 locals.get(local).map(|local| &local.ty)
             })
             .collect();
-        let Some(ports) = self.ports(lifted, name, &types) else {
+        let Some(mut ports) = self.ports(lifted, name, &types) else {
             return Some(String::new());
         };
         let mut body = String::from("{ ");
         for (slot, local) in slots.iter().zip(&locals) {
             let _ = write!(body, "let {} = {}; ", local.name, ports.arguments[*slot]);
         }
-        let text = nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+        let text = nodes::expression(
+            self.lowered,
+            self.names,
+            self.module,
+            (&locals, &value),
+            Cycle::Given,
+        );
         body.push_str(&self.piece.expression(text));
         body.push_str(" }");
         // FN-3. Two calls are one node only where the same port fills each place.
         // The order of the places says so. That of the arguments does not, as a
         // name may stand anywhere among them (FMT-2).
         let plan = value.format()?;
+        // FMT-9. Only a text that asks for it reads the time.
+        let timed = |part: &FormatPart| matches!(part, FormatPart::Clock { name, .. } if name == "engine_time");
+        ports.timed = plan.parts.iter().any(timed);
         let filled: Vec<_> = plan
             .parts
             .iter()
@@ -132,13 +154,14 @@ impl Writer<'_> {
             .collect();
         // FN-3. `format` takes a value of any type, so its name does not say what
         // the bits of a setting mean: `true` and `1` have the same. The engine
-        // tells the types of the connections apart itself.
+        // tells the types of the connections apart itself, but for two structs with
+        // fields of the same types.
         let constants: Vec<_> = ports
             .shape
             .chars()
             .zip(&types)
-            .filter(|&(port, _)| port == 'c')
-            .map(|(_, ty)| ty.to_string())
+            .filter(|&(port, ty)| port == 'c' || super::scalar_type(ty).is_none())
+            .map(|(_, ty)| super::texts::named(ty))
             .collect();
         let key = format!(
             "format:{:?}:{}:{}:{}",
@@ -201,11 +224,23 @@ impl Writer<'_> {
         self.adapt(ports, "eq_", &key, lifted.at, Some("bool"), &body)
     }
 
-    fn ports(
+    pub(super) fn ports(
         &mut self,
         lifted: &Lifted,
         name: &str,
         types: &[&hgl_analyser::Type],
+    ) -> Option<Ports> {
+        self.ports_as(lifted, name, types, false)
+    }
+
+    /// The same, with each set and dictionary `in_place`: as the engine's own, and not as
+    /// a list of its members or entries.
+    fn ports_as(
+        &mut self,
+        lifted: &Lifted,
+        name: &str,
+        types: &[&hgl_analyser::Type],
+        in_place: bool,
     ) -> Option<Ports> {
         let at = lifted.at;
         let call = &lifted.call;
@@ -217,8 +252,19 @@ impl Writer<'_> {
         // EXPR-2, ERR-9. Diagnose and evaluate in written order, but bind
         // the wires, settings and arguments in the signature's order.
         let mut ordered = Vec::new();
+        // The way from the connections of an input with parts to that of each.
+        let mut leaves = std::collections::HashMap::new();
+        // FMT-5, DBG-3. Text is made of a value of any type.
+        let any = self.makes_text(lifted);
         for (slot, input) in call.evaluation_order() {
+            let stream = self.is_stream(lifted, types[slot]);
             let from = match &input.from {
+                // EXPR-2. What is worked out keeps its turn, whatever its slot is.
+                Ok(from) if let Some(value) = self.built_text(from) => {
+                    let _ = write!(ports.before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
+                Ok(from) if stream => self.stream_operand(from, at),
                 Ok(from) => self.operand(from, at),
                 Err(error) => {
                     self.refuse(error);
@@ -263,7 +309,42 @@ impl Writer<'_> {
                 ordered.push((slot, input, from, "()", Some(window.text())));
                 continue;
             }
-            let ty = self.scalar(types[slot], at);
+            // FN-11, FN-12. A set or a dictionary is given once it is valid.
+            if let Some(admit) = admission
+                && let Some((endpoint, read)) =
+                    self.collection_port(slot, types[slot], admit, in_place)
+            {
+                if admit.fallback.is_some() || !input.reads.is_empty() || admit.entries.is_some() {
+                    self.decline(at, format!("the reader of `{name}`"));
+                    return None;
+                }
+                ports.guards.push(format!("let Some(p{slot}) = {read}"));
+                ordered.push((slot, input, from, "()", Some(endpoint)));
+                continue;
+            }
+            if any
+                && let Some(admit) = admission
+                && let Some(whole) = self.whole_input(types[slot], admit, (slot, at))
+                && input.reads.is_empty()
+            {
+                ports.guards.push(whole.guard);
+                let mut from = from;
+                if let Some(apart) = whole.apart {
+                    ports.grouped = true;
+                    let _ = write!(ports.before, "let default_arg_{slot} = {from}; ");
+                    let _ = write!(ports.before, "let default_arg_{slot} = {apart}; ");
+                    from = format!("default_arg_{slot}");
+                }
+                leaves.insert(slot, whole.leaves);
+                ordered.push((slot, input, from, "()", Some(whole.ty)));
+                continue;
+            }
+            // OUT-1. A setting says which of the two it is.
+            let ty = if stream {
+                "bool"
+            } else {
+                self.scalar(types[slot], at)
+            };
             let wire = if let Some(admit) = admission {
                 let wire_ty = self.scalar(&admit.input, at);
                 if admit.holds_back
@@ -306,7 +387,9 @@ impl Writer<'_> {
                 let _ = write!(ports.views, "In<'_, {wire_ty}>, ");
                 let _ = write!(ports.names, "{port}, ");
                 let _ = write!(ports.wires, "{from}, ");
-                let _ = write!(ports.endpoints, "{from}.node(), ");
+                for leaf in leaves.remove(&slot).unwrap_or_else(|| vec![String::new()]) {
+                    let _ = write!(ports.endpoints, "{from}{leaf}.node(), ");
+                }
                 ports.shape.push('w');
                 ports.arguments.push(port);
             } else {
@@ -328,7 +411,13 @@ impl Writer<'_> {
                     format!("::hgl_engine::Wiring::setting_bits(settings_value.{port})")
                 };
                 let _ = write!(ports.keys, "{key}, ");
-                ports.arguments.push(format!("settings.{port}.clone()"));
+                ports
+                    .arguments
+                    .push(if self.is_stream(lifted, types[slot]) {
+                        nodes::stream(&format!("settings.{port}"))
+                    } else {
+                        format!("settings.{port}.clone()")
+                    });
             }
         }
         if ports.shape.matches('c').count() > 12 {
@@ -343,7 +432,7 @@ impl Writer<'_> {
     }
 
     /// FN-6. Define the engine piece in the graph or test that wires it.
-    fn adapt(
+    pub(super) fn adapt(
         &mut self,
         ports: Ports,
         name: &str,
@@ -363,6 +452,9 @@ impl Writer<'_> {
         let n = self.node_count;
         self.node_count += 1;
         let Ports {
+            before,
+            grouped,
+            timed,
             types,
             views,
             names,
@@ -373,12 +465,28 @@ impl Writer<'_> {
             fields,
             settings,
             keys,
+            publish,
             ..
         } = ports;
+        let publish = match publish {
+            Some(method) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            None => format!("out.write({body});"),
+        };
         let valid = if guards.is_empty() {
             "true".to_owned()
         } else {
             guards.join(" && ")
+        };
+        let views = if grouped {
+            "<Self::In as ::hgl_engine::Inputs>::Views<'_>".to_owned()
+        } else {
+            format!("({views})")
+        };
+        let (context, now) = if timed {
+            let now = format!("let {} = context.now();\n                ", nodes::CYCLE);
+            ("context", now)
+        } else {
+            ("_", String::new())
         };
         let _ = writeln!(self.nodes, "    stored! {{ struct Value{n} {{}} }}
     stored! {{ struct Settings{n} {{ {fields} }} }}
@@ -389,15 +497,16 @@ impl Writer<'_> {
         type In = ({types});
         type Out = {result};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, settings: &Self::Consts, ({names}): ({views}), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+        #[allow(unused_parens, unused_braces)]
+        fn run(&mut self, settings: &Self::Consts, ({names}): {views}, out: &mut Out<'_, Self::Out>, {context}: &mut Cx<'_>) -> Result<(), Fault> {{
             if {valid} {{
-                {bindings}out.write({body});
+                {now}{bindings}{publish}
             }}
             Ok(())
         }}
     }}");
         format!(
-            "{{ let settings_value = Settings{n} {{ {settings} }}; let settings_key = ({keys}); wiring.value_call::<Value{n}, _, _>({key:?}, settings_value, ({wires}), [{endpoints}], settings_key) }}"
+            "{{ {before}let settings_value = Settings{n} {{ {settings} }}; let settings_key = ({keys}); wiring.value_call::<Value{n}, _, _>({key:?}, settings_value, ({wires}), [{endpoints}], settings_key) }}"
         )
     }
 }
