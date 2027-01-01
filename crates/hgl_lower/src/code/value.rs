@@ -714,7 +714,10 @@ impl Values<'_> {
                     K::Ask(*operation, inputs.clone())
                 }
             }
-            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::Widen(value) => {
+                crate::check::debug_widening(self.program, &value.ty, &expr.ty);
+                K::Convert(part(value))
+            }
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
             ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
             ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),

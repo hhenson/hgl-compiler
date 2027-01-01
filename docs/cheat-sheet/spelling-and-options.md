@@ -61,9 +61,24 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- | --- |
 | `6.0 /{zero: ZeroPolicy.fail} 2.0` | An option's enum in full: `ZeroPolicy`, `Rounding`, `InvalidPolicy`, `InvalidInputPolicy`, `Join`; for `write`, `Stream` | `DivideByZero`, for `ZeroPolicy` | [NUM-3][num], [TYPE-7][types] |
 
+## Limits of lowering
+
+Options of `hgl check`, `test`, `emit`, `build` and `run`, the same
+[with a target and with none](../architecture/cli.md#limits-of-lowering).
+An instance is the copy of a function made for the functions it is given.
+
+| Write | Get | Default | Rule |
+| --- | --- | --- | --- |
+| `hgl check --instance-size-limit 1` | No instance that copies more nodes than this | `200000` | [FN-17][fn] |
+| `hgl check --instance-total-limit 1` | No further instance once all would copy more nodes than this | `2000000` | [FN-17][fn] |
+| `hgl check --instance-depth-limit 512` | No instance whose body nests deeper | `512` | [FN-17][fn] |
+| `hgl check --instance-growth-limit 64` | At most so many requests of one chain of calls for the same function, given ever deeper functions | `64` | [FN-17][fn] |
+| `hgl check --returning-passes-limit 2` | At most so many passes written out of a graph's loops that return, and so many extra copies of what follows its branches. A pass counts again for each path that writes it | `128` | [CTRL-5][ctrl] |
+
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [csvc]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
+[ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [dbg]: https://github.com/hhenson/hgl_core/blob/main/spec/diagnostics.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fmt]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
