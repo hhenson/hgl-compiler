@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use clap::Args;
 use hgl_diagnostics::Diagnostics;
 use hgl_driver::report::{count, report};
-use hgl_driver::source::{discover_sources, read_source};
+use hgl_driver::source::{discover_own_sources, read_source};
 use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, out, outln};
 use hgl_format::{Options, Outcome};
@@ -175,12 +175,10 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
         let given = arguments.paths.iter().cloned();
         (given.map(SourcePath::given).collect(), BTreeSet::new())
     };
-    let mut sources = match discover_sources(&roots, |_, _, _| {}) {
+    let sources = match discover_own_sources(&roots, &libraries) {
         Ok(sources) => sources,
         Err(status) => return status,
     };
-    // A library's directory may be inside a source root of the project.
-    sources.retain(|source| !in_library(source, &libraries));
     let mut counts = Counts::default();
     for source in &sources {
         match widths.of(&source.path) {
@@ -202,7 +200,7 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
 
 /// The roots of the project found from the current directory: its `source`
 /// and its `tests`. With them come the directories of its `path` libraries,
-/// whose files are not the project's own.
+/// whose files are not the project's own, also inside one of its roots.
 fn project_roots(
     check: bool,
     widths: &mut Widths,
@@ -224,28 +222,6 @@ fn project_roots(
     widths.add(&parsed);
     let roots = own_roots(project, true, &BTreeSet::new()).map_err(failure)?;
     Ok((roots, path_libraries(project).map_err(failure)?))
-}
-
-/// Whether the file `source` is a library's: one of `libraries` holds it more
-/// closely than the directory of the project that names its root. A project
-/// inside the directory of a library it uses so keeps its own files.
-fn in_library(source: &SourcePath, libraries: &BTreeSet<PathBuf>) -> bool {
-    let Ok(file) = source.path.canonicalize() else {
-        // Reading it says what is wrong.
-        return false;
-    };
-    let depth = |directory: &Path| {
-        if file.starts_with(directory) {
-            directory.components().count()
-        } else {
-            0
-        }
-    };
-    let project = source.tree.as_ref();
-    let own = project
-        .and_then(|tree| tree.directory.canonicalize().ok())
-        .map_or(0, |directory| depth(&directory));
-    libraries.iter().any(|library| depth(library) > own)
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.

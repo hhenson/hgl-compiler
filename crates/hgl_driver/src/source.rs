@@ -1,6 +1,6 @@
 //! Discovers source inputs, then snapshots and parses them with core.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
-use crate::tree::{SourcePath, SourceTrees, Tree, closeness};
+use crate::tree::{SourcePath, SourceTrees, Tree, closeness, depth_over};
 
 /// The local code of a module outside the names its manifest gives it, or in
 /// those of a library of the build (LIB-16). The specification catalogues
@@ -62,8 +62,34 @@ fn find_sources(roots: &[SourcePath]) -> Result<Vec<SourcePath>, ExitCode> {
 /// first is read (LIB-6).
 pub fn discover_sources(
     roots: &[SourcePath],
+    visit: impl FnMut(&Path, &Path, &Path),
+) -> Result<Vec<SourcePath>, ExitCode> {
+    discover(roots, &BTreeSet::new(), visit)
+}
+
+/// [`discover_sources`] without the files of `libraries`, the canonical
+/// directories of other trees. Such a directory may be inside a root. It is
+/// not entered, so nothing in it can fail the search, and what only a link in
+/// it leads to is not found. A path is a library's where that directory holds
+/// it more closely than the directory of the root's own tree does.
+pub fn discover_own_sources(
+    roots: &[SourcePath],
+    libraries: &BTreeSet<PathBuf>,
+) -> Result<Vec<SourcePath>, ExitCode> {
+    discover(roots, libraries, |_, _, _| {})
+}
+
+/// What [`discover_sources`] and [`discover_own_sources`] share.
+fn discover(
+    roots: &[SourcePath],
+    libraries: &BTreeSet<PathBuf>,
     mut visit: impl FnMut(&Path, &Path, &Path),
 ) -> Result<Vec<SourcePath>, ExitCode> {
+    let in_library = |root: &SourcePath, canonical: &Path| {
+        let depths = libraries.iter().map(|held| depth_over(held, canonical));
+        let library = depths.max().unwrap_or(0);
+        library > 0 && library > closeness(root.tree.as_deref(), canonical)
+    };
     for root in roots {
         root.check_root().map_err(|reason| {
             progress::end();
@@ -77,6 +103,10 @@ pub fn discover_sources(
     let mut seen = HashMap::new();
     let mut add = |path: PathBuf, root: &SourcePath, found: &mut Vec<SourcePath>| {
         let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        // A link outside a library may lead to a file in it.
+        if in_library(root, &identity) {
+            return;
+        }
         let index = if let Some(&index) = seen.get(&identity) {
             let source: &mut SourcePath = &mut found[index];
             if source.tree != root.tree
@@ -104,13 +134,21 @@ pub fn discover_sources(
             add(root.path.clone(), root, &mut found);
             continue;
         }
-        let contains_source = walk_sources(&root.path, |path| add(path, root, &mut found))
-            .map_err(|error| {
+        // A root that holds only a library's files is not a mistaken one.
+        let mut left_out = false;
+        let skip = |directory: &Path| {
+            let skipped = !libraries.is_empty()
+                && fs::canonicalize(directory).is_ok_and(|path| in_library(root, &path));
+            left_out |= skipped;
+            skipped
+        };
+        let contains_source =
+            walk(&root.path, skip, |path| add(path, root, &mut found)).map_err(|error| {
                 progress::end();
                 eprintln!("hgl: cannot read {}: {error}", root.path.display());
                 ExitCode::from(EXIT_FAILED)
             })?;
-        if !contains_source {
+        if !contains_source && !left_out {
             progress::end();
             eprintln!("hgl: no .hgl file under {}", root.path.display());
             return Err(ExitCode::from(EXIT_FAILED));
@@ -122,7 +160,20 @@ pub fn discover_sources(
 /// Visit sources in name order, keeping the written path even through a link.
 /// Each walker handles ordinary directories. A linked directory gets its own
 /// walker so loop detection never needs to open a directory above a root.
-pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+pub fn walk_sources(root: &Path, visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+    walk(root, |_| false, visit)
+}
+
+/// [`walk_sources`] that does not enter a directory for which `skip` is true,
+/// the root and a linked one among them.
+fn walk(
+    root: &Path,
+    mut skip: impl FnMut(&Path) -> bool,
+    mut visit: impl FnMut(PathBuf),
+) -> io::Result<bool> {
+    if skip(root) {
+        return Ok(false);
+    }
     let entries = |dir: &Path| {
         WalkDir::new(dir)
             .min_depth(1)
@@ -159,6 +210,10 @@ pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<b
                 }
             };
             if kind.is_dir() {
+                // Before the look for a loop, which a skipped link cannot make.
+                if skip(&path) {
+                    continue;
+                }
                 let target = path.canonicalize()?;
                 let parent = path
                     .parent()
@@ -179,6 +234,8 @@ pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<b
                 }
                 walks.push((parent, entries(&path)));
             }
+        } else if kind.is_dir() && skip(&path) {
+            walk.skip_current_dir();
         }
         if kind.is_file() && is_source_name(&path) {
             found = true;

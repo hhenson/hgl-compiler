@@ -3,6 +3,8 @@
 //! lock holds that is not in the cache is fetched at its commit (LIB-11).
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -155,38 +157,56 @@ pub(super) fn in_cache(path: &Path) -> bool {
 
 /// The directories of the project's `path` libraries, those for its tests and
 /// those that only a library names included (LIB-7, LIB-10). Links are
-/// resolved. No lock is asked for, and a directory that is not there is left
-/// out.
+/// resolved. No lock is asked for. A directory that is not there is left out,
+/// and one with no manifest names no other. Any other fault of either is
+/// refused, as the libraries it may name are not known.
 pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
     // `chain` goes over both tables. A library's own test table is not read:
     // it is for that library's tests only.
-    let tables = project.dependencies.values();
+    let tables = project.dependencies.iter();
     let mut next = local(
         project.directory(),
-        tables.chain(project.test_dependencies.values()),
+        tables.chain(&project.test_dependencies),
     );
+    // LIB-9: a `rev` or a `path` of the project decides its library, and what
+    // a library names for that one does not count.
+    let decided = |name: &str| {
+        project
+            .requirement(name)
+            .is_some_and(|own| !matches!(own, Requirement::Release { .. }))
+    };
     let mut found = BTreeSet::new();
-    while let Some(directory) = next.pop() {
-        let Ok(directory) = directory.canonicalize() else {
-            continue;
+    while let Some(written) = next.pop() {
+        let directory = match written.canonicalize() {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", written.display())),
         };
         // `insert` is false for one that was found before, as in a cycle.
         if !found.insert(directory.clone()) {
             continue;
         }
         let file = directory.join(MANIFEST_FILE);
-        if file.exists() {
-            let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
-            next.extend(local(&directory, parsed.manifest.dependencies.values()));
+        // Of the entry itself: a link that leads nowhere is no missing file.
+        if fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            continue;
         }
+        let library = Manifest::read(&file)
+            .map_err(|error| error.to_string())?
+            .manifest;
+        let named = library.dependencies.iter();
+        next.extend(local(&directory, named.filter(|(name, _)| !decided(name))));
     }
     Ok(found)
 }
 
 /// The directories that the `path` entries of the manifest in `base` name.
-fn local<'a>(base: &Path, entries: impl Iterator<Item = &'a Requirement>) -> Vec<PathBuf> {
+fn local<'a>(
+    base: &Path,
+    entries: impl Iterator<Item = (&'a String, &'a Requirement)>,
+) -> Vec<PathBuf> {
     entries
-        .filter_map(|entry| match entry {
+        .filter_map(|(_, entry)| match entry {
             Requirement::Path { path } => Some(base.join(path)),
             Requirement::Release { .. } | Requirement::Rev { .. } => None,
         })
@@ -332,8 +352,6 @@ fn missing_std(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use hgl_driver::source::discover_sources;
     use tempfile::tempdir;
 

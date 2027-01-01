@@ -856,6 +856,9 @@ fn listed(bid: i64, ask: i64) -> list<i64> => [bid, ask]
 fn by_name(bid: i64) -> dict<str, i64> => {"bid": bid}
 fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
+fn order_set(first: atomic<Order>, second: atomic<Order>) -> set<Order> => {first, second}
+fn recent_bids(bid: i64) -> rolling_window<i64, 2> { when { return bid } }
+fn recent_under(name: str, bid: i64) -> dict<str, list<i64>> => {name: recent_bids(bid)}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
 const fn side_from_optional(n: i64?) -> Side => Side(n)
@@ -881,6 +884,11 @@ fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
 test enum_payload {
     assert side_from_optional(1) == Side.sell
     assert raises("value.null") { let ignored = side_from_optional(null) }
+}
+
+test a_connected_entry_is_its_value {
+    assert eval order_set(first: [Order(lots: 1)], second: [Order(lots: 2)]) == [{Order(lots: 1), Order(lots: 2)}]
+    assert eval recent_under(name: ["a"], bid: [1, 2]) == [_, {"a": [1, 2]}]
 }
 
 test of_connections {

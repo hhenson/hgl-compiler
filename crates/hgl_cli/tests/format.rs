@@ -114,13 +114,14 @@ fn arguments_that_do_not_fit_are_refused() {
     }
 }
 
-/// With no path the project is looked for from the current directory up, so
-/// this runs outside the checkout, which may itself be inside a project.
-/// `--check` writes nothing if there is one all the same.
+/// With no path the project is looked for from the current directory up. The
+/// root of the file system has nothing above it, so neither the place of the
+/// checkout nor that of temporary files matters. `--check` writes nothing.
 #[test]
 fn with_no_path_and_no_manifest_it_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let output = inside(directory.path(), &["--check"], 2);
+    let current = std::env::current_dir().unwrap();
+    let root = current.ancestors().last().unwrap();
+    let output = inside(root, &["--check"], 2);
     let errors = text(&output.stderr);
     assert!(errors.contains("no hgl.toml was found"), "{errors}");
 }
@@ -210,6 +211,90 @@ fn with_no_path_a_library_inside_the_project_is_left_as_it_is() {
     assert_eq!(fs::read_to_string(&libraries[1]).unwrap(), NEAT);
     inside(&directory, &["curves"], 0);
     assert_eq!(fs::read_to_string(&libraries[0]).unwrap(), NEAT);
+}
+
+/// A library is not entered, so no link in it fails the command or leads to a
+/// file. A file that the project reaches itself is formatted all the same.
+#[cfg(unix)]
+#[test]
+fn with_no_path_no_link_in_a_library_is_followed() {
+    use std::os::unix::fs::symlink;
+
+    let directory = scratch("library_links");
+    let project = directory.join("project");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&project, "hgl.toml", manifest);
+    write(&project, "curves/hgl.toml", "source = ['hgl']\n");
+    let library = write(&project, "curves/hgl/a.hgl", UGLY);
+    let outside = write(&directory, "outside/b.hgl", UGLY);
+    let shared = write(&project, "shared/c.hgl", UGLY);
+    symlink(&project, project.join("curves/loop")).unwrap();
+    symlink(directory.join("outside"), project.join("curves/outside")).unwrap();
+    symlink(project.join("shared"), project.join("curves/shared")).unwrap();
+    // Links of the project's own into the library.
+    symlink(&library, project.join("a.hgl")).unwrap();
+    symlink(project.join("curves/hgl"), project.join("linked")).unwrap();
+
+    let output = inside(&project, &["--check"], 1);
+    let listed = text(&output.stdout);
+    assert!(
+        listed.ends_with("1 file would change, 0 have the layout\n"),
+        "{listed}"
+    );
+    inside(&project, &[], 0);
+    assert_eq!(fs::read_to_string(&shared).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), UGLY);
+}
+
+/// LIB-9: the project's `path` for `rates` decides, so the directory that
+/// `curves` names for it is no library's.
+#[test]
+fn with_no_path_a_directory_the_project_overrides_is_its_own() {
+    let directory = scratch("overridden");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n\
+                    rates = { path = 'chosen' }\n";
+    write(&directory, "hgl.toml", manifest);
+    let manifest = "source = ['.']\n[dependencies]\nrates = { path = '../other' }\n";
+    write(&directory, "curves/hgl.toml", manifest);
+    write(&directory, "chosen/hgl.toml", "source = ['.']\n");
+    let chosen = write(&directory, "chosen/a.hgl", UGLY);
+    let other = write(&directory, "other/b.hgl", UGLY);
+    inside(&directory, &[], 0);
+    assert_eq!(fs::read_to_string(&chosen).unwrap(), UGLY);
+    assert_eq!(fs::read_to_string(&other).unwrap(), NEAT);
+}
+
+/// A library's manifest may name one inside the project, so a wrong one stops
+/// the command, wherever it is. A library that is not there names none.
+#[test]
+fn with_no_path_a_librarys_manifest_has_to_be_readable() {
+    let directory = scratch("unreadable_library");
+    let project = directory.join("project");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = '../curves' }\n";
+    write(&project, "hgl.toml", manifest);
+    let own = write(&project, "a.hgl", UGLY);
+    inside(&project, &["--check"], 1);
+
+    write(&directory, "curves/hgl.toml", "source = 1\n");
+    let refused = || {
+        let output = inside(&project, &[], 2);
+        let errors = text(&output.stderr);
+        assert!(errors.contains("curves"), "{errors}");
+        assert_eq!(fs::read_to_string(&own).unwrap(), UGLY);
+    };
+    refused();
+    #[cfg(unix)]
+    {
+        let file = directory.join("curves/hgl.toml");
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("nowhere", &file).unwrap();
+        refused();
+    }
+
+    // No library is looked for where a path is given.
+    inside(&project, &["a.hgl"], 0);
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
 }
 
 #[test]
