@@ -2,14 +2,7 @@
 //! computed constants. The driver's `generated::ordinary` compiles and runs a program
 //! of them.
 
-use crate::tests::{module, written};
-
-/// Asserts that `text` has each of `parts`.
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "no `{part}` in\n{text}");
-    }
-}
+use crate::tests::{holds, module, uses, written};
 
 /// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
 /// and a nullable, and two are compared as their type is.
@@ -119,15 +112,15 @@ const fn total() -> i64 => TOTAL + STEP
     assert!(!text.contains("fn STEP("), "{text}");
 }
 
-/// What is left is named where it stands: a function that is called where it is written.
+/// What is left is named where it stands: a property of a value with a zone.
 #[test]
 fn every_other_form_of_an_ordinary_value_is_named() {
     let (_, said) = module(
         "module m
-const fn one() -> i64 => (fn(v: i64) => v)(1)
+const fn year() -> i64 => (@2026-09-03T00:30+01:00[Europe/London]).year
 ",
     );
-    assert_eq!(said, ["2: a `Target::Anonymous` call"]);
+    assert_eq!(said, ["2: a part of a value of the type `zoned_datetime`"]);
 }
 
 /// TYPE-5, EXPR-2, UNIT-7: the written fields are evaluated first, in the order written, and
@@ -165,6 +158,35 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
     );
 }
 
+/// TYPE-5, CTRL-10: a default can be a block. One that makes other structs is written out
+/// with their defaults, up to a count.
+#[test]
+fn a_default_is_written_out_up_to_a_count() {
+    let mut source = String::from(
+        "module m
+struct A0 {
+    x: i64 = {
+        let half = 2
+        half + 1
+    }
+}
+",
+    );
+    for step in 1..=14 {
+        let of = step - 1;
+        source += &format!("struct A{step} {{ x: i64 = A{of}().x + A{of}().x }}\n");
+    }
+    let (text, said) = module(&format!("{source}const fn short() -> i64 => A2().x\n"));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("let half: i64 = 2_i64;").count(), 4, "{text}");
+    let (_, said) = module(&format!("{source}const fn long() -> i64 => A14().x\n"));
+    let reason = crate::reasons::NESTED_DEFAULTS.text;
+    assert!(
+        matches!(said.as_slice(), [one] if one.ends_with(reason)),
+        "{said:?}"
+    );
+}
+
 /// ERR-5: as for a default of a parameter, it is not settled who gets the failure of a
 /// default where the function around it gives a `result`.
 #[test]
@@ -189,6 +211,7 @@ fn a_list_is_made_by_a_loop() {
         "module m
 const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
 const fn three(by: f64) -> list<f64, 3> => [for i in 0..<3: by]
+const fn four() -> list<i64> => [for i in 0..<4: i]
 const fn held(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
 const fn rows(s: set<i64>) -> list<list<i64>> => [for x in s: [for i in 0..<x: i]]
 fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
@@ -202,6 +225,7 @@ fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
             "for i in (0_i64)..(n) {\n",
             "::std::vec::Vec<f64> = ::std::vec::Vec::with_capacity(3);\n",
             "let temp3: f64 = by;\n",
+            "::std::vec::Vec<i64> = ::std::vec::Vec::with_capacity(4);\n",
             "for (k, v) in (d.clone()) {\n",
             "let temp3: ::std::vec::Vec<i64> = {\n",
             "temp101.push(temp3);\n",
@@ -306,13 +330,6 @@ fn crates(files: &[(&str, &str)]) -> (Vec<Option<String>>, Vec<crate::Crate>) {
     (blocked.collect(), output.crates)
 }
 
-/// Whether the crate `name` uses the crate `used`.
-fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
-    let made = made.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
-}
-
-const BACK: &str = "a specialization that calls back into a crate that uses its own";
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's
 /// `generated::ordinary` builds and runs the same files.
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
@@ -320,8 +337,8 @@ const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callba
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
-/// crate. One that would call the `==` of a module whose crate uses that one is left out,
-/// and with it what calls it.
+/// crate. One that calls the `==` of a module whose crate uses that one stands in the crate
+/// of the `==`.
 #[test]
 fn an_instance_calls_no_crate_that_uses_its_own() {
     let upper = "module upper
@@ -338,8 +355,7 @@ test plain { assert same(1, 1) }
 test here { assert graded(1) == graded(1) }
 ";
     let (blocked, made) = crates(&[("lower.hgl", LOWER), ("upper.hgl", upper)]);
-    let back = Some(BACK.to_owned());
-    assert_eq!(blocked, [back.clone(), back, None, None]);
+    assert_eq!(blocked, [None, None, None, None]);
     assert!(uses(&made, "upper", "lower") && !uses(&made, "lower", "upper"));
 }
 
@@ -359,38 +375,35 @@ fn an_instance_calls_a_module_that_it_does_not_import() {
 }
 
 /// A function that is left out makes no crate use another: here one of `grades` that calls
-/// `lower`, and a third that is not written. Where nothing is left out, the crates would use
-/// each other.
+/// `lower`, and a third that is not written. Where nothing is left out, the instance that
+/// would close the circle stands in `grades`.
 #[test]
 fn a_function_that_is_left_out_makes_no_circle() {
     let grades = |more: &str| {
         let head = "module grades\nuse lower::{same}\n";
         GRADES.replacen("module grades\n", head, 1) + more
     };
-    // A function that is called where it is written is not written.
-    let unwritten = "const fn one() -> i64 => (fn(v: i64) => v)(1)
-const fn helper() -> bool => same(1, 1) && one() == 1
+    // A function that takes a value with a zone is not written.
+    let unwritten = "const fn year(at: zoned_datetime) -> i64 => at.year
+const fn helper(at: zoned_datetime) -> bool => same(1, 1) && year(at) == 2026
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
-    let back = Some(BACK.to_owned());
-    let cases = [
-        (grades(unwritten), [None, None], true),
-        (grades(helper), [back.clone(), back], false),
-    ];
-    for (grades, wanted, used) in cases {
+    for (more, used) in [(unwritten, true), (helper, false)] {
         let files = [
             ("lower.hgl", LOWER),
-            ("grades.hgl", &*grades),
+            ("grades.hgl", &*grades(more)),
             ("client.hgl", CLIENT),
         ];
         let (blocked, made) = crates(&files);
-        assert_eq!(blocked, wanted);
+        assert_eq!(blocked, [None, None]);
         assert_eq!(uses(&made, "lower", "grades"), used);
+        assert_eq!(uses(&made, "grades", "lower"), !used);
     }
 }
 
 /// Two generic modules, neither of which imports the other, can each call back into the
-/// other. The first call is written, and the one that would close the circle is not.
+/// other. One of the two stays in its own crate, and the one that would then close the
+/// circle stands in the other's.
 #[test]
 fn two_modules_that_call_back_into_each_other_are_no_circle() {
     let part = |name: &str, of: &str| {
@@ -418,8 +431,8 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
         ("client.hgl", client),
     ];
     let (blocked, made) = crates(&files);
-    assert_eq!(blocked, [None, Some(BACK.to_owned())]);
-    assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
+    assert_eq!(blocked, [None, None]);
+    assert!(uses(&made, "left", "right") != uses(&made, "right", "left"));
 }
 
 /// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.

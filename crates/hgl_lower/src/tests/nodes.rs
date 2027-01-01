@@ -7,8 +7,8 @@ use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
 use crate::code::{
-    Block, Change, Changes, Collection, Effect, Over, Source, Statement, StatementKind, Step,
-    Value, ValueKind,
+    Block, Change, Changes, Collection, Effect, Endless, Over, Source, Statement, StatementKind,
+    Step, Value, ValueKind,
 };
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
@@ -286,8 +286,86 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let [field] = make.left_out.as_slice() else {
         panic!("{make:?}");
     };
-    assert_eq!((field.place, field.recursive), (1, false));
+    assert_eq!((field.place, field.endless), (1, None));
     assert!(matches!(field.source, Source::Default(_)));
+}
+
+/// The value that the function `name` of the module `m` gives.
+fn given<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l Value {
+    let module = lowered.program.module_index("m").unwrap();
+    let id = (module, declaration(&lowered.program.modules[module], name));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!("a value");
+    };
+    value
+}
+
+/// TYPE-5, UNIT-7, CTRL-10: the statements of a block in the default of a field are lowered.
+#[test]
+fn a_block_in_a_field_default_is_lowered() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Lot {
+    size: i64 = {
+        let half = 2
+        half + 1
+    }
+}
+const fn lot() -> Lot => Lot()
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let [size] = given(&lowered, "lot").make().unwrap().left_out.as_slice() else {
+        panic!("one field");
+    };
+    let ValueKind::Do(block, Some(_), _) = &size.value.kind else {
+        panic!("{size:?}");
+    };
+    assert!(matches!(
+        block.statements[0].kind,
+        StatementKind::Let { .. }
+    ));
+}
+
+/// How many defaults of fields `value` holds, and whether one of them is over the count.
+fn defaults(value: &Value) -> (usize, bool) {
+    let mut found = (0, false);
+    let mut add = |(count, over): (usize, bool)| {
+        found.0 += count;
+        found.1 |= over;
+    };
+    if let ValueKind::Call(call) = &value.kind {
+        let arguments = call.arguments.iter();
+        arguments.for_each(|argument| add(defaults(&argument.value)));
+    }
+    if let Some(member) = value.member() {
+        add(defaults(&member.of));
+    }
+    let left_out = value.make().map(|make| make.left_out.as_slice());
+    for field in left_out.unwrap_or_default() {
+        add((1, field.endless == Some(Endless::Count)));
+        add(defaults(&field.value));
+    }
+    found
+}
+
+/// TYPE-5: each struct makes two of the one before, so the defaults double at each step. A
+/// short chain is lowered whole, and a long one stops at a count.
+#[test]
+fn the_defaults_inside_one_another_are_bounded() {
+    let mut source = String::from("module m\nstruct A0 { x: i64 = 1 }\n");
+    for step in 1..=14 {
+        let of = step - 1;
+        source += &format!("struct A{step} {{ x: i64 = A{of}().x + A{of}().x }}\n");
+    }
+    source += "const fn short() -> i64 => A3().x\nconst fn long() -> i64 => A14().x\n";
+    let program = program(&[("m.hgl", &source)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    assert_eq!(defaults(given(&lowered, "short")), (15, false));
+    let (count, over) = defaults(given(&lowered, "long"));
+    assert!(over && (1024..1100).contains(&count), "{count}");
 }
 
 /// TYPE-5, TYPE-7, EXPR-17, IDX-8, UNIT-7: a construction that leaves fields out, a list made
@@ -307,6 +385,7 @@ struct Quote {
 const fn made() -> Quote => Quote(bid: 1)
 const fn listed(n: i64) -> list<i64> => [for i in 0..<n: i * n]
 const fn fixed(d: dict<str, i64>) -> list<list<i64, 2>> => [for k, v in d: [for i in 0..<2: v]]
+const fn three() -> list<i64> => [for i in 0..<3: i]
 const fn year(d: date) -> i64 => d.year
 const fn numbered(n: i64) -> Side => Side(n)
 ",
@@ -314,13 +393,8 @@ const fn numbered(n: i64) -> Side => Side(n)
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let module = program.module_index("m").unwrap();
     let given = |name: &str| -> &Value {
-        let id = (module, declaration(&program.modules[module], name));
-        let function = lowered.functions.get(id, None).unwrap();
-        let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
-            panic!("a value");
-        };
+        let value = given(&lowered, name);
         assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
         value
     };
@@ -343,6 +417,7 @@ const fn numbered(n: i64) -> Side => Side(n)
     let listed = each(given("listed"));
     assert!(matches!(listed.over, Over::Range { .. }));
     assert_eq!((listed.names.len(), listed.passes), (1, None));
+    assert_eq!(each(given("three")).passes, Some(3));
     let rows = each(given("fixed"));
     assert!(matches!(rows.over, Over::Values { .. }));
     assert_eq!((rows.names.len(), rows.passes), (2, None));

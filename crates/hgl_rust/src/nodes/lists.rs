@@ -28,6 +28,10 @@ use crate::reasons;
 /// use the temporaries below it.
 const ENTRIES: &str = "temp101";
 
+/// The most entries that a list gets room for before its first pass. An entry can fail at
+/// once, so a long loop does not take the memory for all of them first.
+const ROOM: usize = 1 << 16;
+
 impl Writer<'_> {
     /// Whether `local` is a window endpoint.
     fn is_window(&self, local: LocalId) -> bool {
@@ -181,7 +185,8 @@ impl Writer<'_> {
             return String::new();
         };
         let entry = self.fitted(&of.entry, Some(&*element), depth + 2);
-        let room = of.passes.map_or("new()".to_owned(), |count| {
+        let known = of.passes.filter(|count| *count <= ROOM);
+        let room = known.map_or("new()".to_owned(), |count| {
             format!("with_capacity({count})")
         });
         let (ty, outer, tab) = (element.text(), indent(depth), indent(depth + 1));

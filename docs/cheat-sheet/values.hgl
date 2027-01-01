@@ -1928,3 +1928,15 @@ test a_type_compares_lists_by_their_parts {
     let floors: Cleared<false> = from_floor<(Floor.south)>(3)
     assert pools.lots == floors.lots
 }
+
+# TYPE-5: a field left out has its default, or is null.
+struct Slip {
+    id: i64
+    lots: i64 = 1
+    note: str?
+}
+
+test a_field_left_out_has_its_default {
+    assert Slip(id: 7).lots == 1 && Slip(id: 7).note == null
+    assert Slip(lots: 2, id: 7).lots == 2
+}

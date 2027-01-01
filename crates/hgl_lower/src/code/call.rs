@@ -189,6 +189,32 @@ pub struct Scoped {
     pub raises: Option<DefaultRead>,
 }
 
+impl Scoped {
+    /// That of `default`, whose locals are those of `body`.
+    fn of(program: &Program, default: &Expr, body: Body, of: Expanding) -> Self {
+        Self {
+            locals: super::locals(program, &body),
+            body,
+            of,
+            raises: DefaultRead::of(default),
+        }
+    }
+}
+
+/// The most defaults of fields that are lowered inside one. Each construction is written out
+/// with its defaults, so a chain of structs that each make two of the one before doubles at
+/// each step. No value has more parts than this in the Rust target either.
+const MOST_DEFAULTS: usize = 1024;
+
+/// Why the default of a field is not written out (TYPE-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endless {
+    /// It makes a struct that takes this same default, so it has no end.
+    Itself,
+    /// The defaults inside one another are more than are written out, though they end.
+    Count,
+}
+
 /// ERR-5, ERR-12. A read in a default that raises a failure or a null.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultRead {
@@ -364,6 +390,10 @@ pub struct Pending {
     pub updating: Cell<bool>,
     /// UNIT-8: the defaults being written, outermost first.
     pub expanding: RefCell<Vec<Expanding>>,
+    /// TYPE-5: how many defaults of fields enclose what is lowered now.
+    open_fields: Cell<usize>,
+    /// TYPE-5: how many were lowered inside the outermost of them, with that one.
+    field_defaults: Cell<usize>,
     /// EXPR-7: the indexes that the plans of one expression share.
     pub(super) selectors: super::part::Selectors,
 }
@@ -468,25 +498,61 @@ impl Values<'_> {
         if !recursive {
             expanding.borrow_mut().push(of);
         }
-        let (body, value) = self.aside(|| {
-            self.calls.pending.lower_default(
-                program,
-                self.calls.instances,
-                self.calls.operations,
-                default,
-                recursive,
-            )
-        });
+        let (body, value) = self.calls.pending.lower_default(
+            program,
+            self.calls.instances,
+            self.calls.operations,
+            default,
+            recursive,
+        );
         if !recursive {
             expanding.borrow_mut().pop();
         }
-        let scope = Scoped {
-            locals: super::locals(program, &body),
-            body,
-            of,
-            raises: DefaultRead::of(default),
+        (value, Scoped::of(program, default, body, of), recursive)
+    }
+
+    /// UNIT-7, TYPE-5. The same for the default of the field `of`, which a target reads from
+    /// its plan alone: the statements of a block in it are lowered too (CTRL-10). It says why
+    /// the value stays typed, where no target can write it out.
+    pub(super) fn field_scoped(
+        &self,
+        default: &DefaultValue<'_>,
+        of: Expanding,
+    ) -> (Value, Scoped, Option<Endless>) {
+        let pending = self.calls.pending;
+        let open = pending.open_fields.get();
+        let count = if open == 0 {
+            1
+        } else {
+            pending.field_defaults.get() + 1
         };
-        (value, scope, recursive)
+        pending.field_defaults.set(count);
+        let endless = if pending.expanding.borrow().contains(&of) {
+            Some(Endless::Itself)
+        } else {
+            (count > MOST_DEFAULTS).then_some(Endless::Count)
+        };
+        let body = default.body();
+        // As in `lower_default`, its indexes are forgotten before it is dropped.
+        let before = pending.selectors.open();
+        pending.expanding.borrow_mut().push(of);
+        pending.open_fields.set(open + 1);
+        let value = self.aside(|| {
+            let calls = (self.calls.instances, self.calls.operations, pending);
+            super::standing_alone(self.program, calls, &body, Some(&default.ty), |lower| {
+                let values = lower.values();
+                if endless.is_some() {
+                    values.typed(default)
+                } else {
+                    values.value(default)
+                }
+            })
+        });
+        pending.open_fields.set(open);
+        pending.expanding.borrow_mut().pop();
+        pending.selectors.close(before);
+        let scope = Scoped::of(self.program, default, body, of);
+        (value, scope, endless)
     }
 }
 

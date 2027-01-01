@@ -14,8 +14,8 @@ mod value;
 pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
 pub use call::{
-    Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
-    Pending, Scoped, Source, Stop, Target, entries_list,
+    Argument, Call, Calls, DefaultRead, Endless, Endpoint, Expanding, Hold, Instance, Lent, Open,
+    Pass, Pending, Scoped, Source, Stop, Target, entries_list,
 };
 pub(crate) use call::{isolated, isolated_statements};
 pub use collection::{Changes, Collection, Comprehension, Move};
@@ -24,7 +24,7 @@ pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
     FormatOption, FormatPart,
 };
-pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
+pub use function::{Anonymous, Check, Function, FunctionId, Functions, ListCall, Raises};
 pub(crate) use function::{locals, standing_alone, within_checks};
 pub use part::{Compare, Make, Member, Omitted, Part, Step};
 pub use value::{
@@ -350,6 +350,27 @@ impl<'a> Lower<'a> {
             copies: calls.copies,
             returns,
             optimisations: None,
+            selected_empty: false,
+            reads: &[],
+            calls,
+        }
+    }
+
+    /// The context of `body`, which gives the value of a function with this `signature`, or
+    /// of a constant. `plans` are its append plans.
+    pub(crate) fn gives(
+        program: &'a Program,
+        (signature, body): (&'a Signature, &'a Body),
+        plans: &'a crate::optimise::Optimisations,
+        calls: Calls<'a>,
+    ) -> Self {
+        Self {
+            program,
+            signature,
+            body,
+            copies: calls.copies,
+            returns: Returns::Gives,
+            optimisations: Some(plans),
             selected_empty: false,
             reads: &[],
             calls,

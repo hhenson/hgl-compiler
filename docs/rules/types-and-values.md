@@ -203,7 +203,8 @@ hgl-rust: partial
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
 - A construction in value code can leave a field out: it has its default, lowered in a scope
-  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306).
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). One that
+  takes more than 1024 defaults inside one another is refused.
 - Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
   in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.

@@ -13,9 +13,9 @@ use crate::endpoints::{self, Root, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::simple::removed_slot;
 use crate::types::fixed_list_size;
-use hgl_analyser::ConstantValue;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, EndpointOperation, Expr, ExprKind, LocalId, Value as Literal};
+use hgl_analyser::{Constant, ConstantValue};
 
 /// What a typed value of a set, a dictionary or a change of one is, a list made by a loop,
 /// and an `invalidate` of an `out` that is one of these or a scalar.
@@ -58,8 +58,8 @@ pub struct Comprehension {
     pub over: Over,
     /// What each pass evaluates. A failure of it ends the whole.
     pub entry: Value,
-    /// How many passes there are, where a type says it: that of the list (TYPE-10), or of
-    /// the one that is walked.
+    /// How many passes there are, where that is known: by the type of the list (TYPE-10) or
+    /// of the one that is walked, or by constant bounds or entries.
     pub passes: Option<usize>,
 }
 
@@ -89,7 +89,12 @@ fn extent(ty: &Type) -> Option<usize> {
     let Type::List { size, .. } = ty else {
         return None;
     };
-    match fixed_list_size(size.as_ref())?.value {
+    counted(fixed_list_size(size.as_ref())?)
+}
+
+/// The number that the constant `size` is, where it is worked out.
+fn counted(size: &Constant) -> Option<usize> {
+    match size.value {
         ConstantValue::Int(count) => usize::try_from(count).ok(),
         _ => None,
     }
@@ -118,6 +123,7 @@ impl Values<'_> {
                     names,
                     sequence,
                     entry,
+                    collection_size,
                     ..
                 },
                 Type::List { .. },
@@ -132,7 +138,9 @@ impl Values<'_> {
                     names: names.clone(),
                     over: self.aside(|| self.over(sequence)),
                     entry: self.apart(entry),
-                    passes: extent(&whole.ty).or_else(|| extent(&sequence.ty)),
+                    passes: extent(&whole.ty)
+                        .or_else(|| extent(&sequence.ty))
+                        .or_else(|| counted(collection_size.as_deref()?)),
                 }))
             }
             (ExprKind::Delta { arguments }, Type::Delta(of)) if keyed(of) => {

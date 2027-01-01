@@ -9,7 +9,7 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
-use super::{Changes, Source, Value, Values};
+use super::{Changes, Endless, Source, Value, Values};
 use crate::calls::{applied_field_default, field_default};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
@@ -100,9 +100,8 @@ pub struct Omitted {
     pub value: Value,
     /// Where the value comes from: a [`Source::Default`] or [`Source::Null`].
     pub source: Source,
-    /// The default makes a struct that takes this same default, so it has no end. Its
-    /// value is then not lowered, and a target refuses it.
-    pub recursive: bool,
+    /// Why the value is not lowered, where it is not. A target refuses it.
+    pub endless: Option<Endless>,
 }
 
 /// The indexes and keys lowered for the expression at hand.
@@ -451,7 +450,7 @@ impl Values<'_> {
                     place,
                     value: Value::null(whole.at, payload.clone()),
                     source: Source::Null,
-                    recursive: false,
+                    endless: None,
                 });
                 continue;
             };
@@ -460,12 +459,12 @@ impl Values<'_> {
             // A parameter of the declaration has its own place, and a field one from the
             // end, as in the C++ target.
             let of = (*module, *declaration, usize::MAX - place);
-            let (value, scope, recursive) = self.scoped(&default, of);
+            let (value, scope, endless) = self.field_scoped(&default, of);
             omitted.push(Omitted {
                 place,
                 value,
                 source: Source::Default(Box::new(scope)),
-                recursive,
+                endless,
             });
         }
         Some(omitted)

@@ -465,14 +465,14 @@ passed
 }
 
 /// TYPE-5, TYPE-7, TYPE-24, EXPR-2, EXPR-17, IDX-8 (#5306): fields left out, lists made by a
-/// loop, properties of scalars and members made from a value, in value functions, hooks and
-/// assertions, with the order of their failures.
+/// loop, properties of scalars and members made from a value, in value functions, hooks, a
+/// source and assertions, with the order of their failures.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn defaults_loops_and_properties_compile_and_run() {
     let directory = scratch();
     let made = record(directory.path(), &[("m.hgl", FORMS)]);
-    assert_eq!(made.matches("\npassed\n").count(), 5, "{made}");
+    assert_eq!(made.matches("\npassed\n").count(), 6, "{made}");
 }
 
 /// TST-14, TYPE-5, TYPE-7, EXPR-17, IDX-8. The program of the test before this one checks,
@@ -508,7 +508,10 @@ struct Checked {
 }
 struct Pair {
     a: i64
-    b: i64 = 2
+    b: i64 = {
+        let one = 1
+        one + 1
+    }
 }
 const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
 const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
@@ -534,6 +537,11 @@ fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
 fn second(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[1] } }
 fn walked(x: i64) -> i64 => second(row(x))
 fn day(d: date) -> i64 { when { return d.day } }
+fn rows(const n: i64) -> list<i64, 2> {
+    let first: list<i64, 2> = [for i in 0..<2: i + n]
+    yield 1us: [for i in 0..<2: i * n]
+    yield 1us: first
+}
 test defaults {
     let q = Quote()
     assert q.bid == 1.5 && q.note == null && q.tags == [0, 1, 4]
@@ -567,4 +575,5 @@ test hooks {
     assert eval walked([1, 5]) == [2, 6]
     assert eval day([@2024-02-29]) == [29]
 }
+test sources { assert eval rows(n: 3) == [_, [0, 3], [3, 4]] }
 "#;

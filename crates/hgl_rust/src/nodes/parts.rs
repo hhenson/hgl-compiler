@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{PartEqualities, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Collection, Constant, Make, Part, Step, Value, ValueKind};
+use hgl_lower::code::{Collection, Constant, Endless, Make, Part, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
 use hgl_lower::types::fields_of;
 
@@ -750,8 +750,12 @@ impl Writer<'_> {
             let Some((repr, ty)) = forms.get(place) else {
                 return self.missing_for(at, &reasons::MADE_PART, None);
             };
-            if field.recursive {
-                return self.missing_for(at, &reasons::RECURSIVE_DEFAULT, None);
+            if let Some(endless) = field.endless {
+                let reason = match endless {
+                    Endless::Itself => &reasons::RECURSIVE_DEFAULT,
+                    Endless::Count => &reasons::NESTED_DEFAULTS,
+                };
+                return self.missing_for(at, reason, None);
             }
             let from = self.sourced((&field.value, &field.source), repr, depth);
             let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
