@@ -167,10 +167,9 @@ impl<'a> Taken<'a> {
     /// Whether it takes the next leaf, which has the stamp `time`.
     fn leaf(&mut self, time: Time) -> bool {
         let edited = self.edited.as_mut().map(|leaves| leaves.next());
-        match edited {
-            Some(before) => before.is_some_and(Option::is_some),
-            None => self.whole || time == self.now || time == -self.now,
-        }
+        // A node can report each leaf where it changed one. The others have older stamps.
+        let edited = edited.is_none_or(|before| before.is_some_and(Option::is_some));
+        self.whole || (edited && (time == self.now || time == -self.now))
     }
 }
 

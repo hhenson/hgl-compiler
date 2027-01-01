@@ -11,7 +11,7 @@ use crate::composite::{EntryParts, InPlace, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, News, Out, Stamp};
+use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -24,17 +24,6 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
             Some(whole.map(|whole| (self.key(at), whole)))
         });
         entries.collect()
-    }
-
-    /// The leaves that a later walk of this cycle edited in a slot, each with its stamp
-    /// from before. `None` in the first walk, whose stamps say as much.
-    fn edited(&self, at: u32) -> Option<&[Option<Stamp>]> {
-        let Store::Own(dict) = &self.store else {
-            return None;
-        };
-        let visit = dict.table.again.then(|| dict.table.later.visits.get(&at));
-        let parts = visit.flatten().map(|visit| visit.parts.as_slice());
-        parts.filter(|parts| !parts.is_empty())
     }
 
     /// Whether each of its entries has a value in every part. It copies no value.
