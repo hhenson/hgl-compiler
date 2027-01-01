@@ -60,6 +60,8 @@ pub(super) struct Modes {
     query_payload: bool,
     /// Result tails of a dictionary entry with partial tuple context (EXPR-9, CTRL-10).
     inferred_tuple: Option<Rc<[Location]>>,
+    /// Tuple positions in an inferred list whose null needs a place (TYPE-14).
+    unplaced_list_nulls: Option<(Rc<[Location]>, bool)>,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
@@ -172,6 +174,9 @@ impl Modes {
     /// A dictionary entry with partial tuple context (EXPR-9).
     pub(super) const INFERRED_TUPLE: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.inferred_tuple);
+    /// Tuple positions with no nullable place and whether the list is a probe.
+    pub(super) const UNPLACED_LIST_NULLS: Position<Option<(Rc<[Location]>, bool)>> =
+        Position(|modes| &mut modes.unplaced_list_nulls);
     /// A child endpoint being named (TIME-9).
     pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
     /// A value given to a `ref` result (FN-16).
@@ -271,6 +276,14 @@ impl Modes {
         self.inferred_tuple
             .as_ref()
             .is_some_and(|tails| tails.contains(&at))
+    }
+
+    /// A marked position is read without a place, or with an unknown place
+    /// when the enclosing list's place is still unknown.
+    pub(super) fn unplaced_list_null(&self, at: Location) -> Option<bool> {
+        self.unplaced_list_nulls
+            .as_ref()
+            .and_then(|(positions, probing)| positions.contains(&at).then_some(*probing))
     }
 
     /// The child endpoint being named (TIME-9).

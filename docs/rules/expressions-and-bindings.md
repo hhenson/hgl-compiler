@@ -312,7 +312,7 @@ parser: done
 analyser: partial
 
 - EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148).
-- A null in a list entry's tuple, including through a block or conditional, reports `null.context_type` when that position has no nullable place. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). Tested in `analyser_values`.
+- An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). Tested in `analyser_values`.
 - A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
 - Duplicate checks compare plain keys and members computed by direct value calls on constants (UNIT-13, GEN-8c, #4867). A named struct comparison can decide a conditional key in an instance (GEN-7l, #5085).

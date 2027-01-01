@@ -224,6 +224,48 @@ fn a_null_tuple_position_in_a_list_needs_a_nullable_place() {
     );
 }
 
+/// EXPR-9, TYPE-14, ERR-2: replay checks every tuple position and keeps
+/// the expected result type for a contextual result tag.
+#[test]
+fn replay_keeps_the_other_tuple_contexts() {
+    let checked = module(concat!(
+        "const fn tags(r: result<i64, str>) {\n",
+        "    let rows = [(1, r), (1, { ok(2) })]\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+
+    let binding = "    let rows = [(1, 1), if c { (\"s\", { null }) } else { (\"s\", n) }]\n";
+    let checked = module(&format!(
+        "const fn mixed(c: bool, n: i64?) {{\n{binding}}}\n"
+    ));
+    let column = binding.find("\"s\"").expect("the mismatched literal") + 1;
+    let at = format!("m.hgl:3:{column}");
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.at == at && finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, TYPE-14: an enclosing list still reports the inner null
+/// after taking back its ordered probe (CTRL-10).
+#[test]
+fn replay_reports_an_untyped_null_in_a_nested_list() {
+    let binding = "    let rows = [[(1, { null }), (1, 1)], [(1, 1)]]\n";
+    let checked = module(&format!("const fn nested() {{\n{binding}}}\n"));
+    let column = binding.find("null").expect("the null literal") + 1;
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- What is not read yet ----
 
 /// ERR-9: what a later pass reads has no type here, and nothing is

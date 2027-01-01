@@ -33,7 +33,7 @@ use super::held::{
 };
 use super::operands::{
     Read, branch_has_tail, branch_is_null, branch_needs_context, branch_takes_its_type,
-    contextual_leaf,
+    contextual_leaf, written_null,
 };
 use super::references::RefRead;
 use super::{Fact, Typer};
@@ -1745,6 +1745,11 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
+                    // TYPE-14: keep the inferred context of the other
+                    // positions while reading this null without it.
+                    if let Some(probing) = self.modes.unplaced_list_null(item.at()) {
+                        return self.expression(item, probing.then_some(&Type::Unknown));
+                    }
                     // EXPR-9, TYPE-14: a hole in an inferred dictionary
                     // column supplies no place for this tuple entry.
                     if self.modes.inferred_tuple(node.at()) && !whole(ty) {
@@ -2098,14 +2103,25 @@ impl<'a> Typer<'a> {
             .map(|(position, item)| {
                 let entry = match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    // EXPR-9, TYPE-14: a sibling only supplies a place
-                    // for a tuple's null where that position is nullable.
-                    // Replay at the original place, in source order.
-                    _ if !pending && self.tuple_needs_null_place(&item.tail, &of) => {
-                        missing_null_place = true;
-                        return self.read_entry(item, of_entry);
+                    // EXPR-9: an unknown inferred element adds no
+                    // context to the original place during replay.
+                    _ if open(&of) => self.read_entry(item, of_entry),
+                    _ => {
+                        let mut unplaced = Vec::new();
+                        if !pending {
+                            self.unplaced_tuple_nulls(&item.tail, &of, &mut unplaced);
+                        }
+                        if unplaced.is_empty() {
+                            self.read_entry(item, Some(&of))
+                        } else {
+                            missing_null_place = true;
+                            self.with_position(
+                                Modes::UNPLACED_LIST_NULLS,
+                                Some((unplaced.into(), matches!(of_entry, Some(Type::Unknown)))),
+                                |typer| typer.read_entry(item, Some(&of)),
+                            )
+                        }
                     }
-                    _ => self.read_entry(item, Some(&of)),
                 };
                 if pending {
                     entry
@@ -2141,20 +2157,29 @@ impl<'a> Typer<'a> {
 
     /// TYPE-14: finds a null-only tuple position without a nullable
     /// place, looking through blocks and conditional arms (CTRL-10).
-    fn tuple_needs_null_place(&self, node: &SourceUse, ty: &Type) -> bool {
+    fn unplaced_tuple_nulls(&self, node: &SourceUse, ty: &Type, positions: &mut Vec<Location>) {
         let Some(Type::Tuple(types)) = not_null(Some(ty)) else {
-            return false;
+            return;
         };
         branch_has_tail(node, |tail| {
-            tail.view().aggregate() == Some(Aggregate::Product)
-                && tail.view().entries().zip(types).any(|(part, ty)| {
-                    let part = part.retain();
-                    (branch_is_null(&part)
-                        && branch_needs_context(&part)
-                        && !(whole(ty) && self.admits_null_literal(ty)))
-                        || self.tuple_needs_null_place(&part, ty)
-                })
-        })
+            if tail.view().aggregate() != Some(Aggregate::Product) {
+                return false;
+            }
+            let parts = tail.entries();
+            if parts.len() == types.len() {
+                for (part, ty) in parts.iter().zip(types) {
+                    if branch_has_tail(part, written_null)
+                        && branch_needs_context(part)
+                        && !(whole(ty) && self.admits_null_literal(ty))
+                    {
+                        positions.push(part.at());
+                    } else {
+                        self.unplaced_tuple_nulls(part, ty, positions);
+                    }
+                }
+            }
+            false
+        });
     }
 
     /// Reads one entry with `expected` of it, in its own pass where it has one.
