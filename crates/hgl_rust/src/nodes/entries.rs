@@ -21,6 +21,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::{Changes, Collection, Constant, Make, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
+use super::moves::Written;
 use super::repr::Repr;
 use super::{Writer, indent};
 use crate::collections::{Entries, PATH as COLLECTIONS};
@@ -227,6 +228,11 @@ impl Writer<'_> {
             return match (&value.make, value.collection.as_deref()) {
                 (Some(make), _) => self.make_change(make, shape, depth),
                 (None, Some(Collection::Moves(moves))) => {
+                    let written = if written {
+                        Written::Now
+                    } else {
+                        Written::Elsewhere
+                    };
                     self.moves(moves, shape, value, written, depth)
                 }
                 // END-3. What an input published, whatever its parts are.
@@ -336,8 +342,8 @@ impl Writer<'_> {
                 }
                 let published = match self.repr(&given.ty) {
                     Some(Repr::Scalar(_)) => !given.null_only,
-                    Some(repr) => matches!(given.ty, Type::Delta(_)) && repr == Repr::part(shape),
-                    None => false,
+                    Some(Repr::Published(of)) => Repr::Optional(of) == Repr::part(shape),
+                    _ => false,
                 };
                 if published {
                     self.entry_change(shape, given, false, depth)

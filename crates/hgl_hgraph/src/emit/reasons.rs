@@ -1,8 +1,14 @@
 //! Named refusals of the hgraph C++ emitter: the forms it does not write yet.
 //!
-//! A site refuses with one of them, or with one of lowering's, through
-//! `Emitter::refuse` or `Emitter::missing_reason`. None takes free text, so each
-//! report carries a name with its text ([`Reason::report`]).
+//! Each refusal, by one of them or by one of lowering's, is reported through
+//! [`Refusal::report`]. It takes no free text, so each report carries a name
+//! with its text, and the issue that tracks the form where there is one.
+//!
+//! `Emitter::refuse` and `Emitter::missing_reason` report one in the piece being
+//! written. A site that gives its report elsewhere calls [`Refusal::report`]
+//! itself: the replay of a piece's boxes (`equality`), the declaration of a native
+//! type, which is reported only where it is reached (`natives`), and the
+//! providers, which are written apart from any piece (`provider`).
 
 use std::fmt::{self, Display};
 
