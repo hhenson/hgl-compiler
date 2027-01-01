@@ -211,6 +211,10 @@ fn a_landing_group_packs_no_runtime_test() {
     assert!(!output.status.success(), "{output:?}");
     assert!(!build.exists());
 
+    // What an interrupted build of a single change left is not packed.
+    let left = build.join("cpp-changed.pack/runtime");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("hglrt_tests"), "left").unwrap();
     let output = run("Batch: merge #1");
     assert!(output.status.success(), "{output:?}");
     let listed = Command::new("tar")

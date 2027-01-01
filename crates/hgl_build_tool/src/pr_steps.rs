@@ -49,32 +49,53 @@ fn generate(build: &str, tests: &str) -> Result<(String, String)> {
 /// Add `macos-runtime-changed-test`, the copy of `runtime-changed-test` for macOS, as the last
 /// generated step (#5426). It has the archive of its own build, and no `env`.
 fn macos_runtime(input: &str) -> Result<String> {
-    let step = input
-        .split("[[step]]\n")
-        .find(|step| step.starts_with("name = \"runtime-changed-test\"\n"))
-        .ok_or("missing runtime-changed-test")?;
-    let (fields, rest) = step
-        .split_once("\nneeds = ")
-        .ok_or("missing needs for runtime-changed-test")?;
-    let needs = rest.lines().next().ok_or("missing dependencies")?;
-    let mut output = input
-        .strip_suffix(&format!("{END}\n"))
-        .ok_or("unterminated generated steps")?
-        .to_owned();
-    output.push_str("\n[[step]]\n");
-    for line in fields.lines().filter(|line| !line.starts_with("env = ")) {
+    let host = |line: &str| {
         let line = line
-            .replace("\"runtime-changed-test\"", "\"macos-runtime-changed-test\"")
             .replace(
                 "artifacts/runtime-changed/",
                 "artifacts/macos-runtime-changed/",
             )
             .replace("/cpp-changed.tar.gz", "/cpp-macos-changed.tar.gz")
             .replace("[\"linux\"]", "[\"macos\"]");
+        (!line.starts_with("env = ")).then_some(line)
+    };
+    let name = "runtime-changed-test";
+    let step = copy_step(input, name, &format!("macos-{name}"), host)?;
+    let steps = input
+        .strip_suffix(&format!("{END}\n"))
+        .ok_or("unterminated generated steps")?;
+    Ok(format!("{steps}{step}{END}\n"))
+}
+
+/// The step `name` of `source` as the step `copy`. `change` gives each line, or none to leave it
+/// out. It gets `needs`, the last field, too.
+fn copy_step(
+    source: &str,
+    name: &str,
+    copy: &str,
+    change: impl Fn(&str) -> Option<String>,
+) -> Result<String> {
+    let header = format!("name = \"{name}\"\n");
+    let block = source
+        .split("[[step]]\n")
+        .find_map(|step| step.strip_prefix(&header))
+        .ok_or_else(|| format!("missing source step {name}"))?;
+    // Keep multiline shell commands intact, including blank lines.
+    let (fields, rest) = block
+        .trim_end()
+        .rsplit_once("\nneeds = ")
+        .ok_or_else(|| format!("missing needs for {name}"))?;
+    let mut rest = rest.lines();
+    let needs = rest.next().ok_or("missing dependencies")?;
+    if !needs.ends_with(']') || rest.any(|line| !line.is_empty() && !line.starts_with('#')) {
+        return Err(format!("expected a final needs array for {name}").into());
+    }
+    let mut output = format!("\n[[step]]\nname = \"{copy}\"\n");
+    let needs = format!("needs = {needs}");
+    for line in fields.lines().chain([needs.as_str()]).filter_map(change) {
         output.push_str(&line);
         output.push('\n');
     }
-    output.push_str(&format!("needs = {needs}\n{END}\n"));
     Ok(output)
 }
 
@@ -133,41 +154,18 @@ fn variants(input: &str, names: &[&str]) -> Result<String> {
     };
     let mut output = format!("{}\n\n{BEGIN}\n", source.trim_end());
     for &name in names {
-        let header = format!("name = \"{name}\"\n");
-        let block = source
-            .split("[[step]]\n")
-            .find_map(|step| step.strip_prefix(&header))
-            .ok_or_else(|| format!("missing source step {name}"))?;
-        output.push_str(&format!("\n[[step]]\nname = \"pr-{name}\"\n"));
-        // Keep multiline shell commands intact, including blank lines.
-        let block = block
-            .trim_end()
-            .rsplit_once("\nneeds = ")
-            .ok_or_else(|| format!("missing needs for {name}"))?;
-        let needs = block.1.lines().next().ok_or("missing dependencies")?;
-        if !needs.ends_with(']')
-            || block
-                .1
-                .lines()
-                .skip(1)
-                .any(|line| !line.is_empty() && !line.starts_with('#'))
-        {
-            return Err(format!("expected a final needs array for {name}").into());
-        }
-        for line in block.0.lines() {
-            let line = if line.starts_with("on = ") {
+        let own_pack = |line: &str| {
+            Some(if line.starts_with("on = ") {
                 "on = [\"pull-request\"]".to_owned()
             } else if line == "set -eu" {
                 group_pack()
+            } else if line.starts_with("needs = ") {
+                line.replace("step:", "step:pr-")
             } else {
                 pull_request(line)
-            };
-            output.push_str(&line);
-            output.push('\n');
-        }
-        output.push_str("needs = ");
-        output.push_str(&needs.replace("step:", "step:pr-"));
-        output.push('\n');
+            })
+        };
+        output.push_str(&copy_step(source, name, &format!("pr-{name}"), own_pack)?);
     }
     output.push_str(END);
     output.push('\n');
