@@ -112,6 +112,7 @@ fn kept(name: &str) -> bool {
         "positions_",
         PASSES,
         FOLLOWED,
+        AHEAD,
     ]
     .iter()
     .any(|prefix| {
@@ -147,6 +148,14 @@ const FOLLOWED: &str = "follows_";
 /// The name of input `number` of those (FN-16).
 pub(crate) fn followed(number: usize) -> String {
     format!("{FOLLOWED}{number}")
+}
+
+/// What the name of an argument that is worked out before its call begins with.
+const AHEAD: &str = "ahead_";
+
+/// The name of such an argument, `number` of a function.
+pub(crate) fn ahead(number: usize) -> String {
+    format!("{AHEAD}{number}")
 }
 
 /// What the name of an input of a `map` begins with.
