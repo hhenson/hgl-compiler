@@ -245,9 +245,11 @@ time = "40m"
 parser = "cargo"
 needs = ["tool:cargo"]
 
-# The same tests for a single change of the Rust target, before it lands (#5510). All but `on`,
-# `paths`, Git and the first lines of `run` is that of `hgl-rust-cargo`, and a test in
-# list_checks/step_inputs.rs compares them. Main still runs them for every other input.
+# The same tests for a single change of the Rust target, before it lands (#5510), with the
+# limits of `hgl-rust-cargo`. A test in list_checks/step_inputs.rs compares the two. All of
+# them took 9 min 17 s on a Mac with a cold slot, so a change runs the cases that it can reach.
+# scripts/rust-cases-of-change says which, and the log names each one that is left out: main
+# still runs them. Without a base every case runs, and so it does on a branch without the script.
 # The crates are named by what they have, not as `crates/NAME/**`: a path that no filter knows
 # starts every step on main too, and a new build script has to stay one.
 [[step]]
@@ -259,18 +261,26 @@ paths = [
     "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
     "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
 ]
-env = { CARGO_PROFILE_DEV_STRIP = "none" }
+env = { CARGO_PROFILE_DEV_STRIP = "none", HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
 if git log -1 --format=%s | grep -q '^Batch: merge #'; then
     echo "A landing group runs no cases: the build of each member ran them."
     exit 0
 fi
+cases=
+if [ -f scripts/rust-cases-of-change ]; then cases=$(sh scripts/rust-cases-of-change); fi
+if [ "$cases" = none ]; then exit 0; fi
 jobs=${CARGO_BUILD_JOBS:-1}
 cargo fetch --locked
 set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
 cargo test "$@" --no-run
-CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
+if [ -n "$cases" ]; then
+    echo "$cases" > "$HGL_AI_BUILD_DIR/rust-cases"
+    echo "Left out, as the change does not reach them:"
+    cargo test "$@" -- --ignored --list | grep ': test$' | grep -vFf "$HGL_AI_BUILD_DIR/rust-cases" || true
+fi
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored $cases
 '''
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true

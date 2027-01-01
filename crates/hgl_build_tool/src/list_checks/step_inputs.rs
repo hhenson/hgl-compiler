@@ -248,14 +248,22 @@ fn the_steps_of_a_rust_target_change_match_main() {
     let (main, own) = (main.as_table().unwrap(), cases.as_table().unwrap());
     assert!(main.keys().eq(own.keys()));
     for (key, value) in main {
-        if !["name", "on", "paths", "run", "needs"].contains(&key.as_str()) {
+        if !["name", "on", "paths", "env", "run", "needs"].contains(&key.as_str()) {
             assert_eq!(value, &own[key], "{key}");
         }
     }
-    let commands = main["run"].as_str().unwrap().strip_prefix("set -eu\n");
-    let commands = commands.unwrap();
-    assert!(commands.contains("cargo test"));
-    assert!(own["run"].as_str().unwrap().ends_with(commands));
+    for (name, value) in main["env"].as_table().unwrap() {
+        assert_eq!(value, &own["env"][name], "{name}");
+    }
+    // The same commands in the same order, with the filters after the last.
+    let mut lines = own["run"].as_str().unwrap().lines();
+    let commands: Vec<_> = main["run"].as_str().unwrap().lines().collect();
+    let (last, before) = commands.split_last().unwrap();
+    assert!(last.ends_with("cargo test \"$@\" -- --ignored"), "{last}");
+    for command in before {
+        assert!(lines.any(|line| line == *command), "{command}");
+    }
+    assert_eq!(lines.next_back(), Some(format!("{last} $cases").as_str()));
 
     for (step, folders) in [
         (
@@ -275,6 +283,100 @@ fn the_steps_of_a_rust_target_change_match_main() {
         assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
         let files = folders.iter().flat_map(|folder| tree.files(folder));
         Filter::new(&step["paths"]).covers(name, &files.collect());
+    }
+}
+
+/// What `scripts/rust-cases-of-change` prints for these changed paths.
+fn rust_cases(tree: &Tree, paths: &[&str]) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut script = Command::new("/bin/sh")
+        .arg(tree.0.join("scripts/rust-cases-of-change"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = script.stdin.take().unwrap();
+    writeln!(input, "{}", paths.join("\n")).unwrap();
+    drop(input);
+    let output = script.wait_with_output().unwrap();
+    assert!(output.status.success(), "{paths:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// #5510: a change leaves out a case of the Rust target only where it cannot reach it. What is
+/// said to reach none is no input of the step that runs them all.
+#[test]
+fn a_change_runs_each_rust_case_that_it_can_reach() {
+    let tree = Tree::repository();
+    let maps = "crates/hgl_rust_driver/src/tests/generated/maps.rs";
+    let list = "runtime/rust/ci/passing_cases.toml";
+    let engine_test = "runtime/rust/tests/graph/main.rs";
+    for (paths, expected) in [
+        (&[maps][..], "tests::generated::maps::\n"),
+        (
+            &[list, maps, list],
+            "tests::generated::maps::\ntests::packs::\n",
+        ),
+        (&[engine_test, list], "tests::packs::\n"),
+        (&[engine_test, "docs/architecture.md"], "none\n"),
+        // Nothing printed: every case.
+        (&[list, "crates/hgl_lower/src/lib.rs"], ""),
+        (&["runtime/rust/src/lib.rs", maps], ""),
+        (&["crates/hgl_rust_driver/src/tests/generated.rs"], ""),
+        (
+            &["crates/hgl_rust_driver/src/tests/generated/new/part.rs"],
+            "",
+        ),
+        (&["crates/hgl_rust_driver/tests/goldens/maps.hgl"], ""),
+        (&["spec/hgl_core"], ""),
+        (&["a-new-file"], ""),
+        (&[], ""),
+    ] {
+        assert_eq!(rust_cases(&tree, paths), expected, "{paths:?}");
+    }
+
+    let plan = tree.table("recipe.toml");
+    let inputs = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
+    let folders = ["crates", "docs", "examples", "runtime", "scripts"];
+    let files = folders.iter().flat_map(|folder| tree.files(folder));
+    let inputs: Vec<_> = files.filter(|path| inputs.has(path)).collect();
+    assert!(inputs.iter().any(|path| path == list));
+    // One run for the many that reach every case is no proof for each, so each of a folder that
+    // the script names is asked for alone.
+    let named = [
+        "docs/",
+        "scripts/",
+        "runtime/rust/benches/",
+        "runtime/rust/ci/",
+        "runtime/rust/tests/",
+    ];
+    let tests = [
+        "crates/hgl_build_tool/",
+        "crates/hgl_rust/",
+        "crates/hgl_lower/src/",
+    ];
+    for path in &inputs {
+        if named
+            .iter()
+            .chain(&tests)
+            .any(|folder| path.starts_with(folder))
+        {
+            assert_ne!(rust_cases(&tree, &[path]), "none\n", "{path}");
+        }
+    }
+
+    // A module's filter names its tests alone, as long as no other module uses it.
+    let folder = "crates/hgl_rust_driver/src/tests/generated";
+    for file in tree.files(folder) {
+        let name = file.strip_prefix(folder).unwrap().trim_matches('/');
+        let name = name.strip_suffix(".rs").unwrap();
+        let used = Regex::new(&format!(r"\b(?:super|generated|self)::{name}::")).unwrap();
+        for reader in tree.files("crates/hgl_rust_driver/src") {
+            assert!(!used.is_match(&tree.text(&reader)), "{reader} uses {name}");
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 # Add each new core pass in the change that earns it.
-# The Ready of a change to the Rust target compares this list with a run of every core case
+# The Ready of a change that can reach these cases compares this list with a run of them all
 # (`pr-rust-cases` in recipe.toml), and so does main (`hgl-rust-cargo`). A case that fails or
 # no longer passes is a fault of the change. For a new pass the step prints the line to add.
 # The list is in byte order.
