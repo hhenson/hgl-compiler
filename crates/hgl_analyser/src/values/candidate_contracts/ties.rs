@@ -2148,12 +2148,12 @@ fn judge_witness<'t>(
         return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
-    from_place(
-        public,
-        witness.output,
-        &public_inputs(public, given),
-        &mut found,
-    );
+    let supplied = public_inputs(public, given);
+    from_place(public, witness.output, &supplied, &mut found);
+    // What the witness says of the operator's parameters. The request below
+    // keeps it only for an operator with an option or a default.
+    let mut known = found.clone();
+    typer.infer_operator_inputs(public, &mut known, &supplied);
     let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
@@ -2161,13 +2161,6 @@ fn judge_witness<'t>(
     }
     let among = intersect_results(request.result_sets.into_iter());
     let place = request.place.as_ref().or(witness.output);
-    // What the witness says of the operator's parameters. An open one is none.
-    let known: Vec<_> = (request.generics.iter())
-        .map(|argument| match argument {
-            Argument::Type(ty) if !whole(ty) => None,
-            known => Some(known.clone()),
-        })
-        .collect();
     let called = (public, &known[..]);
     let writings = witness_writings(typer.env.program, declaration, called, candidates);
     let mut first = None;

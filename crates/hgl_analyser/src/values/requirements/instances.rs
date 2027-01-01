@@ -1466,8 +1466,9 @@ pub(in crate::values) fn argument_fails(
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
             let known = (program, constants);
+            let value = crate::substitution::operand_types_placed(constant.value.clone(), map);
             let unvalued = crate::constant::unvalued_when_given(
-                &constant.value,
+                &value,
                 &given,
                 known,
                 Some(crate::values::part_equalities::compare_constants),
