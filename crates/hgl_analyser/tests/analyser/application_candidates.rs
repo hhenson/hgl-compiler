@@ -379,6 +379,39 @@ fn a_production_build_judges_the_modules_tests_alone() {
     );
 }
 
+/// TST-24, GEN-6: a production build reports the option to which two tests of
+/// a module give two kinds, as the tests' view does, and keeps the body of
+/// neither candidate (TST-1).
+#[test]
+fn a_production_build_judges_the_option_kinds_of_tests() {
+    let text = "module lib
+export operator taste<T>(value: T) -> i64
+impl const fn taste<T>(value: T) -> i64 => 0
+test generic_option {
+    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode
+    assert true
+}
+test parameter_option {
+    impl const fn taste{mode: i64 = 4}(value: i64) -> i64 => mode
+    assert true
+}
+";
+    let files = [("lib.hgl", text)];
+    let built = check_production(&files);
+    assert_eq!(
+        built.summary(),
+        ["lib.hgl:9:25 operator/impl.option_kind GEN-6"]
+    );
+    assert_eq!(built.summary(), check(&files).summary());
+    // The declarations stay, with no body for a target to write.
+    let kept = (built.program.modules.iter()).flat_map(|module| {
+        let declared = module.declarations.iter().zip(&module.bodies);
+        declared.filter(|(declaration, _)| declaration.test_owner.is_some())
+    });
+    let kept: Vec<_> = kept.map(|(_, body)| body.is_some()).collect();
+    assert_eq!(kept, [false, false]);
+}
+
 /// TIME-12, UNIT-14: a module's test and an application give one key one type,
 /// also where they are read apart, whichever application it is.
 #[test]

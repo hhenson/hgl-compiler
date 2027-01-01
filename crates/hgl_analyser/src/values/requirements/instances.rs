@@ -1182,10 +1182,11 @@ pub(in crate::values) fn argument_fails(
 }
 
 /// Reports each call in `from` whose instances go past what is followed
-/// ([`Limit::Instances`], [`Limit::ArgumentText`], [`Limit::TypeNesting`]): what is past it is not told, and is
-/// not taken to hold (GEN-3). `callee` is the declaration whose instance
-/// was being followed there. One already rejected for a `requires` is
-/// not reported again (ERR-9: "Do not demand cascaded diagnostics").
+/// ([`Limit::Instances`], [`Limit::ArgumentText`], [`Limit::TypeNesting`]):
+/// what is past it is not told, and is not taken to hold (GEN-3). `callee`
+/// is the declaration whose instance was being followed there. One already
+/// rejected for a `requires` is not reported again (ERR-9: "Do not demand
+/// cascaded diagnostics").
 pub(in crate::values) fn past_the_limit(
     from: &[Location],
     (module, declaration): (usize, usize),
