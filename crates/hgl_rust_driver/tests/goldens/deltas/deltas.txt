@@ -87,3 +87,31 @@ cell 1 null
 cell 2 2
 ended
 passed
+test demo.composite_deltas::an_absent_change
+passed
+test demo.composite_deltas::a_removed_field_goes_whole
+eval 146
+cell 0 true
+cell 1 false
+ended
+passed
+test demo.composite_deltas::a_position_that_waits
+eval 151
+cell 2 delta<list<i64, 2>>(updated: {1: 7})
+ended
+eval 152
+ended
+eval 153
+broke value.index_out_of_range
+passed
+test demo.composite_deltas::a_stored_read
+eval 172
+cell 0 true
+cell 1 true
+cell 2 false
+ended
+eval 173
+cell 0 true
+cell 1 false
+ended
+passed

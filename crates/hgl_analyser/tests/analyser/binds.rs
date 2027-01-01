@@ -250,7 +250,7 @@ fn an_open_bind_refuses_the_same_arguments_each_time() {
 export subscribe keyed<K>(symbol: K) -> i64
 export feed numbers<T>() -> T
 fn quiet<R>(x: i64) -> R { when valid(x) { } }
-const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1 #! warning/requires.unused GEN-16i
 export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
 export adaptor adding<T> serves numbers<T> {
     let checked = need_add<T>()
