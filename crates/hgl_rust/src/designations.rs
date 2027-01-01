@@ -53,9 +53,10 @@ const REDUCED: &str = "a `ref` input that is given what a `reduce` gives, or a s
 const CAPTURED: &str = "a `ref` input that is given the value of a `capture`";
 /// The same for a connection whose value a node of the engine gives on.
 const COPIED: &str = "a `ref` input that is given another form of a reference";
-/// A `capture` whose result is a reference. The engine goes on with what that leads to after
-/// the part has ended (ERR-8.5), but no record shows it yet for a node's own reference (#5710).
-const KEPT: &str = "a `capture` of a call that gives a reference";
+/// A `capture` whose result holds a reference behind a node that does not say what it leads to
+/// as the part ends. The value would stay where it has to go on (ERR-8.5, #5501).
+const KEPT: &str =
+    "a `capture` of what a `map` or a `reduce` makes of a reference, or of another form of one";
 /// A `capture` that gives an argument to a `ref` input, itself or through graph calls.
 pub(crate) const REFERRED: &str = "a `capture` that gives a connection to a `ref` parameter";
 
@@ -75,6 +76,9 @@ struct Carried {
     argument: bool,
     /// The boundary behind which its designation is lost, if it crossed one.
     lost: Option<&'static str>,
+    /// Whether it crossed one that gives the value on, and not the endpoint that this was of,
+    /// to a `capture` around it. An `if`, a `switch` and another `capture` give both.
+    copied: bool,
 }
 
 impl Carried {
@@ -84,12 +88,14 @@ impl Carried {
         self.chosen |= other.chosen;
         self.argument |= other.argument;
         self.lost = self.lost.or(other.lost);
+        self.copied |= other.copied;
     }
 
     /// The same behind `boundary`. A connection that is no reference has none to lose.
     fn behind(mut self, boundary: &'static str) -> Self {
         if self.made || self.chosen || !self.parameters.is_empty() {
             self.lost = self.lost.or(Some(boundary));
+            self.copied |= boundary != CAPTURED;
         }
         // What is given on is a connection of the boundary.
         self.argument = false;
@@ -105,7 +111,7 @@ struct Summary {
     /// Those of them that a `ref` parameter is given, and not an ordinary input that the
     /// result of its node can name.
     referred: BTreeSet<usize>,
-    /// Those that a `capture` can give as its value.
+    /// Those that a `capture` can give as its value from behind such a node: see [`KEPT`].
     kept: BTreeSet<usize>,
     result: Carried,
     refused: Option<Refused>,
@@ -240,7 +246,8 @@ impl Pass<'_> {
         }
     }
 
-    /// A `capture` gives `given` as its value.
+    /// A `capture` gives `given` as its value, from behind a node that does not say what it
+    /// leads to.
     fn keep(&mut self, given: &Carried, at: Location) {
         self.found.kept.extend(&given.parameters);
         if given.made {
@@ -373,6 +380,7 @@ impl Pass<'_> {
     fn folded(&mut self, child: &Graph, mut items: Carried, captures: Vec<Carried>) -> Carried {
         // The sides of a step are other members as these come and go.
         items.lost = items.lost.or(Some(REDUCED));
+        items.copied = true;
         let mut given = vec![items.clone(), items.clone()];
         given.extend(captures);
         let mut made = self.child(child, &given);
@@ -453,7 +461,9 @@ impl Pass<'_> {
                     })
                     .collect();
                 let made = self.child(&capture.child, &given);
-                self.keep(&made, at);
+                if made.copied {
+                    self.keep(&made, at);
+                }
                 made.behind(CAPTURED)
             }
             Wired::Captured { error: true, .. } => Carried::default(),
