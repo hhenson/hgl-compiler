@@ -26,8 +26,8 @@ pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
 pub use mapping::{
-    Binding, FixedFold, Join, KeyedMap, MapInput, MapOperand, MapSource, Membership, Parent,
-    Reduction,
+    Binding, FixedFold, FixedInput, FixedMap, FixedSource, Join, KeyedMap, MapInput, MapOperand,
+    MapSource, Membership, Parent, Reduction,
 };
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
@@ -292,6 +292,9 @@ pub struct Call {
     /// RED-3, RED-5: what the callee combines, where that is core's own fold over a list
     /// of a fixed size. A target that runs the callee's body does not need it.
     pub fold: Option<Box<FixedFold>>,
+    /// MAP-7: what the callee does at each position, where that is core's own map over
+    /// lists of a fixed size. A target that runs the callee's body does not need it.
+    pub positions: Option<Box<FixedMap>>,
 }
 
 impl Call {

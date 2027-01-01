@@ -178,7 +178,8 @@ impl Writer<'_> {
             Some((_, passed)) => passed.output(),
             None => "()".to_owned(),
         };
-        let made = self.child_call(&map.child, inputs, &output, &mut text, depth + 1);
+        let left = format!("return wiring.silent::<{output}>();");
+        let made = self.child_call(&map.child, inputs, left, &mut text, depth + 1);
         let given = match &form.gives {
             // MAP-10: it runs, and has no entry with a value.
             None => format!("{tab}{made};\n{tab}wiring.silent::<()>()\n"),
@@ -209,19 +210,18 @@ impl Writer<'_> {
         text
     }
 
-    /// The call that `child` ends in, in a closure that gives a wire of a `result`: a
-    /// member of a `map` or a step of a `reduce`. `inputs` are the names of what the child
-    /// takes. What it makes before the call goes to `text`, at `depth`.
+    /// The call that `child` ends in, in a closure: a member or a position of a `map`, or a
+    /// step of a `reduce`. `inputs` are the names of what the child takes. `left` leaves the
+    /// closure where the child fails (ERR-17). What it makes before the call goes to
+    /// `text`, at `depth`.
     pub(super) fn child_call(
         &mut self,
         child: &Graph,
         inputs: Vec<String>,
-        result: &str,
+        left: String,
         text: &mut String,
         depth: usize,
     ) -> String {
-        // A failure in the child leaves its closure (ERR-17).
-        let left = format!("return wiring.silent::<{result}>();");
         let abort = std::mem::replace(&mut self.abort, left);
         let around = std::mem::replace(&mut self.inputs, inputs);
         // The child numbers its connections from zero again.

@@ -1,5 +1,5 @@
-//! Writes a list comprehension over a range in a graph (EXPR-17), which is what `map` over
-//! lists of one fixed length comes to (MAP-7). Part of the hgl-rust transpiler.
+//! Writes a list comprehension over a range in a graph (EXPR-17). Part of the hgl-rust
+//! transpiler.
 //!
 //! ```text
 //! [for i in 0..<2: f(xs[i])]

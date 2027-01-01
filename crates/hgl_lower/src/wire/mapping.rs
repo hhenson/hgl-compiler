@@ -5,18 +5,19 @@
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
-use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Program, Type};
+use hgl_analyser::{ConstantValue, DeclarationKind, Detail, INTERFACE_PATH, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::readers::Collector;
 use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
 use crate::calls::{
-    self, KeyedMapInput, KeyedMapProblem, fixed_list_reduction, keyed_map_call,
+    self, KeyedMapInput, KeyedMapProblem, fixed_list_reduction, fixed_map_call, keyed_map_call,
     ordered_list_reduction,
 };
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Site, Step, bind_expression};
 use crate::statement::Statement;
+use crate::types::fixed_list_size;
 
 /// A value or connection supplied by the enclosing graph (FN-3, FN-14).
 #[derive(Clone, Debug)]
@@ -242,6 +243,47 @@ pub struct FixedFold {
     pub captures: Vec<Binding>,
     /// The graph combining the accumulator and member.
     pub child: Graph,
+}
+
+/// What core's own map over lists of a fixed size does at each position (MAP-7): a call of
+/// the function in the graph of the map's caller. Core writes that map in HGL, and the
+/// call that has this names its instance. A target that does not write all of the body
+/// wires these calls instead, one for each position in turn.
+#[derive(Clone, Debug)]
+pub struct FixedMap {
+    /// How many positions there are.
+    pub count: usize,
+    /// Callback slots, in parameter order (MAP-9), and then what it captures (FN-14).
+    pub inputs: Vec<FixedInput>,
+    /// The call of the function at one position. It gives nothing where that does.
+    pub child: Graph,
+    /// The type of the result at one position, if there is one.
+    pub gives: Option<Type>,
+}
+
+/// One input of the call at a position.
+#[derive(Clone, Debug)]
+pub struct FixedInput {
+    /// Where it comes from.
+    pub source: FixedSource,
+    /// The type that the function sees.
+    pub ty: Type,
+}
+
+/// How a position of a [`FixedMap`] obtains an input (MAP-2). An argument is named by its
+/// source position among those of the call ([`Input::written`](super::Input::written)).
+#[derive(Clone, Debug)]
+pub enum FixedSource {
+    /// The position itself, as a connection (MAP-9).
+    Key,
+    /// The element of this argument at the position.
+    Split(usize),
+    /// This argument as it is, a connection.
+    Whole(usize),
+    /// This argument, an ordinary value.
+    Configured(usize),
+    /// What a function written in place captures.
+    Captured(Binding),
 }
 
 /// The refusal of a map that is one of core's, and cannot be bound.
@@ -541,21 +583,7 @@ impl Builder<'_, '_> {
         };
         let [accumulator, member] = [0, 1].map(|slot| arguments[slot].value.ty.clone());
         let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
-        // The instance of the fold has the combiner too. So this one numbers no input
-        // variant of a node (ERR-12), which would show in every target.
-        let readers = Collector::default();
-        let site = Site {
-            readers: &readers,
-            ..*self.site
-        };
-        let mut apart = Builder::new(&site);
-        let (child, captures) = apart.callback(fold.combiner, given, true, true).ok()?;
-        let captured = captures.iter().all(|capture| capture.from.is_ok());
-        let (_, call) = child.call();
-        let written = !matches!(call.what, Wired::Alias { of: Err(_) });
-        if !apart.steps.is_empty() || !captured || !written || !readers.is_empty() {
-            return None;
-        }
+        let (child, captures) = self.apart(fold.combiner, given, true, true)?;
         Some(Box::new(FixedFold {
             items: fold.items,
             zero: fold.zero,
@@ -565,6 +593,82 @@ impl Builder<'_, '_> {
             captures,
             child,
         }))
+    }
+
+    /// What the call `value` does at each position, where it calls core's own map over
+    /// lists of a fixed size. `None` for any other call, and where the function has no
+    /// lowered form: the map's own body says so.
+    pub(super) fn fixed_map(&self, value: &Expr) -> Option<Box<FixedMap>> {
+        let map = fixed_map_call(self.site.program, value)?;
+        let ExprKind::Call { arguments, .. } = &value.kind else {
+            unreachable!("MAP-1 binds a call")
+        };
+        let ExprKind::Call {
+            arguments: bound, ..
+        } = &map.callback.kind
+        else {
+            unreachable!("MAP-1 binds a call")
+        };
+        let count = map.inputs.iter().find_map(|input| match input {
+            KeyedMapInput::Split(source) => match &arguments[*source].value.ty {
+                Type::List { size, .. } => fixed_list_size(size.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        })?;
+        let ConstantValue::Int(count) = count.value else {
+            return None;
+        };
+        let (mut inputs, mut given) = (Vec::new(), Vec::new());
+        for (position, (source, argument)) in map.inputs.iter().zip(bound).enumerate() {
+            let ty = argument.value.ty.clone();
+            let (source, port) = match *source {
+                KeyedMapInput::Key => (FixedSource::Key, true),
+                KeyedMapInput::Split(source) => (FixedSource::Split(source), true),
+                KeyedMapInput::Whole(source) => (FixedSource::Whole(source), true),
+                KeyedMapInput::Configuration(source) => (FixedSource::Configured(source), false),
+            };
+            given.push((position, port.then(|| ty.clone())));
+            inputs.push(FixedInput { source, ty });
+        }
+        let gives = map.has_result.then(|| map.callback.ty.clone());
+        let (child, captures) = self.apart(map.callback, given, false, map.has_result)?;
+        inputs.extend(captures.into_iter().map(|binding| FixedInput {
+            ty: binding.ty.clone(),
+            source: FixedSource::Captured(binding),
+        }));
+        Some(Box::new(FixedMap {
+            count: usize::try_from(count).ok()?,
+            inputs,
+            child,
+            gives,
+        }))
+    }
+
+    /// The child graph of a function that core's own body calls too, which the instance of
+    /// that body has. So this one numbers no input variant of a node (ERR-12), which would
+    /// show in every target. `None` where a part of it has no lowered form.
+    fn apart(
+        &self,
+        callback: Expr,
+        given: Vec<(usize, Option<Type>)>,
+        reduction: bool,
+        has_result: bool,
+    ) -> Option<(Graph, Vec<Binding>)> {
+        let readers = Collector::default();
+        let site = Site {
+            readers: &readers,
+            ..*self.site
+        };
+        let mut apart = Builder::new(&site);
+        let (child, captures) = apart
+            .callback(callback, given, reduction, has_result)
+            .ok()?;
+        let captured = captures.iter().all(|capture| capture.from.is_ok());
+        let (_, call) = child.call();
+        let written = !matches!(call.what, Wired::Alias { of: Err(_) });
+        let whole = apart.steps.is_empty() && captured && written && readers.is_empty();
+        whole.then_some((child, captures))
     }
 
     // FN-14: close over the enclosing locals before entering the child's

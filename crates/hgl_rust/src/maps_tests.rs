@@ -189,13 +189,45 @@ fn longest(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .outer}(both,
     );
 }
 
-/// MAP-7, EXPR-17: over a fixed list it is wiring, a pass for each position. MAP-5,
-/// EXPR-9: `keys` that are written out are a source that publishes once.
+/// MAP-7: over a fixed list it is wiring, a pass for each position, with its element, the
+/// position, what all share and what the function captures (MAP-2, MAP-9, FN-14).
 #[test]
-fn a_fixed_list_is_wired_and_literal_keys_publish_once() {
+fn a_fixed_list_is_wired_by_position() {
     let (text, said) = written(
         "fn twice(x: i64) -> i64 => x * 2
-fn pairs(xs: list<i64, 2>) -> list<i64, 2> => map(twice, xs)
+fn placed(key: i64, x: i64, by: i64) -> i64 => key * by + x
+fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn doubled(xs: list<i64, 2>) -> list<i64, 2> => map(twice, xs)
+fn placing(xs: list<i64, 2>, by: i64) -> list<i64, 2> => map(placed, xs, by)
+fn pairs(xs: list<i64, 3>) -> list<list<i64, 2>, 3> => map(pair, xs)
+fn above(xs: list<i64, 2>, by: i64, const more: i64) -> list<i64, 2> =>
+    map(fn(x: i64) => x + by + more, xs)
+fn checks(xs: list<i64, 2>) { map(check, xs) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let member0: &[Wire<i64>; 2] = xs;",
+            "wiring.each_position::<_, 2>(|wiring, position| {",
+            "let member0 = member0[position];",
+            "wiring.replay::<i64>(vec![(0, position as i64)]);",
+            "wiring.each_position::<_, 3>(",
+            "crate::check(wiring, member0);",
+        ],
+    );
+    assert_eq!(text.matches("wiring.each_position::<").count(), 5, "{text}");
+}
+
+/// EXPR-17: a comprehension over a range is wiring too, a pass for each position. MAP-5,
+/// EXPR-9: `keys` that are written out are a source that publishes once.
+#[test]
+fn a_comprehension_is_wired_and_literal_keys_publish_once() {
+    let (text, said) = written(
+        "fn twice(x: i64) -> i64 => x * 2
+fn pairs(xs: list<i64, 2>) -> list<i64, 2> => [for i in 0..<2: twice(xs[i])]
 fn only(xs: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1, 2}}(twice, xs)
 ",
     );

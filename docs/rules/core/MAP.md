@@ -134,7 +134,8 @@ hgl-rust: partial
 
 - Dictionary members see current splits in stop, including a key that
   arrived before a failure prevented the host from running (TIME-5, #3796).
-- Over lists of one fixed length it is wiring: the comprehension in core's candidate has a pass for each position in the caller's graph (`hgl_rust`'s `graphs::comprehensions`, EXPR-17, #5192). Test: the golden `map_lists`.
+- Over lists of one fixed size it is wiring: a call of the function for each position, in the caller's graph. Lowering says what core's candidate gives each (`hgl_lower`'s `FixedMap`), and `hgl_rust`'s `graphs::fixed_maps` writes the calls (#5192). Tests: `maps_tests`, the golden `map_lists`.
+- Left: one that gives structs.
 - In generated code a key that comes starts a fresh child, one that goes stops it, and one that goes and comes back in one cycle keeps it. A cycle evaluates the children with something new only (TIME-3, #4736). Tests: `generated::maps`.
 
 ## MAP-8

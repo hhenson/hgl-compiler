@@ -51,6 +51,15 @@ impl Wiring {
         P::wires(&mut PartWires::of(self.layout.id(), next))
     }
 
+    /// MAP-7: what `pass` wires for each position of a list of a fixed size, in their
+    /// order. It is wiring and no node: each pass is in this graph.
+    pub fn each_position<T, const N: usize>(
+        &mut self,
+        mut pass: impl FnMut(&mut Wiring, usize) -> T,
+    ) -> [T; N] {
+        std::array::from_fn(|position| pass(self, position))
+    }
+
     /// A connection of any type that never ticks: what a member gives whose function has
     /// no result (MAP-10), or a graph that failed as it was wired (ERR-17).
     pub fn silent<T: Stored + Default>(&mut self) -> Wire<T> {

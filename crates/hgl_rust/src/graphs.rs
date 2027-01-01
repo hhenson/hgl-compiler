@@ -45,6 +45,7 @@ use crate::{TARGET, codes};
 
 mod branches;
 mod comprehensions;
+mod fixed_maps;
 mod lifted;
 mod list_traces;
 mod map_forms;
@@ -731,6 +732,12 @@ impl<'a> Writer<'a> {
         // operator, and no other one is written here.
         if let Some(fold) = &call.fold
             && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
+        }
+        // MAP-7: nor is core's own map over lists of a fixed size called.
+        if let Some(map) = &call.positions
+            && let Some(made) = self.fixed_map(map, call, at)
         {
             return made;
         }

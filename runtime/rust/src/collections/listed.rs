@@ -18,7 +18,7 @@ use crate::views::{In, Out};
 pub struct ListDelta<V> {
     /// The positions that were published, each with its value.
     pub updated: Vec<(i64, V)>,
-    /// The positions that lost their value.
+    /// The positions that lost their value, and those that a smaller size drops.
     pub removed: Vec<i64>,
     /// The new size where that changed. As written, one below zero is a count to reduce
     /// the list by.
@@ -90,6 +90,12 @@ impl<V: Stored + Clone> ListRecord<V> {
         updated.sort_unstable_by_key(|(position, _)| *position);
         removed.sort_unstable();
         let (before, size) = input.sizes();
+        // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
+        let lost = removed.partition_point(|position| *position < size);
+        if size < before {
+            removed.truncate(lost);
+            removed.extend(size..before);
+        }
         Some(Self {
             change: ListDelta {
                 updated,
@@ -158,5 +164,51 @@ impl<V: Value> ListDelta<V> {
             let _ = write!(text, "{comma}size_modified: {size}");
         }
         format!("delta<list<{}>>({text})", V::NAME)
+    }
+}
+
+/// What a list records of a change of its size.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Stamped;
+    use crate::views::{Evaluation, Time};
+
+    const AT: Place = Place {
+        file: "m.hgl",
+        line: 1,
+    };
+
+    fn cycle(list: &mut Stamped<Dict<i64, i64>>, now: Time, edit: &ListEdit<i64>) -> String {
+        edit.publish(&mut Evaluation::new(list, now), AT).unwrap();
+        let record = ListRecord::observe(In::new(list, now), true);
+        record.map_or_else(String::new, |record| record.to_text())
+    }
+
+    /// TYPE-16e, item 6: a shrink names each position that it drops, once, whether that
+    /// had a value or not. A list with a position that has none is not read whole.
+    #[test]
+    fn a_shrink_names_the_tail_that_it_drops() {
+        let mut list = Stamped::never(Dict::default());
+        let sized = |updated, size| {
+            ListEdit::Delta(ListDelta {
+                updated,
+                removed: vec![],
+                size_modified: Some(size),
+            })
+        };
+        cycle(&mut list, 1, &ListEdit::Whole(vec![5]));
+        assert_eq!(
+            cycle(&mut list, 2, &sized(vec![], 3)),
+            "delta<list<i64>>(size_modified: 3)"
+        );
+        assert_eq!(
+            cycle(&mut list, 3, &sized(vec![(3, 8)], 4)),
+            "delta<list<i64>>(updated: {3: 8}, size_modified: 4)"
+        );
+        assert_eq!(
+            cycle(&mut list, 4, &sized(vec![], 1)),
+            "delta<list<i64>>(removed: {1, 2, 3}, size_modified: 1), holding [5]"
+        );
     }
 }
