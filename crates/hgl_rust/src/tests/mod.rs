@@ -1277,7 +1277,7 @@ fn written_nodes_name_their_first_unsupported_form() {
 fn optional(maybe: i64?) -> bool {
     when { return maybe != null }
 }
-fn pick(side: bool, a: f64?, b: f64) -> ref f64? {
+fn pick(side: bool, b: f64, a: f64?) -> ref f64? {
     when modified(side) && valid(b, a) {
         if side { return a }
         return b

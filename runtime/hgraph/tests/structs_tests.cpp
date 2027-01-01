@@ -1018,6 +1018,75 @@ TEST_CASE("END-11: a field invalidated alone is a removal, and the last one take
     CHECK(quote_seen[5] == QuoteSeen{start + 6us, true, false, true, Change{6, none, {"ask"}}, std::nullopt, true});
 }
 
+using QuoteRows = hgraph::TSL<QuoteTS>;
+
+/// How many evaluations of `WriteRowAfterClear` ended.
+int rows_written = 0;
+
+/// `invalidate(out[0].ask)` of a growing list of two quotes and then
+/// `out[at] = Quote(bid: 9, ask: 9)`, as the compiler writes it where only the
+/// run gives `at`.
+struct WriteRowAfterClear {
+    static constexpr auto name = "test::write_row_after_clear";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteRows> out) {
+        hglrt::publish(out, hglrt::list<t::Quote>{t::Quote{1, 2}, t::Quote{3, 4}});
+        hglrt::Invalidation invalidated;
+        invalidated.part(out, {0, 1});
+        const i64 index = hglrt::checked_whole(at);
+        const t::Quote given{9, 9};
+        const auto raised = hglrt_test::code_raised([&] {
+            invalidated.admit(hglrt::child(out, index), {hglrt::list_place(out, index)}, given);
+            hglrt::publish(hglrt::out_position(out, index), given);
+        });
+        const auto bid = [&](i64 row) { return hglrt::checked_whole(hglrt::child<0>(hglrt::child(out, row))); };
+        if (index == 0 || index == -2) {
+            // The bid beside the ask that was taken is not published either.
+            CHECK(raised == hglrt::codes::write_after_invalidate);
+            CHECK(bid(0) == 1);
+            CHECK(bid(1) == 3);
+        } else if (index < -2) {
+            CHECK(raised == hglrt::codes::index_out_of_range);
+        } else {
+            CHECK_FALSE(raised.has_value());
+            CHECK(bid(0) == 1);
+            CHECK(bid(index) == 9);
+        }
+        CHECK(out.size() == (index == 3 ? 4U : 2U));
+        // The other field of the row that lost its ask may be written, and
+        // after `invalidate(out)` no row may, one that is not there among them.
+        const auto code = [](auto&& write) { return hglrt_test::code_raised(write); };
+        const auto row = hglrt::child(out, i64{0});
+        CHECK_FALSE(code([&] { invalidated.admit(hglrt::child<0>(row), {i64{0}, 0}, i64{5}); }).has_value());
+        CHECK(code([&] { invalidated.admit(hglrt::child<1>(row), {i64{0}, 1}, i64{5}); }) ==
+              hglrt::codes::write_after_invalidate);
+        const auto held = out.size();
+        invalidated.mark();
+        CHECK(code([&] { invalidated.admit(hglrt::child(out, i64{7}), {i64{7}}, given); }) ==
+              hglrt::codes::write_after_invalidate);
+        CHECK(out.size() == held);
+        ++rows_written;
+    }
+};
+
+/// A reader of the quotes, without which the graph has no use for the writer.
+struct ReadRows {
+    static constexpr auto name = "test::read_rows";
+
+    static void eval(hgraph::In<"rows", QuoteRows, hgraph::InputValidity::Unchecked>) {}
+};
+
+TEST_CASE("TIME-7, END-11: a refused write at a position of the run publishes no part and extends no list") {
+    rows_written = 0;
+    for (const i64 at : {0, 1, 3, -1, -2, -3}) {
+        CAPTURE(at);
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<ReadRows>(wiring, hgraph::wire<WriteRowAfterClear>(wiring, replayed(wiring, Dense<i64>{at})));
+        });
+    }
+    CHECK(rows_written == 6);
+}
+
 /// What was seen of a book: whether it and its `top` are valid, whether it was
 /// modified, and its delta where it was.
 struct BookSeen {

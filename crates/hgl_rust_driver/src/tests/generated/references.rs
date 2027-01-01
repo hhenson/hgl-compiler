@@ -11,7 +11,7 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn references_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/references.hgl"),
-        include_str!("../../../tests/goldens/references.txt"),
+        include_str!("../../../tests/goldens/references/references.hgl"),
+        include_str!("../../../tests/goldens/references/references.txt"),
     );
 }
