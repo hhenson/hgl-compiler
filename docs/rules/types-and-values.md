@@ -283,6 +283,8 @@ hgraph: done
 
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
+- Names the runtime library's enum only for one that core exports and the library declares for it.
+  An enum of a program, or one private to core or to its tests, is written as its own, whatever its name (#5341).
 - Supplies the enum's source names and numbers to Core's conversion natives.
 - Writes scalar and nullable ports for empty enums. In a lifted conversion
   a number gives an Err in a checked result, raises `convert.invalid` with

@@ -368,18 +368,34 @@ test filled { assert eval book([Share(id: "a"), Bond(id: "b")]) == [delta<Fill>(
     );
 }
 
-/// TIME-9a.1: a dispatch switch cannot erase a plain abstract input.
+/// TIME-9a.1, GEN-39e (#5250): a switch keeps the struct given for a plain abstract
+/// input beside its selector. `given.crossings` runs one.
 #[test]
-fn a_plain_abstract_argument_needs_its_source() {
+fn a_plain_abstract_argument_keeps_its_source() {
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
-dispatch name(what: atomic<Instrument>, other: Instrument) -> str => other.id
+struct Bond : Instrument {}
+dispatch name(what: atomic<Instrument>, other: Instrument) -> str
+impl fn name(what: atomic<Share>, other: Instrument) -> str => other.id
+impl fn name(what: atomic<Bond>, other: Instrument) -> str => what.id
 fn book(what: atomic<Instrument>, other: Share) -> str => name(what, other)
 test names { assert eval book(what: [Share(id: "a")], other: [Share(id: "b")]) == ["b"] }
 "#;
     let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    assert!(emitted.blocked("names").unwrap().contains("plain abstract"));
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("names"), None);
+    let code = emitted.module_cpp("m");
+    super::in_order(
+        &code,
+        &[
+            "::hglrt::GivenBranches<",
+            "branches_.add<",
+            "return branches_.switch_(key_, false);",
+        ],
+    );
+    // A switch over bare ports would lose the struct.
+    assert!(!code.contains("::hglrt::branch_inputs("), "{code}");
 }
 
 /// GEN-39e.7, FN-3, FN-9: only the second program's enclosing branch
