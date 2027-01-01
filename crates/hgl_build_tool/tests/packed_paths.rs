@@ -4,9 +4,24 @@
 use std::env;
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hgl_test_paths::path;
+
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+
+/// Put the build tool in `directory` as the pack's launcher. A child writes
+/// it: a program that another test starts meanwhile would inherit a file this
+/// process had open for writing, and the launcher could not run (#5714).
+fn launcher(directory: &Path) -> std::io::Result<PathBuf> {
+    let launcher = directory.join("hgl-tests");
+    let tool = fs::File::open(path!("CARGO_BIN_EXE_hgl_build_tool"))?;
+    let permissions = tool.metadata()?.permissions();
+    executable::publish_executable(&launcher, tool, permissions);
+    Ok(launcher)
+}
 
 /// #2548: all three paths must follow the extraction, even with the builder's
 /// executable still present. A marker distinguishes the child from its parent.
@@ -50,8 +65,7 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
             .status()?
             .success()
     );
-    let launcher = destination.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = launcher(&destination)?;
     let output = Command::new(launcher)
         .env("HGL_PATH_PROBE", "1")
         .args(["packed", "crate", "hgl_build_tool"])
@@ -81,8 +95,7 @@ fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
         debug.join("programs.json"),
         r#"{"kind":"pull-request","programs":[]}"#,
     )?;
-    let launcher = root.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = launcher(root)?;
     for args in [
         &["packed", "all", "--lists-passed"][..],
         &[
