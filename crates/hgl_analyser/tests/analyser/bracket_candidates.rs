@@ -20,6 +20,9 @@ struct Book { bid: f64 }
 impl const fn getitem_(container: Track, key: i64) -> f64 => container.points[key]
 impl const fn getitem_(container: Track, key: str) -> i64 => len(key)
 impl const fn getitem_(container: Book, key: Side) -> f64 => container.bid
+const TRACK: Track = Track(points: [1.5, 2.5])
+const FIRST: f64 = TRACK[0]
+const FIRST_NAMED: f64 = getitem_(TRACK, 0)
 const fn number(track: Track) -> f64 => track[0]
 const fn number_named(track: Track) -> f64 => getitem_(track, 0)
 const fn text(track: Track) -> i64 => track["a"]
