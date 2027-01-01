@@ -1321,9 +1321,8 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
         "const fn listed(a: i64) -> list<bool> => [a<limit, a<call<limit>(3)]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    // A generic call beside the comparison, or inside it, is still one. The
-    // value of such a call is not worked out here, however it is written
-    // (GEN-8), and nothing else is reported.
+    // A generic call beside the comparison, or inside it, is still one, and
+    // its value is the argument's, however it is written (GEN-8, #4908).
     for argument in [
         "count<i64>(3) + limit<3",
         "(count<i64>(3) + limit < 3)",
@@ -1336,12 +1335,7 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
              const fn count<T>(n: i64) -> i64 => n\n\
              const fn a() -> bool => flagged<{argument}>()\n"
         ));
-        assert_eq!(
-            checked.summary(),
-            ["m.hgl:5:33 type/generic.argument_constant GEN-8"],
-            "{argument}\n{}",
-            checked.report
-        );
+        assert_eq!(checked.summary(), NONE, "{argument}\n{}", checked.report);
     }
 }
 

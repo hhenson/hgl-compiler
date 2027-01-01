@@ -934,6 +934,49 @@ fn a_generic_argument_may_be_computed() {
     );
 }
 
+/// GEN-8c, UNIT-13: a call of a generic function computes a generic value
+/// argument too, where it writes what each generic parameter is (#4908).
+#[test]
+fn a_generic_call_computes_a_generic_argument() {
+    let shared = format!(
+        "{COMPUTED}struct On<const on: bool> {{ v: i64 }}\n\
+         const fn count<T>(n: i64) -> i64 => n\n\
+         const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+         const fn last<T>(xs: list<T>) -> T => xs[1]\n\
+         const fn nested<T>(n: i64) -> i64 => count<T>(n) + call<3>(0)\n\
+         const fn cut<T>(n: i64) -> i64 => 1 // n\n\
+         const fn fall<T>(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ fall<T>(n - 1) }}\n"
+    );
+    // The cases start on line 43.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a(x: On<(K < count<i64>(3))>) -> On<true> => x\n\
+             const fn b(x: On<(count<i64>(3) + K < 3)>) -> On<false> => x\n\
+             const fn c() -> list<f64, 5> => wide<f64, call<2>(3)>(1.0)\n\
+             const fn d() -> list<f64, 5> => wide<f64, call(3, k: K)>(1.0)\n\
+             const fn e() -> list<f64, 5> => wide<f64, last<i64>([4, 5])>(1.0)\n\
+             const fn f() -> list<f64, 6> => wide<f64, nested<str>(3)>(1.0)\n\
+             const fn g<const m: i64>() -> i64 => sized<f64, call<m>(1)>(1.0)\n\
+             const fn h() -> list<f64, 3> => wide(1.0, n: count<str>(3))\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 4> => wide<f64, call<2>(3)>(1.0)\n\
+             const fn b(x: i64) -> i64 => sized<f64, count<i64>(x)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, cut<i64>(0)>(1.0)\n\
+             const fn d() -> i64 => sized<f64, fall<i64>(100000)>(1.0)\n"
+        )),
+        [
+            "43 type/type.mismatch",
+            "44 type/generic.argument_constant",
+            "45 type/constant.failure",
+            "46 type/generic.argument_constant",
+        ]
+    );
+}
+
 /// TYPE-10, GEN-13, GEN-8c: only the parameter itself can accept
 /// any list size. A computed argument must respect the size inside Box.
 #[test]
