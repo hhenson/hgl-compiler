@@ -3891,7 +3891,7 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
             ..Typed::of(value, Some(boolean))
         });
     }
-    if compares && let Some([of_left, of_right]) = operand_types(&left, &right, scope) {
+    if compares && let Some([of_left, of_right]) = operand_types(equality, &left, &right, scope) {
         left.value = with_type(of_left, left.value);
         right.value = with_type(of_right, right.value);
     }
@@ -3933,6 +3933,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
     let types = (given_type(program, left)?, given_type(program, right)?);
     let declared = may_compare(
         program,
+        false,
         [&types.0, &types.1],
         scope.constants.left_out.borrow().candidates(),
     );
@@ -3950,12 +3951,12 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
 
 /// OPS-2, OPS-14: the declared types of the operands of a comparison, where
 /// their values may not tell what compares them: `[C]` in a `list<Shape>` is no
-/// list of the `Round` that `C` is, and a `compare_` that a program declares
-/// may take a collection or a part of one. The comparison is then held for the
+/// list of the `Round` that `C` is, and a `compare_` that a program declares,
+/// or an `eq_` or `ne_` for an `equality`, may take a collection or a part of one. The comparison is then held for the
 /// typing pass with these types ([`with_type`]). `None` where a fold, or the
 /// types of the values, have the answer, and for a test against `null`, which
 /// selects no candidate (TYPE-14).
-fn operand_types(left: &Typed, right: &Typed, scope: &Scope) -> Option<[Type; 2]> {
+fn operand_types(equality: bool, left: &Typed, right: &Typed, scope: &Scope) -> Option<[Type; 2]> {
     use ConstantValue as V;
     let unfit =
         |read: &Typed| read.is_box() || matches!(read.value, V::Unevaluated | V::Unknown | V::Null);
@@ -3971,13 +3972,13 @@ fn operand_types(left: &Typed, right: &Typed, scope: &Scope) -> Option<[Type; 2]
         (None, None) => return None,
     };
     let view = scope.constants.left_out.borrow();
-    let declared = |ty: &Type| may_compare(scope.program, [ty, ty], view.candidates());
+    let declared = |ty: &Type| may_compare(scope.program, equality, [ty, ty], view.candidates());
     let held = (types.iter()).any(|ty| compared_by_type(scope.program, ty, true, &declared));
     held.then_some(types)
 }
 
 /// Whether only the type `ty` tells what compares two values of it: it is or
-/// holds an abstract struct (TYPE-3), or a `compare_` that a program `declared`
+/// holds an abstract struct (TYPE-3), or a candidate that a program `declared`
 /// may take a collection or a part of one. `whole` is the operand itself: one
 /// scalar, enum or concrete struct tells its own type.
 fn compared_by_type(

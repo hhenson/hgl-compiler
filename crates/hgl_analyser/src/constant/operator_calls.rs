@@ -224,15 +224,22 @@ pub(super) fn declared_result(
 }
 
 /// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
-/// select a candidate that a program declares, in place of core. One with a
+/// select a candidate that a program declares, in place of core. `equality`
+/// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
 /// parameter of another type that the source tells apart does not take them;
 /// what its `requires` says is left to the typing pass.
 pub(super) fn may_compare(
     program: &Program,
+    equality: bool,
     operands: [&Type; 2],
     candidates: &Candidates,
 ) -> bool {
-    comparison_operators(program, BinaryOperator::Compare, false).any(|operator| {
+    let name = match equality {
+        // `ne_` and `eq_`, and `compare_` beside them.
+        true => BinaryOperator::NotEqual,
+        false => BinaryOperator::Compare,
+    };
+    comparison_operators(program, name, equality).any(|operator| {
         candidates
             .of(program, operator)
             .iter()

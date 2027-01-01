@@ -84,7 +84,7 @@ impl Lower<'_> {
         }
     }
 
-    /// `-> T`, `...Ts` or `requires c`: the type or requirement, which the
+    /// `-> T`, `...Ts`, `var T` or `requires c`: the type or requirement, which the
     /// wrapper's origin records it stands around.
     pub(super) fn annotation(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
@@ -98,6 +98,7 @@ impl Lower<'_> {
                         SyntaxKind::Arrow,
                         SyntaxKind::KwRequires,
                         SyntaxKind::Ellipsis,
+                        SyntaxKind::KwVar,
                     ],
                 );
                 self.missing(node, after)
@@ -613,13 +614,24 @@ impl Lower<'_> {
         }
         let arguments = kids.all(|kid| kid.kind() != SyntaxKind::ReturnType);
         for argument in arguments {
-            let mode = mode_of(&argument);
             let value = self.lower(&argument);
+            // GEN-16g: one with a modifier is used at the node that holds
+            // the modifier, and its value is the operand.
+            let (mode, at) = if argument.kind() == SyntaxKind::ConstraintArg {
+                let at = self.origin(&argument);
+                if let Some(word) = tokens(&argument).next() {
+                    self.retag(at, word.span(), TokenRole::Modifier);
+                }
+                let operand = argument.children().next();
+                (operand.as_ref().map_or(ReadMode::Type, mode_of), at)
+            } else {
+                (mode_of(&argument), value.at)
+            };
             inputs.push(Input {
                 role: Role::Positional,
                 mode,
                 value,
-                at: value.at,
+                at,
             });
         }
         if let Some(result) = kids.kind(SyntaxKind::ReturnType) {

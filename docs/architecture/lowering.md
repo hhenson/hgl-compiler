@@ -146,7 +146,9 @@ separately checks whether a later exit can move past an earlier read.
   payload read (ERR-3, ERR-5, ERR-12, ERR-15). The enclosing body
   handles failure. A typed function keeps its propagation context
   outside the take.
-- `TestNull` tests a binding as declared even after narrowing. `Not`,
+- `TestNull` tests a binding as declared even after narrowing. Each lowered
+  local keeps whether its `?` only marks omission, which the analyser says
+  (TYPE-12, TYPE-14), so the check wants the exact test. `Not`,
   `And` and `Or` preserve short-circuit order (EXPR-6).
 - `If` selects one value. `Do` keeps a block’s statements and optional
   tail. `Flow` distinguishes plain choices, statement runs and exits

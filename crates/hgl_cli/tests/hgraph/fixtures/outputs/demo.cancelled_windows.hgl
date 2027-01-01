@@ -1,0 +1,243 @@
+module demo.cancelled_windows
+
+# eval-run: compiler, 10 tests: one arrival at each window in a part of a result
+# TIME-7, TYPE-11, TYPE-16, ERR-8, END-5, END-6, END-9. In a list, a struct or an entry.
+# Two writes of one window are one arrival, the last. For Core (hgl_core#601).
+fn write_prices(x: i64) -> list<rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        out = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 8, 1: 7})
+        return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: x})
+    }
+}
+
+fn written_prices(w: rolling_window<i64, 3, 1>) -> list<i64> {
+    when all_valid(w) { return w }
+}
+
+fn first_prices(x: i64) -> list<i64> => written_prices(write_prices(x)[0])
+fn other_prices(x: i64) -> list<i64> => written_prices(write_prices(x)[1])
+
+fn oldest_price(w: rolling_window<i64, 3, 1>) -> i64 {
+    when modified(w) {
+        let old: result<i64, error> = removed_value(w)
+        if is_ok(old) { return old.value }
+    }
+}
+
+fn old_prices(x: i64) -> i64 => oldest_price(write_prices(x)[0])
+
+test a_window_receives_the_last_write_at_its_position {
+    assert eval first_prices([9, 10, 11, 12]) == [[9], [9, 10], [9, 10, 11], [10, 11, 12]]
+    assert eval first_prices([8, 8]) == [[8], [8, 8]]
+    assert eval other_prices([9, 10]) == [[7], [7, 7]]
+    assert eval old_prices([9, 10, 11, 12, 13]) == [_, _, _, 9, 10]
+}
+
+fn write_recent_prices(x: i64) -> list<rolling_window<i64, 2us, 0s>, 1> {
+    inject out
+    when { out = delta<list<rolling_window<i64, 2us, 0s>, 1>>(updated: {0: 8}) }
+    when modified(x) { return delta<list<rolling_window<i64, 2us, 0s>, 1>>(updated: {0: x}) }
+}
+
+fn latest_prices(w: rolling_window<i64, 2us, 0s>) -> list<i64> {
+    when modified(w) {
+        if all_valid(w) { return w }
+        return []
+    }
+}
+
+fn timed_prices(x: i64) -> list<i64> => latest_prices(write_recent_prices(x)[0])
+
+test two_handlers_give_a_timed_window_one_arrival {
+    assert eval timed_prices([9, _, _, 12]) == [[9], _, _, [12], _, _, []]
+}
+
+# A window that the evaluation dropped starts again. For Core (hgl_core#601).
+fn reset_prices(price: i64, shrink: bool, drop: bool) -> list<rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        if shrink { out = delta<list<rolling_window<i64, 3, 1>>>(size_modified: -1) }
+        if drop { out = delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}) }
+        return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: price})
+    }
+}
+
+fn reset_held(w: rolling_window<i64, 3, 1>) -> list<i64> {
+    when all_valid(w) { return w }
+}
+
+fn reset_history(price: i64, shrink: bool, drop: bool) -> list<i64> => reset_held(reset_prices(price, shrink, drop)[0])
+
+fn reset_replay(rows: list<rolling_window<i64, 3, 1>>) -> list<i64> =>
+    reset_held(rows[0])
+
+test restoring_a_window_has_the_same_recording_as_an_append {
+    let first = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 10}, size_modified: 1)
+    let next = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 20})
+    let appended = eval reset_prices([10, 20], [false], [false])
+    let shrunk = eval reset_prices([10, 20], [false, true], [false])
+    let removed = eval reset_prices([10, 20], [false], [false, true])
+    assert appended == [first, next]
+    assert shrunk == [first, next]
+    assert removed == [first, next]
+    assert eval reset_replay(rows: shrunk) == [[10], [10, 20]]
+    assert eval reset_replay(rows: removed) == [[10], [10, 20]]
+    assert eval reset_history([10, 20], [false], [false]) == [[10], [10, 20]]
+    assert eval reset_history([10, 20], [false], [false, true]) == [[10], [20]]
+    assert eval reset_history([10, 20], [false, true], [false]) == [[10], [20]]
+}
+
+fn reset_timed(price: i64, shrink: bool) -> list<rolling_window<i64, 2us, 0s>> {
+    inject out
+    when {
+        if shrink { out = delta<list<rolling_window<i64, 2us, 0s>>>(size_modified: -1) }
+        return delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: price})
+    }
+}
+
+fn reset_departure(w: rolling_window<i64, 2us, 0s>) -> i64 {
+    when modified(w) {
+        let old: result<i64, error> = removed_value(w)
+        if is_ok(old) { return old.value }
+    }
+}
+
+fn reset_exits(price: i64, shrink: bool) -> i64 => reset_departure(reset_timed(price, shrink)[0])
+
+test restoring_a_window_discards_the_old_exit {
+    assert eval reset_exits([10, 20], [false]) == [_, _, _, 10, 20]
+    assert eval reset_exits([10, 20], [false, true]) == [_, _, _, _, 20]
+}
+
+# A write that cancels leaves a real exit alone. For Core (hgl_core#601).
+fn temporary_price(d: i64, refill: bool) -> list<rolling_window<i64, 2us, 0s>> {
+    inject out
+    when {
+        if d == 0 {
+            if refill {
+                out = delta<list<rolling_window<i64, 2us, 0s>>>(size_modified: -1)
+                out = delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 30})
+            } else {
+                out = delta<list<rolling_window<i64, 2us, 0s>>>(updated: {1: 99})
+                out = delta<list<rolling_window<i64, 2us, 0s>>>(size_modified: -1)
+            }
+        }
+        return delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 12 // d})
+    }
+}
+
+fn price_change(xs: list<rolling_window<i64, 2us, 0s>>) -> str {
+    when valid([]) {
+        if !modified(xs) { return "unexpected wake" }
+        if delta_value(xs) == delta<list<rolling_window<i64, 2us, 0s>>>() { return "empty" }
+        return "update"
+    }
+}
+
+fn price_error(e: error) -> str {
+    when modified(e) { return e.code }
+}
+
+fn price_departure(w: rolling_window<i64, 2us, 0s>) -> i64 {
+    when modified(w) {
+        let old: result<i64, error> = removed_value(w)
+        if is_ok(old) { return old.value }
+    }
+}
+
+fn price_changes(d: i64, refill: bool) -> str => price_change(capture(temporary_price, d, refill).value)
+fn price_failures(d: i64, refill: bool) -> str => price_error(capture(temporary_price, d, refill).error)
+fn departing_prices(d: i64, refill: bool) -> i64 => price_departure(capture(temporary_price, d, refill).value[0])
+
+test a_cancelled_write_keeps_a_real_expiry {
+    assert eval price_changes([3, 2, 0, 0, 1], [false]) == ["update", "update", _, "empty", "update", _, _, "empty"]
+    assert eval price_failures([3, 2, 0, 0, 1], [false]) == [_, _, "numeric.division_by_zero", "numeric.division_by_zero"]
+    # The new part at 4us has a window of its own, so 6 is not seen to leave (ERR-8).
+    assert eval departing_prices([3, 2, 0, 0, 1], [false]) == [_, _, _, 4, _, _, _, 12]
+    # The one failure is in the cycle in which 4 leaves.
+    assert eval price_changes([3, 2, _, 0], [false]) == ["update", "update", _, "empty", "empty"]
+    assert eval departing_prices([3, 2, _, 0], [false]) == [_, _, _, 4, 6]
+}
+
+fn prices_after_failure(w: rolling_window<i64, 2us, 0s>) -> list<i64> {
+    when modified(w) {
+        if all_valid(w) { return w }
+        return []
+    }
+}
+
+fn refilled_prices(d: i64, refill: bool) -> list<i64> =>
+    prices_after_failure(capture(temporary_price, d, refill).value[0])
+
+test a_completed_refill_survives_the_failure {
+    assert eval refilled_prices([3, 2, _, 0], [true]) == [[4], [4, 6], _, [30], _, _, []]
+    assert eval departing_prices([3, 2, _, 0], [true]) == [_, _, _, _, _, _, 30]
+    assert eval refilled_prices([3, 2, _, 0, 1], [true]) == [[4], [4, 6], _, [30], [12], _, _, []]
+    assert eval price_failures([3, 2, _, 0, 1], [true]) == [_, _, _, "numeric.division_by_zero"]
+    assert eval departing_prices([3, 2, _, 0, 1], [true]) == [_, _, _, _, _, _, _, 12]
+}
+
+# The time of a list and of a window in it follows the exit, and no cancelled write.
+fn price_times(e: error, xs: list<rolling_window<i64, 2us, 0s>>, w: rolling_window<i64, 2us, 0s>) -> tuple<datetime?, datetime?> {
+    when modified(e) && valid([]) { return (last_modified(xs), last_modified(w)) }
+}
+
+fn times_on_error(d: i64, refill: bool) -> tuple<datetime?, datetime?> {
+    let p = capture(temporary_price, d, refill)
+    return price_times(p.error, p.value, p.value[0])
+}
+
+test cancelled_writes_leave_the_expiry_time_alone {
+    let t = earliest_start
+    assert eval times_on_error([3, 2, 0, 0, 1], [false]) ==
+        [_, _, (t + 1us, t + 1us), (t + 3us, t + 3us)]
+}
+
+# TIME-1, TIME-7, END-9: a handler reads the window in a part with what it has written.
+struct Recent {
+    last: rolling_window<i64, 2, 2>
+    tag: i64
+}
+fn recent(x: i64) -> Recent {
+    inject out
+    when {
+        out.last = 99
+        out.last = x
+        if all_valid(out.last) { out.tag = out.last[0] * 100 + out.last[1] }
+        if x == 0 {
+            invalidate(out.last)
+            if !valid(out.last) { out.tag = -1 }
+        }
+    }
+}
+fn tag_of(r: Recent) -> i64 { when modified(r.tag) { return r.tag } }
+fn read_recent(x: i64) -> i64 => tag_of(recent(x))
+test a_handler_reads_the_window_it_writes { assert eval read_recent([1, 2, 3, 0, 4, 5]) == [_, 102, 203, -1, _, 405] }
+
+# An entry removed and given again is a new window.
+fn entries(x: i64, again: bool) -> dict<str, rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        if again { out = delta<dict<str, rolling_window<i64, 3, 1>>>(removed: {"k",}) }
+        out["k"] = 99
+        out["k"] = x
+    }
+}
+fn entry_history(x: i64, again: bool) -> list<i64> => written_prices(entries(x, again)["k"])
+test an_entry_given_again_starts_a_window {
+    assert eval entry_history([1, 2, 3], [false]) == [[1], [1, 2], [1, 2, 3]]
+    assert eval entry_history([1, 2, 3], [false, true, false]) == [[1], [2], [2, 3]]
+}
+
+# TIME-1, TIME-7: a handler reads the window in an entry with what it has written.
+fn window_read(x: i64) -> dict<str, rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        out["k"] = 99
+        out["k"] = x
+        if all_valid(out["k"]) { out["s"] = out["k"][0] + x }
+    }
+}
+fn read_history(x: i64) -> list<i64> => written_prices(window_read(x)["s"])
+test a_handler_reads_a_window_in_an_entry { assert eval read_history([1, 2, 3]) == [[2], [2, 3], [2, 3, 4]] }

@@ -91,6 +91,23 @@ test totals_start_at_zero {
     assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
 }
 
+# FN-15, GEN-6c, GEN-16g. Every candidate updates the total it is given, and
+# the generic loop asks for a candidate that does.
+operator absorb<T>(var total: T, next: T)
+impl const fn absorb(var total: i64, next: i64) { total += next }
+impl const fn absorb(var total: Money, next: Money) { total = total + next }
+const fn total_of<T>(entries: list<T>, opening: T) -> T requires absorb(var T, T) {
+    var total = opening
+    for entry in entries { absorb(total, entry) }
+    return total
+}
+
+test totals_absorb_each_entry {
+    let fees = [Money(currency: "GBP", minor: 150), Money(currency: "GBP", minor: 250)]
+    assert total_of([1, 2, 3], 0) == 6
+    assert total_of(fees, empty_total<Money>()) == Money(currency: "GBP", minor: 400)
+}
+
 # GEN-5b, FN-15. Advance a local counter in place. A graph can only
 # lift the candidate that leaves its input alone.
 # GEN-6b. The two take `count` as different types, so the operator declares

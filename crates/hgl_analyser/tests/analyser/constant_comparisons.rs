@@ -373,6 +373,7 @@ const L: list<i64> = [1]
 const LONGER: list<i64> = [1, 2]
 const NONE: list<i64> = []
 const T: tuple<list<i64>, str> = ([1], "a")
+const U: tuple<list<i64>, i64?> = ([1], 2)
 const D: dict<str, list<i64>> = {{"k": [1]}}
 const S: list<str> = ["a"]
 const fn holds(x: Flag<true>) -> bool => true
@@ -384,12 +385,50 @@ test scoped {{
     assert holds(flag<((L == LONGER) == {same})>())
     assert holds(flag<((L != LONGER) != {same})>())
     assert holds(flag<((T == T) == {same})>())
+    assert holds(flag<((U == U) == {same})>())
     assert holds(flag<((D == D) == {same})>())
     assert holds(flag<(S == S)>())
 }}
 "#
         ));
         assert_eq!(checked.summary(), NONE, "{outcome}\n{}", checked.report);
+    }
+}
+
+/// GEN-5, OPS-14, GEN-8c: a `compare_` or an `eq_` can take two lists of
+/// different sizes. Where one in scope may, the comparison has no value, and is
+/// no guess from their lengths. Two of one size have theirs, but for those that
+/// an `eq_` takes: the compiler works out none that it decides (OPS-12).
+#[test]
+fn a_scoped_comparison_of_two_sizes_has_no_value() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let compare = "compare_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> CmpResult => .greater";
+    let equal = "eq_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => true";
+    let equal_lists = "eq_(lhs: list<i64>, rhs: list<i64>) -> bool => false";
+    for (candidate, comparison, expected) in [
+        (compare, "(ONE <=> TWO) == .greater", unknown),
+        (compare, "ONE != TWO", unknown),
+        (compare, "ONE == ONE", none),
+        (equal, "ONE == TWO", unknown),
+        (equal_lists, "L == L", unknown),
+        (equal_lists, "S == S", none),
+    ] {
+        let text = format!(
+            r#"{SHARED}
+const ONE: list<i64, 1> = [1]
+const TWO: list<i64, 2> = [1, 2]
+const L: list<i64> = [1]
+const S: tuple<str, str> = ("a", "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(ONE != TWO)>()
+test scoped {{
+    impl const fn {candidate}
+    assert told<({comparison})>()
+}}
+"#
+        );
+        assert_eq!(codes(&text), expected, "{text}");
     }
 }
 

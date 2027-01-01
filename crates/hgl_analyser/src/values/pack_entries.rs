@@ -23,7 +23,7 @@ use crate::key_types::UnstableFloats;
 use crate::known_constants::{Evaluated, Reader, ValueCalls, null_value};
 use crate::layout_queries::LayoutChecks;
 use crate::program::{Binding, LocalKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
@@ -211,8 +211,30 @@ impl Typer<'_> {
             return None;
         }
         let signature = self.env.signature;
-        let slot = type_pack(self.parameter_pack(pack)?, &signature.generics)?;
-        self.fixed_pack_member(slot, index)
+        let parameter = self.parameter_pack(pack)?;
+        let slot = type_pack(parameter, &signature.generics)?;
+        let mut member = self.fixed_pack_member(slot, index)?;
+        // GEN-17a, conditions 2 and 5: an entry of a positional value pack is
+        // at its position, also where a callback names the type pack's keys.
+        if parameter.pack == Some(Pack::Positional)
+            && let Type::PackMember {
+                key, by_position, ..
+            } = &mut member
+            && matches!(key.value, ConstantValue::Int(_))
+        {
+            *by_position = true;
+            normalize_pack_members(self.env.program, &mut member);
+        }
+        Some(member)
+    }
+
+    /// The type of `value`, read from `source`, where it is an entry of a
+    /// parameter pack whose type only an instance gives (FN-19). What proves
+    /// a forwarded tail needs to know which entry it is (GEN-7a.1).
+    pub(super) fn deferred_entry_type(&self, source: &SourceUse, value: &Expr) -> Option<Type> {
+        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty == Type::Unknown)
+            .then(|| self.type_pack_member(source))
+            .flatten()
     }
 
     /// GEN-17: a constant index keeps its own key even in a symbolic pass.

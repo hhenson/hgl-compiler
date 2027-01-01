@@ -632,6 +632,8 @@ fn compare(
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
     };
+    let view = constants.left_out.borrow();
+    let candidates = view.candidates();
     let ty = if left_type == right_type || lifts(&left_type, &right_type) {
         left_type
     } else if lifts(&right_type, &left_type) {
@@ -639,8 +641,11 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
+        && !super::may_compare(program, equality, [&left_type, &right_type], candidates)
     {
-        // OPS-2: two lists of one element type compare, whatever their sizes.
+        // OPS-2: core compares two lists of one element type, whatever their
+        // sizes. One type is asked for below, so where a program declares a
+        // candidate that may take the two sizes there is no answer (GEN-5).
         Type::List {
             element: element.clone(),
             size: None,
@@ -649,8 +654,6 @@ fn compare(
         return None;
     };
     program.core()?;
-    let view = constants.left_out.borrow();
-    let candidates = view.candidates();
     let selections = super::ComparisonSelections::default();
     let selected = if equality
         && !candidates.has_user_comparison(program, BinaryOperator::Equal)
