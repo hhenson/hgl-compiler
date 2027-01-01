@@ -70,7 +70,7 @@ impl Workspace {
         self.write("record.txt", record)
     }
 
-    fn run(&self, more: &[&str]) -> crate::Result<i32> {
+    fn run(&self, more: &[&str]) -> crate::Result<u8> {
         let (hgl, root) = (self.at("hgl"), self.at(""));
         let mut arguments = vec!["tool", "judge", "--hgl", hgl.to_str().unwrap()];
         arguments.extend(["--root", root.to_str().unwrap()]);
