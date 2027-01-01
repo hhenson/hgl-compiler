@@ -9,6 +9,9 @@ hgraph: done
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
 - The three private collection lengths bind the same size providers, including
   the window view for lifted list length (#5147).
+- `len` of a set or a dictionary input copies nothing (`hglrt::len_input`,
+  #5348). A dictionary's entries with a value are counted in each call, as
+  hgraph keeps no such number (#5368).
 
 hgl-rust: partial
 
@@ -25,12 +28,17 @@ hgraph: done
 
 - `has` of a dictionary (#1337). For abstract children, check the parent and
   probe the requested entry for validity (TIME-9a.3, #4824).
+- `has` of a dictionary input whose key is a scalar or an enum is one lookup
+  (`hglrt::has_input`, #5348). Entries that are structs, tuples, lists or windows
+  are each checked first, as a whole read checks them (TIME-1), with no copy of
+  a position or a sample.
 
 ## COLL-3
 
 hgraph: done
 
-- `has` of a set (#1337).
+- `has` of a set (#1337), and of a set input with no copy of it where its
+  members are scalars or enums (#5348).
 - Core's private `_set_has` uses the same lookup, including for an `any`
   key passed by a value map (COLL-11, CORE-11, MAP-11, #5127).
 
@@ -72,6 +80,8 @@ hgraph: done
 
 - Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
 - The pinned core scans the set in `in_` pending hgl_core#950.
+- Of a set or a dictionary input, `key in x` is the lookup of `has`
+  (`hglrt::in_input`, #5348). An entry, `(key, value) in x`, reads it whole.
 
 ## COLL-7
 

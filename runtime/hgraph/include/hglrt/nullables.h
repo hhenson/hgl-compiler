@@ -167,6 +167,8 @@ template <detail::whole_optional N>
 struct whole<hgraph::TS<N>> {
     static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
 
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
+
     template <class E>
     static std::optional<N> read(const E& endpoint) {
         if (!endpoint.valid()) {
