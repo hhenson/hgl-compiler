@@ -40,6 +40,8 @@ class ListGrowth {
     static void record(const hgraph::TSDataView& list, hgraph::DateTime now);
     /// Reads that evidence for the same one in the same cycle, when known.
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
+    /// CTRL-13.4: the size of the growing list `list` before that mutation, when known.
+    [[nodiscard]] static std::optional<std::size_t> size_before(const hgraph::TSDataView& list, hgraph::DateTime now);
 
     /// TIME-7, END-5: readers check these rows for nested resizes, so writers
     /// must also record a drop when restoring the row itself can be quiet.
@@ -63,11 +65,18 @@ class ListGrowth {
     [[nodiscard]] static bool was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now);
 
   private:
+    /// What a list or a dictionary was before its first mutation of the cycle. Only
+    /// a growing list has a size here.
+    struct Recorded {
+        bool valid;
+        std::size_t size;
+    };
+    static const Recorded* recorded(const hgraph::TSDataView& list, hgraph::DateTime now);
     void begin_cycle(hgraph::DateTime now);
     std::unordered_map<const void*, Positions> positions_;
     ListGrowth* previous_;
     hgraph::DateTime time_{hgraph::MIN_DT};
-    std::unordered_map<const void*, bool> lists_;
+    std::unordered_map<const void*, Recorded> lists_;
     std::unordered_set<const void*> vacant_;
 };
 
