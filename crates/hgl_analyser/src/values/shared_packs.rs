@@ -835,7 +835,7 @@ impl Typer<'_> {
         prefix: usize,
         range: (u64, Option<u64>),
     ) {
-        if !capture.types.contains(&Type::Unknown)
+        if !capture.types.iter().any(Type::is_untold)
             || source.is_none_or(|source| self.instance_pack(source).is_some())
         {
             return;
@@ -858,7 +858,7 @@ impl Typer<'_> {
         };
         let mut restored = capture.clone();
         for (ty, entry) in restored.types.iter_mut().zip(&entries[span]) {
-            if *ty == Type::Unknown
+            if ty.is_untold()
                 && let Some(member) = self.type_pack_member(entry)
             {
                 *ty = member;
@@ -1638,7 +1638,7 @@ impl Typer<'_> {
             }
             (Type::List { element: own, .. }, Type::List { element, size })
                 if !parts.is_empty()
-                    || (**own == Type::Unknown
+                    || (own.is_untold()
                         && matches!(&value.value, ConstantValue::List(entries) if entries.is_empty())) =>
             {
                 // TYPE-10: a literal's type has no size mark. Its entries
@@ -2169,7 +2169,10 @@ impl Typer<'_> {
                     .position(|entry| entry.slot == Some(slot))?;
                 // ERR-9: read_dependent_call omits failed reflections.
                 // Pair the remaining packs with their own callbacks.
-                if matches!(shared.values[position].as_ref()?.ty, Type::Unknown) {
+                if matches!(
+                    shared.values[position].as_ref()?.ty,
+                    Type::Unknown | Type::Hole
+                ) {
                     return None;
                 }
                 Some((slot, position))
@@ -4202,7 +4205,7 @@ impl Typer<'_> {
     ) {
         let open = given.1;
         let node = node.ungrouped();
-        let known = !matches!(place, Type::Unknown)
+        let known = !matches!(place, Type::Unknown | Type::Hole)
             && !matches!(place, Type::Parameter { at, .. } if open.contains(at));
         let undecided = !whole(place) || mentions(place, open);
         if undecided && !inside && self.has_own_type(&node) {
@@ -4641,7 +4644,7 @@ impl Typer<'_> {
         own: &mut OwnParts,
     ) {
         let (generics, open) = given;
-        if matches!(place, Type::Unknown) || expanded_pack(place, generics).is_some() {
+        if matches!(place, Type::Unknown | Type::Hole) || expanded_pack(place, generics).is_some() {
             own.entries.push(value.at);
             return;
         }
@@ -5135,7 +5138,7 @@ fn waiting(typer: &Typer<'_>, value: &Expr, (aggregates, read_again): (bool, boo
             ExprKind::Call {
                 callee: Callee::Unread,
                 ..
-            } if read_again && part.ty == Type::Unknown => false,
+            } if read_again && part.ty.is_untold() => false,
             _ => true,
         };
     });

@@ -214,6 +214,35 @@ fn a_result_constructor_needs_a_result_context() {
     );
 }
 
+/// CTRL-10, ERR-2, TYPE-8: an arm in an `any` place has that place, which gives
+/// no result type, whatever the other arm is. With no place the arms have one
+/// type, and a tag takes it from the other arm (#5723).
+#[test]
+fn an_any_place_gives_no_arm_a_result_type() {
+    let checked = module(concat!(
+        "const fn made(flag: bool, r: result<i64, str>) {\n",
+        "    let a: any = if flag { r } else { ok(1) }\n",
+        "    let b: any = if flag { err(\"bad\") } else { r }\n",
+        "    let c = if flag { r } else { ok(1) }\n",
+        "    let d = if flag { err(\"bad\") } else { r }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:39 type/result.context_type ERR-2",
+            "m.hgl:4:28 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+    let found = locals(&checked, "made");
+    for name in ["c", "d"] {
+        let local = format!("{name}: result<i64, str>");
+        assert!(found.contains(&local), "{name}: {found:?}");
+    }
+}
+
 /// ERR-2, GEN-5: a binary operator can supply a result parameter. Without
 /// a matching candidate each constructor needs its own diagnostic.
 #[test]
@@ -1651,6 +1680,99 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     assert_eq!(arguments.len(), 2);
 }
 
+/// ERR-9: a call that was reported gives an unknown type, and not the hole of
+/// one whose type is still to be inferred.
+#[test]
+fn a_rejected_call_leaves_an_unknown_and_no_hole() {
+    let checked = module(concat!(
+        "operator negated(input: i64) -> i64\n",
+        "impl const fn negated(input: i64) -> i64 => -input\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = negated(\"s\")\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    assert_eq!(wrong.ty, hgl_analyser::Type::Unknown);
+}
+
+/// ERR-9: an operand can report only where it is read again, as a call that
+/// waits is left unselected. The call is then reported, and waits no more.
+#[test]
+fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
+    let checked = module(concat!(
+        "operator inspect<A, R>(value: A) -> R\n",
+        "impl const fn inspect(value: bool) -> i64 => 1\n",
+        "impl const fn inspect(value: str) -> str => value\n",
+        "operator pick<T>(items: list<T>, other: str) -> i64\n",
+        "impl const fn pick(items: list<i64>, other: str) -> i64 => 1\n",
+        "const fn same<T>(value: T) -> T => value\n",
+        "const fn outer<T>(value: T) -> i64 requires T in {bool, str} {\n",
+        "    let seen = inspect(value)\n",
+        "    let later = same(seen)\n",
+        "    let waits = pick<i64>([1], later)\n",
+        "    let wrong = pick<i64>([\"s\"], later)\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:28 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let types: Vec<_> = (body(&checked, "outer").statements.iter())
+        .filter_map(|statement| match statement {
+            Stmt::Declare {
+                value: Some(value), ..
+            } => Some(&value.ty),
+            _ => None,
+        })
+        .collect();
+    let [_, _, waits, wrong] = types[..] else {
+        panic!("`outer` has four `let`s, got {types:?}");
+    };
+    assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    assert_eq!(*wrong, hgl_analyser::Type::Unknown);
+}
+
+/// ERR-9, GEN-10: a call with a type pack and a rejected argument keeps the
+/// shape of its result. The element nothing has said is an unknown there, for
+/// the call is not read again.
+#[test]
+fn a_rejected_call_with_a_pack_leaves_no_hole() {
+    let checked = module(concat!(
+        "const fn one(value: i64) -> i64 => value\n",
+        "const fn held<T, ...Ts>(items: tuple<...Ts>) -> list<T> => []\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = held((one(\"s\"), 1))\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let hgl_analyser::Type::List { element, .. } = &wrong.ty else {
+        panic!("the result keeps its list, got {:?}", wrong.ty);
+    };
+    assert_eq!(**element, hgl_analyser::Type::Unknown);
+}
+
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.
 #[test]
 fn a_capture_reads_the_bound_result_of_a_generic_call() {
@@ -1806,6 +1928,8 @@ fn deferred_operators_replay_both_operands_under_capture() {
         else {
             panic!("{application} must defer, got {:?}", pending.kind);
         };
+        // GEN-2: nothing was reported of the result, which is to be inferred.
+        assert_eq!(pending.ty, hgl_analyser::Type::Hole, "{application}");
         let Some(Stmt::Return {
             value: Some(call), ..
         }) = body(&checked, "run_watch").statements.first()
