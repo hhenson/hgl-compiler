@@ -459,7 +459,7 @@ struct Never<...Ts> { xs: tuple<...Ts>
     n: list<i64> = [for i in 0..<0: i + unit<Pair<...Ts>>()] }
 const fn good() -> i64 => Over(xs: (1, 2)).n[0] + Entry(xs: (1, 2)).n[0] + Stepped(xs: (1, 2)).n + Body(xs: (1, 2)).n
 const fn given() -> i64 => Over(xs: (1,), n: [2]).n[0] + Body(xs: (1,), n: 2).n
-const fn never() -> list<i64> => Never(xs: (1,)).n
+const fn no_pass() -> list<i64> => Never(xs: (1,)).n
 const fn a() -> list<i64> => Over(xs: (1,)).n
 const fn b() -> list<i64> => Entry(xs: (1,)).n
 const fn c() -> i64 => Stepped(xs: (1,)).n

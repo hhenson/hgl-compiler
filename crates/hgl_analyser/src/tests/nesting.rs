@@ -23,12 +23,13 @@ pub(crate) fn dependent_calls(entry: &str) -> String {
 }
 
 /// A value that `late` is part of, which settles in the instance of a generic
-/// graph (EXPR-9, GEN-7).
+/// graph (EXPR-9, GEN-7). `k` is a connection that a level can have as its key
+/// (EXPR-33).
 pub(crate) const LATE_VALUE: &str = "operator predicate<T>(input: T) -> bool\n\
     impl const fn predicate<T>(input: T) -> bool => true\n\
     impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n\
-    fn wrapper<T>(const input: T) -> bool {\n\
+    fn wrapper<T>(const input: T, k: i64) -> bool {\n\
     let late = if predicate(input) { 1.5 }\n\
     let kept = NESTED\n\
     return true\n}\n\
-    fn run_it() -> bool => wrapper(1)\n";
+    fn run_it(k: i64) -> bool => wrapper(1, k)\n";
