@@ -2,7 +2,7 @@
 //! integer literal is taken as an `f64` is settled among the candidates
 //! that read the fewest `result` operands (ERR-15, EXPR-5).
 
-use crate::common::{Checked, module, selected, visit_selected};
+use crate::common::{Checked, module, selected, selected_in_instances, visit_selected};
 use hgl_analyser::Role;
 
 /// `text` beside `made()`, a `result<i64, error>`, with the errors found.
@@ -481,10 +481,12 @@ fn a_stated_size_beside_an_option_can_exclude_the_integer_reading() {
 impl const fn sized<const N: i64, const on: bool = false>(xs: list<i64, N>, n: i64) -> str requires {condition} => "none"
 impl const fn sized<const N: i64>(xs: list<i64, N>, n: f64) -> str => "real"
 const fn calls<const N: i64>(xs: list<i64, N>) -> str requires N != 0 => sized(xs, 1)
+const fn used(xs: list<i64, 2>) -> str => calls(xs)
 "#
         ));
         assert!(errors.is_empty(), "{condition}: {}", checked.report);
-        let chosen = selected(&checked, "calls");
+        // The body leaves the candidate to its instance.
+        let chosen = selected_in_instances(&checked, "calls");
         assert_eq!(chosen.len(), 1, "{condition}: {chosen:?}");
         assert!(chosen[0].ends_with(", f64)"), "{condition}: {chosen:?}");
     }

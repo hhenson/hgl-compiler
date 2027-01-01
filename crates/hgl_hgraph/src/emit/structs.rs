@@ -60,10 +60,10 @@ use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
     LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues, omission_removed,
 };
-use hgl_lower::types::{fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{fields_of, fixed_list_size, holds_window, inherited};
 
 use super::Emitter;
-use super::composites::indirect_payload;
+use super::composites::{indirect_payload, takes_windows};
 use super::endpoints::{checked_reader, declared_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
@@ -157,10 +157,11 @@ fn carried_in(
 
 /// True where hgraph has no value of the concrete struct `ty`, not even as the
 /// leaf of an abstract parent: it is generic, and an argument or a field of it is
-/// an `any`, which has no scalar in hgraph (TYPE-8). Its bundle is written in the
-/// struct's template (`bundle_traits`), which cannot tell that argument from
-/// another, and does not compile for it. Such a struct is used in ordinary code
-/// alone, and no connection holds one.
+/// an `any`, which has no scalar in hgraph (TYPE-8), or an argument holds a
+/// window, which has no schema as an argument ([`windowed`]). Its bundle is
+/// written in the struct's template (`bundle_traits`), which cannot tell that
+/// argument from another, and does not compile for it. Such a struct is used in
+/// ordinary code alone, and no connection holds one.
 pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
     fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
         match ty {
@@ -181,7 +182,7 @@ pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
                     return false;
                 }
                 seen.push(ty.clone());
-                arguments.iter().any(
+                windowed(arguments) || arguments.iter().any(
                     |argument| matches!(argument, Argument::Type(ty) if part(program, ty, seen)),
                 ) || fields_of(program, ty).is_some_and(|fields| {
                     fields.iter().any(|(_, field)| part(program, field, seen))
@@ -234,7 +235,8 @@ fn abstract_atomic_in(
     // `as_struct_recording<S>` need an emitted `hglrt::delta_of<S>`
     // specialization, so delta-less abstract structs (self-holding or
     // `Type`-holding) are declined just as concrete ones are in `bundles`.
-    if !inherited(program, *module, *declaration)
+    if windowed(arguments)
+        || !inherited(program, *module, *declaration)
         || cpp_type(program, ty).is_none()
         || !super::composites::has_delta(program, ty)
     {
@@ -256,6 +258,16 @@ fn abstract_atomic_in(
         }
         Argument::NoResult => false,
     })
+}
+
+/// True where one of a struct's `arguments` holds a window. Its samples and its
+/// arrival have a C++ type each (`hglrt::windowed`), but hgraph has no schema
+/// to name the window by, so a struct given one is an ordinary value alone
+/// (TYPE-11, TYPE-16).
+fn windowed(arguments: &[Argument]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if holds_window(ty)))
 }
 
 /// True where a concrete generic value argument can be encoded in a C++
@@ -292,7 +304,11 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     {
         return true;
     }
-    if depth > 32 || inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+    if depth > 32
+        || windowed(arguments)
+        || inherited(program, *module, *declaration)
+        || cpp_type(program, ty).is_none()
+    {
         return false;
     }
     // GEN-10: bundle traits are written for a struct with a type pack only
@@ -1641,7 +1657,7 @@ impl Emitter<'_> {
         let alone = stands_alone(program, self.module, index);
         let within = Declaring {
             queries,
-            delta: false,
+            held: takes_windows(program, (self.module, index)),
         };
         for member in &read.members {
             let field = match &member.ty {

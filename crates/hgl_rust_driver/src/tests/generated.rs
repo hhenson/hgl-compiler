@@ -163,7 +163,11 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     let (status, record) = ran(directory, files);
     // An `ExitCode` has no `==`.
-    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::SUCCESS),
+        "{record}"
+    );
     record
 }
 
@@ -271,6 +275,15 @@ fn record_fixtures_match_hgraph() {
             "demo.ordinary_values",
             include_str!("../../tests/goldens/ordinary.hgl"),
             include_str!("../../tests/goldens/ordinary.txt"),
+        ),
+        // FN-15, LIST-1, LIST-2, COLL-4, TYPE-16c, END-3: a call that changes a place inside
+        // a local, and what the change of an entry with parts has. The test
+        // `places_and_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "places.hgl",
+            "demo.places_and_changes",
+            include_str!("../../tests/goldens/places.hgl"),
+            include_str!("../../tests/goldens/places.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.

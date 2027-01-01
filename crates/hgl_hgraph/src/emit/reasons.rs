@@ -31,7 +31,6 @@ catalogue! {
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
-    STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
@@ -226,7 +225,24 @@ mod tests {
             include_str!("channels.rs"),
             include_str!("windows.rs"),
         ]);
-        check_sites(CATALOGUE, target);
+        check_sites(CATALOGUE, target.clone());
+        // A writer that refuses with a reason of lowering names it through an
+        // alias of that catalogue, `lowering::NAME`: it is one of lowering's.
+        let mut borrowed = BTreeSet::new();
+        for source in target {
+            references(
+                source.parse().expect("Rust source"),
+                &["lowering", "lower"],
+                &mut borrowed,
+            );
+        }
+        assert!(borrowed.contains("COLLECTION_CALL"));
+        let lowering: BTreeSet<_> = [WIRE, RUNS, SELECTION, EACH]
+            .into_iter()
+            .flatten()
+            .map(|reason| reason.name.to_string())
+            .collect();
+        assert!(borrowed.is_subset(&lowering), "{borrowed:?}");
         check_sites(
             WIRE,
             [
@@ -263,14 +279,14 @@ mod tests {
         }
     }
 
-    /// Adds each `NAME` that the code of `stream` writes as `reasons::NAME`,
-    /// the arguments of macros included. A comment is no token, and a string
+    /// Adds each `NAME` that the code of `stream` writes as `MODULE::NAME`, with
+    /// a module of `modules`, the arguments of macros included. A comment is no token, and a string
     /// or a documentation comment is one literal, so neither counts.
-    fn references(stream: TokenStream, found: &mut BTreeSet<String>) {
+    fn references(stream: TokenStream, modules: &[&str], found: &mut BTreeSet<String>) {
         let tokens: Vec<_> = stream.into_iter().collect();
         for tree in &tokens {
             if let TokenTree::Group(group) = tree {
-                references(group.stream(), found);
+                references(group.stream(), modules, found);
             }
         }
         for path in tokens.windows(4) {
@@ -280,7 +296,7 @@ mod tests {
                 TokenTree::Punct(second),
                 TokenTree::Ident(name),
             ] = path
-                && module.to_string().trim_start_matches("r#") == "reasons"
+                && modules.contains(&module.to_string().trim_start_matches("r#"))
                 && first.as_char() == ':'
                 && first.spacing() == Spacing::Joint
                 && second.as_char() == ':'
@@ -312,7 +328,7 @@ mod tests {
             }
         "##;
         let mut found = BTreeSet::new();
-        references(source.parse().unwrap(), &mut found);
+        references(source.parse().unwrap(), &["reasons"], &mut found);
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
             ["IN_A_MACRO_2", "LOOP_SIZE", "RAW_NAME", "USED"]
@@ -322,7 +338,11 @@ mod tests {
     fn check_sites<'a>(catalogue: &[&Reason], sources: impl IntoIterator<Item = &'a str>) {
         let mut referenced = BTreeSet::new();
         for source in sources {
-            references(source.parse().expect("Rust source"), &mut referenced);
+            references(
+                source.parse().expect("Rust source"),
+                &["reasons"],
+                &mut referenced,
+            );
         }
         let names: BTreeSet<_> = catalogue
             .iter()

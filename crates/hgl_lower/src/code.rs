@@ -58,10 +58,11 @@ pub struct Block {
 
 impl Block {
     /// CTRL-5. A tail following a leave on every path is a discarded expression.
+    /// A typed statement of a hook leaves where its plan does.
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
-            .any(|statement| match &statement.kind {
+            .any(|statement| match statement.action() {
                 StatementKind::Leave | StatementKind::Give(_) => true,
                 StatementKind::Let { value, .. }
                 | StatementKind::Var {
@@ -126,6 +127,14 @@ impl Statement {
             at,
             kind,
             plan: None,
+        }
+    }
+
+    /// What it does: the plan of one that stays typed, where it has one.
+    fn action(&self) -> &StatementKind {
+        match (&self.kind, &self.plan) {
+            (StatementKind::Typed(_), Some(plan)) => plan,
+            (kind, _) => kind,
         }
     }
 }
