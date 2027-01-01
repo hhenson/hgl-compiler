@@ -52,7 +52,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `venue{reset: again(venue.status)}(symbols)` | A tick restarts a failed native adaptor | never | [SVC-47][svc] |
 | `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}`<br>`bind`<br>`{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}` | Native adaptor queue limits. The target may follow on the next line. At file scope the options may also start one line after `bind`, as in [venue-link](../../examples/venue-link/live.hgl) | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
 | `eval{length: 2s}`, `run{length: 500ms}`, `inject run_config{length: 3s}` | The run: `start`, `end` or `length`. An application injects | to the last event; `run` from now, until stopped | [CRUN-2][crun], [RUN-6][run] |
-| `n //={zero: .fail} 2` | On an assignment; **not yet** ([core 187][c187]) | the operator's | [ASG-2][asg] |
+| `n = n //{zero: .fail} 2` | The setting when a variable is divided in place, written out | the operator's | [NUM-12][num] |
+| `n //={zero: .fail} 2` | The same on the assignment; **not yet** ([1051][i1051]): the braces are read as the right operand | the operator's | [ASG-2][asg] |
 | `log{base: 10}(value)` | For the standard library; **not yet** ([std 1][s1]) | | |
 | `const fn scaled{by: i64 = 2}(n: i64) -> i64` | An option of your own | what you declare | [FN-18][fn] |
 
@@ -76,6 +77,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [tadd]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-arithmetic.md
 [ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[c187]: https://github.com/hhenson/hgl_core/issues/187
 [c423]: https://github.com/hhenson/hgl_core/issues/423
+[i1051]: https://github.com/hhenson/hgl-compiler/issues/1051
 [s1]: https://github.com/hhenson/hgl_std/issues/1
