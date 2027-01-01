@@ -17,15 +17,15 @@ fn the_candidate_selected_is_the_one_that_runs() {
     passes(&[
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/candidates/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/candidates/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/candidates/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/candidates/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/candidates/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/candidates/client.hgl"),
         ),
     ]);
 }
