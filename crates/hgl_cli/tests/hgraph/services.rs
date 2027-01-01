@@ -37,7 +37,7 @@ fn a_status_with_no_error_fails_on_the_sdk() {
     let program = write(
         &root,
         "failed.hgl",
-        include_str!("../fixtures/demo.channel_failure.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channel_failure.hgl"),
     );
     let output = hgl_in(&["test", "--target", "hgraph", &program], &[], &[]);
     let stdout = text(&output.stdout);
@@ -63,7 +63,9 @@ fn an_application_binds_an_adaptor_on_the_sdk() {
         ("service_runs.hgl", SERVICE_RUNS),
         (
             "simulated.hgl",
-            include_str!("../fixtures/demo.service_runs/simulated.hgl"),
+            hgl_test_paths::fixture!(
+                "crates/hgl_cli/tests/fixtures/demo.service_runs/simulated.hgl"
+            ),
         ),
     ];
     assert_eq!(
@@ -87,7 +89,8 @@ ran demo.service_runs.simulated on hgraph: 2 publications
 }
 
 /// The module of the applications and the integration tests below.
-const SERVICE_RUNS: &str = include_str!("../fixtures/demo.service_runs/service_runs.hgl");
+const SERVICE_RUNS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.service_runs/service_runs.hgl");
 
 /// SVC-27, CSVC-5, CSVC-12, CSVC-16, CSVC-38: what crosses a feedback, what
 /// times out, a channel's arrivals and its status do so in real time as in a
@@ -114,7 +117,9 @@ fn services_run_in_real_time_on_the_sdk() {
             ("service_runs.hgl", SERVICE_RUNS),
             (
                 "live.hgl",
-                include_str!("../fixtures/demo.service_runs/live.hgl"),
+                hgl_test_paths::fixture!(
+                    "crates/hgl_cli/tests/fixtures/demo.service_runs/live.hgl"
+                ),
             ),
         ],
     );

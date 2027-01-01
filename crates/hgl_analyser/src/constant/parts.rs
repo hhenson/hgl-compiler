@@ -815,6 +815,11 @@ fn compare(
     let plain = operands;
     let operands = [0, 1].map(|side| typed[side].map_or(plain[side], |(_, value)| value));
     let [left, right] = operands;
+    // GEN-7: a collection that names a parameter waits for an instance, in an
+    // argument as in a written type, so that the two stay one type.
+    if typed.iter().any(Option::is_some) && operands.into_iter().any(symbolic) {
+        return None;
+    }
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
         let absent = equality.then(|| opened(tested, program, constants))??;

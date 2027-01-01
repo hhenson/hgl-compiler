@@ -9,9 +9,9 @@
 //! here (GEN-8c). `==` itself is in the reader, [`equal`](super::equal).
 
 use super::{
-    CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
-    fails_when_given, given_type, has_deferred_type_query, needs_evaluation, operator_calls,
-    ordinary_type, parts, typed_operand,
+    CompareConstants, ConstantSubstitution, Constants, Scope, Typed, compared_by_type, computed,
+    enum_type, fails_when_given, given_type, has_deferred_type_query, needs_evaluation,
+    operator_calls, ordinary_type, parts, typed_operand,
 };
 use crate::hir::BinaryOperator;
 use crate::program::Program;
@@ -34,7 +34,7 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
 
 /// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
 /// candidate ([`ConstantValue::Compared`]).
-pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
+fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
 
@@ -66,31 +66,56 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
+/// The declared type of the left operand of each comparison in `value` that is
+/// held with the types of its operands ([`with_type`](super::with_type)).
+fn compared_types(value: &ConstantValue) -> impl Iterator<Item = &Type> {
+    comparisons_in(value).filter_map(|operand| typed_operand(operand).map(|(ty, _)| ty))
+}
+
+/// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
+/// collections, that waits for a candidate. An instance that gives what it
+/// names settles it.
+pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
+    awaits_selection(value) || compared_types(value).next().is_some()
+}
+
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
-/// comparisons of two scalars worked out. Any other value is unchanged.
+/// comparisons of two scalars, or of two collections, worked out. Any other
+/// value is unchanged.
 pub(crate) fn scalars_compared(
     value: ConstantValue,
     program: &Program,
     constants: &Constants,
     select: CompareConstants,
 ) -> ConstantValue {
-    if !awaits_selection(&value) {
+    if !awaits_instance(&value) {
         return value;
     }
     fold_instance_operation(value, program, constants, Some(select))
 }
 
 /// GEN-5, GEN-7: `value`, a constant in a type that an instance has placed,
-/// with its comparisons of two scalars worked out. A type is one in every view
-/// of the candidates (TST-1, UNIT-14), so the ordinary one selects, and what a
-/// test declares changes no type of the code it tests. `None` for a constant
-/// with no such comparison.
+/// with its comparisons of two scalars, or of two collections (OPS-2), worked
+/// out. A type is one in every view of the candidates (TST-1, UNIT-14), so the
+/// ordinary one selects, and what a test declares changes no type of the code
+/// it tests. `None` for a constant with no such comparison, and where only a
+/// test's candidate may take a part of a collection: the type is then the
+/// test's own, and the ordinary candidates do not have its answer.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
-    if !awaits_selection(value) {
+    if !awaits_instance(value) {
         return None;
     }
     let constants = Constants::default();
+    let ordinary = {
+        let view = constants.left_out.borrow();
+        let declared =
+            |ty: &Type| operator_calls::may_compare(program, true, [ty, ty], view.candidates());
+        compared_types(value).all(|ty| compared_by_type(program, ty, true, &declared))
+    };
+    if !ordinary {
+        return None;
+    }
     Some(scalars_compared(value.clone(), program, &constants, select))
 }
 

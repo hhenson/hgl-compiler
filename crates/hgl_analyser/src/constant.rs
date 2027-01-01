@@ -98,7 +98,7 @@ mod parts;
 mod refusals;
 mod scalars;
 pub(crate) use comparisons::{
-    awaits_selection, compared_in, compared_read, compares_in_scope, fold_instance_operation,
+    awaits_instance, compared_in, compared_read, compares_in_scope, fold_instance_operation,
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
