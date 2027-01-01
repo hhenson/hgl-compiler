@@ -6,8 +6,10 @@ use std::process::Command;
 
 use super::{scratch, sdk_named, text, write};
 
-const SOURCE: &str = include_str!("../fixtures/demo.octets/octets.hgl");
-const PROVIDER: &str = include_str!("../fixtures/demo.octets/octets.cpp");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.octets/octets.hgl");
+const PROVIDER: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.octets/octets.cpp");
 
 /// Runs `hgl` in `project`: its status, and all it says.
 fn hgl(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
