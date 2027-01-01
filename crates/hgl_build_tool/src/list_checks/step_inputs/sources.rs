@@ -489,6 +489,8 @@ impl File<'_, '_> {
                         self.open(&place);
                     }
                 }
+            } else if program == Some("grep") {
+                self.grep_directories(arguments);
             }
             let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
             for word in words {
@@ -511,6 +513,35 @@ impl File<'_, '_> {
             && let Some(place) = resolve(self.walk.krate, text)
         {
             self.open(&place);
+        }
+    }
+
+    /// Grep's recursive modes traverse the directory operands after the pattern.
+    fn grep_directories<'a>(&mut self, arguments: impl Iterator<Item = &'a str>) {
+        let mut arguments = arguments.peekable();
+        let mut recursive = false;
+        let mut explicit_pattern = false;
+        while let Some(option) = arguments.next_if(|arg| arg.starts_with('-') && *arg != "-") {
+            match option {
+                "-r" | "-R" | "--recursive" | "--dereference-recursive" => recursive = true,
+                "-e" | "-f" | "--regexp" | "--file" => {
+                    explicit_pattern = true;
+                    arguments.next();
+                }
+                "--" => break,
+                _ => return,
+            }
+        }
+        if !recursive {
+            return;
+        }
+        if !explicit_pattern {
+            arguments.next();
+        }
+        for path in arguments {
+            if let Some(place) = resolve("", path.trim_matches(['\'', '"'])) {
+                self.open(&place);
+            }
         }
     }
 

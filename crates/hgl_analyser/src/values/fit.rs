@@ -933,8 +933,16 @@ impl<'a> Typer<'a> {
             // Nothing inside a payload widens: "a `list<Child>` is no
             // `list<Base>`".
             Type::Atomic(parent) => {
-                matches!(ty, Type::Atomic(child)
-                    if self.inherits(child, parent) || self.stated_as(child, parent))
+                let Type::Atomic(child) = ty else {
+                    return false;
+                };
+                // TYPE-3, TYPE-14: an optional whole struct retains
+                // the same parent relation for every present value.
+                let (child, parent) = match (&**child, &**parent) {
+                    (Type::Nullable(child), Type::Nullable(parent)) => (child, parent),
+                    _ => (child, parent),
+                };
+                self.inherits(child, parent) || self.stated_as(child, parent)
             }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
