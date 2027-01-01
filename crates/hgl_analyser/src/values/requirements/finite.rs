@@ -117,19 +117,16 @@ impl Typer<'_> {
             return ty;
         };
         // TYPE-12: the fields of a struct may make it non-ordinary.
-        if super::super::omission_removed(self.env.program, ty) != ty {
-            return payload;
-        }
+        let omits = |ty: &Type| super::super::omission_removed(self.env.program, ty) != ty;
+        // GEN-7d, GEN-17: each admitted choice fixes the keys it names, so the
+        // choices say more than the type does while a key is open.
         let projections = self.atomic_input_projections(ty);
-        if !projections.is_empty()
-            && projections.iter().all(|projected| {
-                super::super::omission_removed(self.env.program, projected) != projected
-            })
-        {
-            payload
+        let omitted = if projections.is_empty() {
+            omits(ty)
         } else {
-            ty
-        }
+            projections.iter().all(omits)
+        };
+        if omitted { payload } else { ty }
     }
 
     /// GEN-7d: projected shapes for an optional input under each admitted

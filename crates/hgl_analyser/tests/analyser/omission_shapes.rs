@@ -181,7 +181,8 @@ struct Box<T> { member: T }
 /// GEN-7d, GEN-10d, GEN-17, TYPE-14: what the `?` of a generic input is, is
 /// asked of each choice that the `requires` leaves, through the fields of a
 /// struct too. A null is no value of the local that holds the input where one
-/// choice makes the `?` a mark of omission.
+/// choice makes the `?` a mark of omission. A connection that no choice of the
+/// key selects marks nothing, and a constant that selects nothing hides none.
 #[test]
 fn each_choice_of_a_requirement_says_what_a_null_is() {
     let mut source = r#"module m
@@ -193,6 +194,9 @@ struct Given<T> { held: First<1, T> }
 struct Own<T> { held: First<0, T> }
 struct Two<const k: i64, ...As, ...Ps> { left: tuple<...As>
     right: Ps[k] }
+struct Third<const k: i64, ...As, ...Bs, ...Cs> { first: As[k]
+    last: tuple<...Cs> }
+struct Tag<const n: i64> { value: i64 }
 struct Box<T> { member: T }
 "#
     .to_string();
@@ -222,6 +226,36 @@ struct Box<T> { member: T }
             rejected,
         ),
         ("const k: i64", "First<k, atomic<i64>>?", "k in {0, 1}", ""),
+        (
+            "const k: i64",
+            "Third<k, i64, str, atomic<list<i64>>, i64, i64>?",
+            "k in {0, 1}",
+            "",
+        ),
+        (
+            "const k: i64",
+            "Third<k, i64, str, atomic<list<i64>>, i64, i64>?",
+            "k in {1, 2}",
+            rejected,
+        ),
+        (
+            "const n: i64, T",
+            "Box<Two<0, Tag<n>, atomic<T>>>?",
+            "T in {Quote, Trade}",
+            rejected,
+        ),
+        (
+            "const n: i64, T",
+            "Box<Two<0, Tag<n>, atomic<T>>>?",
+            "T in {i64, str}",
+            "",
+        ),
+        (
+            "const n: i64, T",
+            "Box<Third<0, Tag<n>, atomic<T>, i64, i64>>?",
+            "T in {Quote, Trade}",
+            "",
+        ),
     ]
     .into_iter()
     .enumerate()
