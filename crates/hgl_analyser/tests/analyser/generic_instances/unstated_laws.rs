@@ -279,17 +279,22 @@ fn a_known_index_of_a_written_tuple_selects_its_entry() {
 
 /// EXPR-7, GEN-3, GEN-10d: an application of a struct reports an index that
 /// its arguments put outside a tuple as a call does, once, with no pack, with
-/// one, and with two that are bound separately (#3891).
+/// one on either side of the index's parameter, and with two that are bound
+/// separately (#3891).
 #[test]
 fn a_struct_application_reports_an_index_outside_a_written_tuple() {
     let declared = "struct Box<const m: i64> { x: i64 }\n\
         struct Plain<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
         struct One<const m: i64, ...Ps> requires (true, 5)[m] == 5 { mark: Box<m>\n p: tuple<...Ps> }\n\
+        struct Last<...Ps, const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
         struct Two<const m: i64, ...As, ...Bs> requires (true, 5)[m] == 5 { mark: Box<m>\n a: tuple<...As>\n b: tuple<...Bs> }\n";
     for (index, expected) in [("1", vec![]), ("2", vec!["type/tuple.index"])] {
         for made in [
             format!("Plain<{index}>(v: 1)"),
             "One(mark: mark, p: (1, true))".to_string(),
+            "One(mark: mark, p: ())".to_string(),
+            format!("Last<i64, bool, {index}>(v: 1)"),
+            format!("Last<{index}>(v: 1)"),
             "Two(mark: mark, a: (1,), b: (\"s\", true))".to_string(),
             "Two(mark: mark, a: (1, true), b: ())".to_string(),
         ] {

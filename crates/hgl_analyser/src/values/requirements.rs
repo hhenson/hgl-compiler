@@ -872,7 +872,7 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if let Some(report) = self.outside_applied_tuple(at, callee, generics) {
+        if let Some(report) = self.outside_applied_tuple(at, callee, (generics, &[])) {
             return report;
         }
         if let Some(why) = unvalued
@@ -886,17 +886,23 @@ impl<'a> Typer<'a> {
         .then(|| unjudged(program, callee, at, condition))
     }
 
-    /// [`Typer::outside_written_tuple`] with every argument known: `generics`
-    /// has one for each generic parameter of `callee`, a pack's among them.
+    /// [`Typer::outside_written_tuple`] with what a whole call or application
+    /// gives. GEN-10c: a struct's application can write its pack's types among
+    /// its arguments, so each is first placed at its parameter.
     fn outside_applied_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
-        generics: &[Argument],
+        given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
-        let parameters = holds::condition_parameters(self.env.program, callee)
-            .filter(|parameters| parameters.len() == generics.len())?;
-        let given: Vec<_> = generics.iter().cloned().map(Some).collect();
+        let program = self.env.program;
+        let (slots, _) = arguments_by_slot(program, callee, given);
+        let parameters = holds::condition_parameters(program, callee)
+            .filter(|parameters| parameters.len() == slots.len())?;
+        let given: Vec<_> = slots
+            .iter()
+            .map(|slot| (!matches!(slot, Argument::Type(Type::Unknown))).then(|| slot.clone()))
+            .collect();
         self.outside_written_tuple(at, callee, parameters, &given)
     }
 
@@ -1180,7 +1186,9 @@ impl<'a> Typer<'a> {
             }
             // EXPR-7: one that names no parameter is reported where it is
             // written.
-            None if let Some(report) = self.outside_applied_tuple(at, callee, generics) => {
+            None if let Some(report) =
+                self.outside_applied_tuple(at, callee, (generics, type_packs)) =>
+            {
                 match report {
                     Some(report) => report,
                     None => return true,
