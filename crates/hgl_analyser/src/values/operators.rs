@@ -771,7 +771,7 @@ impl<'a> Typer<'a> {
                 && self.env.call_of(argument.owner, argument.used).is_none()
                 && matches!(
                     self.env.written_of(argument.owner, argument.used),
-                    Some(Type::Unknown)
+                    Some(Type::Unknown | Type::Hole)
                 )
         })
     }

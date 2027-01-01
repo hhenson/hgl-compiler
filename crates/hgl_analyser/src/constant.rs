@@ -79,6 +79,7 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -160,6 +161,20 @@ pub(crate) use crate::program_tables::{
     CompareConstants, Comparison, ComparisonSelection, ComparisonSelections,
 };
 
+/// The constants worked out in one view of the program's candidates.
+#[derive(Default)]
+struct Worked {
+    /// The values, by module and declaration. A constant many others name is
+    /// read once.
+    known: RefCell<HashMap<(usize, usize), Result<Typed, Fault>>>,
+    /// The fields and entries of constants, by the owner and the use of each
+    /// read ([`parts`]).
+    parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// The constants that value functions compute, with their values, shared
+    /// by the readings made to work one out ([`computed`]).
+    settled: Rc<RefCell<HashMap<(usize, usize), Typed>>>,
+}
+
 /// What following the constants of modules keeps (UNIT-13: "The
 /// constant has that one value wherever it is read").
 #[derive(Default)]
@@ -189,12 +204,8 @@ pub(crate) struct Constants {
     /// on itself, which is reported as that (`constant.cycle`), ends
     /// here.
     following: RefCell<Vec<(usize, usize)>>,
-    /// The values worked out, by module and declaration. A constant many
-    /// others name is read once.
-    known: RefCell<HashMap<(usize, usize), Result<Typed, Fault>>>,
-    /// The fields and entries of constants worked out, by the owner and
-    /// the use of each read ([`parts`]).
-    parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// What is worked out in the view this reads in ([`Constants::see`]).
+    worked: RefCell<Rc<Worked>>,
     /// The reads of parts being worked out that name what an instance or a
     /// constructor gives, which `parts` does not keep.
     open_parts: RefCell<Vec<(OwnerId, Use)>>,
@@ -205,13 +216,10 @@ pub(crate) struct Constants {
     texts: RefCell<HashMap<(usize, usize), crate::octets::Octets>>,
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
-    /// The constants that value functions compute, with their values, shared
-    /// by the readings made to work one out ([`computed`]).
-    settled: Rc<RefCell<HashMap<(usize, usize), Typed>>>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
     left_out: RefCell<Followed>,
     /// What works out the constants of modules for a reader in another view
-    /// ([`Constants::released`]), shared by the readings made from this one.
+    /// ([`Constants::modules`]), shared by the readings made from this one.
     released: Rc<OnceCell<Constants>>,
     /// Where asked for, the brackets read for the place of a set or a
     /// dictionary, each with its owner and that type ([`bracket_warnings`]).
@@ -247,19 +255,24 @@ impl Constants {
     }
 
     /// What reads a declaration that sees the candidates of `view`, for a
-    /// reader that sees others: nothing worked out yet, and the same record of
-    /// folded struct literals. `None` where the reader sees those already.
+    /// reader that sees others: nothing worked out yet but what the ordinary
+    /// view has, and the same record of folded struct literals. `None` where
+    /// the reader sees those already.
     pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
         if self.left_out.borrow().view() == view {
             return None;
         }
+        let modules = self.modules();
         let apart = Self {
             defer_type_queries: self.defer_type_queries,
             folded_structs: self.folded_structs.clone(),
             released: self.released.clone(),
             ..Self::default()
         };
-        apart.see(view);
+        match view {
+            Some(_) => apart.see(view),
+            None => *apart.worked.borrow_mut() = modules.worked(),
+        }
         Some(apart)
     }
 
@@ -277,23 +290,56 @@ impl Constants {
         if unit.application || unit.declarations[declaration].test_only {
             return None;
         }
-        Some(self.released.get_or_init(|| Self {
-            defer_type_queries: self.defer_type_queries,
-            folded_structs: self.folded_structs.clone(),
-            ..Self::default()
-        }))
+        Some(self.modules())
+    }
+
+    /// What works out the constants of modules for the readers in other views
+    /// (TST-1). It shares what an ordinary reader has worked out, so that each
+    /// constant is worked out once (UNIT-13).
+    fn modules(&self) -> &Self {
+        self.released.get_or_init(|| {
+            let modules = Self {
+                defer_type_queries: self.defer_type_queries,
+                folded_structs: self.folded_structs.clone(),
+                ..Self::default()
+            };
+            if self.left_out.borrow().view().is_none() && self.reads_as_modules() {
+                *modules.worked.borrow_mut() = self.worked();
+            }
+            modules
+        })
+    }
+
+    /// Whether this reads a constant in the ordinary view as
+    /// [`Constants::modules`] does: nothing it defers, bounds or records
+    /// changes what it keeps.
+    fn reads_as_modules(&self) -> bool {
+        !self.defer_comparisons
+            && !self.by_origin
+            && self.followed.is_none()
+            && self.judging.is_none()
+            && self.brackets.is_none()
+    }
+
+    /// What is worked out in the view this reads in.
+    fn worked(&self) -> Rc<Worked> {
+        self.worked.borrow().clone()
     }
 
     /// Reads on as a call that sees the candidates of `view` does (TST-1,
     /// UNIT-14). What a constant is computed from may differ in another view,
-    /// so what was worked out in the last one is dropped.
+    /// so what was worked out in the last one is dropped. The ordinary view is
+    /// kept: it has the values of the modules' constants (UNIT-13).
     pub(crate) fn see(&self, view: Option<crate::TestCandidateScope>) {
         if self.left_out.borrow().view() == view {
             return;
         }
-        self.known.borrow_mut().clear();
-        self.parts.borrow_mut().clear();
-        self.settled.borrow_mut().clear();
+        // Made while this may still read in the ordinary view, to share it.
+        let modules = self.modules();
+        *self.worked.borrow_mut() = match view {
+            None if self.reads_as_modules() => modules.worked(),
+            _ => Rc::default(),
+        };
         *self.left_out.borrow_mut() = Followed::in_view(view);
     }
 
@@ -343,7 +389,8 @@ pub(crate) enum Fault {
     Mismatch(Option<Box<Type>>),
     /// It names a member its enum does not have (TYPE-7): what it names,
     /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    NoMember(String),
+    /// And the name alone, where it is one.
+    NoMember(String, Option<String>),
     /// It is `.member` where no enum is expected (TYPE-7: "With no enum
     /// type expected, `.member` rejects").
     NoEnum,
@@ -622,12 +669,16 @@ impl Fault {
                     "EXPR-5",
                 )
             }
-            Fault::NoMember(what) => crate::error(
+            Fault::NoMember(what, name) => crate::error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
                 format!("`{expected}` has no member {what}"),
                 "TYPE-7",
+            )
+            .seeking(
+                name.as_deref().unwrap_or_default(),
+                name.as_ref().and_then(|_| among_members(expected)),
             ),
             Fault::NoEnum => crate::error(
                 Category::Type,
@@ -2208,10 +2259,11 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         );
     }
     let constants = scope.constants;
-    if let Some(known) = constants.known.borrow().get(&key) {
+    let worked = constants.worked();
+    if let Some(known) = worked.known.borrow().get(&key) {
         return known.clone();
     }
-    if let Some(settled) = constants.settled.borrow().get(&key) {
+    if let Some(settled) = worked.settled.borrow().get(&key) {
         return Ok(settled.clone());
     }
     // A constant whose value depends on itself is reported as that
@@ -2222,7 +2274,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
     let depth = constants.following.borrow().len();
     let mut pending = vec![key];
     while let Some(&top) = pending.last() {
-        if constants.known.borrow().contains_key(&top) {
+        if worked.known.borrow().contains_key(&top) {
             pending.pop();
             continue;
         }
@@ -2232,7 +2284,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         let named: Vec<(usize, usize)> = names_constants(scope, top)
             .into_iter()
             .filter(|named| {
-                !constants.known.borrow().contains_key(named)
+                !worked.known.borrow().contains_key(named)
                     && !constants.following.borrow().contains(named)
             })
             .filter(|&named| {
@@ -2253,7 +2305,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         #[cfg(test)]
         EVALUATED.with_borrow_mut(|all| all.push((top, constants.left_out.borrow().view())));
         let read = computed::by_name(scope, || constant_expression(scope, top));
-        constants.known.borrow_mut().insert(top, read);
+        worked.known.borrow_mut().insert(top, read);
         constants
             .following
             .borrow_mut()
@@ -2261,7 +2313,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         pending.pop();
     }
     constants.following.borrow_mut().truncate(depth);
-    constants
+    worked
         .known
         .borrow()
         .get(&key)
@@ -2978,7 +3030,7 @@ pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<C
 fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<ConstantValue, Fault> {
     match members(program, of) {
         Some(members) if !members.iter().any(|member| member.name == name) => {
-            Err(Fault::NoMember(format!("`{name}`")))
+            Err(Fault::NoMember(format!("`{name}`"), Some(name.to_string())))
         }
         Some(_) => Ok(member_of(enum_of(program, of), name)),
         None => Ok(ConstantValue::Unevaluated),
@@ -3113,12 +3165,12 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
             members
                 .iter()
                 .find(|member| member.value == Some(number))
-                .ok_or_else(|| Fault::NoMember(format!("numbered {number}")))?
+                .ok_or_else(|| Fault::NoMember(format!("numbered {number}"), None))?
         }
         ConstantValue::Str(name) => members
             .iter()
             .find(|member| member.name == name)
-            .ok_or_else(|| Fault::NoMember(format!("named `{name}`")))?,
+            .ok_or_else(|| Fault::NoMember(format!("named `{name}`"), Some(name.clone())))?,
         // Of a generic value parameter: which member is known once it
         // is given a value.
         given @ (ConstantValue::Parameter { .. }

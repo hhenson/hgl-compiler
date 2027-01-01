@@ -386,17 +386,15 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         constants.open_parts.borrow_mut().pop();
         return read;
     }
-    if let Some(known) = constants.parts.borrow().get(&key) {
+    let worked = constants.worked();
+    if let Some(known) = worked.parts.borrow().get(&key) {
         return known.clone();
     }
     // A default that reads itself is reported as that (UNIT-8), and ends
     // here.
-    constants
-        .parts
-        .borrow_mut()
-        .insert(key, Err(Fault::Reported));
+    worked.parts.borrow_mut().insert(key, Err(Fault::Reported));
     let read = read_part(at, scope);
-    constants.parts.borrow_mut().insert(key, read.clone());
+    worked.parts.borrow_mut().insert(key, read.clone());
     read
 }
 
@@ -2926,7 +2924,7 @@ fn first_name(at: At, scope: &Scope) -> Option<(usize, usize)> {
     let key = names_constant_of(at.to(walk::ungrouped(at.body, at.used)), scope)?;
     // The reader that works it out is the one that keeps its names.
     let constants = (scope.constants.released(scope.program, key)).unwrap_or(scope.constants);
-    if !constants.known.borrow().contains_key(&key) {
+    if !constants.worked().known.borrow().contains_key(&key) {
         // Working it out finds what it names.
         module_constant(scope, key).ok()?;
     }

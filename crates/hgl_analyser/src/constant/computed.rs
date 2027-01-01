@@ -26,8 +26,8 @@ use hgl_diagnostics::Location;
 
 use super::operator_calls::named;
 use super::{
-    At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
-    parts, value, worked_out, written_type,
+    At, Constants, Fault, Scope, Typed, Worked, body_of, bound, fails_to_evaluate, fit,
+    names_constant_of, parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
     Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
@@ -303,6 +303,12 @@ pub(crate) fn skipped_in_argument(
 
 /// What a reading of its own keeps that reads on in `scope`.
 fn apart(scope: &Scope) -> Constants {
+    // UNIT-13: made by the reader that may share its own values with it.
+    scope.constants.modules();
+    let worked = Worked {
+        settled: scope.constants.worked().settled.clone(),
+        ..Worked::default()
+    };
     Constants {
         defer_type_queries: scope.constants.defer_type_queries,
         folded_structs: scope.constants.folded_structs.clone(),
@@ -310,7 +316,7 @@ fn apart(scope: &Scope) -> Constants {
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
         )),
-        settled: scope.constants.settled.clone(),
+        worked: RefCell::new(Rc::new(worked)),
         released: scope.constants.released.clone(),
         ..Constants::default()
     }
@@ -396,8 +402,8 @@ pub(super) fn of_constant(
     let Some(read) = settled(read, ty, scope) else {
         return Ok(hold(Some(needs_offset)));
     };
-    let mut kept = scope.constants.settled.borrow_mut();
-    kept.insert(key, read.clone());
+    let worked = scope.constants.worked();
+    worked.settled.borrow_mut().insert(key, read.clone());
     Ok(read)
 }
 

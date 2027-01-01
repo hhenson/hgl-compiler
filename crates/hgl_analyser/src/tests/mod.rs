@@ -862,25 +862,41 @@ fn a_tests_constant_reads_the_modules_once() {
     let (base, k, copy) = (constant("BASE"), constant("K"), constant("COPY"));
     let tests = crate::TestCandidateScope::of(&program, module, true);
     assert!(tests.is_some());
-    let constants = Constants::default();
-    constants.see(tests);
-    let scope = Scope {
-        program: &program,
-        file: files[0].file,
-        parameter: &|_| None,
-        arguments: &[],
-        type_packs: &[],
-        present: &[],
-        constants: &constants,
-    };
-    EVALUATED.take();
-    assert!(!fails_to_evaluate(&scope, constant("AGAIN")));
-    let evaluated = EVALUATED.take();
-    assert!(evaluated.contains(&(copy, tests)), "{evaluated:?}");
-    let of_module: Vec<_> = (evaluated.iter().copied())
-        .filter(|(key, _)| [base, k].contains(key))
-        .collect();
-    assert_eq!(of_module, [(base, None), (k, None)]);
+    // `signatures::constant_failures` reads ordinary and test declarations with
+    // one reader, in the order they are written.
+    for ordinary_first in [false, true] {
+        let constants = Constants::default();
+        let fails = |constants: &Constants, key| {
+            let scope = Scope {
+                program: &program,
+                file: files[0].file,
+                parameter: &|_| None,
+                arguments: &[],
+                type_packs: &[],
+                present: &[],
+                constants,
+            };
+            fails_to_evaluate(&scope, key)
+        };
+        EVALUATED.take();
+        if ordinary_first {
+            assert!(!fails(&constants, k));
+        }
+        constants.see(tests);
+        assert!(!fails(&constants, constant("AGAIN")));
+        let ordinary = constants.apart_in(None).unwrap();
+        assert!(!fails(&ordinary, k));
+        constants.see(None);
+        assert!(!fails(&constants, k));
+        let apart = constants.apart_in(tests).unwrap();
+        assert!(!fails(&apart, constant("AGAIN")));
+        let evaluated = EVALUATED.take();
+        assert!(evaluated.contains(&(copy, tests)), "{evaluated:?}");
+        let of_module: Vec<_> = (evaluated.iter().copied())
+            .filter(|(key, _)| [base, k].contains(key))
+            .collect();
+        assert_eq!(of_module, [(base, None), (k, None)], "{ordinary_first}");
+    }
 }
 
 /// #1653: the analysed program can outlive its parser inputs and move

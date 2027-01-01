@@ -184,8 +184,9 @@ where its item is, or changes:
 - an interface, an adaptor, a part of a native declaration, a run statement,
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
-- a store key that the surviving source uses with another type (TIME-12):
-  this case is read twice
+- a store key that the surviving source uses with another type in the same
+  program (TIME-12): this case is read twice. Another application is another
+  program (UNIT-14)
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
@@ -360,7 +361,8 @@ microseconds, and values:
   the order written (EXPR-2). For an input that is in the closure that wires the run.
 - `Running::keep` makes a run whose recording the test reads later: a `let` of an
   `eval`, one compared with such values, or one with a key that counts from a start
-  known only then. `Recording` is compared, replayed at its instants or given to a
+  known only then. So is one that is compared with another or after options (EXPR-13).
+  `Recording` is compared, replayed at its instants or given to a
   `const fn` (TST-16).
 - Declined, so that the test is `not run`: a trace taken from another `eval` in the
   call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
@@ -375,6 +377,8 @@ datetime keys relative to that start. The test host compares the publications
 of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
+A `Recording` that is made for a comparison with another has the changes alone. Any other
+has what the result held after each too.
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
 the first differing offset and both values after a successful run. A run that

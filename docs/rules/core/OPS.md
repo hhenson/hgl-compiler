@@ -235,7 +235,8 @@ hgraph: done
 hgl-rust: partial
 
 - Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
-- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
+- One over an operation that the program declares is written in the program's crate (GEN-16, #5308). Tests, of an atomic struct and an atomic list: `identity_arithmetic_of_atomic_structs`, `identity_arithmetic_reads_a_literal_beside_an_atomic`.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307).
 
 ## OPS-10
 
