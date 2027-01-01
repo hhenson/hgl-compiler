@@ -565,7 +565,7 @@ fn a_list_the_name_sizes_has_the_size_of_its_pass() {
         "    for i in 1..<3 { let row: list<f64, i> = [a] }\n",
         "}\n",
     ));
-    let message = "and the type written for it is `list<f64, 2>`";
+    let message = "this has 1 entry, and a `list<f64, 2>` has 2";
     assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
     assert!(wrong.report.contains(message), "{}", wrong.report);
 }
