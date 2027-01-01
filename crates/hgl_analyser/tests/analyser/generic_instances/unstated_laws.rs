@@ -164,6 +164,263 @@ fn a_callback_pack_leaves_an_unstated_law_and_its_dependent_unresolved() {
     }
 }
 
+/// GEN-3c, GEN-10b: a stated law and the `m` that the callback's pack
+/// supplies give `k` its value, whichever conjunct is written first and
+/// whether or not the call's place is known (#3891).
+#[test]
+fn a_callback_pack_and_a_stated_law_supply_a_dependent_value() {
+    let any = "any T in types(Ts) { T == Box<m> }";
+    for (value, expected) in [
+        ("[law][m]", true),
+        ("[!law, law][m]", false),
+        ("([!law, law])[m - 1]", true),
+        ("(1, !law)[m + 1]", false),
+        ("[[!law], [law]][m][0]", false),
+    ] {
+        for requires in [
+            format!("{any} && k == {value}"),
+            format!("{value} == k && {any}"),
+        ] {
+            let source = format!(
+                "struct Box<const m: i64> {{ x: i64 }}\n\
+                 const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+                 const fn h(x: Box<0>) -> i64 => 1\n\
+                 const fn f<const m: i64, const law: bool = associative(op), const k: bool, ...Ts>(op: const fn(i64, i64) -> i64, g: const fn(...{{Ts}}) -> i64) -> i64 requires {requires} => 1\n\
+                 const fn known(op: const fn(i64, i64) -> i64) -> i64 => f{{law: true}}(op, h)\n\
+                 const fn late(op: const fn(i64, i64) -> i64) -> i64 => tell(f{{law: true}}(op, h), 1)\n"
+            );
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            for caller in ["known", "late"] {
+                assert_eq!(
+                    flags(&checked, body(&checked, caller), "f"),
+                    [true, expected],
+                    "{caller}: {source}"
+                );
+            }
+        }
+    }
+}
+
+/// GEN-3, GEN-3c, EXPR-7: an entry of a list or a tuple written in a
+/// `requires` binds and tests with no callback too. One outside the list
+/// offers nothing (#3891).
+#[test]
+fn an_entry_of_a_written_list_binds_and_tests() {
+    let source = "const fn f<const m: i64, const k: i64>() -> i64 requires k == [7, 9][m] => k\n\
+         const fn g<const k: i64>() -> i64 requires k == (true, 5)[1] => k\n\
+         const fn bound() -> i64 => f<0>() + f<1>() + f<-1>() + g()\n\
+         const fn given() -> i64 => f<1, 9>() + g<5>()\n";
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (call, code) in [
+        ("f<1, 7>()", "constraint/requires.unmet"),
+        ("g<1>()", "constraint/requires.unmet"),
+        ("f<2>()", "type/generic.unresolved"),
+    ] {
+        let checked = module(&format!("{source}const fn refused() -> i64 => {call}\n"));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-3c.1, EXPR-7: an argument the call has resolved is a known position of
+/// a tuple, and selects the element's type. One outside the tuple is rejected
+/// at the call, and where it is written if it names no parameter (#3891).
+#[test]
+fn a_known_index_of_a_written_tuple_selects_its_entry() {
+    let pick =
+        "const fn pick<const m: i64, const k: i64>() -> i64 requires k == (true, 5)[m] => k\n";
+    let flag =
+        "const fn flag<const m: i64, const k: bool>() -> bool requires k == (true, 5)[m] => k\n";
+    let fixed = "const fn fixed<const k: i64>() -> i64 requires k == (true, 5)[2] => k\n";
+    let inner = "const fn inner<const m: i64, const k: i64>() -> i64 requires k == ((4, 5), true)[0][m] => k\n";
+    for (source, codes) in [
+        (
+            format!("{pick}const fn a() -> i64 => pick<1>() + pick<-1>() + pick<1, 5>()\n"),
+            vec![],
+        ),
+        (format!("{flag}const fn a() -> bool => flag<0>()\n"), vec![]),
+        (
+            format!("{pick}const fn a() -> i64 => pick<1, 6>()\n"),
+            vec!["constraint/requires.unmet"],
+        ),
+        (
+            format!("{pick}const fn a() -> i64 => pick<2>()\n"),
+            vec!["type/tuple.index"],
+        ),
+        (
+            format!("{pick}const fn a() -> i64 => pick<-3, 5>()\n"),
+            vec!["type/tuple.index"],
+        ),
+        (
+            format!("{inner}const fn a() -> i64 => inner<1>() + inner<-2, 4>()\n"),
+            vec![],
+        ),
+        (
+            format!("{inner}const fn a() -> i64 => inner<2>()\n"),
+            vec!["type/tuple.index"],
+        ),
+        (fixed.to_string(), vec!["type/tuple.index"]),
+        (
+            format!("{fixed}const fn a() -> i64 => fixed() + fixed<5>()\n"),
+            vec!["type/tuple.index"],
+        ),
+    ] {
+        let checked = module(&source);
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(found, codes, "{source}: {}", checked.report);
+    }
+}
+
+/// EXPR-7, GEN-3, GEN-10d: an application of a struct reports an index that
+/// its arguments put outside a tuple as a call does, once, with no pack, with
+/// one on either side of the index's parameter, and with two that are bound
+/// separately (#3891).
+#[test]
+fn a_struct_application_reports_an_index_outside_a_written_tuple() {
+    let declared = "struct Box<const m: i64> { x: i64 }\n\
+        struct Plain<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
+        struct One<const m: i64, ...Ps> requires (true, 5)[m] == 5 { mark: Box<m>\n p: tuple<...Ps> }\n\
+        struct Last<...Ps, const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
+        struct Two<const m: i64, ...As, ...Bs> requires (true, 5)[m] == 5 { mark: Box<m>\n a: tuple<...As>\n b: tuple<...Bs> }\n";
+    for (index, expected) in [("1", vec![]), ("2", vec!["type/tuple.index"])] {
+        for made in [
+            format!("Plain<{index}>(v: 1)"),
+            "One(mark: mark, p: (1, true))".to_string(),
+            "One(mark: mark, p: ())".to_string(),
+            format!("Last<i64, bool, {index}>(v: 1)"),
+            format!("Last<{index}>(v: 1)"),
+            "Two(mark: mark, a: (1,), b: (\"s\", true))".to_string(),
+            "Two(mark: mark, a: (1, true), b: ())".to_string(),
+        ] {
+            let source = format!(
+                "{declared}const fn e(mark: Box<{index}>) -> bool {{ let s = {made}\n return true\n}}\n"
+            );
+            let checked = module(&source);
+            let found: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(found, expected, "{source}: {}", checked.report);
+        }
+    }
+}
+
+/// EXPR-7, GEN-3, ERR-9: applications in one annotation share its place. An
+/// index outside a tuple is reported for each that has one, once for a repeat,
+/// and hides no other application's unmet `requires` (#3891).
+#[test]
+fn each_application_in_an_annotation_reports_its_own_index() {
+    let declared = "struct Indexed<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
+        struct Other<const m: i64> requires (5, true, 5)[m] == 5 { v: i64 }\n\
+        struct Pick<const row: i64, const i: i64> requires ((4,), (5, 6))[row][i] == 5 { v: i64 }\n\
+        struct Flag<const b: bool> requires b == true { v: i64 }\n";
+    let (index, unmet) = ("type/tuple.index", "constraint/requires.unmet");
+    for (annotation, expected) in [
+        ("tuple<Indexed<1>, Flag<true>>", vec![]),
+        ("tuple<Indexed<2>, Flag<false>>", vec![unmet, index]),
+        ("tuple<Flag<false>, Indexed<2>>", vec![unmet, index]),
+        ("tuple<Indexed<2>, Indexed<3>>", vec![index, index]),
+        ("tuple<Indexed<3>, Other<3>>", vec![index, index]),
+        ("tuple<Indexed<2>, Indexed<2>>", vec![index]),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn e(x: {annotation}) -> i64 => 1\n"
+        ));
+        let mut found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{annotation}: {}", checked.report);
+    }
+    // One index with one value, in two tuples of different lengths.
+    let checked = module(&format!(
+        "{declared}const fn e(x: tuple<Pick<0, 2>, Pick<1, 2>, Pick<1, 2>>) -> i64 => 1\n"
+    ));
+    let codes: Vec<_> = (checked.findings.iter())
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(codes, [index, index], "{}", checked.report);
+    for bounds in ["one of -1 to 0", "one of -2 to 1"] {
+        let found = checked.report.matches(bounds).count();
+        assert_eq!(found, 1, "{bounds}: {}", checked.report);
+    }
+}
+
+/// ERR-9: an index whose evaluation fails is no position outside the tuple.
+/// The read fails as one of a list does (#3891).
+#[test]
+fn a_failed_index_of_a_written_tuple_fails_as_one_of_a_list() {
+    let codes = |literal: &str| {
+        let checked = module(&format!(
+            "struct Failed<const m: i64> requires {literal}[1 // m] == 5 {{ v: i64 }}\n\
+             const fn e(x: Failed<0>) -> i64 => 1\n"
+        ));
+        let codes = checked.findings.iter().map(|finding| finding.code.clone());
+        codes.collect::<Vec<_>>()
+    };
+    let list = codes("[5, 5]");
+    assert!(!list.is_empty());
+    assert_eq!(codes("(5, 5)"), list);
+}
+
+/// GEN-3c, GEN-10b, EXPR-7: the cheat sheet's rows and the sized-batches
+/// example, read from their sources, give the entries they show. The example
+/// refuses a batch that its table has no entry for (#3891).
+#[test]
+fn the_documented_table_reads_select_their_entries() {
+    let sheet = include_str!("../../../../../docs/cheat-sheet/language.hgl");
+    let example = include_str!("../../../../../examples/sized-batches/sized_batches.hgl");
+    // The declaration named, up to the blank line or the next declaration.
+    let declaration = |source: &'static str, name: &str| {
+        let start = source
+            .find(&format!("const fn {name}<"))
+            .expect("the documented declaration");
+        let rest = &source[start..];
+        let end = rest[1..].find("\nconst fn ").map(|end| end + 1);
+        let blank = rest.find("\n\n");
+        &rest[..end.into_iter().chain(blank).min().unwrap_or(rest.len())]
+    };
+    let declared = [
+        declaration(sheet, "chosen_entry"),
+        declaration(sheet, "tuple_entry"),
+        declaration(example, "smoothing_span"),
+    ]
+    .join("\n");
+    let checked = module(&format!(
+        "{declared}\n\
+         const fn entries() -> i64 => chosen_entry<1>() + tuple_entry()\n\
+         const fn pair(batch: list<f64, 2>) -> i64 => smoothing_span(\"morning\", batch)\n\
+         const fn trio(batch: list<f64, 3>) -> i64 => smoothing_span(\"evening\", batch)\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, name, expected) in [
+        ("entries", "chosen_entry", vec![1, 9]),
+        ("entries", "tuple_entry", vec![5]),
+        ("pair", "smoothing_span", vec![2, 5]),
+        ("trio", "smoothing_span", vec![3, 20]),
+    ] {
+        let values: Vec<_> = constant_arguments(&checked, body(&checked, caller), name)
+            .into_iter()
+            .map(|value| match value {
+                ConstantValue::Int(value) => value,
+                other => panic!("{name} in {caller}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(values, expected, "{name} in {caller}");
+    }
+    for width in [0, 4] {
+        let checked = module(&format!(
+            "{declared}\nconst fn refused(batch: list<f64, {width}>) -> i64 => smoothing_span(\"late\", batch)\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{width}: {}", checked.report);
+    }
+}
+
 /// Checks the unresolved names in declaration order and the note for the law default.
 fn check_unresolved_law_and_dependent(source: &str, names: &str) {
     let checked = module(source);

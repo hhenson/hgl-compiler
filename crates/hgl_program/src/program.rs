@@ -1292,7 +1292,7 @@ const _: fn(&Program, &Module) = |program, module| {
 };
 
 /// The typing, read. A field that only this crate sees is read by a method for its
-/// question, such as [`Program::declared_test`].
+/// question, such as [`Program::declared_test`] or [`Program::retained_operand`].
 impl Program {
     /// UNIT-14: the program as each application reads it, where they differ.
     pub fn application_views(&self) -> &[Program] {
@@ -1439,7 +1439,8 @@ impl Program {
 }
 
 /// The typing of one module, read. A list with an entry for each declaration is in the
-/// order of [`Module::declarations`].
+/// order of [`Module::declarations`]. The written types, with what typing resolved, are
+/// read by [`Module::annotations`], [`Module::annotation`] and [`Module::keyed_annotations`].
 impl Module {
     /// CTRL-16: the written types that each pass of a loop has for itself.
     pub fn pass_types(&self) -> &HashMap<OwnerId, Vec<WrittenType>> {
@@ -2361,4 +2362,96 @@ pub struct PreludeName {
     pub name: String,
     /// Where it is used.
     pub at: Location,
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_diagnostics::Diagnostics;
+
+    use super::*;
+
+    /// Each method gives the field of its name: the same place in memory, not an
+    /// equal value.
+    macro_rules! reads {
+        ($of:ident, field: $($name:ident),*) => {
+            $(assert!(std::ptr::eq($of.$name(), &$of.$name), stringify!($name));)*
+        };
+        ($of:ident, slice: $($name:ident),*) => {
+            $(assert!(std::ptr::eq($of.$name(), $of.$name.as_slice()), stringify!($name));)*
+        };
+        ($of:ident, cell: $($name:ident),*) => {
+            $(assert!(std::ptr::eq(&*$of.$name(), &*$of.$name.borrow()), stringify!($name));)*
+        };
+    }
+
+    #[test]
+    fn each_typing_field_of_a_program_is_read_by_its_method() {
+        let program = Program::default();
+        reads!(program, field:
+            deferred_type_fits, callback_phase_bodies, graph_sources,
+            deferred_list_sizes, generic_field_loops, layout_queries,
+            comparisons, const_demands, changing_store_slots,
+            generic_store_bodies, generic_payload_bodies
+        );
+        reads!(program, slice: application_views, dispatch_tables, instance_sites);
+        reads!(program, cell:
+            selected_store_routes, store_input_contexts, selected_const_demands,
+            instance_set, given_entries, requirement_uses, rejected_instances,
+            equalities, private_operator_uses, reported_parts, judged_branches,
+            skipped_branches
+        );
+        // Its name is taken by a method of the analyser.
+        let deferred = program.all_deferred_uses();
+        assert!(std::ptr::eq(&*deferred, &*program.deferred_uses.borrow()));
+        assert_eq!(program.witness_paths(), None);
+        program.witness_paths.set(Some(3));
+        assert_eq!(program.witness_paths(), Some(3));
+    }
+
+    #[test]
+    fn each_typing_field_of_a_module_is_read_by_its_method() {
+        let store = crate::body::test_inputs::store("module m\n");
+        let mut program = crate::assemble::assemble(&store, &[], &mut Diagnostics::new());
+        let module = &mut program.modules[0];
+        // An empty list has no memory of its own, so lists of one type are filled.
+        let body = Body {
+            locals: Vec::new(),
+            statements: Vec::new(),
+        };
+        for bodies in [
+            &mut module.bodies,
+            &mut module.test_bodies,
+            &mut module.bind_bodies,
+        ] {
+            *bodies = vec![Some(body.clone())];
+        }
+        for calls in [
+            &mut module.selecting,
+            &mut module.expect_selecting,
+            &mut module.default_selecting,
+        ] {
+            *calls = vec![Vec::new()];
+        }
+        module.store_body = Some(body.clone());
+        let at = module.files[0].path_at;
+        module.written = vec![WrittenType {
+            at,
+            ty: Type::Signal,
+        }];
+        module.resolve_annotation(0, Type::TypeValue);
+
+        let module = &program.modules[0];
+        reads!(module, field: pass_types);
+        reads!(module, slice:
+            instantiation_requests, bodies, test_bodies, constants, bind_bodies,
+            defaults, expectations, selecting, expect_selecting,
+            default_selecting, direct_anonymous, graph_return_checks
+        );
+        reads!(module, cell: warning_reads);
+        assert!(module.run_body().is_none());
+        assert_eq!(module.store_body(), Some(&body));
+        // TYPE-18: the type that typing resolved.
+        let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
+        assert_eq!(written, [&Type::TypeValue]);
+    }
 }

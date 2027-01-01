@@ -51,6 +51,29 @@ impl Runs {
         self.0.iter().copied()
     }
 
+    /// True where no number is in the set.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The numbers in both sets.
+    pub(super) fn both(&self, other: &Runs) -> Self {
+        let mut both = Self::default();
+        for run in other.iter().flat_map(|run| self.within(run).0) {
+            both.add(run);
+        }
+        both
+    }
+
+    /// The numbers of the set that are not in `other`.
+    pub(super) fn without(&self, other: &Runs) -> Self {
+        let mut left = self.clone();
+        for run in other.iter() {
+            left.remove(run);
+        }
+        left
+    }
+
     /// Adds the numbers in `run`. True where one of them is new.
     pub(super) fn add(&mut self, mut run: Run) -> bool {
         if self.0.iter().any(|own| own.0 <= run.0 && run.1 <= own.1) {
