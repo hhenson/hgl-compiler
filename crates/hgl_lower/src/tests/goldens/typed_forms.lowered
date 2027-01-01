@@ -1,0 +1,10 @@
+statement do: 7
+statement none: 7
+statement set: 4
+statement set part: 1
+statement var: 6
+value make: 1
+value member: 6
+value none: 5
+value outcome: 3
+value part: 4

@@ -440,7 +440,7 @@
                     options: None,
                   }
       return: error = captured %0 error @0:299..333
-=== nodes 2
+=== nodes 2 typed statements 0 values 0 planned statements 0 values 0
 --- m node `unread` @0:164..170 line 6
   main#0: i64 Input
   other#1: i64 Input

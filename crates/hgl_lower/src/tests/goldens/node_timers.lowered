@@ -402,7 +402,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 4
+=== nodes 4 typed statements 2 values 0 planned statements 2 values 0
 --- m node `dormant` @0:106..113 line 5
   value#0: i64 Input
   input #0
