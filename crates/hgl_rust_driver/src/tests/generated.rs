@@ -642,7 +642,7 @@ test written_order {
 }
 test input { eval passed(x: [per_lot(0)]) }
 test expectation { assert eval passed(x: [1]) == [per_lot(0)] }
-test time {
+test key {
     var lots = 0
     eval passed(x: [lasting(lots): 1])
 }

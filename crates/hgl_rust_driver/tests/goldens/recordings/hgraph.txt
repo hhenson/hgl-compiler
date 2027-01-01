@@ -9,9 +9,9 @@ cell 1 4
 ended
 passed
 test demo.recordings::failing_cells
-eval 23
+eval 22
 broke numeric.division_by_zero
-eval 29
+eval 28
 cell 0 6
 ended
 passed
@@ -23,7 +23,7 @@ ended
 eval 36
 cell 3 3
 ended
-eval 38
+eval 37
 broke trace.before_start
 passed
 test demo.recordings::kept_recordings
@@ -47,6 +47,6 @@ eval 52
 cell 0 7
 cell 2 8
 ended
-eval 54
+eval 53
 broke trace.before_start
 passed
