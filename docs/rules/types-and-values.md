@@ -847,6 +847,9 @@ hgraph: partial
   `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
   from a delta and routes its reply by that key.
+- Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
+  `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
+  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -867,7 +870,9 @@ hgraph: partial
   (TYPE-16, #1605).
 - A delta that removes a field or a position withdraws it alone, and the last one
   takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
-- Left: a standalone nullable tuple with service ID positions, a nullable
+- Left: a `Shape?` connection given to or by a `capture` or an ordered `reduce`, or given to a
+  `dispatch` (#5250), and the nullable of an abstract struct with no field;
+  a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,

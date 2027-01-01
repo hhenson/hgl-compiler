@@ -755,12 +755,12 @@ fn plain_abstract_connections_cross_graph_boundaries() {
     }
 }
 
-/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct as the one
-/// endpoint it is, and one of a concrete struct by its children.
+/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct by the fields
+/// it declares, as it asks one of a concrete struct.
 #[test]
-fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
-    let named = |declared: &str| {
-        written(&format!(
+fn a_nullable_of_an_abstract_struct_is_held_by_its_fields() {
+    for declared in ["Shape", "Round"] {
+        let unit = written(&format!(
             "module m\n\
              abstract struct Shape {{ name: str }}\n\
              struct Round : Shape {{ radius: f64 }}\n\
@@ -770,16 +770,46 @@ fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
              \x20       return s.name\n\
              \x20   }}\n\
              }}\n"
-        ))
-    };
-    let whole = named("Shape");
-    assert!(whole.contains("::hglrt::fn_valid("), "{whole}");
-    assert!(whole.contains("::hglrt::nullable_payload("), "{whole}");
-    for absent in ["::hglrt::fn_all_valid(", "::hglrt::held_view("] {
-        assert!(!whole.contains(absent), "{absent}\n{whole}");
+        ));
+        for expected in [
+            "::hglrt::null_or<",
+            "::hglrt::fn_all_valid(",
+            "::hglrt::fn_is_null",
+        ] {
+            assert!(unit.contains(expected), "no `{expected}`\n{unit}");
+        }
+        assert!(!unit.contains("::hglrt::nullable_payload("), "{unit}");
     }
-    let parted = named("Round");
-    assert!(parted.contains("::hglrt::fn_all_valid("), "{parted}");
+}
+
+/// TIME-9a.1-2: a graph keeps the struct given for a `Shape?`. A lifted call, a
+/// lifted test and a comparison read its whole value, and a null is wired with no
+/// struct.
+#[test]
+fn a_graph_gives_the_whole_value_of_an_abstract_nullable() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn title(s: Shape?) -> str => if s == null { \"\" } else { s.name }\n",
+        "fn titled(s: Shape?) -> str => title(s)\n",
+        "fn tested(s: Shape?) -> bool => s is Round\n",
+        "fn same(a: Shape?, b: Shape?) -> bool => a == b\n",
+        "fn named(s: Shape?) -> str => if s != null { s.name } else { \"\" }\n",
+        "fn told(s: Shape?) -> bool { when { return s == null } }\n",
+        "fn fixed(const s: Shape?) -> bool => told(s)\n",
+    ));
+    for expected in [
+        "::hglrt::composite_port(wiring_, whole_0",
+        "::hglrt::held_back_port(wiring_, ::hglrt::held_port(whole_0",
+        "(wiring_, ::hglrt::composite_port(wiring_, s_hgl, ",
+        "::hglrt::compare_given<::hgraph::TS<::std::optional<",
+        "::hglrt::GivenBranches<",
+        "::hglrt::held_port(s_hgl)",
+        "::hglrt::composite_constant<::hglrt::null_or<",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
 }
 
 /// ERR-7, FN-16: a saved reference must designate the original endpoint.

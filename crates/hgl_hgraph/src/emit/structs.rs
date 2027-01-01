@@ -1001,30 +1001,39 @@ enum Form {
     Atomic(String),
 }
 
+/// True where the abstract struct `ty` has a form as a plain connection
+/// (TIME-9a): the fields it declares, each a child. hgraph's held form of a
+/// generic struct applied to an atomic is not made for an abstract one. One with
+/// no field would never tick, as no child of the struct given is a child of it.
+/// TYPE-6: a field its value schema holds opaque (`closes_cycle`) has no child
+/// either.
+pub(super) fn plain_form(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    abstract_atomic(program, ty)
+        && !held_form(program, ty)
+        && fields_of(program, ty).is_some_and(|fields| {
+            !fields.is_empty()
+                && !fields.iter().any(|(member, field)| {
+                    closes_cycle(program, (*module, *declaration), &member.name, field)
+                })
+        })
+}
+
 /// The form of `ty` where this family writes it: the C++ type of its
 /// value and which form it is; its types noted where they are another
 /// module's.
 fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     let program = emitter.program;
     match ty {
-        // TIME-9a: a plain abstract struct has the fields it declares, each a
-        // child. hgraph's held form of a generic struct applied to an atomic
-        // is not made for an abstract one. One with no field would never tick,
-        // as no child of the struct given is a child of it. TYPE-6: a field its
-        // value schema holds opaque (`closes_cycle`) has no child either.
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => {
-            if bundled(program, ty).is_none()
-                && (!abstract_atomic(program, ty)
-                    || held_form(program, ty)
-                    || fields_of(program, ty)?.is_empty()
-                    || fields_of(program, ty)?.iter().any(|(member, field)| {
-                        closes_cycle(program, (*module, *declaration), &member.name, field)
-                    }))
-            {
+        Type::Named { .. } => {
+            if bundled(program, ty).is_none() && !plain_form(program, ty) {
                 return None;
             }
             Some(Form::Struct(emitter.named_type(ty)?))
