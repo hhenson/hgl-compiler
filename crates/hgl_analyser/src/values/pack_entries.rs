@@ -17,7 +17,7 @@ use crate::hir::{
     Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
 };
 use crate::key_types::UnstableFloats;
-use crate::known_constants::{Evaluated, Reader, ValueCalls, null_value};
+use crate::known_constants::{Reader, ValueCalls, null_value};
 use crate::layout_queries::LayoutChecks;
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
@@ -700,17 +700,9 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .collect();
         let program = self.env.program;
-        match Reader::new(program).condition_value(
-            &GuardCalls(program),
-            guard,
-            &generics,
-            Vec::new(),
-        ) {
-            Evaluated::Value(value) => Ok(value),
-            Evaluated::None | Evaluated::ReaderLimit | Evaluated::Unsupported => {
-                Err(Fault::NotConstant)
-            }
-        }
+        Reader::new(program)
+            .condition_value(&GuardCalls(program), guard, &generics, Vec::new())
+            .map_err(|_| Fault::NotConstant)
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
