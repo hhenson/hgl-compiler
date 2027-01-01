@@ -1,5 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
+use crate::composites::failure_type;
 use crate::nodes::{self, Cycle};
 use crate::windows::Window;
 use hgl_analyser::Type;
@@ -98,7 +99,10 @@ impl Writer<'_> {
             self.names.core,
         );
         let path = self.names.path(self.module, id, instance);
-        self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
+        // ERR-17.3, ERR-17.5. A false `expect` fails at the lifted call.
+        let placed = nodes::called_at(function, &place(self.lowered, self.module, at));
+        let body = format!("{path}({args}){placed}?");
+        self.adapt(ports, name, &key, at, result, &body)
     }
 
     /// FMT-6, FN-11. A lifted call of the native `format` is a node that writes
@@ -224,6 +228,12 @@ impl Writer<'_> {
         self.adapt(ports, "eq_", &key, lifted.at, Some("bool"), &body)
     }
 
+    /// The Rust type of a value that a lifted function takes or gives: a scalar, an
+    /// `error` or a `result` (TYPE-13).
+    fn lifted_type(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
+        failure_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_owned())
+    }
+
     pub(super) fn ports(
         &mut self,
         lifted: &Lifted,
@@ -306,7 +316,7 @@ impl Writer<'_> {
                     self.decline(at, format!("the window argument of `{name}`"));
                     return None;
                 }
-                ordered.push((slot, input, from, "()", Some(window.text())));
+                ordered.push((slot, input, from, "()".to_owned(), Some(window.text())));
                 continue;
             }
             // FN-11, FN-12. A set or a dictionary is given once it is valid.
@@ -319,7 +329,7 @@ impl Writer<'_> {
                     return None;
                 }
                 ports.guards.push(format!("let Some(p{slot}) = {read}"));
-                ordered.push((slot, input, from, "()", Some(endpoint)));
+                ordered.push((slot, input, from, "()".to_owned(), Some(endpoint)));
                 continue;
             }
             if any
@@ -336,17 +346,17 @@ impl Writer<'_> {
                     from = format!("default_arg_{slot}");
                 }
                 leaves.insert(slot, whole.leaves);
-                ordered.push((slot, input, from, "()", Some(whole.ty)));
+                ordered.push((slot, input, from, "()".to_owned(), Some(whole.ty)));
                 continue;
             }
             // OUT-1. A setting says which of the two it is.
             let ty = if stream {
-                "bool"
+                "bool".to_owned()
             } else {
-                self.scalar(types[slot], at)
+                self.lifted_type(types[slot], at)
             };
             let wire = if let Some(admit) = admission {
-                let wire_ty = self.scalar(&admit.input, at);
+                let wire_ty = self.lifted_type(&admit.input, at);
                 if admit.holds_back
                     || admit.entries.is_some()
                     || !input.reads.is_empty()
@@ -358,7 +368,7 @@ impl Writer<'_> {
                 let fallback = admit
                     .fallback
                     .as_ref()
-                    .map(|operand| self.fallback(operand, at, Some(ty)));
+                    .map(|operand| self.fallback(operand, at, Some(&ty)));
                 let port = format!("p{slot}");
                 let mut value = format!("{port}.value().cloned()");
                 if wire_ty != ty {
@@ -373,7 +383,10 @@ impl Writer<'_> {
                 } else {
                     ports.guards.push(format!("let Some({port}) = {value}"));
                 }
-                Some(wire_ty.to_owned())
+                Some(wire_ty)
+            } else if failure_type(types[slot]).is_some() {
+                self.decline(at, format!("a constant `{}` of `{name}`", types[slot]));
+                return None;
             } else {
                 None
             };
