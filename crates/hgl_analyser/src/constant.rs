@@ -166,8 +166,8 @@ pub(crate) struct Constants {
     /// Set while the operands of a read are judged for a failure
     /// ([`computed::or_failed`]), which goes down to each by itself. A read
     /// inside one then judges no more, so that nesting is not read over and
-    /// over.
-    judging: bool,
+    /// over, but where it is in the body of a function that one calls.
+    judging: Option<computed::Judging>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends

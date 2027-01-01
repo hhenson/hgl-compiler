@@ -45,6 +45,15 @@ fn expect(text: &str, findings: &[&str]) {
     assert_eq!(found(&checked), findings, "{}\n{text}", checked.report);
 }
 
+/// [`expect`] of `text`, which gives brackets to `len`: the warning that a set
+/// fits too is left out (GEN-5).
+fn expect_of_lengths(text: &str, findings: &[&str]) {
+    let checked = module(text);
+    let mut given = found(&checked);
+    given.retain(|finding| !finding.ends_with(" operator.sequence_reading"));
+    assert_eq!(given, findings, "{}\n{text}", checked.report);
+}
+
 /// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
 /// function that gives the size is rejected for, and then that size.
 fn expect_size_rejected(text: &str, body: &[&str], line: usize) {
@@ -4284,13 +4293,6 @@ fn an_integer_division_by_zero_beside_a_float_fails() {
 /// `len`, is evaluated, so an entry that is not read can fail the constant.
 #[test]
 fn an_unread_part_that_fails_is_a_constant_failure() {
-    // GEN-5: brackets given to `len` also draw the warning that a set fits.
-    let expect = |text: &str, findings: &[&str]| {
-        let checked = module(text);
-        let mut given = found(&checked);
-        given.retain(|finding| !finding.ends_with(" operator.sequence_reading"));
-        assert_eq!(given, findings, "{}\n{text}", checked.report);
-    };
     let shared = concat!(
         "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n",
         "struct Box<T> { value: T }\n",
@@ -4318,7 +4320,7 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
         "Pair(a: 1 // 0, b: 7).b",
         "len((1 // 0, [7])[1:][0])",
     ] {
-        expect(
+        expect_of_lengths(
             &format!("{shared}const X: i64 = {failing}\n"),
             &["12 constant.failure"],
         );
@@ -4333,11 +4335,17 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
         "len<list<i64>>([1, 2])",
         "Box(value: 1 // 1).value",
     ] {
-        expect(&format!("{shared}const X: i64 = {sound}\n"), &[]);
+        expect_of_lengths(&format!("{shared}const X: i64 = {sound}\n"), &[]);
     }
     // EXPR-35: a slice evaluates its whole operand, and its ends.
-    for failing in ["(1 // 0, 7)[1:]", "(7, 8)[1:(2 + 1 // 0)]"] {
-        let checked = module(&format!("const X: tuple<i64> = {failing}\n"));
+    for (ty, failing) in [
+        ("tuple<i64>", "(1 // 0, 7)[1:]"),
+        ("tuple<i64>", "(7, 8)[1:(2 + 1 // 0)]"),
+        ("tuple<i64>", "slice((1 // 0, 7), 1)"),
+        ("list<i64>", "slice([1 // 0, 7], 1)"),
+        ("list<i64>", "slice(begin: 1, sequence: [1 // 0, 7])"),
+    ] {
+        let checked = module(&format!("const X: {ty} = {failing}\n"));
         let given = found(&checked);
         assert!(
             given.contains(&"2 constant.failure".to_string()),
@@ -4347,17 +4355,87 @@ fn an_unread_part_that_fails_is_a_constant_failure() {
     }
     // GEN-8, EXPR-5: `f64` elements divide by zero under `.ieee` (NUM-12), by
     // the type that the call or the constructor writes.
-    expect(
+    expect_of_lengths(
         "struct Pair<T> {\n    a: T\n    b: T\n}\n\
          const X: i64 = len<list<f64>>([1.0, 1 // 0])\n\
          const Y: f64 = Pair<f64>(a: 1.0, b: 1 // 0).a\n",
         &[],
     );
     // EXPR-6: what a connective skips is not evaluated.
-    expect(
+    expect_of_lengths(
         "const X: bool = false && [1 // 0, 7][1] == 7\n\
          const Y: bool = true || len([1 // 0]) == 1\n\
          const Z: i64 = len([len([7]) == 1 || 1 // 0 == 1])\n",
+        &[],
+    );
+}
+
+/// UNIT-13, ERR-9, EXPR-2: a function that an operand calls is followed, and
+/// what its body reads is judged there, however deep the calls nest.
+#[test]
+fn an_unread_part_in_a_called_function_is_a_constant_failure() {
+    expect_of_lengths(
+        "const fn bad() -> i64 => [1 // 0, 7][1]\n\
+         const X: i64 = len([bad()])\n",
+        &["3 constant.failure"],
+    );
+    let deep = |last: &str| {
+        format!(
+            "const fn deep(n: i64) -> i64 => if n == 0 {{ [{last}, 7][1] }} \
+             else {{ len([deep(n - 1)]) }}\n\
+             const X: i64 = len([deep(3)])\n"
+        )
+    };
+    expect_of_lengths(&deep("1 // 0"), &["3 constant.failure"]);
+    expect_of_lengths(&deep("1 // 1"), &[]);
+    // Following a function ends at a limit, and then nothing is said.
+    expect_of_lengths(
+        "const fn far(n: i64) -> i64 => if n > 1000000 { 0 } else { len([far(n + 1)]) }\n\
+         const X: i64 = len([far(0)])\n",
+        &[],
+    );
+}
+
+/// EXPR-6, EXPR-20, ERR-9: after an operand that is not worked out, each that
+/// a chain must evaluate is judged. Only a plain connective skips one.
+#[test]
+fn a_chain_judges_each_mandatory_operand() {
+    let shared = "impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs\n";
+    let long = format!("len([len([7]){} + 1 // 0])", " + 1".repeat(100));
+    for failing in [
+        "len([true ||{strict: true} (len([7]) + 1 // 0 > 0)])",
+        "len([(len([7]) == 1 || true) == (1 // 0 == 1)])",
+        "len([(true || len([7]) == 1) && 1 // 0 == 1])",
+        long.as_str(),
+    ] {
+        expect_of_lengths(
+            &format!("{shared}const X: i64 = {failing}\n"),
+            &["3 constant.failure"],
+        );
+    }
+    for sound in [
+        "len([true || (len([7]) + 1 // 0 > 0)])",
+        "len([(false && len([7]) == 1) && 1 // 0 == 1])",
+    ] {
+        expect_of_lengths(&format!("{shared}const X: i64 = {sound}\n"), &[]);
+    }
+}
+
+/// GEN-2, EXPR-5, NUM-12: only a field of the same type parameter can make an
+/// integer literal an `f64`, and a type that is open in a size alone says what
+/// its elements are.
+#[test]
+fn a_field_fails_as_the_type_its_own_parameter_takes() {
+    let shared = concat!(
+        "struct Two<T, U> {\n    a: T\n    b: U\n}\n",
+        "struct Sized<const N: i64> { v: list<f64, N> }\n",
+    );
+    expect(
+        &format!("{shared}const X: f64 = Two(a: 1 // 0, b: 1.0).b\n"),
+        &["7 constant.failure"],
+    );
+    expect(
+        &format!("{shared}const X: f64 = Sized(v: [1.0, 1 // 0]).v[0]\n"),
         &[],
     );
 }

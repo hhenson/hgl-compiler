@@ -1751,16 +1751,25 @@ pub(super) fn inline_struct<'s>(
 /// known here.
 pub(super) type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
 
+/// What a constructor of a struct writes.
+pub(super) struct Constructed<'s> {
+    /// Each field, with the type it is declared with.
+    pub(super) fields: Inside<'s>,
+    /// Whether the struct has parents, whose fields name their parameters.
+    pub(super) inherits: bool,
+}
+
 /// Each field the constructor `at` of a struct writes, with the type it is
 /// declared with where that is known here: `{width: 3}` constructs what
 /// `expected`, the type of its place, is. A generic parameter of the struct
-/// is what that type gives it, or what the constructor writes for it (GEN-2).
+/// is what that type gives it, or what the constructor writes for it
+/// (GEN-2), and stays in the type where neither does.
 /// `None` where `at` constructs none.
 pub(super) fn constructed_fields<'s>(
     at: At<'s>,
     expected: Option<&Type>,
     scope: &Scope<'s>,
-) -> Option<Inside<'s>> {
+) -> Option<Constructed<'s>> {
     let program = scope.program;
     let Term::Apply { head, inputs } = at.term() else {
         return None;
@@ -1807,14 +1816,44 @@ pub(super) fn constructed_fields<'s>(
                 substitute_within(&ty, &own)
             }
         };
-        Some(substitute_within(&ty, scope.arguments)).filter(|ty| !names_parameter(ty))
+        Some(substitute_within(&ty, scope.arguments))
     };
-    Some(
-        written
+    let body = body_of_declaration(program, of)?.0.body;
+    Some(Constructed {
+        fields: written
             .into_iter()
             .map(|(name, used)| (at.to(used), declared(name)))
             .collect(),
+        inherits: (body.roots.iter()).any(|(slot, _)| matches!(slot, Slot::Base(_))),
+    })
+}
+
+/// Whether a generic parameter decides a type in `ty`, and not a size alone.
+pub(super) fn names_a_type(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|_| false,
     )
+}
+
+/// Whether one generic parameter decides a type in both. A member of a pack
+/// may be any.
+pub(super) fn share_a_type(one: &Type, other: &Type) -> bool {
+    let member = |part: &Type| matches!(part, Type::PackMember { .. });
+    one.any_part(&member, &|_| false)
+        || other.any_part(&member, &|_| false)
+        || one.any_part(
+            &|part| {
+                let Type::Parameter { at, .. } = part else {
+                    return false;
+                };
+                other.any_part(
+                    &|part| matches!(part, Type::Parameter { at: given, .. } if given == at),
+                    &|_| false,
+                )
+            },
+            &|_| false,
+        )
 }
 
 /// The type of the field `name` of the struct `of`, a parent's among them,
