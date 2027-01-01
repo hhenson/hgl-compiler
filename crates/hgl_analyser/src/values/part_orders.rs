@@ -131,8 +131,9 @@ fn ordered_by(program: &Program) -> Option<(usize, usize)> {
 
 /// OPS-14: whether a part of the type `ty` is compared by an order, its own or
 /// that of its parts, and not by its `==`. `None` where candidates take it, or
-/// a part of it, with no one of them selected (GEN-5).
-pub(super) fn has_order(
+/// a part of it, with no one of them selected (GEN-5). The pipeline gives it to
+/// the program, where the comparison of two constants asks it.
+pub(crate) fn has_order(
     program: &Program,
     ty: &Type,
     scope: Option<TestCandidateScope>,

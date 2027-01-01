@@ -629,6 +629,12 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             })) {
             return true;
         }
+        return loses_key(endpoint);
+    }
+
+    /// Whether a key lost its value in the cycle (TIME-7, END-5).
+    template <class E>
+    static bool loses_key(const E& endpoint) {
         bool lost = false;
         keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
         return lost;
@@ -653,7 +659,9 @@ struct endpoint_read<hgraph::TSD<K, V>> {
     }
 
     /// TIME-7: no key came or went, and each entry that ticks does so for
-    /// what left a window in it alone.
+    /// what left a window in it alone. hgraph calls an entry unmodified that is a
+    /// list whose last window lost its value, so where nothing but departures is
+    /// found, the keys are asked for such a loss (END-5, TYPE-16).
     template <class E>
     static bool only_departures(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
@@ -670,7 +678,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                 view, [&](const auto&, const auto& child) { return !parts.take(child); })) {
             return false;
         }
-        return parts.some();
+        return parts.some() && !loses_key(endpoint);
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,

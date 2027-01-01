@@ -206,6 +206,12 @@ instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 
+# EXPR-7, GEN-8a.3. The index is checked though `slot == 2` already holds.
+const fn slot_fee<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] == 5 => 1
+instantiate slot_fee<1>
+# expect-error(type, "tuple.index")
+instantiate slot_fee<2>
+
 # GEN-8a.3: the second slot stays open in both requests.
 const fn keyed<T, U>(x: T, y: U) -> i64 {
     if T is i64 { return 0 } else { let keys: set<T>? = null }
@@ -366,6 +372,13 @@ const fn tuple_entry<const k: i64>() -> i64 requires k == (true, 5)[1] => k
 const fn keyed_entry<...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { [7, 9][p] == 9 }
     => 9
+
+# EXPR-7. Each key has to be inside a tuple, here 0 or 1.
+const fn paired_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { (7, 9)[p] == 9 }
+    => 9
+# expect-error(type, "tuple.index")
+const fn past_pair() -> i64 => paired_entry("a", "b", "c")
 
 # GEN-13b, GEN-5d, TYPE-8, TYPE-18. Only the default boxes U.
 # expect-error(type, "generic.kind_conflict")
@@ -582,6 +595,7 @@ test operators_and_packs {
     assert chosen_entry<1>() == 9
     assert tuple_entry() == 5
     assert keyed_entry("a", "b") == 9
+    assert paired_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
     assert forward_after("header", 7) == 0

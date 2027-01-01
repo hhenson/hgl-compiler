@@ -442,7 +442,7 @@ pub struct Descriptor {
     /// (FN-16), when one is.
     pub result_at: Option<OriginId>,
     /// True when the caller left the owner out (`ParsedFile::omit`).
-    pub(crate) omitted: bool,
+    pub omitted: bool,
 }
 
 /// A configuration list entry the parser could not read as a parameter,
