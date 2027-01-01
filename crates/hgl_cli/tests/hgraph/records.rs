@@ -420,6 +420,18 @@ fn capabilities_on_the_sdk() {
     }
 }
 
+/// TIME-5, TIME-7, FN-3, FN-20, ERR-17.3. Same record as the generated Rust runner's
+/// `hooks_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn hooks_on_the_sdk() {
+    if sdk_named() {
+        let uncaught = "\ntest uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }\n";
+        let said = golden_on_the_sdk("hooks", uncaught, 1);
+        assert!(said.contains("hooks.hgl:73"), "{said}");
+    }
+}
+
 /// CTRL-4, CTRL-13, TIME-6, TYPE-7, TYPE-14. Same record as the generated Rust runner's
 /// `results_have_one_record_on_both_targets`.
 #[test]

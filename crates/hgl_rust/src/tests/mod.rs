@@ -7,6 +7,7 @@ mod captures;
 mod collections;
 mod composites;
 mod format;
+mod hooks;
 mod maps;
 mod ordinary;
 mod reductions;
@@ -555,9 +556,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64\n    \
-            expect n > 0 raises \"numeric.out_of_range\"\n\
-        { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64 {\n    \
+            inject clock\n    \
+            { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -579,10 +580,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: an `expect` check"), None, None, None, None,]
+        [Some("3: the capability `clock`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: an `expect` check"]);
+    assert_eq!(said, ["3: the capability `clock`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
