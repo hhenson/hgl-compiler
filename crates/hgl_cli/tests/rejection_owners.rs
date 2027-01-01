@@ -696,6 +696,18 @@ fn a_case_meets_another_modules_native_candidate_of_a_core_operator() {
     );
 }
 
+/// A module with an operator, and a test whose candidate of it declares the
+/// option `mode` as a generic value parameter (GEN-6, TST-1).
+const TEST_CANDIDATE: &str = concat!(
+    "module demo.a\n\n",
+    "export operator taste<T>(value: T) -> i64\n",
+    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
+    "test generic_option {\n",
+    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+    "    assert true\n",
+    "}\n",
+);
+
 /// GEN-6, TST-1: a module's candidate and a candidate in another
 /// module's test share an option, and the case of the importing module is
 /// checked beside that test (TST-13).
@@ -704,18 +716,7 @@ fn a_case_meets_another_modules_test_candidate() {
     let (status, stdout, stderr) = check_files(
         "test_candidate_across_modules",
         &[
-            (
-                "a.hgl",
-                concat!(
-                    "module demo.a\n\n",
-                    "export operator taste<T>(value: T) -> i64\n",
-                    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
-                    "test generic_option {\n",
-                    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
-                    "    assert true\n",
-                    "}\n",
-                ),
-            ),
+            ("a.hgl", TEST_CANDIDATE),
             (
                 "b.hgl",
                 concat!(
@@ -1052,19 +1053,7 @@ fn what_the_candidates_of_tests_reject_rejects_every_command() {
 #[test]
 fn a_build_accepts_the_option_kinds_of_two_modules_tests() {
     let root = scratch("tests_view_accepted");
-    write(
-        &root,
-        "a.hgl",
-        concat!(
-            "module demo.a\n\n",
-            "export operator taste<T>(value: T) -> i64\n",
-            "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
-            "test generic_option {\n",
-            "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
-            "    assert true\n",
-            "}\n",
-        ),
-    );
+    write(&root, "a.hgl", TEST_CANDIDATE);
     write(
         &root,
         "b.hgl",

@@ -21,7 +21,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use crate::discovery::{Discovery, surviving_examples};
+use crate::discovery::{Discovery, Places, surviving_examples};
 use crate::{Case, CaseKind, Problem};
 
 /// How the surviving source is analysed for a command. Each checks the
@@ -139,7 +139,7 @@ pub fn check_program(
             }
         };
         let passed_over = match analysis {
-            Analysis::Tests => Vec::new(),
+            Analysis::Tests => Places::default(),
             Analysis::TestsWithoutExamples | Analysis::Production => {
                 surviving_examples(&surviving_files)
             }
@@ -231,7 +231,7 @@ mod tests {
 
     use super::*;
     use crate::Outcome;
-    use crate::discovery::ORIGIN_READS;
+    use crate::discovery::{ORIGIN_READS, PLACE_READS};
     use crate::test_support::Parsed;
 
     /// What the parser says of a helper after an example's statements.
@@ -258,7 +258,8 @@ mod tests {
     }
 
     /// SDOC-6, TST-13: the examples' errors are parted from the surviving
-    /// source's in no more than linear work. An owner's example error
+    /// source's in no more than linear work, and looked up among the owners
+    /// and the surviving examples by binary search (TST-24). An owner's example error
     /// stays its case's; a surviving example's is not reported.
     #[test]
     fn example_errors_are_parted_in_linear_work() {
@@ -279,9 +280,19 @@ mod tests {
 
             for analysis in [Analysis::Production, Analysis::TestsWithoutExamples] {
                 ORIGIN_READS.set(0);
+                PLACE_READS.set(0);
                 let checked = check(&parsed, analysis);
                 let reads = ORIGIN_READS.get();
                 assert!((1..=count).contains(&reads), "{analysis:?}: {reads}");
+                // One lookup for each of the `2 * count` examples and for
+                // each diagnostic of a case, two and a few to spare. A scan
+                // of the owners or of the examples reads more than this.
+                let lookup = count.ilog2() as usize + 2;
+                let places = PLACE_READS.get();
+                assert!(
+                    (count..=8 * count * lookup).contains(&places),
+                    "{analysis:?}: {places}"
+                );
                 assert!(!checked.prevented(), "{analysis:?}");
                 assert!(
                     checked

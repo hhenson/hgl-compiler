@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hgl_analyser::{Kept, ParsedFile, Program, RejectionChecks, analyse_with, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap};
+use hgl_source::{FileId, SourceMap, Span};
 
 use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
@@ -56,7 +56,7 @@ pub fn inventory(
     for file in files.iter().filter(|file| !file.compiler_supplied) {
         // SDOC-9: a member's example belongs to the omitted outer item too.
         let left_out = omitted.get(&file.file);
-        let survives = |span: hgl_source::Span| {
+        let survives = |span: Span| {
             !left_out
                 .into_iter()
                 .flatten()
@@ -95,7 +95,7 @@ pub struct RejectionSource {
     /// The file containing the owner.
     pub file: FileId,
     /// From the first non-trivia byte through the end of the owner.
-    pub span: hgl_source::Span,
+    pub span: Span,
     /// Bare declaration name, if present.
     pub name: Option<String>,
     /// Description beginning with the declaration keyword.
@@ -122,7 +122,7 @@ pub fn rejection_sources(
             let owner = &found.candidates[index];
             RejectionSource {
                 file: owner.file,
-                span: hgl_source::Span::new(owner.start, owner.span.end),
+                span: Span::new(owner.start, owner.span.end),
                 name: owner.name.clone(),
                 label: owner.label.clone(),
                 integration: owner.integration,
@@ -480,7 +480,7 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
-        passed_over: &[Location],
+        passed_over: &Places,
     ) -> CheckedCases {
         #[cfg(test)]
         OWNERS_SENT.set(chosen.len());
@@ -492,10 +492,14 @@ impl Discovery {
             case.errors(&mut reported);
             // TST-24: what an owner causes in an example is reported only by
             // a command that reads the examples.
-            if !passed_over.is_empty() {
+            if !passed_over.by_file.is_empty() {
                 let mut kept = Diagnostics::new();
-                let all = reported.as_slice().iter();
-                kept.extend(all.filter(|found| !inside(passed_over, found)).cloned());
+                let all = reported
+                    .as_slice()
+                    .iter()
+                    .map(|found| (found, found.primary));
+                let outside = all.filter(|(_, at)| !passed_over.contain(at.file, at.span));
+                kept.extend(outside.map(|(found, _)| found.clone()));
                 reported = kept;
             }
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
@@ -506,6 +510,9 @@ impl Discovery {
             (owner, outcome, expected, new)
         };
         let mut outcomes = self.each_case(files, chosen, checks, threads.min(8), &judge);
+        // The threads have counted in `passed_over`, which they share.
+        #[cfg(test)]
+        PLACE_READS.set(PLACE_READS.get() + passed_over.reads.load(Ordering::Relaxed));
         // Back in the order asked for.
         outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
         // One place warns once, whichever cases met it.
@@ -629,31 +636,67 @@ impl Discovery {
     }
 }
 
+/// Places in files that are looked up by what they contain. Those of one
+/// file do not overlap, so the place that can contain a span is the last one
+/// that starts no later, and a binary search finds it.
+#[derive(Default)]
+pub(crate) struct Places {
+    /// Each file's places, ascending.
+    by_file: HashMap<FileId, Vec<Span>>,
+    /// The places that lookups read, on any thread.
+    #[cfg(test)]
+    reads: AtomicUsize,
+}
+
+impl Places {
+    /// The places `spans` in each file, in any order.
+    fn new(files: impl IntoIterator<Item = (FileId, Vec<Span>)>) -> Places {
+        let mut places = Places::default();
+        for (file, mut spans) in files {
+            spans.sort_unstable_by_key(|span| span.start);
+            debug_assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            places.by_file.insert(file, spans);
+        }
+        places
+    }
+
+    /// Whether `span` of `file` is written in one of the places.
+    fn contain(&self, file: FileId, span: Span) -> bool {
+        let Some(places) = self.by_file.get(&file) else {
+            return false;
+        };
+        let after = places.partition_point(|place| {
+            self.count_read();
+            place.start <= span.start
+        });
+        after.checked_sub(1).is_some_and(|last| {
+            self.count_read();
+            span.end <= places[last].end
+        })
+    }
+
+    /// Counts a place read, for the tests of how much work a lookup is.
+    fn count_read(&self) {
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Where the documentation examples of `surviving` are written, the source
 /// that [`Discovery::without`] gives. The example of an owner left out goes
 /// with its owner (SDOC-9), and is none of them: an error in it is its case's.
-pub(crate) fn surviving_examples(surviving: &[ParsedFile]) -> Vec<Location> {
+pub(crate) fn surviving_examples(surviving: &[ParsedFile]) -> Places {
     use hgl_parser::HasSpan;
-    let mut places = Vec::new();
-    for file in surviving {
-        for example in &file.examples {
-            let owner = example.owner.span();
-            let left_out = (file.omit.iter())
-                .any(|omitted| omitted.start <= owner.start && owner.end <= omitted.end);
-            if !left_out {
-                places.push(Location::new(file.file, example.test.span()));
-            }
-        }
-    }
-    places
-}
-
-/// Whether what `found` reports is written in one of `places`.
-fn inside(places: &[Location], found: &Diagnostic) -> bool {
-    let at = found.primary;
-    places.iter().any(|place| {
-        place.file == at.file && place.span.start <= at.span.start && at.span.end <= place.span.end
-    })
+    let omitted = Places::new(surviving.iter().map(|file| (file.file, file.omit.clone())));
+    let examples = Places::new(surviving.iter().map(|file| {
+        let kept = (file.examples.iter())
+            .filter(|example| !omitted.contain(file.file, example.owner.span()))
+            .map(|example| example.test.span());
+        (file.file, kept.collect::<Vec<_>>())
+    }));
+    #[cfg(test)]
+    PLACE_READS.set(PLACE_READS.get() + omitted.reads.into_inner());
+    examples
 }
 
 /// The warnings `reported` that brackets are read as a set or a dictionary
@@ -703,6 +746,9 @@ thread_local! {
     /// Origins [`Discovery::surviving_among_first`] reads to part the
     /// surviving diagnostics.
     pub(crate) static ORIGIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Places that lookups in [`Places`] read to part the errors in examples
+    /// from the cases', whichever thread judged the case.
+    pub(crate) static PLACE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs `work` on `threads` threads of `stack` bytes each, and gives

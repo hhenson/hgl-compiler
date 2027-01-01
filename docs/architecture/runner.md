@@ -364,7 +364,7 @@ microseconds, and values:
   `const fn` (TST-16).
 - Declined, so that the test is `not run`: a trace taken from another `eval` in the
   call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
-  of scalars, a change that is not written out, a delta of a scalar, one that takes a
+  of any of these, a change that is not written out, a delta of a scalar, one that takes a
   struct's field away, or a literal key past the year 9999.
 - An input key before the resolved start fails construction with
   `trace.before_start` (TST-7, ERR-19). An expectation can compare a key

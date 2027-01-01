@@ -48,8 +48,9 @@ test plain { eval nothing([1]) }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_window_passes_on_what_arrived() {
-    let source =
-        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl");
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl"
+    );
     record(scratch().path(), &[("demo.passed_windows.hgl", source)]);
 }
 
@@ -67,8 +68,8 @@ fn a_window_in_a_part_takes_and_gives_arrivals() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn changes_match_the_baseline() {
-    let source = include_str!("../../../../../runtime/rust/tests/baseline/windows.hgl");
-    let baseline = include_str!("../../../../../runtime/rust/tests/baseline/hgraph.txt");
+    let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/windows.hgl");
+    let baseline = hgl_test_paths::fixture!("runtime/rust/tests/baseline/hgraph.txt");
     let mut expected = String::from("target hgraph");
     for case in baseline.split("\ntest ") {
         if case.starts_with("bench.windows::") {
