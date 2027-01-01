@@ -149,6 +149,50 @@ fn a_native_log_message_is_the_librarys() {
     assert!(text.contains("::hglrt::fn_log_message("));
 }
 
+/// TYPE-2, LEX-12: the bundled library has the natives of core's conversions
+/// to a time and in a zone, for a core that declares them (hgl_core#1046).
+#[test]
+fn the_natives_of_conversions_in_a_zone_are_the_librarys() {
+    let (text, reported) = emitted(
+        &[],
+        "native const fn time_after_midnight(since: duration) -> time
+native const fn zoned_at(instant: datetime, zone: timezone) -> zoned_datetime
+native const fn zoned_from_local(local: civil_datetime, zone: timezone) -> zoned_datetime
+native const fn zoned_instant(value: zoned_datetime) -> datetime
+native const fn zoned_zone(value: zoned_datetime) -> timezone
+native const fn timezone_name(zone: timezone) -> str
+native const fn timezone_named(name: str) -> result<timezone, error>
+export const fn clock(since: duration) -> time => time_after_midnight(since)
+export const fn at_zone(at: datetime, zone: timezone) -> zoned_datetime => zoned_at(at, zone)
+export const fn from_local(at: civil_datetime, zone: timezone) -> zoned_datetime =>
+    zoned_from_local(at, zone)
+export const fn instant_of(value: zoned_datetime) -> datetime => zoned_instant(value)
+export const fn zone_name(value: zoned_datetime) -> str => timezone_name(zoned_zone(value))
+export const fn find_zone(name: str) -> result<timezone, error> => timezone_named(name)",
+        "module m
+const fn a(since: duration) -> time => clock(since)
+const fn b(at: datetime, zone: timezone) -> zoned_datetime => at_zone(at, zone)
+const fn c(at: civil_datetime, zone: timezone) -> zoned_datetime => from_local(at, zone)
+const fn d(value: zoned_datetime) -> datetime => instant_of(value)
+const fn e(value: zoned_datetime) -> str => zone_name(value)
+const fn f(name: str) -> result<timezone, error> => find_zone(name)
+",
+        &[],
+    );
+    assert_eq!(reported, Vec::<String>::new());
+    for name in [
+        "time_after_midnight",
+        "zoned_at",
+        "zoned_from_local",
+        "zoned_instant",
+        "zoned_zone",
+        "timezone_name",
+        "timezone_named",
+    ] {
+        assert!(text.contains(&format!("::hglrt::fn_{name}(")), "{name}");
+    }
+}
+
 /// GEN-8, NATIVE-7: a type parameter is what stands at its position. A core
 /// that spells `V` of `append` as `T` declares the same operation. One that
 /// gives it other types does not, however it spells them.
