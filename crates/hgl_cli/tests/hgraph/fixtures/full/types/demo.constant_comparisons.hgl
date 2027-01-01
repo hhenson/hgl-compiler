@@ -1,0 +1,101 @@
+# OPS-2, OPS-14, UNIT-13, GEN-8: a comparison of constants has one answer, as
+# a generic argument and as the program runs (#5275). The analyser's
+# `constant_comparisons` has the cases that the target does not write.
+module demo.constant_comparisons
+
+const fn flag<const b: bool>() -> bool => b
+
+abstract struct Shape { area: f64 }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+const R: Shape = Round(area: 1.0, radius: 2.0)
+const WIDER: Shape = Round(area: 1.0, radius: 3.0)
+const S: Shape = Square(area: 1.0, side: 2.0)
+
+test abstract_structs {
+    assert !(R == S) && R != S && R != WIDER && R == R
+    assert !flag<(R == S)>()
+    assert flag<(R != S)>()
+    assert flag<(R != WIDER)>()
+    assert flag<(R == R)>()
+}
+
+# TYPE-3, OPS-14: a constant compares as the type it is declared with. The
+# fields of two shapes decide, whatever `compare_` the struct they hold has.
+struct Disc : Shape { radius: f64 }
+impl const fn compare_(lhs: Disc, rhs: Disc) -> CmpResult => lhs.area <=> rhs.area
+const D1: Disc = Disc(area: 1.0, radius: 2.0)
+const D2: Disc = Disc(area: 1.0, radius: 3.0)
+const P1: Shape = D1
+const P2: Shape = D2
+const L1: list<Shape> = [D1]
+const L2: list<Shape> = [D2]
+
+test constants_declared_as_the_parent {
+    assert D1 == D2 && P1 != P2
+    assert flag<(D1 == D2)>()
+    assert flag<(P1 != P2)>()
+    assert L1 == L1 && L1 != L2
+    assert flag<(L1 == L1)>()
+    assert flag<(L1 != L2)>()
+}
+
+# TYPE-3: a child in its parent's place leaves the rest of the constant known.
+struct Hold {
+    s: Shape
+    n: i64
+}
+const HA: Hold = Hold(s: Round(area: 1.0, radius: 2.0), n: 2)
+const LA: list<Shape> = [Round(area: 1.0, radius: 2.0)]
+
+test children_of_an_abstract_struct {
+    assert HA.n == 2 && LA[0].area == 1.0
+    assert flag<(HA.n == 2)>()
+    assert flag<(LA[0].area == 1.0)>()
+    assert !flag<(LA[0].area == 2.0)>()
+}
+
+# OPS-2: a nullable part has its payload's own comparison.
+struct Noted {
+    amount: i64
+    note: str
+}
+impl const fn compare_(a: Noted, b: Noted) -> CmpResult =>
+    if a.amount == b.amount { .equivalent } else if a.amount < b.amount { .less } else { .greater }
+struct Held { m: Noted? }
+const A: Held = Held(m: Noted(amount: 1, note: "a"))
+const B: Held = Held(m: Noted(amount: 1, note: "b"))
+const N: Held = Held(m: null)
+const Q: Noted? = Noted(amount: 1, note: "a")
+const TA: tuple<Noted, i64>? = (Noted(amount: 1, note: "a"), 1)
+const TB: tuple<Noted, i64>? = (Noted(amount: 1, note: "b"), 1)
+const LN: list<Noted> = [Noted(amount: 1, note: "a")]
+const LM: list<Noted> = [Noted(amount: 1, note: "b")]
+
+test nullable_parts {
+    assert A == B && A != N && N == N && Q != null
+    assert flag<(A == B)>()
+    assert flag<(A != N)>()
+    assert flag<(N == N)>()
+    assert flag<(Q != null)>()
+    assert TA == TB && LN == LM
+    assert flag<(TA == TB)>()
+    assert flag<(LN == LM)>()
+}
+
+# OPS-3: a comparison written with `<=>` of two scalars.
+struct Ranked {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.amount <=> rhs.amount
+const M1: Ranked = Ranked(amount: 1, note: "a")
+const M2: Ranked = Ranked(amount: 1, note: "b")
+const M3: Ranked = Ranked(amount: 2, note: "a")
+
+test full_comparisons {
+    assert M1 == M2 && M1 < M3
+    assert flag<(M1 == M2)>()
+    assert flag<(M1 < M3)>()
+    assert !flag<(M1 == M3)>()
+}

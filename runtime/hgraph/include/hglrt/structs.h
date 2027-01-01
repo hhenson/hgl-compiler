@@ -1749,7 +1749,8 @@ hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgrap
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and
 /// invalidation, END-4) to `atomic<Parent>` where `Child` inherits from the
-/// abstract struct `Parent`.
+/// abstract struct `Parent`. TYPE-14: of two optional payloads, a present
+/// value converts and a null stays one.
 template <class Child, class Parent>
 struct AtomicParent {
     static constexpr auto name = "hgl.atomic_parent";
@@ -1757,8 +1758,16 @@ struct AtomicParent {
     static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<Parent>> out) {
         if (fn_valid(input)) {
-            // The standard library registers `convert` and is absent from the compiler SDK.
-            static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
+            if constexpr (detail::is_optional<Child>::value || detail::is_recursive<Child>::value) {
+                // An optional has no nominal bundle that hgraph could copy to its parent's.
+                using Payload = std::remove_cvref_t<decltype(*std::declval<const Parent&>())>;
+                const Child value = checked_whole(input);
+                hglrt::publish(out, value.has_value() ? Parent{Payload(*value)} : Parent{},
+                               std::source_location::current());
+            } else {
+                // The standard library registers `convert` and is absent from the compiler SDK.
+                static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
+            }
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -1766,7 +1775,7 @@ struct AtomicParent {
 };
 
 /// TYPE-3, TYPE-9: a connection of `atomic<Child>` converted to one of
-/// `atomic<Parent>`.
+/// `atomic<Parent>`, and of `atomic<Child?>` to one of `atomic<Parent?>`.
 template <class ParentSchema, class Child>
 hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
                                          const hgraph::Port<hgraph::TS<Child>>& child) {
@@ -1774,7 +1783,11 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     if constexpr (std::is_same_v<Child, Parent>) {
         return child;
     } else {
-        detail::register_leaf<Child>();
+        if constexpr (detail::is_optional<Child>::value || detail::is_recursive<Child>::value) {
+            detail::register_leaf<std::remove_cvref_t<decltype(*std::declval<const Child&>())>>();
+        } else {
+            detail::register_leaf<Child>();
+        }
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }
