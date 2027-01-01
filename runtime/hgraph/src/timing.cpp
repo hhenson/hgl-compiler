@@ -997,7 +997,9 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     if (schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
                               (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()))) {
         if (!data.valid()) {
-            return false;
+            // TIME-3: an unbound composite has no children to inspect.
+            // LossWatch knows whether the reader held a value before the move.
+            return std::nullopt;
         }
         const auto count = data.indexed_child_count();
         if (count == 0) {

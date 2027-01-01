@@ -1,0 +1,33 @@
+module demo.missing_quote
+
+# eval-run: compiler, 1 test: a quote reader wakes when the key selects no entry (TIME-3, #5356)
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn wf(k: i64, x: i64) -> dict<i64, Quote> {
+    when { return {k: Quote(bid: x, ask: 1)} }
+}
+
+fn rest(q: Quote) -> str {
+    inject out
+    when valid([]) {
+        if !valid(q) {
+            invalidate(out)
+            return
+        }
+        return "has"
+    }
+}
+
+fn held(s: str, n: i64) -> str {
+    when valid([]) { return if valid(s) { s } else { "none" } }
+}
+
+fn e(k: i64, x: i64, y: i64) -> str => held(rest(wf(k, x)[y]), y)
+
+test r {
+    assert eval e([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"]
+}
