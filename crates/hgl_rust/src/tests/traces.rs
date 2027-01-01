@@ -283,6 +283,8 @@ fn a_computed_value_takes_the_form_of_its_trace() {
     let text = written(
         "struct Tag { size: i64? }
 struct Row { sides: list<i64, 2> }
+struct Mark { size: i64 }
+fn marked(book: dict<str, Mark>) -> dict<str, Mark> { when { return book } }
 fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
 fn tagged(tag: Tag) -> i64 { when { return 1 } }
 fn whole(row: atomic<Row>) -> i64 { when { return 1 } }
@@ -292,6 +294,8 @@ test forms {
     eval tagged(tag: [Tag(size: twice(1))])
     let row = Row(sides: [1, 2])
     eval whole(row: [row])
+    let marks: dict<str, Mark> = {\"a\": Mark(size: 1)}
+    assert eval marked(book: [marks]) == [marks]
 }
 ",
     );
@@ -305,6 +309,33 @@ test forms {
             "let cell2: ::std::option::Option<i64> = match",
             "(0, cell2)",
             "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+            "EntriesEdit::Whole(cell4.into_vec())",
+            "EntriesEdit::Whole(cell5.into_vec())",
+        ],
+    );
+}
+
+/// TYPE-9, COLL-2: a dictionary of structs that is worked out is published, and compared,
+/// without the index that value code holds.
+#[test]
+fn a_computed_dictionary_of_structs_is_given_whole() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn booked(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test wholes {
+    let book = {\"a\": Quote(bid: 1.0, ask: 3.0)}
+    assert eval booked(book: [book]) == [book]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "EntriesEdit::Whole(cell0.into_vec())",
+            "EntriesEdit::Whole(cell1.into_vec())",
         ],
     );
 }

@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
-    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
+    Place, Plan, Run, RunConfig, Said, Settings, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -323,7 +323,7 @@ pub fn main(tests: &[Test]) -> ExitCode {
     // A scoped thread can borrow the test table until it joins.
     let result = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
-            .stack_size(Wiring::HOST_STACK_BYTES)
+            .stack_size(Settings::default().host_stack_bytes)
             .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
             .map_err(|error| format!("cannot start the test thread: {error}"))?;
         worker.join().unwrap_or_else(|panic| resume_unwind(panic))
@@ -490,7 +490,8 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
-            let mut wiring = Wiring::new();
+            // FN-3, RUN-4. `main` gives its thread the stack that these say.
+            let mut wiring = Wiring::with(Settings::default());
             wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
@@ -611,15 +612,29 @@ fn log_line(record: &LogRecord<'_>) -> String {
 /// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).
 const NAP: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Runs `plan` by the clock of the computer, and sleeps until each wake in real time.
 fn run_with(
     mode: Mode,
     plan: &Arc<Plan>,
     bounds: Bounds,
+    cycled: impl FnMut(Time, &Run),
+) -> Result<(), Failures> {
+    let given = (mode.given(), ClockSource::System);
+    drive(given, std::thread::sleep, plan, bounds, cycled)
+}
+
+/// Makes the cycles of a run, by the clock that `source` takes from what it is `given`.
+/// `wait` lets at most so much time pass: a test gives one that moves its own clock.
+fn drive(
+    (given, source): (Given, ClockSource),
+    mut wait: impl FnMut(std::time::Duration),
+    plan: &Arc<Plan>,
+    bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    let mut run = Run::start_with(plan, bounds, mode.given())?;
+    let mut run = Run::start_with(plan, bounds, given)?;
     loop {
-        let clock = run.wall_clock(ClockSource::System)?;
+        let clock = run.wall_clock(source)?;
         let driver = clock.map_or(Driver::Simulation, |clock| Driver::RealTime {
             clock,
             arrival: false,
@@ -633,7 +648,7 @@ fn run_with(
             Next::Wait(until) => {
                 let left = until.saturating_sub(clock.unwrap_or(until));
                 let left = std::time::Duration::from_micros(u64::try_from(left).unwrap_or(0));
-                std::thread::sleep(left.min(NAP));
+                wait(left.min(NAP));
             }
             Next::End | Next::Refused(_) => break,
         }

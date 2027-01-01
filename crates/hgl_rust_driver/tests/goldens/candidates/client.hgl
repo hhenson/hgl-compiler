@@ -1,7 +1,7 @@
-module client
+module caller
 
-use lower::{scored}
-use grades::{Grade}
+use scores::{scored}
+use ratings::{Grade}
 
 fn through(rank: i64, note: str) -> i64 => scored(Grade(rank: rank, note: note))
 

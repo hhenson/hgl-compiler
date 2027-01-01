@@ -108,4 +108,69 @@ fn opened(r: result<i64, error>) -> i64? {
 }
 fn reopened(x: i64) -> i64? => opened(outcome(x))
 
-# eval-run: compiler, 5 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets
+# TYPE-14, TYPE-16g: the null of an `i64?` is no change where a change can be absent, and a
+# null that was published is a change.
+const fn outer(count: i64?) -> delta<i64?>? => count
+const fn told(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn within(count: i64?) -> delta<i64?>? => told(count)
+test an_absent_change {
+    assert outer(null) == null
+    assert outer(4) != null
+    assert within(null) != null
+}
+
+# END-3, TYPE-16i: a field that lost its last value is removed whole from an output that holds
+# more of it than the input did.
+struct Pair {
+    a: i64
+    b: i64
+}
+struct Tagged {
+    pair: Pair
+    tag: i64
+}
+fn partly(step: i64) -> Tagged {
+    when {
+        if step == 1 { return delta<Tagged>(pair: delta<Pair>(a: 1), tag: 3) }
+        return delta<Tagged>(removed: {"pair",})
+    }
+}
+fn filled(o: Tagged, step: i64) -> Tagged {
+    when {
+        if step == 1 { return Tagged(pair: Pair(a: 1, b: 2), tag: 3) }
+        return delta_value(o)
+    }
+}
+fn holds_b(o: Tagged) -> bool { when modified(o) { return valid(o.pair.b) } }
+fn b_left(step: i64) -> bool => holds_b(filled(partly(step), step))
+test a_removed_field_goes_whole { assert eval b_left([1, 2]) == [true, false] }
+
+# SOURCE-2, SOURCE-3, TYPE-16f: a position is looked up when the value of a `yield` is due.
+fn delayed(const i: i64) -> list<i64, 2> { yield 2us: delta<list<i64, 2>>(updated: {i: 7}) }
+test a_position_that_waits {
+    assert eval delayed(i: 1) == [_, _, delta<list<i64, 2>>(updated: {1: 7})]
+    assert eval{length: 1us} delayed(i: 2) == []
+    assert raises("value.index_out_of_range") { eval delayed(i: 2) }
+}
+
+# ERR-15, TYPE-16g: a stored read gives null for its failure, and no null for one published.
+fn reheard(tick: i64, x: i64?) -> bool {
+    when modified(tick) && valid(x) {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        let d: delta<i64?>? = got
+        return d != null
+    }
+}
+# ERR-14, TYPE-14: the success of a checked read can be the `T?` of what was published.
+fn widened(tick: i64, x: i64) -> bool {
+    when modified(tick) && valid(x) {
+        let got: result<i64?, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+test a_stored_read {
+    assert eval reheard([1, 2, 3], [2, null, _]) == [true, true, false]
+    assert eval widened([1, 2], [5, _]) == [true, false]
+}
+
+# eval-run: compiler, 9 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets
