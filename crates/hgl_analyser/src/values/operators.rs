@@ -574,7 +574,7 @@ impl<'a> Typer<'a> {
             pack,
             sources,
         } = self.explicit_generics(name, public, list, call.generics)?;
-        if faulty {
+        if faulty || self.refused_range_name(&sources, &explicit) {
             return None;
         }
         let candidates = self.value_candidates(operator);
@@ -694,6 +694,24 @@ impl<'a> Typer<'a> {
             taken,
             binding,
         })
+    }
+
+    /// CTRL-16, ERR-9: whether a generic argument that reads a range's name
+    /// was refused where it is written. No candidate is judged without it.
+    fn refused_range_name(
+        &self,
+        sources: &[Option<Written<'_>>],
+        explicit: &[Option<Argument>],
+    ) -> bool {
+        let unknown = |argument: &Argument| {
+            matches!(argument, Argument::Constant(constant)
+                if matches!(constant.value, ConstantValue::Unknown))
+        };
+        explicit.iter().flatten().any(unknown)
+            && sources.iter().flatten().any(|source| {
+                let program = self.env.program;
+                program.is_field_name_argument(source.owner, source.used)
+            })
     }
 
     /// FN-17, ERR-9: whether an argument is a specialization the type

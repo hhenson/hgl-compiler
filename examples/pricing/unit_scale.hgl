@@ -1,0 +1,12 @@
+module examples.pricing.unit_scale
+
+/** A price in units that are each half the size of the one before. The factor is worked out once, as the graph is built. */
+export fn scaled(price: f64, const halvings: i64) -> f64 {
+    var factor = 1.0
+    for step in 0..<halvings { factor = factor * 2.0 }
+    return price * factor
+}
+
+test a_price_is_scaled_to_smaller_units {
+    assert eval scaled(price: [1.5, _, 2.0], halvings: 3) == [12.0, _, 16.0]
+}

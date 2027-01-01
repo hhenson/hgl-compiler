@@ -65,7 +65,7 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    Input, ParameterTypes, StatedValue, Unpaired, callback_result, guarantees_success,
     homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;

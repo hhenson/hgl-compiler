@@ -526,6 +526,38 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator only<const N: T, T>(x: T) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str => 1\n",
             "3:20",
         ),
+        // GEN-3c, GEN-13b: every term holds, in any order, and terms that no
+        // type meets leave no type of the operator's (#5649).
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires U == str && type(N) in {i64, str} && type(N) == U => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires type(N) == U && type(N) in {i64, str} && U == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str && type(N) == bool => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == i64 && type(N) == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64?>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == i64 && type(N) == i64? => 1\n",
+            "3:20",
+        ),
+        // A `U` that is the value's type is one type for the input too.
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires type(N) == U => 1\n",
+            "3:26",
+        ),
+        // GEN-6b.1: no one type of `T` is among those of both values.
+        (
+            "operator only<const v: T, const w: T, T>(x: i64) -> i64\nimpl const fn only<v, w>(x: i64) -> i64 requires type(v) in {i64, str} && type(w) in {f64, bool} => 1\n",
+            "3:23",
+        ),
         // A nullable that the operator does not declare.
         (
             "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
@@ -860,6 +892,59 @@ fn a_generic_value_has_the_type_its_requires_states() {
         "impl const fn bare<N>(x: i64) -> i64 requires N == 1 => 1\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-6b.1, GEN-6b.5, GEN-6d, GEN-13b (#5649): of the types that a `requires`
+/// lists for the values of a candidate, one choice has to be its operator's for
+/// the inputs, the result and the operator's `requires` together.
+#[test]
+fn one_choice_of_listed_types_is_the_operators() {
+    for (operator, candidate, code) in [
+        (
+            "p<const v: T, const w: T, T>(x: i64) -> i64",
+            "p<v, w>(x: i64) -> i64 requires type(v) in {i64, str} && type(w) in {str, f64} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, const w: T, T>(x: T) -> i64",
+            "p<v, w>(x: str) -> i64 requires type(v) in {i64, str} && type(w) in {f64, str} => 1",
+            None,
+        ),
+        (
+            "p<const N: str>(x: str) -> i64",
+            "p<N, U>(x: U) -> i64 requires U == str && type(N) in {i64, str} && type(N) == U => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> f64 requires type(v) in {i64, str} => 1.0",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> i64 requires T in {f64, bool}",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, f64} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> i64 requires T in {f64, bool}",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, str} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+    ] {
+        let checked = module(&format!("operator {operator}\nimpl const fn {candidate}\n"));
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .filter_map(|line| Some(line.split_once(' ')?.1.to_string()))
+            .collect();
+        let expected: Vec<_> = code.into_iter().collect();
+        assert_eq!(found, expected, "{candidate}: {}", checked.report);
+    }
 }
 
 /// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as

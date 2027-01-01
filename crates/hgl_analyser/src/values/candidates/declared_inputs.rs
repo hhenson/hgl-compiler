@@ -80,12 +80,26 @@ pub(in crate::values) fn compared_inputs<'a>(
             comparison.sees(input.parameter.ty);
         }
         let projected = (scope.project)(&expected);
-        let takes = |ty: &Type| comparison.takes(&projected, &(scope.project)(ty));
-        // GEN-13b: a value of one of several types is for the operator's where
-        // that is among them. Where none is, the first stands for them.
-        let other = match input.given.choices {
-            [] => (!takes(input.given.ty)).then_some(input.given.ty),
-            choices @ [first, ..] => (!choices.iter().any(takes)).then_some(first),
+        let given = (scope.project)(input.given.ty);
+        let takes = |ty: &Type| comparison.takes(&projected, ty);
+        // GEN-13b: each type that the `requires` states for a value is its type,
+        // so the operator's has to be all of them, and they have to be one. Of
+        // two that are not, the one that is not the operator's is named.
+        let other = if takes(&given) {
+            input.given.also.iter().find_map(|ty| {
+                let also = (scope.project)(ty);
+                if !takes(&also) {
+                    return Some(ty);
+                }
+                let named = if comparison.known_same(&projected, &also) {
+                    input.given.ty
+                } else {
+                    ty
+                };
+                (!comparison.known_same(&given, &also)).then_some(named)
+            })
+        } else {
+            Some(input.given.ty)
         };
         let fits = !missing && other.is_none() && (boxed || comparison.admits());
         (!fits).then(|| {
