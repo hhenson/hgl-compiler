@@ -1708,6 +1708,13 @@ fn a_reflected_pack_keeps_its_keys_beside_a_named_pack_of_values() {
         )
     };
     accepts(&program("first, size: 1, side: 2"));
+    // FN-8b, EXPR-2 (#5320): the names that are the callback's place their
+    // arguments, and one that is not its own beside them has no place.
+    accepts(&program("first, b: 1, a: 2"));
+    rejects(
+        &program("first, size: 1, b: 2"),
+        "operator/operator.no_candidate",
+    );
     let function = "module m\nconst fn first(a: i64, b: i64) -> bool => true\nconst fn sample<...Ks>(f: const fn(...{Ks}) -> bool, kwargs: ...{Ks}) -> bool\n    requires \"a\" in arg_keys(Ks) => true\nexport const fn probe() -> bool => sample(first, size: 1, side: 2)\n";
     accepts(function);
 }

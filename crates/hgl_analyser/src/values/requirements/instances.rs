@@ -695,24 +695,35 @@ pub(crate) fn emit_labeled_instance_report(
     for (at, paths) in groups {
         let mut here = report.clone().with_related(report.primary, source);
         here.primary = at;
-        for call in paths.into_iter().flatten() {
-            let message = format!("this call makes the instance `{}`", call.instance);
-            if call.at == at {
-                if !here.notes.contains(&message) {
-                    here = here.with_note(message);
-                }
-            } else if !here
-                .related
-                .iter()
-                .any(|label| label.location == call.at && label.message == message)
-            {
-                here = here.with_related(call.at, message);
-            }
-        }
+        here = naming_instances(here, paths.into_iter().flatten());
         if !diagnostics.as_slice().contains(&here) {
             diagnostics.emit(here);
         }
     }
+}
+
+/// GEN-7p, conditions 2 and 3: `report`, told at the call outside every
+/// generic body, with the instance that each of `calls` makes: in a note for
+/// that call itself, and at its own place for one on the way.
+fn naming_instances<'c>(
+    mut report: Diagnostic,
+    calls: impl Iterator<Item = &'c MakingCall>,
+) -> Diagnostic {
+    for call in calls {
+        let message = format!("this call makes the instance `{}`", call.instance);
+        if call.at == report.primary {
+            if !report.notes.contains(&message) {
+                report = report.with_note(message);
+            }
+        } else if !report
+            .related
+            .iter()
+            .any(|label| label.location == call.at && label.message == message)
+        {
+            report = report.with_related(call.at, message);
+        }
+    }
+    report
 }
 
 /// Gather the paths that make each instance and give it this rejection.
@@ -767,7 +778,10 @@ impl InstanceCallRejections {
             }
         }
         let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
-        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, told_at);
+        // One path for each of `from`, in its order.
+        let paths = chain.paths(program, chain.from);
+        let named = |report: Diagnostic, root: usize| naming_instances(report, paths[root].iter());
+        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, (told_at, &named));
     }
 
     pub(in crate::values) fn record(

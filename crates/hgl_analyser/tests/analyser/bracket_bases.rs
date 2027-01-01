@@ -592,6 +592,32 @@ fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
     );
 }
 
+/// GEN-7e, GEN-7p, GEN-19: a call given an element of a `T` has its type in
+/// each instance, and no instance is made where it is declared. One with no
+/// candidate rejects at the call outside, naming both instances (#5549).
+#[test]
+fn a_call_given_an_element_is_checked_with_the_type_of_the_instance() {
+    let source = |last: &str| {
+        module(&format!(
+            "operator items_of<T, C>(value: T) -> C\n\
+             impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]\n\
+             impl const fn items_of(value: i64) -> list<i64, 3> => [value, value, value]\n\
+             impl const fn items_of(value: bool) -> bool => value\n\
+             const fn first_of<T>(value: T) -> i64 => items_of(value)[0]\n\
+             const fn from_index<T>(values: T) -> i64 requires T in {{list<i64>, list<str>, list<bool>}} => first_of(values[0])\n\
+             test calls {{\n    from_index([5])\n    from_index([\"a\"])\n{last}}}\n"
+        ))
+    };
+    let valid = source("");
+    assert_eq!(valid.summary(), Vec::<String>::new(), "{}", valid.report);
+    let rejected = source("    from_index([true])\n");
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].primary, "from_index([true])");
+    for named in ["`first_of<bool>`", "`from_index<list<bool>>`"] {
+        assert!(rejected.report.contains(named), "{}", rejected.report);
+    }
+}
+
 /// EXPR-7, GEN-7: what each instance makes of an element is judged there,
 /// at the making call, direct and forwarded. A type outside the bound is one
 /// that the `requires` does not admit.
@@ -1014,12 +1040,21 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
         "{}",
         wrapped_rejected.report
     );
+    // GEN-7p, condition 2: the report names the instance and the expression in
+    // the body, in the direct form and in the wrapped one alike.
     assert!(
         wrapped_rejected
             .report
-            .contains("the instance's body rejects here"),
+            .contains("this destination in the generic graph is checked for this instance"),
         "{}",
         wrapped_rejected.report
+    );
+    assert!(
+        direct_rejected
+            .report
+            .contains("this call makes the instance `select_slot<list<bool>>`"),
+        "{}",
+        direct_rejected.report
     );
     assert!(
         wrapped_rejected

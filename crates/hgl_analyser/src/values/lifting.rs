@@ -740,7 +740,10 @@ pub(super) fn report_instance_checks(
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
-    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
+    (told_at, named): (
+        fn(&Diagnostic, &Diagnostic, Location) -> bool,
+        &dyn Fn(Diagnostic, usize) -> Diagnostic,
+    ),
 ) {
     for report in reports.as_slice() {
         if diagnostics.as_slice().contains(report)
@@ -748,15 +751,23 @@ pub(super) fn report_instance_checks(
         {
             continue;
         }
-        for &root in from {
+        for (index, &root) in from.iter().enumerate() {
             let told = |existing: &Diagnostic| told_at(existing, report, root);
             if diagnostics.as_slice().iter().any(told) {
                 continue;
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            if !diagnostics.as_slice().contains(&here) {
-                diagnostics.emit(here);
+            // Two instances on the way from one call can have the same fault.
+            // It is told once, with the names of the first.
+            let repeats = |existing: &Diagnostic| {
+                (&existing.code, existing.rule) == (&here.code, here.rule)
+                    && (existing.primary, &existing.message) == (here.primary, &here.message)
+                    && existing.related.starts_with(&here.related)
+                    && existing.notes.starts_with(&here.notes)
+            };
+            if !diagnostics.as_slice().iter().any(repeats) {
+                diagnostics.emit(named(here, index));
             }
         }
     }
