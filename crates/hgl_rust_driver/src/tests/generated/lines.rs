@@ -31,30 +31,14 @@ fn streams_and_failures_are_those_of_hgraph() {
 /// CTRL-5, FN-3, DBG-2, FN-9: both branches that go on have a copy of what follows the
 /// early `return`. Its text is written once as the graph is built, after that of each branch,
 /// also by a graph that it calls. The store counts one visit of each statement.
-/// `tests/printed_once.rs` runs such a graph with no Cargo.
+/// `tests/printed_once.rs` runs the same `copied` with no Cargo.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn what_follows_a_return_prints_once() {
-    let source = r#"module m
-fn wired(x: i64) -> i64 => x
-fn noted(x: i64) -> i64 {
-    debug_print("noted")
-    return x
-}
-fn copied(ended: bool, x: i64) -> i64 {
-    var last = x
-    if ended {
-        last = wired(x)
-        if ended { return x }
-    } else {
-        last = wired(last)
-        debug_print("other")
-    }
-    debug_print("tail")
-    let twice = noted(last)
-    return twice
-}
-
+    let copied = hgl_test_paths::fixture!(
+        "crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.hgl"
+    );
+    let rest = r#"
 fn times(n: i64, const k: i64) -> i64 { when { return n * k } }
 fn visited(n: i64) -> i64 {
     inject global_state
@@ -80,7 +64,7 @@ test once {
     let directory = scratch();
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);
-    let made = Checked::from_source(directory.path(), source);
+    let made = Checked::from_source(directory.path(), &format!("{copied}{rest}"));
     let output = streams_of(&made, &workspace, "m::once");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).as_ref(),

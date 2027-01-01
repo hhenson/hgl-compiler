@@ -20,6 +20,7 @@ mod capabilities;
 mod captures;
 mod composites;
 mod graph_code;
+mod homes;
 mod hooks;
 mod inventory;
 mod keyed;
