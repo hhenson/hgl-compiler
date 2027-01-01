@@ -13,7 +13,9 @@ fn nullable_delta_expectations_run_on_the_sdk() {
     let file = write(
         &root,
         "demo.nullable_delta_expectations.hgl",
-        include_str!("fixtures/demo.nullable_delta_expectations.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/demo.nullable_delta_expectations.hgl"
+        ),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
