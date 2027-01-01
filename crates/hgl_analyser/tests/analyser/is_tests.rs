@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::as_annotated;
-use hgl_analyser::analyse_with;
+use hgl_analyser::analyse;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::SourceMap;
 
@@ -118,7 +118,7 @@ fn analysed(text: &str) -> Diagnostics {
     for file in &mut files[1..] {
         file.compiler_supplied = true;
     }
-    analyse_with(&files, &common::KEPT, &mut diagnostics);
+    analyse(&files, &mut diagnostics);
     diagnostics
 }
 
