@@ -40,6 +40,10 @@ type Id = (usize, usize);
 /// Reads the type written at a use of a body, in a file.
 type ReadType<'r> = dyn Fn((OwnerId, &OwnerBody, Use), FileId) -> Option<Type> + 'r;
 
+/// Whether the operand of a side, 0 or 1, can go to a parameter of a candidate
+/// whose type is written at a use of the candidate's body.
+type TakesOperand<'t> = dyn Fn(usize, (OwnerId, &OwnerBody), Use) -> bool + 't;
+
 /// The value candidates of the operators followed so far that a reader of
 /// one view sees, each operator's listed once.
 #[derive(Default)]
@@ -248,7 +252,7 @@ fn candidate_takes(
     program: &Program,
     equality: bool,
     candidates: &Candidates,
-    takes: &dyn Fn(usize, (OwnerId, &OwnerBody), Use) -> bool,
+    takes: &TakesOperand<'_>,
 ) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
