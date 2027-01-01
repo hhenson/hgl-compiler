@@ -1379,24 +1379,16 @@ impl GraphDestinations {
             .collect();
         let packs =
             super::dependent_packs::PackTypes::new(&signature.generics, callee.type_packs());
-        let mut positions = HashMap::<usize, usize>::new();
-        for argument in arguments {
+        let entries = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
+        for (argument, entry) in arguments.iter_mut().zip(entries) {
             let Some(slot) = argument.parameter else {
                 continue;
             };
             let Some(parameter) = signature.parameters.get(slot) else {
                 continue;
             };
-            let ty = if let Some(generic) = type_pack(parameter, &signature.generics) {
-                let position = positions.entry(slot).or_default();
-                let index = *position;
-                *position += 1;
-                let Some(ty) = callee
-                    .type_packs()
-                    .iter()
-                    .find(|pack| pack.parameter == generic)
-                    .and_then(|pack| pack.types.get(index))
-                else {
+            let ty = if type_pack(parameter, &signature.generics).is_some() {
+                let Some(ty) = entry else {
                     continue;
                 };
                 ty.clone()
