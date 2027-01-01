@@ -9,6 +9,7 @@ use hgl_analyser::hir::{LocalId, Stmt};
 use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
+use hgl_lower::code::Propagation;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
@@ -28,6 +29,7 @@ mod keyed;
 mod lists;
 mod moves;
 mod ordinary;
+mod outcomes;
 mod parts;
 mod repr;
 mod sources;
@@ -37,7 +39,9 @@ pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
     Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
 };
+pub(crate) use outcomes::{part_method, test_method};
 pub(crate) use texts::{OUTPUT, stream};
+pub(crate) use values::called_at;
 
 /// The most settings that a key of a shared call holds, where one is a text.
 const KEYED_SETTINGS: usize = 12;
@@ -77,6 +81,8 @@ pub(crate) fn write(
         dictionaries: Default::default(),
         indexed: Default::default(),
         result: None,
+        propagates: Default::default(),
+        gives_result: false,
         arrives: false,
         inline_time: false,
         clears: false,
@@ -384,6 +390,10 @@ struct Writer<'a> {
     node: Option<&'a Node>,
     bindings: &'a [hgl_lower::nodes::Local],
     result: Option<&'a Type>,
+    /// ERR-5. The reads whose failure is that of the function's own result.
+    propagates: Propagation,
+    /// Whether the value function around gives a `result`, also for a default in it.
+    gives_result: bool,
     /// The output is a window that a published value arrives in.
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.

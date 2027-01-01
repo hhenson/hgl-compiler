@@ -3,6 +3,7 @@
 //! of them with Cargo.
 
 mod branches;
+mod captures;
 mod collections;
 mod composites;
 mod format;
@@ -305,6 +306,40 @@ fn noted(x: i64) -> i64 {
         "let _ = 42_i64;",
         "12_i64",
         "fourth",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// ERR-2, ERR-5, ERR-15, CAP-6: a `get` of the store is a `result` where one is held, gives
+/// its failure as that of a function which gives a `result`, and ends a node otherwise.
+#[test]
+fn a_get_of_the_store_is_a_result() {
+    let (text, said) = module(
+        "module m
+const fn found(store: GlobalState) -> result<i64, error> {
+    let n: i64 = get<i64>(store, \"a\")
+    return ok(n + 1)
+}
+fn held(x: i64) -> bool {
+    inject global_state
+    when {
+        let seen = get<i64>(global_state, \"a\")
+        return is_ok(seen)
+    }
+}
+fn taken(x: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, \"a\") }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        ".get::<i64>(\"a\", crate::at(3)) }) { Ok(temp3) => temp3, \
+         Err(temp3) => return Ok(::hgl_engine::Outcome::Err(temp3.into())) })",
+        "::hgl_engine::Outcome::from({ ",
+        ".get::<i64>(\"a\", crate::at(15)) })?",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }

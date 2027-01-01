@@ -13,6 +13,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
+use crate::endpoints::{named, passes_to};
 use crate::types::fixed_list_size;
 
 /// What wakes a node beside its inputs (TIME-9): the scheduler or the
@@ -128,7 +129,8 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
 
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
-/// modification or delta, including an input passed on to the result
+/// modification or delta, including an input, or a child of one, passed on to
+/// the result or a part of it
 /// (TIME-3, TIME-7, TIME-10, TYPE-16e.1, END-3, END-10).
 /// Each is given to the node a second time, as
 /// an unchecked `ref` input, so that the node knows in which cycle the list it
@@ -150,33 +152,50 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
     }
     let bound = bound_roots(body);
-    let fixed_result = signature.result.as_ref().filter(|ty| {
-        !signature.reference
-            && matches!(ty, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some())
-    });
     let mut observe = |node: HirNode<'_>, selected_empty: bool| {
         let expression = match node {
             HirNode::Expression(expression) => expression,
             HirNode::Statement(statement) => {
                 // TIME-7 and TIME-10: even a passive input passes on the
                 // receiver's delta where another input wakes the handler.
-                let value = match statement {
+                let (value, place) = match statement {
                     Stmt::Return {
                         value: Some(value), ..
-                    } => value,
+                    } => (value, signature.result.as_ref()),
                     Stmt::Assign {
                         local,
                         operator: None,
                         value,
                         ..
-                    } if is_out(&body.locals, *local) => value,
+                    } if is_out(&body.locals, *local) => (value, signature.result.as_ref()),
+                    Stmt::AssignPlace {
+                        place,
+                        operator: None,
+                        value,
+                        ..
+                    } if place
+                        .place_root()
+                        .local_read()
+                        .is_some_and(|local| is_out(&body.locals, local)) =>
+                    {
+                        (value, Some(&place.ty))
+                    }
                     _ => return,
                 };
-                if let ExprKind::Local(local) = value.kind
-                    && let Some(parameter) = signature.parameters.get(local)
-                    && fixed_result == Some(&parameter.ty)
+                let Some(place) = place.filter(|_| !signature.reference) else {
+                    return;
+                };
+                // A proved nullable is still passed on as it is declared.
+                let named = named(value);
+                let declared = named
+                    .local_read()
+                    .and_then(|local| signature.parameters.get(local))
+                    .map_or(&named.ty, |parameter| &parameter.ty);
+                if (passes_to(declared, place) || passes_to(&value.ty, place))
+                    && let Some(root) = child_root(named, &bound)
+                    && !read.contains(&root)
                 {
-                    read.push(local);
+                    read.push(root);
                 }
                 return;
             }

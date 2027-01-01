@@ -28,7 +28,7 @@ use super::cells::Cells;
 use super::repr::Repr;
 use super::values::evaluation;
 use super::{Cycle, Writer};
-use crate::composites::PATH;
+use crate::composites::{OUTCOME, PATH};
 use crate::graphs::{MEMBER, enum_member, scalar_type};
 use crate::program::place;
 
@@ -365,12 +365,18 @@ impl Writer<'_> {
                     (self.within == Within::Stop).then(|| "false".to_owned())
                 }
             }
-            // ERR-15. The place takes the value, or null.
+            // ERR-5, ERR-15. The place takes the value, or null. A failure is that of the
+            // function's own result, where it gives one.
             K::Take(Taken::Result, of) if let Some(call) = store_read(of) => {
-                if matches!(self.result, Some(Type::Result { .. })) {
-                    return Some(self.missing(value.at, "a failed `get` that a function gives"));
-                }
-                Some(format!("{}?", self.store_get(call, depth)))
+                let get = self.store_get(call, depth);
+                Some(if self.propagates.result {
+                    format!(
+                        "(match {get} {{ Ok(temp3) => temp3, \
+                         Err(temp3) => return Ok({OUTCOME}::Err(temp3.into())) }})"
+                    )
+                } else {
+                    format!("{get}?")
+                })
             }
             K::OrNull(of) if let Some(call) = store_read(of) => {
                 let flat = match call.generics.as_slice() {
@@ -378,6 +384,15 @@ impl Writer<'_> {
                     _ => "",
                 };
                 Some(format!("{}.ok(){flat}", self.store_get(call, depth)))
+            }
+            // ERR-2. The result itself. Without a form of its type no place holds it, and
+            // it is only tested or left.
+            K::Call(_) if let Some(call) = store_read(value) => {
+                let get = self.store_get(call, depth);
+                Some(match self.repr(&value.ty) {
+                    Some(Repr::Checked(_)) => format!("{OUTCOME}::from{get}"),
+                    _ => get,
+                })
             }
             K::Call(call) => self.run_operation(call, depth),
             _ => None,
@@ -570,7 +585,6 @@ impl Writer<'_> {
                 };
                 format!("{{ {}{timer}.{asks}; }}", given.before)
             }
-            ("get", "GlobalState") => self.store_get(call, depth),
             ("has", "GlobalState") => {
                 let given = self.given(call, depth);
                 let store = self.lent(Capability::Store, given.subject?);

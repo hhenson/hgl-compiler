@@ -385,6 +385,16 @@ struct endpoint_read<hgraph::TSS<K>> {
         return change;
     }
 
+    /// The same in a list that the reader was given in this cycle (TIME-10): what the
+    /// reader's set gained and lost is what its delta says already (CTRL-13.3).
+    template <class E>
+    static set_delta<K> delta(const E& endpoint, detail::taking) {
+        return delta(endpoint);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return !change.added.empty() || !change.removed.empty();
+    }
+
     /// CTRL-13.1, TYPE-16c: false where the reader samples a set with the
     /// members it held. A set that is not sampled can publish an empty change.
     template <class E>
@@ -459,6 +469,35 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             }
         });
         return change;
+    }
+
+    /// The same in a list that the reader was given in this cycle (`mode` is not
+    /// `kept`, TIME-10): each key that holds a value has an update, quiet or shared
+    /// with the list left as the dictionary may be (CTRL-13.1). A reader that held no
+    /// list lost no key (CTRL-13.6).
+    template <class E>
+    static delta_type delta(const E& endpoint, detail::taking mode) {
+        if (mode == detail::taking::kept) {
+            return delta(endpoint);
+        }
+        delta_type change;
+        const auto& view = detail::viewed(endpoint);
+        for (const auto& [raw, child] : view.items()) {
+            if (auto update = detail::update_taken<V>(child, mode)) {
+                change.updated.insert_or_assign(keyed_detail::key_of<K>(raw), std::move(*update));
+            }
+        }
+        if (mode == detail::taking::switched) {
+            keyed_detail::each_lost_key<V>(view, [&](const hgraph::ValueView& raw) {
+                if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
+                    change.removed.insert(std::move(key));
+                }
+            });
+        }
+        return change;
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::is_window<V>::value || !change.updated.empty() || !change.removed.empty();
     }
 
     /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.

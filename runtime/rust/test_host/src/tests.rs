@@ -305,6 +305,18 @@ fn a_value_fault_reports_the_expectation() {
     );
 }
 
+/// ERR-17.3, ERR-17.7. Held as data and raised again, it still names the line of the
+/// `expect` beside that of the failure.
+#[test]
+fn a_raised_expectation_reports_both_lines() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    let called = TestFailure::Value(fault.clone().called_at(at(9)));
+    let raised = hgl_engine::CapturedError::from(fault).raised_at(at(9));
+    let said = "demo.hgl:9: demo.bad: expect x > 0, at demo.hgl:7";
+    assert_eq!(called.to_string(), said);
+    assert_eq!(TestFailure::Value(raised).to_string(), said);
+}
+
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
 #[test]
 fn ordinary_assertions_keep_faults_distinct_from_false() {

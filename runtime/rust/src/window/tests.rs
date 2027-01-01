@@ -242,8 +242,8 @@ fn checked_count_reads_distinguish_null_from_an_unset_read() {
     assert_eq!(input.removed_value(at), Ok(&None));
     assert_eq!(input.delta_value(at), Ok(&Some(4)));
     for reader in [In::outside(&place, 2, 2), In::new(&place, 3)] {
-        assert_eq!(reader.removed_value(at), Err(unset));
-        assert_eq!(reader.delta_value(at), Err(unset));
+        assert_eq!(reader.removed_value(at), Err(unset.clone()));
+        assert_eq!(reader.delta_value(at), Err(unset.clone()));
         assert!(reader.read(at).unwrap().eq([&Some(4)]));
     }
 }

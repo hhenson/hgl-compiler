@@ -3,13 +3,14 @@ use super::capabilities::{Capability, Within};
 use super::repr::Repr;
 use super::{Cycle, Nested, Writer};
 use crate::{
+    composites::OUTCOME,
     graphs::Piece,
     names::{self, ProgramNames},
     program::place,
 };
 use hgl_lower::{
     Lowered,
-    code::{Block, Function, Value},
+    code::{Block, Function, Raises, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -31,6 +32,8 @@ impl<'a> Writer<'a> {
             dictionaries: Default::default(),
             indexed: Default::default(),
             result: None,
+            propagates: Default::default(),
+            gives_result: false,
             node: None,
             arrives: false,
             inline_time: false,
@@ -121,6 +124,8 @@ pub(crate) fn function(
                 return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
             };
             writer.result = Some(ty);
+            writer.propagates = function.propagates;
+            writer.gives_result = function.raises == Raises::GivesErr;
             repr.text()
         }
         None => "()".into(),
@@ -137,11 +142,16 @@ pub(crate) fn function(
             let holds = writer.value(&check.holds, 1);
             let at = place(lowered, id.0, check.at);
             let message = format!("expect {}", check.written);
-            let _ = writeln!(
-                text,
-                "    if !({holds}) {{ return Err(::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})); }}",
+            let fault = format!(
+                "::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})",
                 check.code
             );
+            // ERR-5. A function that gives a `result` gives this as its failure.
+            let raised = match function.raises {
+                Raises::Fails => format!("Err({fault})"),
+                Raises::GivesErr => format!("Ok({OUTCOME}::Err({fault}.into()))"),
+            };
+            let _ = writeln!(text, "    if !({holds}) {{ return {raised}; }}");
         }
         writer.bindings = &function.locals;
         writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));

@@ -483,7 +483,10 @@ impl Running<'_> {
             Ok(()) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
-            Err(failures) => self.record("broke", failures.first.code),
+            Err(failures) => {
+                let code = failures.first.reported_code();
+                self.record("broke", code.unwrap_or("-"));
+            }
         }
         ended.map_err(TestFailure::Run)?;
         match expected {

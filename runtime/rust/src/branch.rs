@@ -20,7 +20,7 @@ use crate::whole::{self, Whole, find, up};
 use crate::wiring::{Selector, Wire, Wiring};
 
 mod result;
-use result::Told;
+pub(crate) use result::Told;
 pub use result::{BranchResult, BranchWires, Single};
 
 /// One fully linked child. A default has no label.
