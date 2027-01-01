@@ -1857,6 +1857,23 @@ impl<'a> Typer<'a> {
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
+        // ERR-14, FN-19: the name of a pack entry gives the entry's endpoint.
+        if self.modes.hook().is_some()
+            && let Some(local) = self.held_entry_named(&named)
+            && let Some(entry) = self.entry_endpoint(local, at)
+        {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+            return Expr {
+                ty: Type::Endpoint(Box::new(entry.ty.clone())),
+                kind: ExprKind::ChildEndpointOf(Box::new(entry)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {
