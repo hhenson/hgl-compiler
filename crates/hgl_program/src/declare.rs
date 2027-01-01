@@ -585,6 +585,9 @@ impl Walk<'_> {
             let mut label = String::new();
             for &(owner, target) in &header.example_targets {
                 let span = target.span;
+                if store.owner(owner).declaration.omitted {
+                    continue;
+                }
                 if omit
                     .iter()
                     .any(|left| left.start <= span.start && span.end <= left.end)

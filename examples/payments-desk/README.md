@@ -59,7 +59,9 @@ export struct Reservation {
 const fn reservation_timeout() -> duration => 1s
 
 # Sets the cash of a reservation aside. The reply is what is left.
-export request reserve{timeout: duration = reservation_timeout()}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
+export request reserve{
+    timeout: duration = reservation_timeout(),
+}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
 
 # What became of one payment, `amount` in cents.
 struct Settlement {
@@ -111,7 +113,9 @@ that some client reads now, and `reserve.requests` the requests that wait
 for a reply ([SVC-9][services]):
 
 ```hgl
-export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_demand: bool = true} serves fee, rate, reserve {
+export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_demand: bool = true}
+    serves fee, rate, reserve
+{
     fee = charge
     rate = if on_demand { quoted(rate.keys, rates) } else { rates }
     reserve = ledger(reserve.requests, cash)
@@ -182,9 +186,11 @@ its injection ([SVC-11][services], [UNIT-14][units]).
 
 ```hgl
 inject run_config
-bind payments::treasury{cash: if run_config.start == null { 1_000 } else { 2_000 }, rates: {"EUR": 1.5, "CHF": 2.0, "USD": 1.25}}
+bind payments::treasury{
+    cash: if run_config.start == null { 1_000 } else { 2_000 },
+    rates: {"EUR": 1.5, "CHF": 2.0, "USD": 1.25},
+}
 bind payments::books
-
 eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 ```
 

@@ -1,5 +1,5 @@
 //! Every `.hgl` file of the repository is formatted without damage: those of
-//! core, the examples, the documents and the fixtures.
+//! core, the examples, the documents, the fixtures and a pinned std.
 //!
 //! A file with a syntax error must be rejected. For every other this checks
 //! that a second run changes nothing, for a narrow, a middling and the usual
@@ -30,11 +30,17 @@ fn sources_under(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Checks the file at `path` at one width, as [`check_text`] does.
+fn check(path: &Path, width: usize) -> Result<bool, String> {
+    let name = path.display().to_string();
+    let bytes = fs::read(path).map_err(|error| format!("{name}: {error}"))?;
+    check_text(&name, bytes, width)
+}
+
 /// Checks one file at one width. `Ok(true)` where it was formatted, `Ok(false)` where it
 /// has a syntax error.
-fn check(path: &Path, width: usize) -> Result<bool, String> {
-    let at = |problem: &str| format!("{} at {width}: {problem}", path.display());
-    let bytes = fs::read(path).map_err(|error| at(&error.to_string()))?;
+fn check_text(name: &str, bytes: Vec<u8>, width: usize) -> Result<bool, String> {
+    let at = |problem: &str| format!("{name} at {width}: {problem}");
     let mut sources = SourceMap::new();
     let mut run = |bytes: Vec<u8>| -> Result<Outcome, String> {
         let file = sources.add_bytes("test.hgl", bytes).expect("a small file");
@@ -112,4 +118,27 @@ fn every_source_keeps_its_program_at_width_80() {
 #[test]
 fn every_source_keeps_its_program_at_width_120() {
     check_all(120);
+}
+
+/// std is in a repository of its own (#4690). `std.source.inc` holds its files at
+/// the commit that its first lines name, and each of them parses.
+#[test]
+fn std_keeps_its_program_at_each_width() {
+    let files: Vec<(&str, &str)> = include_str!("std.source.inc")
+        .split("\n=== ")
+        .skip(1)
+        .map(|file| file.split_once('\n').expect("the line of a path"))
+        .collect();
+    assert_eq!(files.len(), 41);
+    let check_std = |width: usize| {
+        for (name, text) in &files {
+            let formatted = check_text(name, text.as_bytes().to_vec(), width);
+            assert_eq!(formatted, Ok(true), "{name} at {width}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for width in [40, 80, 120] {
+            scope.spawn(move || check_std(width));
+        }
+    });
 }

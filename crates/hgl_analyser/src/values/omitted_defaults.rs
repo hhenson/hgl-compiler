@@ -19,7 +19,7 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::fit::whole;
-use super::instance_walk::IndependentSourceBodies;
+use super::instance_walk::{IndependentSourceBodies, made_by};
 use super::operands::written_default_at;
 use super::operator_defaults::{
     ConfigurationDefaults, FieldDefaultReads, OperatorDefaultReads, applied_parameter,
@@ -27,9 +27,9 @@ use super::operator_defaults::{
 };
 use super::requirements::branch_types::InstanceBranches;
 use super::requirements::{
-    Made, MakingCall, MakingPath, concrete_default_calls, contains_location,
-    default_arguments_settled, dependent_default_call_sites, emit_labeled_instance_report,
-    past_the_limit,
+    Made, MakingCall, MakingPath, contains_location, default_arguments_settled,
+    default_passes_arguments, emit_labeled_instance_report, past_the_limit,
+    resolved_default_argument, settled_argument,
 };
 use super::tables::{self, BranchTables};
 use super::{PackTypes, Written};
@@ -963,4 +963,67 @@ fn generic_locations(program: &Program, owner: (usize, usize)) -> Vec<Location> 
         Detail::Struct(read) => read.generics.iter().map(|g| g.at).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Only calls specialization makes, rather than calls already known
+/// when the written default was checked, get an omitted-default path.
+fn dependent_default_call_sites(
+    program: &Program,
+    declared: &[Location],
+    expression: &Expr,
+) -> Vec<Location> {
+    let mut calls = Vec::new();
+    made_by(program, expression, &mut calls);
+    calls
+        .into_iter()
+        .filter(|call| default_passes_arguments(call, declared))
+        .map(|call| call.at)
+        .collect()
+}
+
+/// The calls an omitted, specialized default makes with resolved arguments
+/// and evidence. Follow these as ordinary instances, including helper bodies
+/// that can themselves omit an inherited default (GEN-16, UNIT-8).
+fn concrete_default_calls(
+    program: &Program,
+    expression: &Expr,
+    (path, dependent_calls): (&Rc<MakingPath>, &[Location]),
+    made: &mut Vec<Made>,
+) {
+    fn concrete(answer: &hir::Answer) -> bool {
+        match answer {
+            hir::Answer::Candidate {
+                generics,
+                requirements,
+                ..
+            } => {
+                generics.iter().all(resolved_default_argument) && requirements.iter().all(concrete)
+            }
+            hir::Answer::Stated(_) | hir::Answer::Unread => false,
+        }
+    }
+    let mut calls = Vec::new();
+    made_by(program, expression, &mut calls);
+    made.extend(calls.into_iter().filter_map(|mut call| {
+        if call.required.is_some()
+            || !(call.generics.iter().enumerate())
+                .all(|(index, argument)| settled_argument(index, argument, &call.type_packs))
+            || !call.answers.iter().all(concrete)
+        {
+            return None;
+        }
+        if dependent_calls.contains(&call.at) {
+            call.via = Some(MakingPath::new(
+                MakingCall::new(
+                    program,
+                    call.callee,
+                    &call.generics,
+                    &call.type_packs,
+                    call.at,
+                ),
+                Some(path.clone()),
+            ));
+        }
+        Some(call)
+    }));
 }

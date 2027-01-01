@@ -417,13 +417,14 @@ fn a_pack_spread_in_an_arm_of_a_default_is_counted_where_it_is_selected() {
         findings(
             "\
 struct Pair<A, B> { both: tuple<A, B>? = null }
+const SECOND: i64 = 1
 const fn unit<T>() -> i64 => 1
-const fn chosen<...Ts>(xs: tuple<...Ts>, n: i64 = if 1 in arg_keys(Ts) { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
+const fn chosen<...Ts>(xs: tuple<...Ts>, n: i64 = if SECOND in arg_keys(Ts) { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
 const GOOD: i64 = chosen((1,)) + chosen((1, 2))
 const A: i64 = chosen((1, 2, 3))
 "
         ),
-        ["5:16 type/generic.argument_count"]
+        ["6:16 type/generic.argument_count"]
     );
 }
 

@@ -69,7 +69,7 @@ impl Writer<'_> {
             });
         }
         // FN-12. A value with parts is given once each of them is valid.
-        let shape = Shape::of(self.lowered.program, ty).filter(Shape::is_kept)?;
+        let shape = Shape::whole(self.lowered.program, ty).filter(Shape::is_kept)?;
         let mut read = format!("{}::read(&p{slot})", shape.entry_parts());
         if shape.value() != ordinary {
             // TYPE-10. A fixed list has another form in an endpoint than in a local.
