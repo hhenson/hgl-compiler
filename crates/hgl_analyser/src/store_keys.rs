@@ -15,7 +15,7 @@ use crate::known_constants::KnownBindings;
 use crate::values::DeclarationOperands;
 use crate::values::SelectingTerms;
 use easy_ext::ext;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
@@ -116,8 +116,13 @@ impl KeyUses {
     }
 }
 
+/// The types each known store key is used with, as text that no other type is
+/// written as (TIME-12).
+pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
+
 /// Compare the known keys and exact types of native get and put calls (TIME-12).
 /// Uses in the original bodies and concrete instances are compared together.
+/// Gives the types of each key.
 pub(crate) fn key_types(
     program: &Program,
     KeyUses {
@@ -125,7 +130,7 @@ pub(crate) fn key_types(
         ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
-) {
+) -> KeyTypes {
     let mut uses = Vec::new();
     let mut file_order = HashMap::new();
     for (module_index, module) in program.modules.iter().enumerate() {
@@ -195,6 +200,12 @@ pub(crate) fn key_types(
             .collect();
         (position(used.at), made_by)
     });
+    let mut types = KeyTypes::new();
+    for used in &uses {
+        let ty = crate::canonical::canonical(program, &used.ty);
+        let ty = ty.unwrap_or_else(|| used.ty.to_string());
+        types.entry(used.key.clone()).or_default().insert(ty);
+    }
     // The type each key has so far, and the use that gave it.
     let mut first: HashMap<&str, &KeyUse> = HashMap::new();
     let mut reported = HashSet::new();
@@ -239,6 +250,7 @@ pub(crate) fn key_types(
             emit_labeled_instance_report(report, &[path], diagnostics, source);
         }
     }
+    types
 }
 
 /// GEN-7p: the calls from the instance of `found` out to the first one

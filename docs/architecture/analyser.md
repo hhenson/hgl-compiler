@@ -1514,7 +1514,9 @@ that fits. Both targets allow 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it
-resumes for service adaptors.
+resumes for service adaptors. The target of an eval is asked for as any
+other call is: what its run is wired with (`run_wiring`, CEVAL-1) reads
+the types of its signature and makes no instance.
 
 What an instance reads again is what its declaration recorded
 (`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each

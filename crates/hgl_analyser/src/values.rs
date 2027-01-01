@@ -712,6 +712,18 @@ fn read_constants(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The declarations and tests whose bodies were read on this test thread,
+    /// each by its module and name.
+    pub(crate) static BODY_READS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn count_body(module: &Module, name: &str) {
+    BODY_READS.with_borrow_mut(|read| read.push(format!("{}::{name}", module.path)));
+}
+
 /// The readers of one module share its lexical tables and report to
 /// the same diagnostics sink in the order in which they are called.
 struct ModuleRead<'a> {
@@ -852,6 +864,11 @@ impl ModuleRead<'_> {
     ) -> Option<crate::program_tables::GraphReturnCheck> {
         let module = self.module;
         let program = self.program;
+        if program.left_out.contains(&declaration.typing_owner()) {
+            return None;
+        }
+        #[cfg(test)]
+        count_body(module, &declaration.name);
         let index = self.index;
         let found = self.found;
         let reports = self.reports;
@@ -1055,6 +1072,12 @@ impl ModuleRead<'_> {
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
+            if program.left_out.contains(&test.owner) {
+                test_bodies.push(None);
+                continue;
+            }
+            #[cfg(test)]
+            count_body(module, &test.name);
             let mut stand_in = stand_in(tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
