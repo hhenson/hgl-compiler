@@ -421,6 +421,21 @@ impl Typer<'_> {
         }
     }
 
+    /// GEN-10a, GEN-17: whether `pack`, what a call gives the callee's pack at
+    /// `at`, has `key` in every instance. A fixed entry keeps its key beside a
+    /// pack that may be empty.
+    pub(super) fn always_has_key(
+        &self,
+        (at, pack): (Location, &TypePackArgument),
+        key: &ConstantValue,
+    ) -> bool {
+        let program = self.env.program;
+        let names = callable_of(program, at).is_some_and(|(_, callee)| takes_names(callee, at));
+        // GEN-17a, condition 3: a position is no name.
+        let misread = matches!(key, ConstantValue::Int(_)) && only_names(program, at);
+        !misread && has_key(pack, key, names, &|source| self.stated_pack(source)) == Some(true)
+    }
+
     /// What the body states of `pack`, a type pack of its own.
     pub(in crate::values) fn given_pack(&self, pack: Location) -> GivenPack {
         let stated = self.stated_pack(pack);
