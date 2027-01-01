@@ -37,8 +37,7 @@ mod tokens;
 use std::fmt;
 
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, SyntaxNode, parse};
+use hgl_parser::{Entry, Limits, SyntaxNode, parse_file};
 use hgl_source::{FileId, SourceError, SourceMap};
 
 use check::Damage;
@@ -167,18 +166,7 @@ fn read(
 ) -> Option<SyntaxNode> {
     // A sink of its own: the caller's may hold the errors of other files.
     let mut found = Diagnostics::new();
-    let tokens = lex(sources, file, &mut found);
-    // The lexer checks a literal's shape only: `@2026-02-30` is a syntax
-    // error found here.
-    literal::validate_literals(sources, file, &tokens, &mut found);
-    let parsed = parse(
-        sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        limits,
-        &mut found,
-    );
+    let parsed = parse_file(sources, file, Entry::SourceFile, limits, &mut found);
     let rejected = found.has_errors() || parsed.has_errors();
     for diagnostic in found.as_slice() {
         diagnostics.emit(diagnostic.clone());

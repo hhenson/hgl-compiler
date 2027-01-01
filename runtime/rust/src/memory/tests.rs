@@ -630,6 +630,7 @@ impl Called for Loud {
             | Job::Stop(..)
             | Job::Mesh(..)
             | Job::Find(..)
+            | Job::Beyond(..)
             | Job::Describe(_) => Flow::Idle,
         }
     }
@@ -1421,49 +1422,12 @@ fn registrations_are_at_most_150_lines() {
 /// Audit source as well as the crate lint, which a local attribute can override.
 #[test]
 fn unsafe_stays_in_memory_and_stored() {
-    use std::path::Path;
-
-    // Miri's isolation does not allow this source audit to read the filesystem.
-    if cfg!(miri) {
-        return;
-    }
-
-    // Cargo and the packed runner both start in the crate directory.
-    // This test also ships in emitted workspaces without compiler test helpers.
-    assert!(Path::new("src/lib.rs").is_file(), "missing engine sources");
-    let allowed = [
+    crate::common::source_audit::unsafe_stays_in(&[
         "src/memory.rs",
         "src/memory/link.rs",
         "src/memory/records.rs",
         "src/memory/slab.rs",
         "src/memory/tests.rs",
         "src/stored.rs",
-    ];
-    let mut directories = vec![Path::new("src").to_path_buf()];
-    while let Some(directory) = directories.pop() {
-        for entry in directory.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if allowed.iter().any(|file| path == Path::new(file)) {
-                continue;
-            }
-            if entry.file_type().unwrap().is_dir() {
-                directories.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let source = std::fs::read_to_string(&path).unwrap();
-                for (line, text) in source.lines().enumerate() {
-                    if text.trim_start().starts_with("//") {
-                        continue;
-                    }
-                    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-                    assert!(
-                        !words.any(|word| word == "unsafe"),
-                        "{}:{} writes unsafe",
-                        path.display(),
-                        line + 1
-                    );
-                }
-            }
-        }
-    }
+    ]);
 }

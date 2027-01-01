@@ -8,10 +8,9 @@ use hgl_analyser::core_base::supply_core;
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
 use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
 use hgl_parser::documentation::{attached, parse_examples};
-use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind as K, SyntaxNode, parse};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 use hgl_source::{FileId, SourceMap, Span};
 
 fn children(parent: &SyntaxNode, kind: K) -> impl Iterator<Item = SyntaxNode> {
@@ -284,11 +283,9 @@ fn collect(root: &Path, sources: &mut SourceMap, files: &mut Vec<FileId>) {
 }
 
 fn parse_file(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> ParsedFile {
-    let tokens = lex(sources, file, diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::DEFAULT,
         diagnostics,

@@ -3,22 +3,12 @@
 
 use super::hooks::blocked;
 use super::module;
+use super::traces::in_order;
 
 /// What the function `name` has in `text`.
 fn function<'t>(text: &'t str, name: &str) -> &'t str {
     let (_, body) = text.split_once(&format!("fn {name}(")).unwrap();
     body.split_once("\n}\n").unwrap().0
-}
-
-/// Holds `body` to have `parts`, in this order.
-fn in_order(body: &str, parts: &[&str]) {
-    let mut rest = body;
-    for part in parts {
-        let Some((_, after)) = rest.split_once(part) else {
-            panic!("{part}\n{body}");
-        };
-        rest = after;
-    }
 }
 
 /// EXPR-3, EXPR-18, GEN-20, FN-3: each statement stands where it is written, and a failure of

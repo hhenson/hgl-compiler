@@ -25,9 +25,10 @@ use hgl_lower::simple::{Simple, enum_member, scalar_literal};
 use hgl_lower::statement::{Evaluate, Ordinary};
 use hgl_lower::wire::{Call, Input, MapOperand, MapSource, Operand, Wired};
 
-use super::{RAISING_DEFAULT, Writer, indent};
+use super::{Writer, indent};
 use crate::names;
 use crate::nodes;
+use crate::reasons;
 
 /// Allows what the writer of value code has more of than Rust needs.
 const LINTS: &str = "#[allow(unused_braces, unused_parens)]";
@@ -243,7 +244,7 @@ impl Writer<'_> {
             Operand::Default { .. } => {
                 let (locals, value) = operand.lowered_default(self.lowered)?;
                 if let Some(read) = operand.default_read().filter(|read| read.unsettled(false)) {
-                    self.decline(read.at, RAISING_DEFAULT);
+                    self.decline_for(read.at, &reasons::RAISING_DEFAULT, None);
                     return Some(String::new());
                 }
                 Some(self.computed((&locals, &value), ty))
@@ -255,7 +256,7 @@ impl Writer<'_> {
     /// The Rust type of a setting of the type `ty` that a graph takes (FN-1).
     pub(super) fn setting_type(&mut self, ty: &Type, at: Location) -> String {
         nodes::ordinary_type(self.lowered.program, ty).unwrap_or_else(|| {
-            self.decline(at, format!("the type `{ty}`"));
+            self.decline_for(at, &reasons::VALUE_TYPE, Some(&ty.to_string()));
             "()".to_owned()
         })
     }

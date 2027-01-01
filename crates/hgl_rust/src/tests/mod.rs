@@ -25,10 +25,9 @@ use std::fs;
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
@@ -42,7 +41,7 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
     seen
 }
 
-/// Lexes, validates, parses and analyses `files` with bundled core. Returns
+/// Parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
     analysed_with(files, true)
@@ -56,11 +55,9 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     let mut parsed = Vec::new();
     for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let limits = Limits::default();
         let entry = Entry::SourceFile;
-        let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+        let tree = parse_file(&sources, file, entry, limits, &mut diagnostics);
         let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
         parsed.push(read);
@@ -673,11 +670,12 @@ test unbound { eval client(1) }
 }
 
 /// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written.
+/// parameter, argument or graph construct at the location it was written. A refusal of
+/// `graphs.rs` or `graphs/loops.rs` carries its name in the catalogue, and one in free text
+/// has none.
 #[test]
 fn graph_refusals_name_the_construct() {
-    let (_, said) = module(
-        "module m
+    let source = "module m
 fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
 fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
@@ -692,14 +690,25 @@ fn wait(x: i64, const again: bool) -> i64 {
 }
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
-",
-    );
+";
+    let said = lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect::<Vec<_>>()
+    });
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "2: the callable parameter `callback` of `apply`",
-            "3: the pack parameter `items` of `collect`",
-            "7: a list comprehension over a collection in a graph",
+            (None, "2: the callable parameter `callback` of `apply`"),
+            (None, "3: the pack parameter `items` of `collect`"),
+            (
+                Some("COMPREHENSION_COLLECTION"),
+                "7: a list comprehension over a collection in a graph"
+            ),
         ]
     );
 }

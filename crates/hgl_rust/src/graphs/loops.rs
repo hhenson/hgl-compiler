@@ -23,18 +23,19 @@ use hgl_lower::wire::{Operand, Unwritten};
 use super::branches::stored;
 use super::ordinary::{BOOL, INT};
 use super::{Writer, indent};
+use crate::reasons;
 
 impl Writer<'_> {
     /// CTRL-7, CTRL-15. The loop `each`. `ends` is true where it ends the body of a
     /// function that gives a value (FN-3, CTRL-5): a trailing `;` then keeps Rust from
     /// taking the loop's `()` as the result.
     pub(super) fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
-        let what = match (&each.over, each.names.as_slice(), &each.entry) {
+        let reason = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
             (Over::Range { lower, upper }, [name], Some(entry)) => {
                 return self.comprehension(each, (lower, upper), *name, entry, depth);
             }
-            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
+            (_, _, Some(_)) => &reasons::COMPREHENSION_COLLECTION,
             (Over::While(condition), _, _) => {
                 return self.repeated(condition, &each.pass, depth, ends);
             }
@@ -49,12 +50,10 @@ impl Writer<'_> {
                 let head = format!("for {} in {lower}..{upper}", self.locals[*name]);
                 return self.passes(&head, "", &each.pass, depth, ends);
             }
-            (Over::Positions { .. } | Over::Children { .. }, _, _) => {
-                "a `for` loop over a list connection without a single binding"
-            }
-            (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
+            (Over::Positions { .. } | Over::Children { .. }, _, _) => &reasons::FOR_CONNECTION,
+            (Over::Range { .. }, _, _) => &reasons::RANGE_BINDING,
         };
-        self.decline(each.at, what);
+        self.decline_for(each.at, reason, None);
         String::new()
     }
 
@@ -105,10 +104,7 @@ impl Writer<'_> {
                 format!("({}, {})", self.locals[*key], self.locals[*value])
             }
             _ => {
-                self.decline(
-                    at,
-                    format!("a `for` loop over an ordinary `{ty}` in a graph"),
-                );
+                self.decline_for(at, &reasons::FOR_COLLECTION, Some(&ty.to_string()));
                 return String::new();
             }
         };
