@@ -467,3 +467,123 @@ fn an_instance_takes_the_value_of_its_candidates_connection() {
         checked.report
     );
 }
+
+/// EXPR-33, FN-12: an entry of a set or a dictionary that is a call is given
+/// as lifting passes it, with a place for the literal and with none. A key
+/// written later makes the dictionary a call too.
+#[test]
+fn a_connected_literal_takes_what_lifting_passes() {
+    for caller in [
+        "fn members(p: atomic<Order>) -> set<Order> => {p,}",
+        "fn mixed(p: atomic<Order>, q: Order) -> set<Order> { let s = {p, q}\n    return s }",
+        "fn keys(p: atomic<Order>, v: f64) -> dict<Order, f64> => {p: v}",
+        "fn values(k: str, p: atomic<Order>) -> dict<str, Order> { let d = {k: p}\n    return d }",
+        "fn window(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {k: w}",
+        "fn called(k: str, p: f64) -> dict<str, list<f64>> => {k: recent(p)}",
+        "fn later(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {\"a\": w, k: [1]}",
+        "fn sizes(a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> set<list<i64>> {\n    let s = {a, b}\n    return s\n}",
+        "fn generic<T>(p: atomic<T>, q: atomic<T>) -> set<T> => {p, q}\nfn use_it(p: atomic<Order>) -> set<Order> => generic(p, p)",
+    ] {
+        let checked = module(caller);
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+    // EXPR-9: with constant keys each value is wired as the connection it is.
+    let wired = module("fn wired(p: atomic<Order>) -> dict<str, Order> => {\"a\": p}");
+    assert!(
+        wired
+            .judged()
+            .iter()
+            .any(|report| report.contains("type/type.mismatch")),
+        "{}",
+        wired.report
+    );
+}
+
+/// TYPE-1, FN-12: the `f64` of an `atomic` or a window is in the key that
+/// lifting passes.
+#[test]
+fn a_lifted_key_holds_its_float() {
+    for literal in ["{q,}", "{w,}", "{q: 1}", "{w: 1}"] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: f64 }}\nfn unstable(q: atomic<Quote>, w: rolling_window<f64, 2>) -> i64 {{\n    let held = {literal}\n    return 1\n}}"
+        ));
+        let judged = checked.judged();
+        assert!(
+            judged.len() == 1 && judged[0].contains("type/key.unstable"),
+            "{literal}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// A program's candidates of both identities, and an operator that gives a
+/// connection for one type and a value for another.
+const CANDIDATES: &str = r#"module m
+impl const fn make_set_(members: ...i64) -> set<i64> => {7,}
+impl const fn make_dict_(entries: ...tuple<i64, i64>) -> dict<i64, i64> => {1: 2}
+operator chosen<T>(x: T) -> i64
+impl fn chosen(const x: i64) -> i64 { yield 0s: x }
+impl const fn chosen(x: str) -> i64 => 3
+"#;
+
+/// EXPR-33, EXPR-9, GEN-5: a pair is the tuple of its columns' types, so
+/// core's candidate takes a widened one beside a program's.
+#[test]
+fn a_widened_pair_selects_cores_candidate() {
+    for caller in [
+        "fn widened(name: str, bid: f64) -> dict<str, f64?> => {name: bid}",
+        "fn with_null(name: str, other: str) -> dict<str, i64?> => {name: 1, other: null}",
+        "fn inferred(name: str, other: str, x: i64) -> i64 {\n    let d = {name: x, other: null}\n    return x\n}",
+        "abstract struct Base { x: i64 }\nstruct Child: Base { y: i64 }\nfn parent(name: str, c: atomic<Child>) -> dict<str, Base> => {name: c}",
+    ] {
+        let checked = check(&[("m.hgl", &format!("{CANDIDATES}{caller}\n"))]);
+        assert!(
+            !checked.report.contains("no_candidate"),
+            "{caller}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-33, GEN-7: an instance says whether an entry is a connection, and
+/// which candidate its types select. Core's leaves the literal.
+#[test]
+fn an_instance_selects_the_candidate_of_its_literal() {
+    let checked = check(&[(
+        "m.hgl",
+        &format!(
+            "{CANDIDATES}{}",
+            concat!(
+                "fn source<T>(const x: T) -> set<i64> requires chosen(x) -> i64 => {chosen(x), 2}\n",
+                "fn keyed<K, V>(key: K, const held: V) -> dict<K, V> => {key: held}\n",
+                "fn connected() -> set<i64> => source(5)\n",
+                "fn numbers(key: i64) -> dict<i64, i64> => keyed(key, 4)\n",
+                "fn texts(key: str) -> dict<str, i64> => keyed(key, 4)\n",
+            )
+        ),
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let of = |function: &str, name: &str| {
+        let chosen = selected_in_instances(&checked, function);
+        let count = chosen.iter().filter(|one| one.contains(name)).count();
+        (count, chosen)
+    };
+    let (sets, chosen) = of("source", "make_set_");
+    assert_eq!(sets, 1, "{chosen:?}");
+    // Two instances: a program's candidate for `i64`, and core's for `str`.
+    let (dictionaries, chosen) = of("keyed", "make_dict_");
+    assert_eq!(dictionaries, 1, "{chosen:?}");
+
+    let value = check(&[(
+        "m.hgl",
+        &format!(
+            "{CANDIDATES}fn source<T>(const x: T) -> set<i64> requires chosen(x) -> i64 => {{chosen(x), 2}}\nfn ordinary() -> set<i64> => source(\"a\")\n"
+        ),
+    )]);
+    assert!(value.summary().is_empty(), "{}", value.report);
+    let chosen = selected_in_instances(&value, "source");
+    assert!(
+        !chosen.iter().any(|one| one.contains("make_set_")),
+        "{chosen:?}"
+    );
+}

@@ -79,9 +79,10 @@ analyser: done
 
 - Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
 
-hgraph: done
+hgraph: partial
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
+- Left: a member or a key that is or holds a `list<T, N>`, a `timezone`, a `zoned_time`, an `any` or a `tuple<>` is declined (`emit/keyed.rs`, TYPE-1).
 
 ## COLL-8
 

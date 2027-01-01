@@ -18,8 +18,9 @@ use super::fit::{nullable, open, whole};
 use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
 use super::{CapturedOutput, Typer, non_null_read};
+use crate::declared::names_parameter;
 use crate::hir::{
-    AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue,
+    AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, LabelValue,
     Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes,
     walk_statement_nodes_mut, walk_statements_mut,
 };
@@ -1846,6 +1847,25 @@ pub(super) fn resolve_contextual_tail(entry: &mut Expr, resolved: (ExprKind, Typ
     }
 }
 
+/// EXPR-33, FN-12: a member, a key, and a value beside a key that is a
+/// connection, is what lifting passes: of an `atomic<V>` its V. `inferred` is
+/// the type that the entries of `literal`, now settled, give it.
+fn pass_entries(program: &Program, locals: &[Local], literal: &Expr, inferred: &mut Type) {
+    match (inferred, &literal.kind) {
+        (Type::Set(element), _) => **element = held_type(program, element),
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            **key = held_type(program, key);
+            let connects = |(key, _): &(Expr, Expr)| {
+                category(program, locals, key) == ValueCategory::Connection
+            };
+            if entries.iter().any(connects) {
+                **value = held_type(program, value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CTRL-13: decide a no-else expression's type once its categories
 /// settle. A block tail or a read of an inferred local also takes its
 /// type from the value once that type is known.
@@ -1886,6 +1906,7 @@ fn settled_type(
         ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
             let mut typer = typer;
             let mut inferred = contextual_type(value, typer.as_deref())?;
+            pass_entries(program, locals, value, &mut inferred);
             // EXPR-9: a list read before selection can acquire a
             // connected entry only now. Count every position as at source.
             if let (Type::List { size, .. }, ExprKind::Sequence(entries)) =
@@ -2002,12 +2023,57 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
     }
     value.category = category(program, locals, value);
     if composition {
+        written_out(value);
         formed_in_composition(program, locals, value);
     }
     if let ExprKind::Call { callee, lifted, .. } = &mut value.kind {
         *lifted =
             composition && lifts(program, callee) && value.category == ValueCategory::Connection;
     }
+}
+
+/// EXPR-33: a set or a dictionary that was read as the call of its identity
+/// is the literal again where core's candidate is selected, which is lifted
+/// over its parts, a key and its value apart (FN-11), and where no entry is a
+/// connection, which makes it EXPR-9's ordinary value. A generic declaration's
+/// own types are known only in an instance, which selects again (GEN-7).
+fn written_out(value: &mut Expr) {
+    let ExprKind::Call {
+        callee: Callee::Candidate {
+            operator, module, ..
+        },
+        arguments,
+        form: Form::Written,
+        ..
+    } = &mut value.kind
+    else {
+        return;
+    };
+    let core = *module == operator.0;
+    if names_parameter(&value.ty) || !core && value.category != ValueCategory::Value {
+        return;
+    }
+    let pair = |argument: &crate::hir::Argument| matches!(&argument.value.kind, ExprKind::Tuple(parts) if parts.len() == 2);
+    let literal = match &value.ty {
+        Type::Set(_) => {
+            let entries = std::mem::take(arguments).into_iter();
+            ExprKind::Sequence(entries.map(|argument| argument.value).collect())
+        }
+        Type::Dict { .. } if arguments.iter().all(pair) => {
+            let parts = std::mem::take(arguments)
+                .into_iter()
+                .filter_map(|argument| {
+                    let ExprKind::Tuple(parts) = argument.value.kind else {
+                        return None;
+                    };
+                    let [key, held] = <[Expr; 2]>::try_from(parts).ok()?;
+                    Some((key, held))
+                });
+            ExprKind::Pairs(parts.collect())
+        }
+        _ => return,
+    };
+    value.kind = literal;
 }
 
 /// A function given as an argument contributes runtime parameters only for

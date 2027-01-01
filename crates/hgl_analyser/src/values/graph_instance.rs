@@ -715,6 +715,10 @@ impl GraphDestinations {
                 let settled = self.expressions.contains(at);
                 let element = &element.without_key_parts();
                 for entry in entries {
+                    // EXPR-33, FN-12: lifting passes its value.
+                    if typer.lifted_entry(entry, element) {
+                        continue;
+                    }
                     self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
@@ -731,11 +735,17 @@ impl GraphDestinations {
                 };
                 let settled = (self.expressions.contains(at), true);
                 let key = &key.without_key_parts();
+                // EXPR-33, FN-12: a key that is a connection makes this a
+                // call, and lifting passes the value of each part.
+                let called = entries.iter().any(|(key, _)| typer.composes(key));
+                let passed = |typer: &Typer<'_>, entry: &Expr, ty: &Type| {
+                    called && typer.lifted_entry(entry, ty)
+                };
                 for (entry_key, entry_value) in entries {
-                    if whole(key) {
+                    if whole(key) && !passed(typer, entry_key, key) {
                         self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);
                     }
-                    if whole(value) {
+                    if whole(value) && !passed(typer, entry_value, value) {
                         let place = "a dictionary's value";
                         self.fit_entry(typer, entry_value, value, place, settled);
                     }
