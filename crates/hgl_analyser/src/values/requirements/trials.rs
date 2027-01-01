@@ -456,8 +456,9 @@ impl<'a> Typer<'a> {
         }) && (used_value_type.get() || !pending.favourable.is_empty())
     }
 
-    /// Reports a `requires` that does not hold, or is not told for a
-    /// constant this compiler does not work out, for an instance a call
+    /// Reports a `requires` that does not hold, has an index outside its
+    /// tuple (EXPR-7), or is not told for a constant this compiler does not
+    /// work out, for an instance a call
     /// at `at` makes: `callee` with `generics`, called at `made` in the
     /// body of what `at` calls ([`crate::values::instance_walk::instances_hold`]). `path` gives the calls
     /// from that body's instance out to `at`, which the report names from
@@ -485,12 +486,18 @@ impl<'a> Typer<'a> {
             return false;
         }
         let program = self.env.program;
-        let report = match held {
-            Some(false) => unmet(program, callee, at, &condition),
+        // EXPR-7: an index outside its tuple rejects whatever the condition
+        // comes to. One that names no parameter is reported where it is
+        // written (ERR-9).
+        let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let report = match (outside, held) {
+            (Some(None), _) => return true,
+            (Some(Some(report)), _) => report,
+            (None, Some(false)) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance. A
             // call rejected already is not told of the bound too (ERR-9).
-            None => match self.past_requiring_since(past_requiring, at) {
+            (None, None) => match self.past_requiring_since(past_requiring, at) {
                 Some(report)
                     if !limit_reported(self.results.diagnostics, at)
                         && !unmet_reported(self.results.diagnostics, at) =>
@@ -507,9 +514,12 @@ impl<'a> Typer<'a> {
                 }
                 None => return false,
             },
-            Some(true) => return false,
+            (None, Some(true)) => return false,
         };
-        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
+        let rejected = matches!(
+            report.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::TUPLE_INDEX)
+        );
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let applied = format!(
             "`{name}` is called here, with the generic arguments this call gives the \

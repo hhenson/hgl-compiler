@@ -80,7 +80,8 @@ fn given_value_type(
 
 /// GEN-3: whether two operands of the `requires` of a declaration with
 /// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]).
+/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
+/// type of its value (GEN-10b, GEN-17).
 pub(super) fn equal_operands(
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
@@ -90,7 +91,10 @@ pub(super) fn equal_operands(
     let scope = Scope {
         program,
         file: left.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
+        parameter: &|at| {
+            given_value_type(generics, given, at)
+                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
+        },
         arguments: given,
         type_packs: &[],
         present: &[],

@@ -750,6 +750,9 @@ impl<'a> Typer<'a> {
                         && passes_on(generics, &[parameter.at])
                 }))
         };
+        if held.is_some() && self.skipped_index_rejects(at, callee, (generics, &[])) {
+            return true;
+        }
         // A construction that writes its generic arguments,
         // `Sized<str>(value: "x")`, writes a type, of which the same
         // has been reported ([`applications`]). A second application
@@ -887,6 +890,26 @@ impl<'a> Typer<'a> {
     fn passes_own_on(&self, generics: &[Argument], type_packs: &[hir::TypePackArgument]) -> bool {
         let own = self.stated_for();
         passes_on(generics, &own) || reflects(generics, &own) || packs_pass_on(type_packs, &own)
+    }
+
+    /// EXPR-7: a tuple's index selects a type, also in an operand that the
+    /// evaluation of a `requires` skips, `m == 2 || (4, 5)[m] == 5`. Rejects
+    /// the call or application of `callee` at `at` whose condition is told
+    /// without such an index. True where there is one.
+    fn skipped_index_rejects(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    ) -> bool {
+        let Some(report) = self.outside_applied_tuple(at, callee, (generics, type_packs)) else {
+            return false;
+        };
+        // One that names no parameter is reported where it is written (ERR-9).
+        if let Some(report) = report {
+            self.reject(report, callee, generics, type_packs);
+        }
+        true
     }
 
     /// [`Typer::outside_written_tuple`] with what a whole call or application
@@ -1139,6 +1162,9 @@ impl<'a> Typer<'a> {
         };
         if let Some(fault) = member_fault.into_inner() {
             self.pack_member_fault(at, &fault);
+            return true;
+        }
+        if held.is_some() && self.skipped_index_rejects(at, callee, (generics, type_packs)) {
             return true;
         }
         // A repeat is not reported, but is rejected all the same (GEN-3).
