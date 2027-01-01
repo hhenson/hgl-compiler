@@ -280,6 +280,41 @@ fn keys_order_and_text_follow_the_parts() {
     assert_eq!(vec![Some(5_i64), None].text(), "[5, null]");
 }
 
+value_struct! { struct Fix, 1, market::Fix { at: Time, seen: Vec<Option<DateTime>> } }
+
+/// TST-4, LEX-11, LEX-12: a record has the literal of a temporal value at any depth.
+/// FMT-5: the text that a conversion gives is as it was.
+#[test]
+fn a_temporal_part_has_a_literal_beside_its_text() {
+    let day = Date::new(2026, 11, 22).unwrap();
+    let half_past = |micros| Time::from_micros(34_200_000_000 + micros).unwrap();
+    let midnight = i64::from(day.days()) * 86_400_000_000;
+    let seen = DateTime::from_micros(midnight + 34_200_000_000).unwrap();
+    assert_eq!(seen.literal(), "@2026-11-22T09:30Z");
+    assert_eq!(half_past(250_000).literal(), "@09:30:00.25");
+    assert_eq!(half_past(1_000_000).literal(), "@09:30:01");
+    let whole = (
+        day,
+        vec![half_past(0)],
+        Str::from("a"),
+        Duration::from_micros(1_000),
+    );
+    assert_eq!(whole.literal(), r#"(@2026-11-22, [@09:30], "a", 1ms)"#);
+    assert_eq!(whole.text(), r#"(2026-11-22, [09:30:00], "a", 1ms)"#);
+    let fix = Fix {
+        at: half_past(0),
+        seen: vec![Some(seen), None],
+    };
+    assert_eq!(
+        fix.literal(),
+        "Fix(at: @09:30, seen: [@2026-11-22T09:30Z, null])"
+    );
+    assert_eq!(
+        fix.text(),
+        "Fix(at: 09:30:00, seen: [2026-11-22T09:30:00Z, null])"
+    );
+}
+
 /// TYPE-1 and DESIGN §12. Equal display names and versions do not make
 /// two providers of different nominal types interchangeable.
 #[test]
