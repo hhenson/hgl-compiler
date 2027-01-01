@@ -1080,15 +1080,24 @@ impl Workspace {
 /// error can stand far below the notes of the templates that led to it, so
 /// its line comes before them. `form` is that of Ninja's status lines, which
 /// can have `FAILED:` in it too.
+///
+/// Ninja begins a line with `FAILED:`, right after the status line of the step.
+/// A tool can print the word as well, also in a step that passed. So a line
+/// elsewhere counts only where none stands there, as with a form of several lines.
 fn first_failure(printed: &str, form: &str) -> String {
-    let mut lines = printed.lines();
-    let head = lines.find_map(|line| {
-        let at = line.find("FAILED:")?;
-        (!progress::is_status(line, form)).then(|| line[at..].trim_end())
+    let is_status = |line: &str| progress::is_status(line, form);
+    let names_step = |line: &str| line.starts_with("FAILED:") && !is_status(line);
+    let mut after_status = true;
+    let of_ninja = printed.lines().position(|line| {
+        let found = after_status && names_step(line);
+        after_status = is_status(line);
+        found
     });
-    let Some(head) = head else {
+    let Some(at) = of_ninja.or_else(|| printed.lines().position(names_step)) else {
         return last_lines(printed, 20);
     };
+    let mut lines = printed.lines().skip(at);
+    let head = lines.next().unwrap_or_default().trim_end();
     // The step's output ends where `ninja` names another step or stops.
     let (errors, rest): (Vec<&str>, Vec<&str>) = lines
         .skip(1)
@@ -1096,7 +1105,7 @@ fn first_failure(printed: &str, form: &str) -> String {
             !["FAILED:", "ninja: "]
                 .iter()
                 .any(|next| line.starts_with(next))
-                && !progress::is_status(line, form)
+                && !is_status(line)
         })
         .partition(|line| line.contains("error:"));
     let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
@@ -1522,6 +1531,26 @@ mod tests {
             first_failure(printed, "FAILED: [%f/%t] "),
             "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
         );
+    }
+
+    /// #5943: a step that passed can print the word, within a line or at its start.
+    #[test]
+    fn a_warning_is_no_failed_step() {
+        for warning in [
+            "a.cpp:1: warning: FAILED: optional check",
+            "a.cpp:1: warning: of several lines\nFAILED: optional check",
+        ] {
+            let printed = format!(
+                "[1/2] compile a.cpp\n{warning}\n[2/2] compile b.cpp\n\
+                 FAILED: [code=1] obj/b.o\ng++ -c b.cpp\nb.cpp:1:1: error: oops\n\
+                 ninja: build stopped: subcommand failed.\n"
+            );
+            assert_eq!(
+                first_failure(&printed, progress::DEFAULT),
+                "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops",
+                "{warning}"
+            );
+        }
     }
 
     /// A lock that is free is taken with nothing said. One that is held is refused
