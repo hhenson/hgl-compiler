@@ -4948,19 +4948,17 @@ fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = [&ConstantValue
     })
 }
 
-/// Whether `value` is an operation on a named constant, or a read of an entry
-/// that a comparison of one decides: `XS[(if t == C { 0 } else { 1 })]`. Any
-/// other read of a part is kept as it is (UNIT-13), and so is one whose
-/// comparison the fields do not tell (OPS-14).
+/// Whether `value` is an operation on a named constant, or holds a comparison of
+/// one: a read of an entry that it decides, `XS[(if t == C { 0 } else { 1 })]`, or
+/// a list or another composite with it in a part, `[A == B]`. Any other read of a
+/// part is kept as it is (UNIT-13), and so is a value with a comparison that the
+/// fields do not tell (OPS-14).
 fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
     match value {
         ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..) => {
             has_comparison_operand(value)
         }
-        ConstantValue::Entry(..) | ConstantValue::Field(..) => {
-            holds_comparison(value) && comparisons_told(value, program)
-        }
-        _ => false,
+        _ => holds_comparison(value) && comparisons_told(value, program),
     }
 }
 
