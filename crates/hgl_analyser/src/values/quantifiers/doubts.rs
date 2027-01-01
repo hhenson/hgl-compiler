@@ -111,6 +111,8 @@ impl Witnesses<'_, '_> {
                     // GEN-10b.2: a set binds only what each alternative names.
                     let binds = !membership
                         || every_alternative_names(self.program, &right, self.generics[slot].at);
+                    let binds = binds
+                        && !tests_default(self.program, self.declaration, &self.generics[slot]);
                     if binds && !slots.contains(&slot) {
                         slots.push(slot);
                     }

@@ -1638,7 +1638,7 @@ fn a_graph_symbol_reports_both_invalid_operands() {
 #[test]
 fn an_instance_holds_a_written_argument_to_the_operators_requirement() {
     let declarations = "operator g<T>() -> i64 requires T == i64\n\
-         impl const fn g() -> i64 => 1\n\
+         impl const fn g<T>() -> i64 => 1\n\
          operator sized<const N: i64>() -> i64 requires N == 3\n\
          impl const fn sized() -> i64 => 1\n";
     let codes = |text: &str| -> Vec<String> {

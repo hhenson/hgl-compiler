@@ -76,15 +76,14 @@ const COMPARED_PRESENT: i64 = compared(a: 1)
 # expect-error(type, "type.mismatch")
 const COMPARED_EMPTY: i64 = compared()
 
-# Each field pass checks both arms when the guard reads the runtime flag.
+# Each field pass checks both arms when the guard reads the runtime flag. The
+# passes report the same of `s`, and an equal report is told once (ERR-9).
 const fn runtime<...Ps>(flag: bool, args: ...{Ps}) -> i64 {
     for name, value in POINT {
         if !(KEY in arg_keys(Ps)) && flag {
             # expect-error(type, "type.mismatch")
-            # expect-error(type, "type.mismatch")
             let s: i64 = true
         } else {
-            # expect-error(type, "type.mismatch")
             # expect-error(type, "type.mismatch")
             let s: bool = 1
         }

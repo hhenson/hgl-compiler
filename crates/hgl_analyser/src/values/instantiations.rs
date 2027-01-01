@@ -35,7 +35,7 @@ use crate::{codes, error};
 
 use super::Env;
 use super::calls::DependentValues;
-use super::candidates::{Implementation, Read, TakenDefault};
+use super::candidates::{Implementation, Read, TakenDefault, bind_written_types};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
 use super::inference::{
@@ -350,10 +350,7 @@ fn resolve_arguments(
                 }
                 Argument::Type(typer.resolve_deferred_in_type(at, ty))
             }
-            Argument::Constant(Constant {
-                text,
-                value: ConstantValue::DeferredTypeQuery(expr_at),
-            }) => {
+            Argument::Constant(Constant { text, value }) => {
                 let expected = match slots.get(index).map(|&slot| &signature.generics[slot].kind) {
                     Some(GenericKind::Value(pattern)) => {
                         // The argument is read in the owner's scope, with the
@@ -367,12 +364,24 @@ fn resolve_arguments(
                     }
                     _ => None,
                 };
+                let value = match value {
+                    ConstantValue::DeferredTypeQuery(expr_at) => {
+                        typer.resolve_deferred_constant(*expr_at, None, expected.as_ref(), None)
+                    }
+                    value => value.clone(),
+                };
+                // UNIT-13: a struct constant is its fields, as at a call, so
+                // that its two spellings ask for one instance.
+                let fields = expected.as_ref().and_then(|expected| {
+                    let program = typer.env.program;
+                    crate::constant::struct_argument(&value, expected, program, &typer.constants)
+                });
                 Argument::Constant(Constant {
                     text: text.clone(),
-                    value: typer.resolve_deferred_constant(*expr_at, None, expected.as_ref(), None),
+                    value: fields.unwrap_or(value),
                 })
             }
-            Argument::Constant(_) | Argument::NoResult => argument.clone(),
+            Argument::NoResult => argument.clone(),
         })
         .collect()
 }
@@ -552,7 +561,7 @@ fn fit_operator_values(
         fixed,
         mut type_packs,
     } = Closed::written(signature, arguments);
-    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.contains(&Type::Unknown));
+    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.iter().any(Type::is_untold));
     let mut held = Vec::new();
     let mut found: Vec<_> = (signature.generics.iter().enumerate())
         .map(|(index, generic)| {
@@ -1877,11 +1886,11 @@ fn candidate_pairs<'a>(
     Some(pairs)
 }
 
-/// GEN-6, GEN-8: start with the generic values shared with the operator.
-fn shared_value_arguments(
-    kind: DeclarationKind,
+/// GEN-6, GEN-8: start with the generic arguments shared with the operator.
+fn shared_arguments(
+    program: &Program,
     cand_sig: &Signature,
-    public: &Signature,
+    (operator, public): (&Declaration, &Signature),
     request: &Requested<'_>,
 ) -> Vec<Option<Argument>> {
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
@@ -1891,7 +1900,7 @@ fn shared_value_arguments(
             // GEN-40: the key and result bind their own sizes, even
             // when the implementation swaps two public names. Only
             // independent options are shared by name (GEN-39b).
-            if kind == DeclarationKind::Mesh
+            if operator.kind == DeclarationKind::Mesh
                 && cand_sig
                     .parameters
                     .iter()
@@ -1907,6 +1916,13 @@ fn shared_value_arguments(
             *slot = theirs.and_then(|(_, given)| given.clone());
         }
     }
+    bind_written_types(
+        program,
+        cand_sig,
+        (operator, public),
+        &request.found,
+        &mut found,
+    );
     found
 }
 
@@ -1984,7 +2000,7 @@ fn bind_candidate_generics(
 ) -> Option<CandidateBinding> {
     let ((_, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found = shared_value_arguments(operator.kind, cand_sig, public, request);
+    let mut found = shared_arguments(typer.env.program, cand_sig, (operator, public), request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that

@@ -239,6 +239,29 @@ test amounts_carry_their_currency {
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
+# GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
+# by that name, and the call says which amounts the desk holds.
+operator smallest_note<Held>() -> i64
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
+
+/** The minor units left over once an amount is paid out in notes. */
+const fn left_in_coins<Held>(amount: Held) -> i64
+    requires Held in {Amount<"GBP">, Amount<"USD">}
+    => amount.minor % smallest_note<Held>()
+
+test notes_follow_the_currency {
+    assert smallest_note<Amount<base_currency()>>() == 500
+    assert left_in_coins(Amount<"GBP">(minor: 1230)) == 230
+    assert left_in_coins(Amount<"USD">(minor: 1230)) == 30
+}
+
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
 
@@ -248,6 +271,7 @@ const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
 
 test opening_batch_keeps_the_amount {
     assert opening_batch<OPENING>()[0].minor == 100
+    assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
 }
 
 # GEN-7c, GEN-18b. A caller can give an associative operation or
@@ -262,6 +286,17 @@ const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: 
 
 test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
+}
+
+# FN-14, FN-17. The adjustment is written in place and captures the fee.
+const fn adjusted(amount: Money, adjust: const fn(i64) -> i64) -> Money =>
+    Money(currency: amount.currency, minor: adjust(amount.minor))
+
+const fn with_fee(amount: Money, fee: i64) -> Money => adjusted(amount, fn(minor) => minor + fee)
+
+test a_fee_adjusts_an_amount {
+    let amount = Money(currency: "GBP", minor: 150)
+    assert with_fee(amount, 25) == Money(currency: "GBP", minor: 175)
 }
 
 # GEN-7c, GEN-10, FN-19. A desk carries its open fill count into the next

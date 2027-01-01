@@ -531,6 +531,87 @@ impl<'a> Typer<'a> {
         held
     }
 
+    /// GEN-7b, GEN-10, GEN-16: whether a requirement that a quantifier of the
+    /// candidate makes of one entry holds where the entry's type names a
+    /// parameter of the body: a `T` of `tuple<T, i64>`, or any entry of a pack
+    /// that is passed on. Only that it holds is told. A type that names
+    /// anything else, or the pack itself beside the entry, is not read.
+    fn entry_requirement(
+        &mut self,
+        (operator, mut operands, mut result, asking): Read,
+        call: &SourceUse,
+        entries: &[PackEntry],
+    ) -> Option<bool> {
+        if !asking.options.is_empty() {
+            return None;
+        }
+        let packs = self.own_packs();
+        let own = self.stated_for();
+        let program = self.env.program;
+        let mut given = Vec::new();
+        for ty in operands.iter_mut().map(|(_, ty)| ty).chain(&mut result) {
+            *ty = self.entry_named(ty, &packs)?;
+            if names_another(ty, &own) {
+                return None;
+            }
+            entries_named(ty, &packs, &mut given);
+        }
+        let mark = self.mark();
+        let past_requiring = self.solver.past_requiring();
+        let faults = (Cell::new(None), Cell::new(None));
+        let outer = program.give_entries(given);
+        self.nullable_ties.ask_on_passes(entries);
+        let read = (operator, operands, result, asking);
+        let held = self.test_required_call(read, call, (&faults.0, &faults.1), None);
+        self.nullable_ties.ask_on_passes(&[]);
+        program.take_entries_back(outer);
+        if held == Some(true) {
+            return held;
+        }
+        let limited = self.solver.past_requiring() > past_requiring;
+        self.take_back(mark, false);
+        if limited {
+            self.solver.note_requirement_limit();
+        }
+        None
+    }
+
+    /// `ty`, in which a quantifier's pass has a pack of the body's for any one
+    /// entry of it, with a member of the pack in that place. `None` where the
+    /// pack stands where it could be spread too, as in `tuple<...Us>`: the two
+    /// are written alike.
+    fn entry_named(&self, ty: &Type, packs: &[Location]) -> Option<Type> {
+        let whole_pack =
+            |part: &Type| matches!(part, Type::Parameter { at, .. } if packs.contains(at));
+        let spread = |part: &Type| match part {
+            Type::Tuple(_) | Type::Named { .. } | Type::Expansion { .. } => {
+                part.any_part(&whole_pack, &|_| false)
+            }
+            Type::Function(function) => {
+                function.named_pack.is_some() || part.any_part(&whole_pack, &|_| false)
+            }
+            _ => false,
+        };
+        if ty.any_part(&spread, &|_| false) {
+            return None;
+        }
+        let generics = self.env.signature.generics.iter();
+        let members: Vec<_> = generics
+            .filter(|generic| packs.contains(&generic.at))
+            .map(|generic| {
+                let key = ConstantValue::Parameter {
+                    name: "_".to_string(),
+                    at: any_entry(generic.at),
+                };
+                let pack = (generic.at, generic.name.as_str());
+                let member = crate::values::pack_lengths::pack_member_at(pack, "_", key);
+                (generic.at, Argument::Type(member))
+            })
+            .collect();
+        let map: Vec<_> = members.iter().map(|(at, member)| (*at, member)).collect();
+        Some(substitute_within(ty, &map))
+    }
+
     /// GEN-44a: test the chosen comparison's order condition with its inferred arguments.
     pub(in crate::values) fn comparison_condition(
         &mut self,
@@ -578,11 +659,8 @@ impl<'a> Typer<'a> {
         // Each projection reads constants and then tests the resulting
         // types with the same typer. Those borrows do not overlap.
         let typer = RefCell::new(self);
-        // GEN-16: "a named operator requirement tests callability with
-        // the supplied types." Each one is tested where the reading of
-        // the condition comes to it, so a side the Boolean connectives
-        // never reach, or an option's relation that settles the
-        // condition first, tests nothing (GEN-15, GEN-6).
+        // GEN-15, GEN-6, GEN-16: each named requirement is tested where the
+        // reading comes to it, so one that it never reaches tests nothing.
         let unvalued = Cell::new(None);
         let nested_member = Cell::new(None);
         let faults = (&unvalued, &nested_member);
@@ -642,10 +720,16 @@ impl<'a> Typer<'a> {
         // pass go with the requirement to the nullable-tie replay.
         let quantified = |call: &SourceUse,
                           written: &RequirementType<'_>,
-                          entries: &[PackEntry]|
+                          (entries, one_of_each): (&[PackEntry], &dyn Fn() -> bool)|
          -> Option<bool> {
             let scope = (parameters, asked.of(&[call]));
             let read = read_requirement(&typer.borrow(), owner, call, written, scope)?;
+            if names_a_parameter(&read) {
+                if !one_of_each() {
+                    return None;
+                }
+                return typer.borrow_mut().entry_requirement(read, call, entries);
+            }
             let kept = trial
                 .member_reads
                 .filter(|member| member.needs(call, &read));
@@ -1756,8 +1840,10 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "which candidate this call takes is not told: a candidate's `requires` \
-                     exceeds the type-size bound or requires one operator more than \
-                     {REQUIRING} times over"
+                     exceeds the type-size bound, requires one operator more than \
+                     {REQUIRING} times over, or is asked for more than {} combinations of \
+                     stated alternatives",
+                    crate::INSTANCES
                 ),
                 "GEN-13",
             )
@@ -1995,7 +2081,59 @@ impl<'a> Typer<'a> {
     /// GEN-16g: "the requirement then holds only where the candidate
     /// selected marks that parameter so". The modifiers take no part in
     /// selecting it, so it is asked of them once it is selected.
-    fn answered(
+    ///
+    /// GEN-7b, condition 2: one of an entry of a pack of the body's that no
+    /// statement or candidate answers for every type is tried for each way in
+    /// which the body's `each` holds of that entry.
+    pub(super) fn answered(
+        &mut self,
+        asked: (OperatorRef, &Asking),
+        (file, operands): (FileId, Vec<(SourceUse, Type)>),
+        result: Option<&Type>,
+        testing_requirement: bool,
+        negated: bool,
+    ) -> Option<Answered> {
+        let sided = testing_requirement
+            && !negated
+            && asked.1.options.is_empty()
+            && asked.1.marks.is_empty()
+            && !asked.1.callback
+            && self.flow.entry_sides().is_empty()
+            && !self.solver.in_repeat()
+            && {
+                let types: Vec<_> = operands.iter().map(|(_, ty)| ty).chain(result).collect();
+                self.lone_entry(&types).is_some()
+            };
+        if !sided {
+            return self.answered_whole(
+                asked,
+                (file, operands),
+                result,
+                testing_requirement,
+                negated,
+            );
+        }
+        let mark = self.mark();
+        let cycles = self.solver.cycles();
+        let answered = self.answered_whole(asked, (file, operands.clone()), result, true, false);
+        if !matches!(answered, None | Some(Answered::Unmet)) || self.solver.cycles() > cycles {
+            return answered;
+        }
+        match self.holds_for_entry(asked, (file, &operands), result) {
+            BySides::Proved => {}
+            BySides::Unproved => return answered,
+            BySides::PastLimit => {
+                self.solver.note_requirement_limit();
+                return None;
+            }
+        }
+        self.take_back(mark, false);
+        self.solver.note_provisional();
+        Some(Answered::StatedOfMember)
+    }
+
+    /// [`Self::answered`] by the whole `requires` of the body.
+    fn answered_whole(
         &mut self,
         (operator, asking): (OperatorRef, &Asking),
         (file, operands): (FileId, Vec<(SourceUse, Type)>),
@@ -2456,6 +2594,47 @@ pub(in crate::values) fn unjudged_candidate(
         Some(why) => why.report(program, (module, declaration), at, &condition),
         None => unjudged(program, (module, declaration), at, &condition),
     }
+}
+
+/// Whether a type of the requirement names a parameter of any declaration.
+fn names_a_parameter((_, operands, result, _): &Read) -> bool {
+    let mut types = operands.iter().map(|(_, ty)| ty).chain(result);
+    types.any(names_parameter)
+}
+
+/// The key that stands for any one entry of the pack declared at `pack`. No
+/// name is written there.
+fn any_entry(pack: Location) -> Location {
+    Location::new(pack.file, hgl_source::Span::empty(pack.span.start))
+}
+
+/// Whether `ty` names a parameter that is none of `own`, as the name that a
+/// quantifier of the candidate binds.
+fn names_another(ty: &Type, own: &[Location]) -> bool {
+    let another = |at: Location| !own.contains(&at) && !own.iter().any(|of| any_entry(*of) == at);
+    ty.any_part(
+        &|part| match part {
+            Type::Parameter { at, .. } | Type::PackMember { pack: at, .. } => another(*at),
+            _ => false,
+        },
+        &|constant| constant.value.names_where(&another),
+    )
+}
+
+/// Adds to `given` the key of each entry of `packs` that `ty` names.
+fn entries_named(ty: &Type, packs: &[Location], given: &mut Vec<(Location, ConstantValue)>) {
+    let found = RefCell::new(given);
+    ty.any_part(
+        &|part| {
+            if let Type::PackMember { pack, key, .. } = part
+                && packs.contains(pack)
+            {
+                found.borrow_mut().push((*pack, key.value.clone()));
+            }
+            false
+        },
+        &|_| false,
+    );
 }
 
 /// GEN-7, GEN-16: whether a candidate may take operands of these types for

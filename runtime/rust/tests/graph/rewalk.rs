@@ -629,25 +629,29 @@ fn check_walks<const N: usize>(graph: Wiring, steps: [(&[NodeId], &[&str]); N]) 
 
 /// TIME-3, TIME-10. An edit of another entry on a later walk is no tick of the parts of the
 /// selected one. Another key gives what its entry holds, also from an earlier walk.
+/// CTRL-13. An edit of one part leaves the other quiet, though that was written at the same
+/// time. Where the key moves on the walk of such an edit, both parts give what they hold.
 #[test]
 fn a_part_read_by_key_does_not_hear_of_another_entry() {
     let mut graph = Wiring::new();
     // Their own times are after all of the steps: only the wakes below play them.
-    let edits = [Set(1, 2), Set(2, 4), Set(1, 7)];
+    let edits = [Set(1, 2), Set(2, 4), Set(1, 7), Set(2, 9), Set(1, 11)];
     let edits = (100..).zip(edits.map(|edit| vec![edit])).collect();
     let d = dict(&mut graph, edits);
     let quotes = graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
         inner.node::<PartialQuote>((), (x,))
     });
-    let key = crate::common::members::value(&mut graph, vec![(100, 1), (101, 2)]);
+    let key = crate::common::members::value(&mut graph, vec![(100, 1), (101, 2), (102, 1)]);
     let parts = graph.select_parts(quotes, key);
     tell(&mut graph, 0, parts.first);
     tell(&mut graph, 1, parts.rest.first);
-    let steps: [(&[_], &[_]); 4] = [
+    let steps: [(&[_], &[_]); 6] = [
         (&[d.node(), key.node()], &["0 2", "1 3"]),
         (&[d.node()], &[]),
         (&[d.node()], &["0 7"]),
         (&[key.node()], &["0 4", "1 5"]),
+        (&[d.node()], &["0 9"]),
+        (&[d.node(), key.node()], &["0 11", "1 3"]),
     ];
     check_walks(graph, steps);
 }
