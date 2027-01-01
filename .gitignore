@@ -1,4 +1,5 @@
 /target/
+/conformance/.judge.lock
 /target.test-times.json
 /.idea/
 /.vscode/
