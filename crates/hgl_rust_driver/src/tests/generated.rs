@@ -325,8 +325,8 @@ fn record_fixtures_match_hgraph() {
         (
             "temporal_records.hgl",
             "demo.temporal_records",
-            include_str!("../../tests/goldens/temporal_records.hgl"),
-            include_str!("../../tests/goldens/temporal_records.txt"),
+            include_str!("../../tests/goldens/temporal_records/temporal_records.hgl"),
+            include_str!("../../tests/goldens/temporal_records/hgraph.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.

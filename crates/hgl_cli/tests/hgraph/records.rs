@@ -620,6 +620,8 @@ fn entry_parts_on_the_sdk() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn temporal_records_on_the_sdk() {
     if sdk_named() {
-        golden_on_the_sdk("temporal_records", "", 0);
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/temporal_records");
+        let [source, record] = ["temporal_records.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("temporal_records", (&source, &record), "", 0);
     }
 }
