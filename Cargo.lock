@@ -545,6 +545,7 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_hgraph_plan",
  "hgl_lexer",
  "hgl_lower",
  "hgl_parser",
@@ -579,6 +580,13 @@ dependencies = [
  "tempfile",
  "walkdir",
  "which",
+]
+
+[[package]]
+name = "hgl_hgraph_plan"
+version = "2026.12.18"
+dependencies = [
+ "hgl_lower",
 ]
 
 [[package]]
