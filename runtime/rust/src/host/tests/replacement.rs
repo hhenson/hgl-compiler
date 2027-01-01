@@ -1,6 +1,7 @@
 //! Whole dictionaries written as entries (TYPE-16). Only a unit test
 //! can build the replacement through the engine's private Evaluation.
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::common::Alone;
@@ -84,10 +85,10 @@ fn a_replacement_can_reuse_the_slot_for_another_key() {
 }
 
 /// The members of a set, as the decimal digits of a number in their order.
-struct Digits;
+struct Digits(PhantomData<fn(()) -> ()>);
 
 crate::stored::registered! {
-    [] Digits { Self }
+    [] Digits { Self(of) }
 }
 
 impl Piece for Digits {
@@ -97,7 +98,7 @@ impl Piece for Digits {
     type Out = i64;
 
     fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Digits)
+        Ok(Digits(PhantomData))
     }
 
     fn run(
