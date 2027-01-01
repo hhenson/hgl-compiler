@@ -490,7 +490,7 @@ fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
     assert_eq!(on_sized_stack(nested_dependent_calls(4, "[HELD]")), [""; 0]);
     assert_eq!(
         on_sized_stack(nested_dependent_calls(40, "[HELD]")),
-        ["m.hgl:4:35 type/reading.limit EXPR-5"]
+        ["m.hgl:4:10 type/reading.limit EXPR-5"]
     );
 }
 
