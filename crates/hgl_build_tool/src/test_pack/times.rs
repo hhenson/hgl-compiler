@@ -6,8 +6,9 @@
 //! libtest writes `test NAME ... ok <1.234s>` with `--report-time`. The readers
 //! of such a line in this repository want `ok` at its end: `passed_name` in
 //! `list_checks.rs` and, with several threads, `scripts/check-hgraph-sdk.sh`.
-//! The farm's own parser is not here. So the time is always taken out of the
-//! log that the step prints, and no reader has to know of it.
+//! The farm's own parser is not here. So the step prints its log without the
+//! times. Only where that copy of the log cannot be made does it print the
+//! first one, in which the times still stand.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
@@ -24,6 +25,20 @@ const SLOWEST: usize = 30;
 /// The result of a test that ran, with the time that `--report-time` adds.
 static TIMED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:ok|FAILED)( <([0-9]+\.[0-9]+)s>)$").unwrap());
+
+/// The line with which a harness begins, also behind the name of the test
+/// that started it.
+static BEGINS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^a-z])running [0-9]+ tests?$").unwrap());
+
+/// The test that runs, where its name stands alone ([`Form::Split`]).
+struct Open {
+    name: String,
+    /// The harnesses that it started and that have not printed their summary.
+    /// Their results can be split too, so nothing in them is a result of the
+    /// test. One that dies without a summary hides the results after it.
+    nested: usize,
+}
 
 /// How a program writes the result of a test.
 #[derive(Clone, Copy, PartialEq)]
@@ -174,8 +189,7 @@ fn without_times(
 /// Copy a transcript without the times of its tests, and give them.
 fn take_times(mut log: impl BufRead, mut plain: impl Write, form: Form) -> io::Result<Tests> {
     let mut tests = Tests::default();
-    // The test that runs, where its name stands alone.
-    let mut open: Option<String> = None;
+    let mut open = None;
     let mut line = Vec::new();
     while log.read_until(b'\n', &mut line)? != 0 {
         let end = line.strip_suffix(b"\n").unwrap_or(&line).len();
@@ -189,7 +203,17 @@ fn take_times(mut log: impl BufRead, mut plain: impl Write, form: Form) -> io::R
 
 /// Read one line. Gives where the time begins that ends it, if it is the
 /// result of a test of this program.
-fn time_of(line: &[u8], form: Form, open: &mut Option<String>, tests: &mut Tests) -> Option<usize> {
+fn time_of(line: &[u8], form: Form, open: &mut Option<Open>, tests: &mut Tests) -> Option<usize> {
+    if let Some(open) = open {
+        if BEGINS.is_match(line) {
+            open.nested += 1;
+            return None;
+        }
+        if open.nested > 0 {
+            open.nested -= usize::from(line.starts_with(b"test result: "));
+            return None;
+        }
+    }
     let timed = TIMED.captures(line);
     if let Some((name, status)) = test_line(line) {
         // Nothing but the result after the name.
@@ -214,11 +238,12 @@ fn time_of(line: &[u8], form: Form, open: &mut Option<String>, tests: &mut Tests
         {
             return None;
         } else {
-            *open = Some(name);
+            let nested = usize::from(BEGINS.is_match(line));
+            *open = Some(Open { name, nested });
         }
     }
     let timed = timed?;
-    let name = open.take()?;
+    let Open { name, .. } = open.take()?;
     let seconds = str::from_utf8(timed.get(2)?.as_bytes()).ok()?;
     tests.ran += 1;
     tests.timed.push((name, seconds.parse().ok()?));
@@ -321,6 +346,42 @@ test last ... ok
         assert_eq!(
             timed,
             named(&[("outer", 2.0), ("joined", 3.0), ("last", 4.0)])
+        );
+    }
+
+    /// The results of the nested harnesses are split as well.
+    #[test]
+    fn a_split_result_of_a_nested_harness_is_not_that_of_its_test() {
+        let log = b"test outer ... running 1 test
+test inner ... child output
+ok <0.500s>
+
+test result: ok. 1 passed; 0 failed; finished in 0.50s
+ok <2.000s>
+test deep ... a child first
+
+running 2 tests
+test one ... running 1 test
+test two ... more output
+ok <0.100s>
+test result: ok. 1 passed; 0 failed; finished in 0.10s
+ok <0.200s>
+test three ... ok <0.300s>
+test result: ok. 2 passed; 0 failed; finished in 0.50s
+FAILED <3.000s>
+test last ... ok <4.000s>
+";
+        let (plain, ran, timed) = read(log, Form::Split);
+        let expected = str::from_utf8(log)
+            .unwrap()
+            .replace("ok <2.000s>", "ok")
+            .replace("FAILED <3.000s>", "FAILED")
+            .replace("ok <4.000s>", "ok");
+        assert_eq!(str::from_utf8(&plain).unwrap(), expected);
+        assert_eq!(ran, 3);
+        assert_eq!(
+            timed,
+            named(&[("outer", 2.0), ("deep", 3.0), ("last", 4.0)])
         );
     }
 
