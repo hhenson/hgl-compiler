@@ -203,8 +203,10 @@ fn book(cmd: i64) -> dict<str, Pair> {
         # A read of an entry has the writes before it.
         if cmd == 5 {
             out["k"] = Pair(a: 3, b: 4)
-            let held = out["k"]
-            out["k"].b = held.a + held.b
+            if all_valid(out["k"]) {
+                let held = out["k"]
+                out["k"].b = held.a + held.b
+            }
         }
         if cmd == 6 {
             out["k"].a = 1
