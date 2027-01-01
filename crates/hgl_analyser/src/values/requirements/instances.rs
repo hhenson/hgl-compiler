@@ -1660,11 +1660,11 @@ pub(super) fn plain_forwarding(
                 return false;
             };
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
-                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+                return mark.is_untold() && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
-            if *mark == Type::Unknown
+            if mark.is_untold()
                 && constants::known_list(actual)
                 && forwarded_parameter(argument).is_some()
                 && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
@@ -1672,7 +1672,7 @@ pub(super) fn plain_forwarding(
                 return true;
             }
             plain_value_type(actual)
-                && (*mark == Type::Unknown
+                && (mark.is_untold()
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
                         if let Type::Nullable(inner) = &expected
                             && same_type(actual, inner) == Some(true)
@@ -2391,11 +2391,7 @@ mod tests {
         let text = "module m\nconst fn sink() -> i64 => 0\nconst fn twin() -> i64 => 0\n\
                     const fn root() -> i64 => 0\nconst fn right() -> i64 => 0\n";
         let file = sources.add("m.hgl", text).unwrap();
-        let mut diagnostics = Diagnostics::new();
-        let limits = hgl_parser::Limits::default();
-        let entry = hgl_parser::Entry::SourceFile;
-        let tree = hgl_parser::parse_file(&sources, file, entry, limits, &mut diagnostics);
-        let program = crate::analyse(&[crate::ParsedFile::new(file, &tree)], &mut diagnostics);
+        let program = crate::tests::analyse_callback(text);
         // The reports below stand for those of a walk.
         let mut diagnostics = Diagnostics::new();
         let key = |position| {

@@ -2178,6 +2178,78 @@ fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
             false,
         ),
         (any, "{2}", "Us[ONE] == i64", "\"a\", ...xs", true),
+        // Each conjunct of a universal condition is a fact of its own (#5723).
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U != str && U == i64 }",
+            "...xs, 7",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each k in arg_keys(Us) { Us[k] == i64 && k != 9 }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 || U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            each,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            "each T in types(Ts) { T != str && T == i64 }",
+            "",
+            "each U in types(Us) { U == i64 } && each V in types(Us) { V != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            "each T in types(Ts) { T == i64 && T in {i64, str} }",
+            "",
+            "each U in types(Us) { U in {i64, str} }",
+            "7, ...xs",
+            false,
+        ),
+        // One entry has to be the witness of all that an `any` asks.
+        (
+            any,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T == i64 && T != f64 }",
+            "",
+            "any U in types(Us) { U == i64 } && each V in types(Us) { V != f64 }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T in {i64, f64} && T in {i64, bool} }",
+            "",
+            "any U in types(Us) { U in {i64, f64} } && any V in types(Us) { V in {i64, bool} }",
+            "\"a\", ...xs",
+            false,
+        ),
         // What is stated of the pairs in `Us` says nothing of one with `7`.
         (
             alike,
