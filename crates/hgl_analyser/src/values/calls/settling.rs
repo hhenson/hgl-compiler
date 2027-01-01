@@ -13,6 +13,7 @@ use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
 };
+use crate::values::typer::Mark;
 
 /// GEN-13: sources of value arguments that must be checked once
 /// their parameter types settle in a graph instance.
@@ -810,7 +811,7 @@ impl<'a> Typer<'a> {
         at: Location,
         place: &Type,
         read: impl FnOnce(&mut Self) -> Expr,
-    ) -> Option<(crate::values::Mark, Expr)> {
+    ) -> Option<(Mark, Expr)> {
         let key = (self.env.read_root().owner, at);
         let facts = self.sources.entries.as_ref()?.get(&key)?.clone();
         if !self.may_reread() {
