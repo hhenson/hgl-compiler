@@ -675,6 +675,7 @@ hgraph: partial
 - A test, a cast and a proof of a plain connection as the graph is built.
 - A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9): the struct's own fields, which may be valid alone (TYPE-9), and no node. In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
 - A branch can read a cast held by a `let`. A cast to a plain abstract struct keeps the struct it was given beside the declared fields, each valid on its own (TYPE-9, TIME-9a.1). A graph selects its fields, and refines it where a null test proves it. Tests: `given.boundaries`, `given.nullables` (#5243).
+- A struct with a nullable struct field, its own or a parent's, is one of its abstract parents' in a test, a cast and a reader of the parent (TYPE-3, TIME-9a, `hglrt::parted`). Test: `given.nullable_fields` (#5343).
 
 hgl-rust: partial
 

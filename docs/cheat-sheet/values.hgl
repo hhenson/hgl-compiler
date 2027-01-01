@@ -1238,6 +1238,13 @@ fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
 fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
 
+# TIME-9a, TYPE-14: a nullable struct field leaves it one of its parent's.
+struct Corner { x: f64 }
+struct Tile : Shape { corner: Corner? }
+fn is_tile(shape: Shape) -> bool => shape is Tile
+fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn round_known(circle: Round) -> bool => is_tile(circle)
+
 # TIME-9a, CTRL-14: each result keeps its concrete fields.
 fn chosen_radius(side: bool, a: Round, b: Round) -> f64 {
     let xs: list<Shape, 1> = [a]
@@ -1306,6 +1313,8 @@ test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+    assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
+    assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
     let circle = Round(area: 12.5, radius: 2.0)
     assert eval cast_round(circle: [circle]) == [circle]
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
