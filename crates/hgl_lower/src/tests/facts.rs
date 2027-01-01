@@ -8,7 +8,7 @@ use crate::vocabulary::{
     Argument, ConstantValue, DeclarationKind, GenericKind, NamedKind, Role, Scalar, Type,
 };
 
-use super::{LIMITS, PASSES, program};
+use super::{LIMITS, PASSES, program, two_applications};
 
 const SOURCE: &str = r#"module m
 export const most: i64 = 3
@@ -180,14 +180,7 @@ fn a_declaration_answers_only_for_its_sort() {
 /// as long as that program, past the borrow of the lowered one.
 #[test]
 fn each_application_has_facts_of_its_own() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
-    let app = |name: &str, by: i64| {
-        format!(
-            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
-        )
-    };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let program = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let program = two_applications();
     let (first, second) = {
         let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
         (lowered.facts(), lowered.other_applications[0].facts())

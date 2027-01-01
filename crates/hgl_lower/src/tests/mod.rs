@@ -53,6 +53,19 @@ pub(super) fn program(files: &[(&str, &str)]) -> Program {
     analysed(files).1
 }
 
+/// UNIT-14: the applications `p` and `q`, which give one constant of the module
+/// `lib` two values. So each has a view of the program of its own, `p`'s first.
+fn two_applications() -> Program {
+    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
+        )
+    };
+    let (p, q) = (app("p", 1), app("q", 7));
+    program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)])
+}
+
 /// [`program`], with its sources.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     analysed_with(files, true)
