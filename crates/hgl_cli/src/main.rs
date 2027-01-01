@@ -19,6 +19,7 @@
 //! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
 //! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
 //! hgl libraries         hgl.toml, hgl.lock --> each library of the build, printed
+//! hgl explain <name>    a rule or a code --> what the specification says of it, printed
 //! ```
 //!
 //! `tokens` and `tree` read one file, and `format` reads each file on its
@@ -38,7 +39,7 @@
 //! | ------ | ---------------------------------------------------------- |
 //! | 0      | The source was accepted; every selected case passed; the application's run ended. |
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
-//! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
+//! | 2      | The command could not run: bad arguments, unreadable file, an unknown rule or code, a selected test or an application that was not run. |
 //!
 //! `hgl fetch`, `hgl add` and `hgl update` exit with status 1 where a manifest, a library or the lock
 //! is refused, and with status 2 where git fails, `--offline` would fetch,
@@ -55,6 +56,7 @@
 
 mod check_json;
 mod doc;
+mod explain;
 mod fetch;
 mod format;
 mod libraries;
@@ -175,6 +177,9 @@ enum Command {
     /// List the libraries of the build: what names each, where it comes from
     /// and where its tree is. It fetches nothing.
     Libraries(libraries::LibrariesArgs),
+    /// Show a rule of the specification, or a code that a report names and
+    /// the rule it cites. The text is part of this program.
+    Explain(explain::ExplainArgs),
     /// Test instrumentation (#1437): print the analyser's typed bodies,
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
@@ -788,6 +793,7 @@ fn main() -> ExitCode {
         Command::Add(arguments) => fetch::add(arguments),
         Command::Update(arguments) => fetch::update(arguments),
         Command::Libraries(arguments) => libraries::run(&arguments),
+        Command::Explain(arguments) => explain::run(&arguments),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,
@@ -1033,7 +1039,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     // CORE-11: a library's check succeeds when the list is empty.
     if arguments.open_calls {
         if diagnostics.has_errors() {
-            return report(&sources, diagnostics);
+            return report_check(&sources, diagnostics);
         }
         let calls = hgl_runner::open_calls(&sources, &parsed, &kept, &front_end);
         let output = BufWriter::new(hgl_driver::stdout::lock());
@@ -1043,6 +1049,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            // The list fails the check.
+            explain::print_hint();
             ExitCode::from(EXIT_REJECTED)
         } else {
             status
@@ -1107,7 +1115,17 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     outln!(
         "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run"
     );
-    report(&sources, diagnostics)
+    report_check(&sources, diagnostics)
+}
+
+/// Prints the diagnostics of `hgl check` and gives its exit status. Where
+/// the check failed, the last line says how to read the rule of a code.
+fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
+    let status = report(sources, diagnostics);
+    if status != ExitCode::SUCCESS {
+        explain::print_hint();
+    }
+    status
 }
 
 impl DumpArgs {
@@ -1157,7 +1175,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 }
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
-/// under the default target's limits (FN-17), and prints
+/// under the default limits (FN-17), and prints
 /// the lowered facts, graphs, nodes and value functions to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
@@ -1312,12 +1330,14 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => {
-            arguments
-                .target
-                .driver()
-                .emit(&program, &sources, &trees, diagnostics, &arguments.out)
-        }
+        }) => arguments.target.driver().emit(
+            &program,
+            &sources,
+            &trees,
+            &TargetLimitArgs::from(arguments.limits).lowering,
+            diagnostics,
+            &arguments.out,
+        ),
         Err(status) => status,
     }
 }

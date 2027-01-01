@@ -572,7 +572,10 @@ impl ConstantValue {
                 // TYPE-18: the same symbolic type in a generic body remains
                 // the same for every instance, even before it has an identity.
                 _ if left == right
-                    && !left.any_part(&|part| matches!(part, Type::Unknown), &|_| false) =>
+                    && !left
+                        .any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                            false
+                        }) =>
                 {
                     Some(true)
                 }
@@ -1259,7 +1262,10 @@ pub fn stays_atomic(payload: &Type) -> bool {
         | Type::Dict { .. }
         | Type::Named { .. } => true,
         Type::Delta(of) => {
-            !mentions_any(of) && !of.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+            !mentions_any(of)
+                && !of.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                    false
+                })
         }
         _ => false,
     }

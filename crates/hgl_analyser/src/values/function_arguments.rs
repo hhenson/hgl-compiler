@@ -1356,7 +1356,13 @@ impl<'a> Typer<'a> {
             &bindings.explicit.sources,
         );
         let reported = self.results.diagnostics.len();
-        self.generic_values(name, signature, &public_options, &type_packs, &mut found);
+        self.generic_values(
+            &name.text,
+            signature,
+            &public_options,
+            &type_packs,
+            &mut found,
+        );
         if self.results.diagnostics.len() != reported {
             return None;
         }
@@ -1900,7 +1906,7 @@ fn infer_from_template(
 /// FN-17c, condition 2: whether `place`, what is asked of the function's
 /// result, is a type parameter nothing has resolved and that admits none.
 fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
-    template.result_admits_none && matches!(place, Some(Type::Unknown))
+    template.result_admits_none && matches!(place, Some(Type::Unknown | Type::Hole))
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.
