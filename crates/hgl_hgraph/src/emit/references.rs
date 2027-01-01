@@ -25,7 +25,7 @@
 //! | Handlers that can write or invalidate a `ref` result more than once in one evaluation (TIME-7), or that ask `last_modified` of a part of it (TIME-9) | `::hglrt::ReferenceEvaluation`, which stands for `out_` in them and gives hgraph the last designation, or the clear, once, when they have ended or failed (END-5, ERR-8). The statements in them are the same. The node's state takes the input followed at each write, so a repeat that publishes nothing still moves it |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
 //! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | the library's node `::hglrt::SelectedEntry`, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
-//! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
+//! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_hgraph_plan::references::preserved_inputs`) |
 //!
 //! Not written yet, and reported: a designation of any other child; an input
 //! designated whole and by a position in one node; and a `ref` result of a
@@ -34,9 +34,9 @@
 use hgl_analyser::hir::{Body, EndpointOperation, Expr, ExprKind, Hook, Stmt};
 use hgl_analyser::{Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::SwitchReferences;
+use hgl_hgraph_plan::references::follow::{self, Designation, Path};
 use hgl_lower::nodes::{designates, is_out};
-use hgl_lower::references::SwitchReferences;
-use hgl_lower::references::follow::{self, Designation, Path};
 use hgl_lower::selection::Selection;
 
 use super::Emitter;
@@ -725,7 +725,7 @@ impl Emitter<'_> {
         body: &Body,
         selection: &Selection,
     ) -> SwitchReferences {
-        hgl_lower::references::preserved_inputs(self.program, self.instances, body, selection)
+        hgl_hgraph_plan::references::preserved_inputs(self.program, self.instances, body, selection)
     }
 }
 
