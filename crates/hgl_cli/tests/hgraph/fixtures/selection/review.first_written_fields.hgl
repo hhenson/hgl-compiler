@@ -1,6 +1,6 @@
 module review.first_written_fields
 
-# eval-run: compiler, 8 tests: the runtime notes a field's first value by the C++ view of its form #4613
+# eval-run: compiler, 9 tests: the runtime notes a field's first value by the C++ view of its form #4613
 # CTRL-13.2, END-3, TYPE-16i: the source gives a field its first value in the
 # cycle in which the reader leaves it. The reader never held the field, so its
 # delta does not name it in `removed`.
@@ -123,4 +123,24 @@ test a_held_part_written_as_the_reader_leaves_is_removed {
     assert eval pairs(pick: [true, false],
         left: [(1, {"a",}), (1, {"b",})],
         right: [delta<tuple<i64, set<str>>>(updated: (2, null)), _]) == [{,}, delta<set<i64>>(added: {1,})]
+}
+
+# #5274: the scalar fields of one struct. The reader held `n` and never `m`, which
+# gets its first value as the reader leaves.
+struct Two {
+    n: i64
+    m: i64
+}
+
+fn removed_of_two(b: Two) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn twos(pick: bool, left: Two, right: Two) -> set<str> =>
+    removed_of_two(if pick { left } else { right })
+
+test a_held_field_is_removed_beside_one_first_written {
+    assert eval twos(pick: [true, false],
+        left: [delta<Two>(n: 1), delta<Two>(m: 1)],
+        right: [delta<Two>(m: 2), _]) == [{,}, delta<set<str>>(added: {"n",})]
 }
