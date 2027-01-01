@@ -18,8 +18,9 @@ pub(crate) enum Base {
 
 /// A file that a macro includes.
 pub(crate) struct Included {
+    /// The folder that `path` starts in.
     pub(crate) base: Base,
-    /// Without the `/` after the folder of a variable.
+    /// The path from there, without the `/` after the folder of a variable.
     pub(crate) path: String,
 }
 

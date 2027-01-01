@@ -42,7 +42,7 @@ use hgl_driver::tree::SourcePath;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::workspace;
+use super::common::{copy_directory, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -486,11 +486,18 @@ fn without_common_indentation<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 
 /// Every `.hgl` file under `directory`, with its lines.
 fn source_files(directory: &Path) -> Vec<(PathBuf, String)> {
+    files_that(directory, |path| {
+        path.extension().is_some_and(|found| found == "hgl")
+    })
+}
+
+/// Each file under `directory` that `wanted` takes, with its lines.
+fn files_that(directory: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<(PathBuf, String)> {
     WalkDir::new(directory)
         .sort_by_file_name()
         .into_iter()
         .map(|entry| entry.expect("a directory entry").into_path())
-        .filter(|path| path.extension().is_some_and(|found| found == "hgl"))
+        .filter(|path| wanted(path))
         .map(|path| {
             let text = read_text(&path);
             (path, text)
@@ -771,18 +778,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     problems
 }
 
-/// Copies every file under `from` to the same place under `to`.
-fn copy_directory(from: &Path, to: &Path) {
-    fs::create_dir_all(to).expect("the directory of the copy");
-    for file in copied_files(from) {
-        let target = to.join(file.strip_prefix(from).expect("under the root"));
-        let directory = target.parent().expect("a file is in a directory");
-        fs::create_dir_all(directory).expect("a directory of the copy");
-        fs::copy(&file, &target).expect("a file of the copy");
-    }
-}
-
-/// The files of the directory `from` that a run of its sources has.
+/// The files of the directory `from` that [`copy_directory`] copies.
 pub fn copied_files(from: &Path) -> Vec<PathBuf> {
     WalkDir::new(from)
         .into_iter()
@@ -1008,6 +1004,10 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (not_yet, held): (Vec<_>, Vec<_>) = source_files(&checked.sources)
         .into_iter()
+        // A row may show a setting of the manifest.
+        .chain(files_that(&checked.sources, |path| {
+            path.ends_with("hgl.toml")
+        }))
         .map(|(path, text)| (path, one_line(&text)))
         .partition(|(path, _)| {
             path.file_name()
@@ -1061,7 +1061,13 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
         .output()
         .expect("the hgl binary runs");
     let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let problems = unexpected_results(&output);
+    let mut problems = unexpected_results(&output);
+    // A test that the target declines makes the status 2.
+    let declined = output.lines().any(|line| line.starts_with("not run "));
+    let expected = if declined { 2 } else { 0 };
+    if ran.status.code() != Some(expected) {
+        problems.push(format!("{}, not exit status {expected}", ran.status));
+    }
     if problems.is_empty() {
         return problems;
     }

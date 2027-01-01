@@ -2,15 +2,16 @@
 //! Cargo supplies the roots, including explicit test targets. Follow modules
 //! from every root, since a path can name a file in another package.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
-use super::{Result, doc_tests, list_checks, sdk_fixtures};
+use super::{Result, changed, doc_tests, list_checks, sdk_fixtures};
 use crate::workspace::{Target, Workspace};
 
 /// Each command holds only the switches for its packages and targets.
@@ -63,8 +64,12 @@ fn choose_from(source: &Path, base: &str, diff: Result<Vec<u8>>, workspace: &Wor
         Err(error) => return Choice::whole(error),
     };
     Choice {
-        programs: list_checks::pack_programs(source, base)
-            .and_then(|required| workspace.plan(source, &diff, required)),
+        programs: list_checks::pack_programs(source, base).and_then(|required| {
+            let crate_tests = changed::case_limit()? != 0;
+            workspace.plan(source, &diff, required, |file| {
+                Ok(crate_tests && changed::edits_source(source, base, file)?)
+            })
+        }),
         docs: Some(workspace.documented(source, &diff)),
     }
 }
@@ -190,7 +195,13 @@ impl Batch {
 
 impl Workspace {
     /// An error here requests a workspace build.
-    fn plan(&self, source: &Path, diff: &str, mut required: BTreeSet<String>) -> Result<Plan> {
+    fn plan(
+        &self,
+        source: &Path,
+        diff: &str,
+        mut required: BTreeSet<String>,
+        edits_source: impl Fn(&Path) -> Result<bool>,
+    ) -> Result<Plan> {
         let mut others = String::new();
         for name in diff.split_terminator('\0') {
             let programs = self.rebuilt(source, name)?;
@@ -201,7 +212,7 @@ impl Workspace {
         }
         let files = changed_sources(source, &others)?;
         required.extend(readers(diff));
-        self.select(source, &files, required)
+        self.select(source, &files, required, edits_source)
     }
 
     /// The test programs that Cargo builds by the changed file `name`, where
@@ -282,16 +293,20 @@ impl Workspace {
         packages
     }
 
+    /// A file for which `edits_source` holds also selects the library or binary
+    /// that owns it, for the unit tests near the change (#5287).
     fn select(
         &self,
         source: &Path,
         files: &BTreeSet<PathBuf>,
         mut expected: BTreeSet<String>,
+        edits_source: impl Fn(&Path) -> Result<bool>,
     ) -> Result<Plan> {
         let mut missing = files.clone();
         let mut needed = expected.clone();
         let mut groups = Vec::<Batch>::new();
         for package in &self.packages {
+            let src = package.folder()?.join("src");
             let mut batch = Batch::default();
             for target in &package.targets {
                 let id = package.program(target)?;
@@ -301,12 +316,20 @@ impl Workspace {
                 // change of one is known and needs no program.
                 let untested = !target.test && matches!(kind.as_str(), "bench" | "example");
                 if (target.test || untested) && !files.is_empty() {
-                    let mut modules = BTreeSet::new();
-                    collect(source, &target.src_path, true, &mut modules)?;
-                    for path in files.intersection(&modules) {
-                        missing.remove(path);
+                    let unit = matches!(kind.as_str(), "lib" | "bin");
+                    for (path, module) in modules(source, &target.src_path)? {
+                        if !files.contains(&path) {
+                            continue;
+                        }
+                        missing.remove(&path);
                         selected = selected
-                            || target.test && (kind == "test" || may_hold_tests(source, path)?);
+                            || target.test
+                                && (kind == "test"
+                                    || may_hold_tests(source, &path)?
+                                    || (unit
+                                        && !module.test
+                                        && path.starts_with(&src)
+                                        && edits_source(&path)?));
                     }
                 }
                 let switch = match kind.as_str() {
@@ -355,8 +378,7 @@ impl Workspace {
 
 /// The Rust files below `src` and the library's modules, one of which can lie elsewhere.
 fn library_files(source: &Path, library: &Target, src: &Path) -> Result<BTreeSet<PathBuf>> {
-    let mut files = BTreeSet::new();
-    collect(source, &library.src_path, true, &mut files)?;
+    let mut files: BTreeSet<_> = modules(source, &library.src_path)?.into_keys().collect();
     for entry in walkdir::WalkDir::new(src) {
         let path = entry?.into_path();
         if path.extension().is_some_and(|end| end == "rs") {
@@ -366,20 +388,100 @@ fn library_files(source: &Path, library: &Target, src: &Path) -> Result<BTreeSet
     Ok(files)
 }
 
+/// A source file's place in its program.
+#[derive(Clone, Default)]
+pub(super) struct Module {
+    /// The names from the root, as in the path of a test.
+    pub(super) path: Vec<String>,
+    /// Whether the module is compiled for tests alone.
+    pub(super) test: bool,
+}
+
+impl Module {
+    fn child(&self, name: &str, attrs: &[syn::Attribute]) -> Self {
+        let mut path = self.path.clone();
+        path.push(name.into());
+        Self {
+            path,
+            test: self.test || attrs.iter().any(|attr| cfg_test(&attr.meta)),
+        }
+    }
+}
+
+/// Whether a `cfg` holds only in a test build.
+pub(super) fn cfg_test(meta: &syn::Meta) -> bool {
+    fn needs_test(condition: &syn::Meta) -> bool {
+        let syn::Meta::List(list) = condition else {
+            return condition.path().is_ident("test");
+        };
+        let parts = list
+            .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+            .unwrap_or_default();
+        if list.path.is_ident("all") {
+            parts.iter().any(needs_test)
+        } else {
+            list.path.is_ident("any") && !parts.is_empty() && parts.iter().all(needs_test)
+        }
+    }
+    let syn::Meta::List(list) = meta else {
+        return false;
+    };
+    list.path.is_ident("cfg")
+        && list
+            .parse_args::<syn::Meta>()
+            .is_ok_and(|it| needs_test(&it))
+}
+
+/// The modules that a walk from a program's root found.
+#[derive(Default)]
+pub(super) struct Modules {
+    pub(super) files: BTreeMap<PathBuf, Module>,
+    /// The first module that could not be followed. Those beside it are in
+    /// `files` all the same.
+    pub(super) error: Option<Box<dyn std::error::Error>>,
+}
+
+/// The source files of the program with this root. An error where one of its
+/// modules cannot be followed.
+fn modules(source: &Path, root: &Path) -> Result<BTreeMap<PathBuf, Module>> {
+    let Modules { files, error } = known_modules(source, root);
+    error.map_or(Ok(files), Err)
+}
+
+/// The source files of the program with this root, as far as they are known.
+pub(super) fn known_modules(source: &Path, root: &Path) -> Modules {
+    let mut modules = Modules::default();
+    if let Err(error) = collect(source, root, true, Module::default(), &mut modules) {
+        modules.error.get_or_insert(error);
+    }
+    modules
+}
+
 // Roots, mod.rs and files loaded by #[path] own their containing directory.
 // A conventional foo.rs instead looks for children under foo/.
 fn collect(
     source: &Path,
     file: &Path,
     owns_dir: bool,
-    modules: &mut BTreeSet<PathBuf>,
+    module: Module,
+    modules: &mut Modules,
 ) -> Result<()> {
     let file = file
         .canonicalize()
         .map_err(|e| format!("{}: {e}", file.display()))?;
-    if !file.starts_with(source) || !modules.insert(file.clone()) {
-        return Err(format!("ambiguous module {}", file.display()).into());
+    let ambiguous =
+        || -> Box<dyn std::error::Error> { format!("ambiguous module {}", file.display()).into() };
+    if !file.starts_with(source) {
+        return Err(ambiguous());
     }
+    if let Some(known) = modules.files.get(&file) {
+        // A file that is a test's in one place and source in another is source.
+        if module.test || !known.test {
+            return Err(ambiguous());
+        }
+        modules.error.get_or_insert_with(ambiguous);
+    }
+    modules.files.insert(file.clone(), module.clone());
     let text = fs::read_to_string(&file)?;
     // Skip leaf files without parsing their function bodies.
     static MODULE: std::sync::LazyLock<regex::Regex> =
@@ -399,7 +501,12 @@ fn collect(
         format!("{}: {error}", shown.display())
     };
     let syntax = syn::parse_file(&text).map_err(|error| named(&error))?;
-    children(source, &syntax.items, &dir, parent, modules).map_err(|error| named(&error).into())
+    let known = modules.error.is_some();
+    children(source, &syntax.items, &dir, parent, &module, modules);
+    if !known {
+        modules.error = modules.error.take().map(|error| named(&error).into());
+    }
+    Ok(())
 }
 
 // A macro can declare a module shared with a different root. Even if
@@ -432,61 +539,77 @@ fn unresolved_modules(tokens: TokenStream) -> bool {
     false
 }
 
+/// Follow each module among `items`. One that fails leaves the others known.
 fn children(
     source: &Path,
     items: &[syn::Item],
     dir: &Path,
     path_dir: &Path,
-    modules: &mut BTreeSet<PathBuf>,
-) -> Result<()> {
+    parent: &Module,
+    modules: &mut Modules,
+) {
     for item in items {
-        if let syn::Item::Macro(item) = item
-            && (item
-                .mac
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "include")
-                || unresolved_modules(item.mac.tokens.clone()))
-        {
-            return Err("macro may load an external module".into());
+        if let Err(error) = child(source, item, dir, path_dir, parent, modules) {
+            modules.error.get_or_insert(error);
         }
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        let mut explicit = None;
-        for attr in &module.attrs {
-            if attr.path().is_ident("cfg_attr") {
-                return Err("conditional module attributes".into());
-            }
-            if attr.path().is_ident("path") {
-                let syn::Meta::NameValue(value) = &attr.meta else {
-                    return Err("unknown module path".into());
-                };
-                let syn::Expr::Lit(literal) = &value.value else {
-                    return Err("computed module path".into());
-                };
-                let syn::Lit::Str(path) = &literal.lit else {
-                    return Err("non-string module path".into());
-                };
-                explicit = Some(path_dir.join(path.value()));
-            }
+    }
+}
+
+fn child(
+    source: &Path,
+    item: &syn::Item,
+    dir: &Path,
+    path_dir: &Path,
+    parent: &Module,
+    modules: &mut Modules,
+) -> Result<()> {
+    if let syn::Item::Macro(item) = item
+        && (item
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include")
+            || unresolved_modules(item.mac.tokens.clone()))
+    {
+        return Err("macro may load an external module".into());
+    }
+    let syn::Item::Mod(module) = item else {
+        return Ok(());
+    };
+    let mut explicit = None;
+    for attr in &module.attrs {
+        if attr.path().is_ident("cfg_attr") {
+            return Err("conditional module attributes".into());
         }
-        let name = module.ident.to_string();
-        let default = dir.join(name.trim_start_matches("r#"));
-        if let Some((_, items)) = &module.content {
-            let child = explicit.unwrap_or(default);
-            children(source, items, &child, &child, modules)?;
-        } else if let Some(path) = explicit {
-            collect(source, &path, true, modules)?;
-        } else {
-            let flat = default.with_extension("rs");
-            let nested = default.join("mod.rs");
-            match (flat.is_file(), nested.is_file()) {
-                (true, false) => collect(source, &flat, false, modules)?,
-                (false, true) => collect(source, &nested, true, modules)?,
-                _ => return Err(format!("cannot resolve {}", default.display()).into()),
-            }
+        if attr.path().is_ident("path") {
+            let syn::Meta::NameValue(value) = &attr.meta else {
+                return Err("unknown module path".into());
+            };
+            let syn::Expr::Lit(literal) = &value.value else {
+                return Err("computed module path".into());
+            };
+            let syn::Lit::Str(path) = &literal.lit else {
+                return Err("non-string module path".into());
+            };
+            explicit = Some(path_dir.join(path.value()));
+        }
+    }
+    let name = module.ident.to_string();
+    let place = parent.child(&name, &module.attrs);
+    let default = dir.join(name.trim_start_matches("r#"));
+    if let Some((_, items)) = &module.content {
+        let child = explicit.unwrap_or(default);
+        children(source, items, &child, &child, &place, modules);
+    } else if let Some(path) = explicit {
+        collect(source, &path, true, place, modules)?;
+    } else {
+        let flat = default.with_extension("rs");
+        let nested = default.join("mod.rs");
+        match (flat.is_file(), nested.is_file()) {
+            (true, false) => collect(source, &flat, false, place, modules)?,
+            (false, true) => collect(source, &nested, true, place, modules)?,
+            _ => return Err(format!("cannot resolve {}", default.display()).into()),
         }
     }
     Ok(())
@@ -555,14 +678,14 @@ mod tests {
                 &source,
                 &format!("crates/hgl_analyser/tests/analyser/common/{path}\0"),
             )?;
-            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
             assert_eq!(plan.expected, expected);
         }
         let files = changed_sources(
             &source,
             "crates/hgl_analyser/tests/analyser/aggregate_candidates.rs\0",
         )?;
-        let plan = workspace.select(&source, &files, BTreeSet::new())?;
+        let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
         assert_eq!(
             plan.expected,
             BTreeSet::from(["hgl_analyser-test-analyser_calls".into()])
@@ -614,7 +737,7 @@ mod tests {
             ("benches/decisions/typed.rs", None),
         ] {
             let files = changed_sources(&source, &format!("runtime/rust/{path}\0"))?;
-            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
             let expected: BTreeSet<_> = expected.into_iter().map(str::to_owned).collect();
             assert_eq!(plan.expected, expected, "{path}");
         }
@@ -630,7 +753,7 @@ mod tests {
             .canonicalize()?;
         let workspace = Workspace::of_tree(&source)?;
         let header = "runtime/hgraph/include/hglrt/structs.h";
-        let plan = workspace.plan(&source, header, BTreeSet::new())?;
+        let plan = workspace.plan(&source, header, BTreeSet::new(), |_| Ok(true))?;
         assert_eq!(plan.expected, list_checks::runtime_programs(header));
         for (path, programs) in [
             (
@@ -652,7 +775,7 @@ mod tests {
                 &["net-test-layers", "net_tcp-lib-hgl_net_tcp"],
             ),
         ] {
-            let plan = workspace.plan(&source, path, BTreeSet::new())?;
+            let plan = workspace.plan(&source, path, BTreeSet::new(), |_| Ok(true))?;
             for program in programs {
                 assert!(plan.expected.contains(*program), "{path}: {program}");
             }
@@ -665,7 +788,9 @@ mod tests {
             "crates/hgl_lower/Cargo.toml",
             "runtime/rust/gone/Cargo.toml",
         ] {
-            let error = workspace.plan(&source, path, BTreeSet::new()).err();
+            let error = workspace
+                .plan(&source, path, BTreeSet::new(), |_| Ok(true))
+                .err();
             let error = error.ok_or("a plan")?.to_string();
             assert!(error.contains(path), "{error}");
         }
@@ -802,10 +927,10 @@ mod tests {
             r#"::core::include!("shared.rs");"#,
         ] {
             fs::write(dir.join("indirect.rs"), indirect)?;
-            assert!(
-                workspace.select(&source, &files, BTreeSet::new()).is_err(),
-                "{indirect}"
-            );
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true));
+            // The pack's last line gives this error, so it names the file.
+            let error = plan.err().ok_or(indirect)?.to_string();
+            assert!(error.contains("sample/tests/indirect.rs"), "{error}");
         }
         Ok(())
     }
@@ -817,20 +942,8 @@ mod tests {
         let dir = source.join("crates/sample");
         fs::create_dir_all(dir.join("src"))?;
         let file = dir.join("src/lib.rs");
-        let workspace = Workspace {
-            packages: vec![Package {
-                name: "sample".into(),
-                manifest_path: dir.join("Cargo.toml"),
-                dependencies: Vec::new(),
-                targets: vec![Target {
-                    name: "sample".into(),
-                    kind: vec!["lib".into()],
-                    test: true,
-                    doctest: false,
-                    src_path: file.clone(),
-                }],
-            }],
-        };
+        let workspace = library(&dir, &[]);
+        // Without the tests of the changed crate (#5287).
         for (text, needed) in [
             ("//! A comment.\npub fn f() {}", false),
             ("#[cfg(test)] mod tests { #[test] fn f() {} }", true),
@@ -839,13 +952,90 @@ mod tests {
         ] {
             fs::write(&file, text)?;
             let files = changed_sources(&source, "crates/sample/src/lib.rs")?;
-            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            for (crate_tests, needed) in [(false, needed), (true, true)] {
+                let plan =
+                    workspace.select(&source, &files, BTreeSet::new(), |_| Ok(crate_tests))?;
+                assert_eq!(
+                    plan.expected.contains("sample-lib-sample"),
+                    needed,
+                    "{text}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A package `sample` of one library and these integration programs.
+    fn library(dir: &Path, tests: &[&str]) -> Workspace {
+        let target = |kind: &str, name: &str, path: String| Target {
+            name: name.into(),
+            kind: vec![kind.into()],
+            test: true,
+            doctest: false,
+            src_path: dir.join(path),
+        };
+        let mut targets = vec![target("lib", "sample", "src/lib.rs".into())];
+        targets.extend(
+            tests
+                .iter()
+                .map(|name| target("test", name, format!("tests/{name}.rs"))),
+        );
+        Workspace {
+            packages: vec![Package {
+                name: "sample".into(),
+                manifest_path: dir.join("Cargo.toml"),
+                dependencies: Vec::new(),
+                targets,
+            }],
+        }
+    }
+
+    // #5287: the unit tests near a changed source file, and no others.
+    #[test]
+    fn a_source_file_without_tests_selects_its_library_alone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let dir = source.join("crates/sample");
+        fs::create_dir_all(dir.join("src/values"))?;
+        fs::create_dir_all(dir.join("tests"))?;
+        for (path, text) in [
+            ("src/lib.rs", "mod values;\n#[cfg(test)]\nmod helpers;"),
+            ("src/values.rs", "mod calls;"),
+            ("src/values/calls.rs", "pub fn f() {}"),
+            ("src/helpers.rs", "pub fn help() {}"),
+            ("tests/whole.rs", "#[test] fn whole() {}"),
+        ] {
+            fs::write(dir.join(path), text)?;
+        }
+        let workspace = library(&dir, &["whole"]);
+        for (path, crate_tests, expected) in [
+            ("src/values/calls.rs", true, Some("sample-lib-sample")),
+            ("src/values/calls.rs", false, None),
+            ("src/helpers.rs", true, None),
+            ("tests/whole.rs", true, Some("sample-test-whole")),
+        ] {
+            let files = changed_sources(&source, &format!("crates/sample/{path}"))?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(crate_tests))?;
             assert_eq!(
-                plan.expected.contains("sample-lib-sample"),
-                needed,
-                "{text}"
+                plan.expected,
+                BTreeSet::from_iter(expected.map(String::from)),
+                "{path}"
             );
         }
+        // The change removed the file's only test, or some of its source.
+        let files = changed_sources(&source, "crates/sample/src/values/calls.rs")?;
+        for (removed, expected) in [("-#[test]\n-fn t() {}\n", 0), ("-fn g() {}\n", 1)] {
+            let patch = format!("@@ -2,2 +1,0 @@\n{removed}");
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |file| {
+                changed::patch_edits_source(&fs::read_to_string(file)?, patch.as_bytes())
+            })?;
+            assert_eq!(plan.expected.len(), expected, "{removed}");
+        }
+        let modules = modules(&source, &dir.join("src/lib.rs"))?;
+        assert_eq!(
+            modules[&dir.join("src/values/calls.rs")].path,
+            ["values", "calls"]
+        );
         Ok(())
     }
 
@@ -892,7 +1082,7 @@ mod tests {
             "one-test-shared".into(),
             "two-test-other".into(),
         ]);
-        let plan = workspace.select(Path::new("."), &BTreeSet::new(), required)?;
+        let plan = workspace.select(Path::new("."), &BTreeSet::new(), required, |_| Ok(true))?;
         assert_eq!(plan.commands[0], ["-p", "one", "--lib", "--test", "shared"]);
         assert_eq!(plan.commands[1], ["-p", "two", "--test", "other"]);
         Ok(())
@@ -918,7 +1108,7 @@ mod tests {
         let files = BTreeSet::from([PathBuf::from("unclaimed.rs")]);
         assert!(
             workspace
-                .select(Path::new("."), &files, BTreeSet::new())
+                .select(Path::new("."), &files, BTreeSet::new(), |_| Ok(true))
                 .is_err()
         );
     }

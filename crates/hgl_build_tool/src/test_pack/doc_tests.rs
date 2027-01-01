@@ -200,7 +200,8 @@ fn any_of(tokens: TokenStream, place: Place) -> bool {
             }
             Attribute::Conditional(texts) if texts.is_empty() => {}
             // It is read apart, as the documentation can be without it. That is
-            // no answer where a block goes on from the one into the other.
+            // no answer where a block goes on from the one into the other. A
+            // paragraph stands for it: beside one, indented lines are code.
             Attribute::Conditional(texts) => {
                 let has_none = |text: Text| {
                     let text = text.read();
@@ -209,7 +210,7 @@ fn any_of(tokens: TokenStream, place: Place) -> bool {
                 if !is_closed(&documentation) || !texts.into_iter().all(has_none) {
                     return true;
                 }
-                documentation.push_str("\n\n");
+                documentation.push_str("\n\nx\n\n");
             }
             Attribute::Other => {}
         }
@@ -394,6 +395,8 @@ mod tests {
             "#[cfg_attr(unix, doc = \"```\")]\nfn f() {}",
             "#[cfg_attr(unix, cfg_attr(unix, doc = \"```\"))]\nfn f() {}",
             "#[cfg_attr(unix, doc = \"    f();\", doc(hidden))]\nfn f() {}",
+            "#[cfg_attr(unix, doc = \"Example:\\n\\n\")]\n#[doc = \"    f();\"]\nfn f() {}",
+            "#[doc = \"    f();\"]\n#[cfg_attr(unix, doc = \"An example.\")]\nfn f() {}",
             "/// ~~~text\n#[cfg_attr(unix, doc = \"~~~\")]\n/// ~~~\nfn f() {}",
             "macro_rules! m { ($($d:expr)*) => { #[cfg_attr(unix, $(doc = $d),*)] fn f() {} }; }",
             "made! { /// ```\n /// f();\n /// ```\n fn f(); }",

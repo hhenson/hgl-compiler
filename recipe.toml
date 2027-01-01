@@ -37,7 +37,7 @@ inert = [
     "scripts/tests/**",
     "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
     # #5141: standalone Rust engine tests. Name files so additions still run the native gates.
-    # `generate-pr-steps` copies them to `test-changed` in tests.toml.
+    # After an edit run generate-pr-steps: `test-changed` takes these paths too.
     "runtime/rust/tests/counts.rs",
     "runtime/rust/tests/counts/activity.rs",
     "runtime/rust/tests/counts/alarms.rs",
@@ -294,6 +294,7 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
 # Listing can use at most two minutes per pack.
+# HGL_CHANGED_CRATE_TESTS bounds the unit tests of changed crates (default 2000, 0 for none).
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
@@ -622,6 +623,7 @@ on = ["pull-request"]
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
 # Listing can use at most two minutes per pack.
+# HGL_CHANGED_CRATE_TESTS bounds the unit tests of changed crates (default 2000, 0 for none).
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
