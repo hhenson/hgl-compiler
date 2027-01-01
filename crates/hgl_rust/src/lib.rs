@@ -30,8 +30,8 @@
 //!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
 //!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
-//! - `reasons`: the named refusals. `graphs.rs` refuses with them alone, but for what
-//!   its submodules give it as text, and so does `nodes::values`.
+//! - `reasons`: the named refusals. `graphs`, `graphs::loops` and `nodes::values` refuse with
+//!   them alone, but for what the other submodules give as text.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!

@@ -3,9 +3,9 @@
 //! GEN-13, FN-17). Part of [`super`].
 
 use super::{
-    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, awaited,
-    contains_contextual_leaf, field_needs_argument_place, known_arguments, late_callback_types,
-    needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
+    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, Source,
+    awaited, contains_contextual_leaf, field_needs_argument_place, known_arguments,
+    late_callback_types, needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter, with_open_deltas};
@@ -19,7 +19,7 @@ use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
-use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
+use crate::values::shared_packs::{PartialGiven, entries_at_slot, forwards_caller_pack, key_name};
 use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
@@ -69,6 +69,33 @@ fn null_result_at(value: &Expr, at: Location) -> bool {
     found
 }
 
+/// FN-8b, EXPR-2: the entry of `pack` that each of the arguments `assigned`
+/// names, whatever its position. `None` for one given by position, or to
+/// another pack. Empty where no entry of the pack has a name.
+fn named_entries(
+    pack: &hir::TypePackArgument,
+    slots: &[Slot],
+    assigned: &[Assigned],
+) -> Vec<Option<usize>> {
+    if pack.keys.iter().all(|key| key_name(key).is_none()) {
+        return Vec::new();
+    }
+    let name = |argument: usize| {
+        let (_, key) = assigned[argument].pack.as_ref()?;
+        key_name(key)
+    };
+    let mut found = vec![None; assigned.len()];
+    for (slot, _) in (slots.iter().enumerate())
+        .filter(|(_, declared)| declared.type_pack == Some(pack.parameter))
+    {
+        let taken = (assigned.iter()).map(|given| given.slot.filter(|_| !given.omitted));
+        for (argument, entry) in entries_at_slot(&pack.keys, slot, taken, name) {
+            found[argument] = name(argument).map(|_| entry);
+        }
+    }
+    found
+}
+
 impl<'a> Typer<'a> {
     /// GEN-2b: settles the packs whose tuples leave part of them open, as
     /// far as the call can. Gives those still open.
@@ -103,6 +130,8 @@ impl<'a> Typer<'a> {
         for index in undecided {
             learned.found[index] = None;
         }
+        // Nothing is bound here. What is open again has no source.
+        learned.record(Source::Argument);
         open_packs
     }
 
@@ -144,6 +173,10 @@ impl<'a> Typer<'a> {
             bound_forwards: type_packs
                 .iter()
                 .map(|pack| forwards(&pack.types))
+                .collect(),
+            bound_entries: type_packs
+                .iter()
+                .map(|pack| named_entries(pack, places.slots, &given.assigned))
                 .collect(),
             places,
             settled,
@@ -421,8 +454,8 @@ impl<'a> Typer<'a> {
         // length may move is not known; the count is held at the
         // call (`pack.cardinality`).
         let program = self.env.program;
-        let at_place = |types: &[Type], forwards: bool| {
-            let position = pack.as_ref()?.0;
+        let at_place = |named: Option<usize>, types: &[Type], forwards: bool| {
+            let position = named.or(pack.as_ref().map(|(position, _)| *position))?;
             if forwards {
                 Some(
                     i64::try_from(position)
@@ -441,14 +474,18 @@ impl<'a> Typer<'a> {
         places
             .written_pack
             .filter(|(written, _)| *written == generic)
-            .and_then(|(_, types)| at_place(types, placing.written_forwards))
+            .and_then(|(_, types)| at_place(None, types, placing.written_forwards))
             .or_else(|| {
                 placing
                     .type_packs
                     .iter()
                     .zip(&placing.bound_forwards)
-                    .filter(|(bound, _)| bound.parameter == generic)
-                    .find_map(|(bound, &forwards)| at_place(&bound.types, forwards))
+                    .zip(&placing.bound_entries)
+                    .filter(|((bound, _), _)| bound.parameter == generic)
+                    .find_map(|((bound, &forwards), entries)| {
+                        let named = entries.get(position).copied().flatten();
+                        at_place(named, &bound.types, forwards)
+                    })
             })
     }
 
