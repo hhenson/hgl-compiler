@@ -16,6 +16,14 @@ const fn no_quote<Q>() -> Q
     requires Q == Quote?
     => null
 
+/** The quotes that two venues open with. */
+const NORTH_OPEN: Quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+
+const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", minor: 150))
+
+/** Lots to trade between two venues: none where their prices agree. */
+const fn lots_between<const agree: bool>(lots: i64) -> i64 => if agree { 0 } else { lots }
+
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -27,6 +35,8 @@ test quotes_compare_by_their_own_equality_inside_values {
     let held: Quote? = first
     assert held == second
     assert no_quote() == null
+    assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
+    assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
 }
 
 /** Apply a calculation to prices given by the names of its inputs. */

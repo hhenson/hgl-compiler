@@ -61,7 +61,10 @@ impl Refused {
                 codes::GENERIC_ARGUMENT_CONSTANT,
                 format!("this is no compile-time constant: {why}"),
             ),
-            Refused::Fails => (codes::CONSTANT_FAILURE, format!("evaluating this {FAILS}")),
+            Refused::Fails => (
+                codes::CONSTANT_FAILURE,
+                format!("evaluating this fails: {FAILURES}"),
+            ),
         };
         let message = format!("{place} is a generic value parameter, and {why}");
         crate::error(Category::Type, code, at, message, "GEN-8")
@@ -86,9 +89,9 @@ impl Unvalued {
         match self {
             Self::Fails => (
                 codes::CONSTANT_FAILURE,
-                format!("evaluated for this call, {FAILS}"),
+                format!("evaluated for this call, fails: {FAILURES}"),
             ),
-            Self::Repeats(repeated) => repeated.for_a_call(),
+            Self::Repeats(repeated) => repeated.given_to("call"),
             Self::Unworked => (
                 codes::GENERIC_ARGUMENT_CONSTANT,
                 "is no compile-time constant for this call: this compiler does not work out its \
@@ -129,20 +132,21 @@ impl Repeated {
         })
     }
 
-    /// The code of the report, and why, after what is given.
-    pub(crate) fn for_a_call(&self) -> (&'static str, String) {
+    /// The code of the report, and why, after what is given to `taker`: a
+    /// `call`, or a `type` ([`NoDefault::report`]).
+    fn given_to(&self, taker: &str) -> (&'static str, String) {
         let (code, what) = match self.kind {
             Keyed::Member => (codes::SET_DUPLICATE_MEMBER, "a member of the set"),
             Keyed::Key => (codes::DICT_DUPLICATE_KEY, "a key of the dictionary"),
         };
-        let why = format!("for this call repeats {what}, which EXPR-9 rejects");
+        let why = format!("for this {taker} repeats {what}, which EXPR-9 rejects");
         (code, why)
     }
 
     /// The rejection at `at` of what leaves the generic value parameter
-    /// `name` to its default, `text`, which repeats one so (GEN-2d).
-    pub(crate) fn default_report(&self, name: &str, text: &str, at: Location) -> Diagnostic {
-        let (code, why) = self.for_a_call();
+    /// `name` to its default, `text`, which repeats one so for `taker` (GEN-2d).
+    fn default_report(&self, (name, text): (&str, &str), taker: &str, at: Location) -> Diagnostic {
+        let (code, why) = self.given_to(taker);
         let message = format!("this leaves `{name}` to its default, and `{text}` {why}");
         self.placed_in(crate::error(Category::Type, code, at, message, "GEN-8"))
     }
@@ -181,12 +185,10 @@ impl NoDefault {
         at: Location,
     ) -> Diagnostic {
         let why = match self {
-            Self::Fails => format!(
-                "fails when it is evaluated for this {taker}: an operation in it is out of its \
-                 type's range, divides by zero, names no member of its enum, or reads what a \
-                 list or a dictionary does not hold"
-            ),
-            Self::Repeats(repeated) => return repeated.default_report(name, text, at),
+            Self::Fails => {
+                format!("fails when it is evaluated for this {taker}: {FAILURES}")
+            }
+            Self::Repeats(repeated) => return repeated.default_report((name, text), taker, at),
             Self::LeftOut => {
                 format!("gives no compile-time constant for this {taker}: {LEFT_OUT}")
             }
@@ -202,8 +204,8 @@ impl NoDefault {
     }
 }
 
-/// How evaluating a constant can fail, for a report.
-const FAILS: &str = "fails: an operation in it is out of its type's range, divides by zero, names \
-                     no member of its enum, reads what a list, a text, a `bytes` or a \
-                     dictionary does not hold, or repeats a member of a set or a key of a \
-                     dictionary";
+/// How evaluating a constant can fail, for each report of it here.
+const FAILURES: &str = "an operation in it is out of its type's range, divides by zero, names no \
+                        member of its enum, reads what a list, a text, a `bytes` or a \
+                        dictionary does not hold, or repeats a member of a set or a key of a \
+                        dictionary";

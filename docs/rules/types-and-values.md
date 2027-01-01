@@ -80,6 +80,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The constant reader takes a child struct, written out or named, where its abstract parent is expected: in a field, a list element and a generic argument (UNIT-13, GEN-8, `constant_comparisons`, #5275).
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
 - A nullable struct inside an atomic connection can widen to its nullable parent (TYPE-14, `dispatch`).
@@ -89,6 +90,7 @@ lowering: partial
 
 - Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
+- The same view converts an `atomic<Child?>` connection to `atomic<Parent?>`, a null staying one (TYPE-14, #5275, SDK `demo.atomic_abstract`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -612,6 +614,7 @@ analyser: partial
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
 - A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
+- A list size that reads the name of a graph range over constant bounds is resolved in each pass (CTRL-16, `Typer::pass_size`, #3961). A negative count, a size of another kind or one that reads a connection is `list.size`, and one whose evaluation fails is `constant.failure`. Where a bound names a generic value parameter, each instance has the passes. Tests: `range_passes`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`list.size`).
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
 - A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size, and an `if` written in one is `list.size` at the `if` (UNIT-13, `read::no_size_form`). A constant may hold what either gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). The constant reader retains the predicate's pack binding and key while the pack is open, so repeated reads give the same size. The tests can also be the parts of a tuple key. A call or an `if` inside `type(e)` is unevaluated (TYPE-18)
 - A struct field's size that tests for a key of the struct's pack is the one the application's types select, in the field's type and in the check where the application is written, through nested applications and a call's signature (`Program::placed`, `values::sizes`, GEN-17c, TYPE-4). A pack passed on, `Row<...Us>`, leaves the size open until it is supplied. An inherited field keeps what its parent's pack is given, `Base<...Us, ...Us>`, until the child's arguments tell the size (`PackPositions`). A pack passed on over a fixed parameter and the struct's own pack is judged in the instance (GEN-10d). An inherited field that such a parent leaves open is judged, and read, once the child's arguments apply the parent that has it again, on each path to the field (`Program::deferred_fields`). More than 512 applied parents on the paths to a size of one such field are `generic.instance_limit` (GEN-13). Each type that another path tells is judged too (`StructType::versions`). A size that the application tells before the pack is given is judged where the parent is written. A parameter behind a pack of an exact width takes the argument that stands there (`declared::Settled`). A call that settles one pack is held to that pack's sizes beside another that is still open
@@ -700,6 +703,7 @@ analyser: partial
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
+- A maximum or minimum that reads the name of a graph range over constant bounds is resolved in each pass, and held there to the kinds and bounds (CTRL-16, `Typer::pass_size`, #3961). One that also reads a connection stays live, of its type's kind, and the other size is held to that kind, in an instance too. Tests: `range_passes`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`rolling_window.size_kind`). A live size that reads no such name is not judged in a branch that only an instance selects (#5719).
 - A window's maximum or minimum whose evaluation fails is `constant.failure`, as a list's size is (ERR-9)
 - A generic hook checks a plain delta read when the instance supplies the window type or its maximum, for a whole input or a child such as `d["a"]`. Nullable and result places admit the read (GEN-7, ERR-14, #4744).
 - An omission-optional window parameter or field selects the list candidate
@@ -801,7 +805,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter without a `const` mark (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written (EXPR-9, CTRL-13, #725)
-- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). A value function given a `signal` for its T is `type.not_ordinary`, also where its body never reads the input (FN-1). A default that puts the `signal` within another type rejects the call that leaves it out, and not one that gives it (UNIT-8, `instance_entries`). Left: one in the parts of a field's default that GEN-10 lists as left.
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
@@ -1073,7 +1077,8 @@ hgl-rust: partial
   `size_modified` (`table::endpoint::positions`, #5192).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
-  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
+  whole a part that lost its last value (#5667). A trace takes parts away too, and its record names them
   (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
   of `size_modified`, a change of a dictionary of anything else, and one of a list that
