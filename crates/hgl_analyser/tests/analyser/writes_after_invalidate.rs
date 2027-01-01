@@ -1354,6 +1354,28 @@ fn a_dynamic_key_may_replace_a_known_update() {
     assert_eq!(check(result, &format!("{unset}, {gives}")), [6]);
 }
 
+/// TYPE-14, TIME-7: a null leaves a field of `V?` out where V is no ordinary
+/// value type, and so gives it no value. A value that may be null is left to
+/// the run. A null of a scalar field is a value.
+#[test]
+fn a_null_gives_a_left_out_field_no_value() {
+    let check = |field: &str, value: &str| {
+        rejected(&format!(
+            "\nfn node(v: list<i64>?) -> Trade {{ inject out\n when {{\n\
+             invalidate(out.{field})\nout.{field} = {value}\n}} }}\n\
+             struct Box<T> {{ value: T }}\n\
+             struct Trade {{\n tags: atomic<list<i64>>?\n note: str?\n \
+             box: Box<atomic<list<i64>>>?\n}}\n"
+        ))
+    };
+    assert!(check("tags", "null").is_empty());
+    assert!(check("tags", "v").is_empty());
+    assert_eq!(check("tags", "[1]"), [6]);
+    assert_eq!(check("note", "null"), [6]);
+    // TYPE-12: the field of the named type says that its `?` marks omission.
+    assert!(check("box", "null").is_empty());
+}
+
 /// TIME-7, CTRL-16: the name of a pack loop is another constant in each pass,
 /// so only the passes, or the writes of one pass, that name one key meet.
 #[test]

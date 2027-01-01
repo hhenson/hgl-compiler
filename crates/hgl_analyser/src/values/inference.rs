@@ -4396,6 +4396,12 @@ pub(super) fn counted(pattern: &Type, value: &Expr, mut actual: Type) -> Type {
     actual
 }
 
+/// GEN-2, TYPE-10: whether a list has no size yet: none, or the `_` that an
+/// operator's open size gave it ([`unknown_argument`]).
+fn uncounted(size: Option<&Constant>) -> bool {
+    size.is_none_or(crate::substitution::is_unsaid)
+}
+
 /// CTRL-5, CTRL-10, TYPE-10: each missing dimension takes the first
 /// count written on a path that supplies a value. Placement checks every
 /// entry against those dimensions, including the other live branch.
@@ -4446,14 +4452,14 @@ fn count_written(pattern: &Type, value: &Expr, actual: &mut Type) {
         ) => {
             // EXPR-17: an iterable whose count awaits selection supplies
             // no evidence. Its entry can still supply inner dimensions.
-            if size.is_some() && own.is_none() {
-                *own = collection_size
-                    .as_deref()
-                    .filter(|count| {
-                        crate::constant::worked_out(&count.value)
-                            && !matches!(count.value, ConstantValue::Unknown)
-                    })
-                    .cloned();
+            if size.is_some()
+                && uncounted(own.as_ref())
+                && let Some(count) = collection_size.as_deref().filter(|count| {
+                    crate::constant::worked_out(&count.value)
+                        && !matches!(count.value, ConstantValue::Unknown)
+                })
+            {
+                *own = Some(count.clone());
             }
             count_written(pattern, entry, element);
         }
@@ -4465,7 +4471,7 @@ fn count_written(pattern: &Type, value: &Expr, actual: &mut Type) {
             ExprKind::Sequence(entries),
             Type::List { element, size: own },
         ) => {
-            if size.is_some() && own.is_none() {
+            if size.is_some() && uncounted(own.as_ref()) {
                 *own = entry_count(entries.len());
             }
             if matches!(
