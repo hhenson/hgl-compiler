@@ -609,53 +609,45 @@ mod sealed {
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
 
+    /// Writes how an [`Input`] is wired that is seen as the `$of` of one connection beside
+    /// something else of it, and what that is.
+    macro_rules! beside_wired {
+        ($of:ty, |$link:ident, $reader:ident| $beside:expr) => {
+            type Wire = Wire<$of>;
+            type Links = Link<$of>;
+
+            fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
+                to.add(wire);
+            }
+
+            fn link(from: &mut Sources<'_>) -> Self::Links {
+                from.next()
+            }
+
+            fn view<'c>($link: &Self::Links, $reader: Reader<'_, 'c>) -> Self::View<'c> {
+                ($reader.view(*$link), $beside)
+            }
+
+            fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+                reader.woke(*link, view.0)
+            }
+        };
+    }
+
+    // CTRL-2. Without a report this is the first walk, or all of the input is new to the
+    // reader.
     impl<T: Stored> Input for ByWalk<T> {
         type View<'c> = (In<'c, T>, Option<News>);
-        type Wire = Wire<T>;
-        type Links = Link<T>;
-
-        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
-
-        fn link(from: &mut Sources<'_>) -> Link<T> {
-            from.next()
-        }
-
-        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
-            let report = reader.report;
-            let news = report.map(|report| reader.lower.publication(*link, report));
-            (reader.view(*link), news)
-        }
-
-        fn woke(link: &Link<T>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, view.0)
-        }
+        beside_wired!(T, |link, reader| reader
+            .report
+            .map(|report| reader.lower.publication(*link, report)));
     }
 
     impl<P: Placed> Input for ByLeaf<P> {
         type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
-        type Wire = Wire<InPlace<P>>;
-        type Links = Link<InPlace<P>>;
-
-        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
-
-        fn link(from: &mut Sources<'_>) -> Self::Links {
-            from.next()
-        }
-
-        fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
-            // CTRL-2. Without a report this is the first walk, or all of the entry is new
-            // to the reader.
-            let edited = reader.report.and_then(|_| reader.lower.edited(*link));
-            (reader.view(*link), edited)
-        }
-
-        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, view.0)
-        }
+        beside_wired!(InPlace<P>, |link, reader| reader
+            .report
+            .and_then(|_| reader.lower.edited(*link)));
     }
 
     impl<T: Stored, const N: usize> Input for Parts<T, N> {
