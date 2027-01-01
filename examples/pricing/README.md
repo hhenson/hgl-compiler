@@ -431,6 +431,17 @@ In `market`, a venue can keep quoting a bid while withdrawing the ask.
 Only a change to the ask wakes `offer_available` on either target
 ([TIME-3][temporal], [TIME-7][temporal]).
 
+On hgraph, `answered` gives a `Market?`: one side of a quote, or null where
+the venue is closed. A reader guards the field it needs, and an ask that was
+never quoted gives nothing rather than zero ([TYPE-9][types],
+[TIME-9][temporal]).
+
+```hgl
+fn best_bid(quote: Market?) -> i64 {
+    when valid(quote.bid) { return quote.bid }
+}
+```
+
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.
 
@@ -484,6 +495,10 @@ export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
     return map(notional, marks)
 }
 ```
+
+`checked_trade` calls `notional` through `capture`. A change to size alone
+updates the value from 5000 to 2000 even though only `Trade` declares size
+([TIME-9a][temporal]).
 
 A desk prices many instruments with one skew. `map` runs `shifted` once for
 each entry of `mids`, with that entry's mid and the skew they all share

@@ -286,6 +286,11 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# TYPE-11, ERR-14, GEN-7. A duration window can tick on departure alone.
+fn arrival_at<const W: duration>(d: dict<str, rolling_window<i64, W, 1s>>) -> i64? {
+    when modified(d["a"]) { return delta_value(d["a"]) }
+}
+
 # END-3, END-9. Arrivals can be read before the minimum.
 fn arrived(prices: rolling_window<i64, 2>) -> i64 {
     when modified(prices) {

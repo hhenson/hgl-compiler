@@ -353,6 +353,7 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
         };
         assert_eq!(inner.gives, expected);
         let default = inner.branches.last().unwrap();
+        // CTRL-10: the braces form one block. Silent outputs follow it (CTRL-3).
         assert_eq!(default.body.body.len(), 1 + expected_outputs);
         let [Step::Block(block)] = default.body.body[0].steps.as_slice() else {
             panic!("expected the default's written block");

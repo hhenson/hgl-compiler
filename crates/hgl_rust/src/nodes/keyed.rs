@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use hgl_analyser::hir::{EndpointOperation, LocalId};
 use hgl_analyser::{DeclarationKind, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
+use hgl_lower::code::{Call, Changes, Collection, Part, Pass, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
@@ -107,6 +107,27 @@ impl Writer<'_> {
         let key = self.argument(key, &ty, depth);
         let ty = ty.text();
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
+    }
+
+    /// COLL-8, COLL-11. Insert into a local copy. FN-15 looks up the mutable
+    /// place after evaluating the member, which can read the same local.
+    pub(super) fn insert_set_member(&mut self, call: &Call, depth: usize) -> String {
+        let [place, member] = call.order.as_slice() else {
+            return self.missing(call.site, "this call of `_set_insert`");
+        };
+        let place = &call.arguments[*place];
+        let member = &call.arguments[*member];
+        // FN-15. Lowering keeps a mutable argument as a typed place.
+        let local = place.value.expression().and_then(|expr| expr.named_local());
+        let (Some(local), Pass::Place { .. }, Some(Repr::Elements(ty))) =
+            (local, place.pass, self.repr(&place.value.ty))
+        else {
+            return self.missing(call.site, "this place in a call of `_set_insert`");
+        };
+        let member = self.argument(member, &ty, depth);
+        let ty = ty.text();
+        let place = self.name(local);
+        format!("{{ let temp3: {ty} = {member}; {PATH}::insert_set_member(&mut {place}, temp3) }}")
     }
 
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body

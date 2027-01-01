@@ -41,6 +41,13 @@ const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
+/// Bindings ahead of the pinned core (NATIVE-1, hgl_core#950).
+#[cfg(test)]
+#[rustfmt::skip]
+pub(super) const AHEAD: &[super::Deferred] = &[
+    ("native const fn _set_has<T>(store: set<T>, key: T) -> bool", HELD),
+];
+
 /// The declarations with no Rust body in the table.
 #[cfg(test)]
 #[rustfmt::skip]

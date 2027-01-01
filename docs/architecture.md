@@ -220,6 +220,28 @@ nothing the target reported.
 specification revision this compiler implements. Tests read HGL from them;
 no test depends on a file outside this repository.
 
+`hgl_build_tool check-rule-heads --nested-dir spec PATH...` checks raw
+Markdown, including code, for malformed or duplicate rule heads. Give files
+or directories. At a repository boundary only the named subdirectory is
+read. Exit 1 indicates bad heads and 2 an input error. The rule table shares
+the heading parser and also checks visible Markdown spans. To compare with
+the pinned script while it exists, run
+`RULE_HEAD_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts rule_heads_match_python_on_pin_and_hidden_fault -- --ignored`.
+
+`hgl_build_tool check-conformance ROOT LAYOUT` reads suite roots, fixed
+module names, chapter directories and the revision checkout from TOML.
+[The comparison fixture](../crates/hgl_build_tool/tests/fixtures/conformance.toml)
+shows the layout. Paths in it are relative to `ROOT`. The driver reads
+the sources, `hgl_parser` supplies declarations and comment tokens,
+`hgl_source` maps byte spans to lines and the runner identifies rejection
+owners. The command checks placement and metadata without running cases.
+Use `--map FILE` to write the derived map, `--map -` for JSON on stdout,
+or `--check-map FILE` to detect a stale map. The former committed map
+must stay absent. The command checks placement at every source path and
+refuses dangling output links. Exit 1 indicates a validation failure and
+2 an input or output error. To compare with the pinned script, run
+`CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do
@@ -234,13 +256,13 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool`, `hgl_release_notes` | documentation, generated source records, built test records and release metadata |
 | `serde_json` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_build_tool` | TCP trial results, test outcomes, check diagnostics, progress events, API documentation, native build records, what Cargo says of a build and release metadata as JSON |
 | `blake3` | `hgl_fetch`, `hgl_build_tool`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for locked library trees and native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
-| `regex` | `hgl_build_tool` | release path and binary checks |
+| `regex` | `hgl_build_tool` | release path, binary and raw rule heading checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
-| `nix` | `hgl_build_tool` on Unix | measures the user and system CPU time of each reaped SDK job |
+| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |

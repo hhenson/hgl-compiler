@@ -78,7 +78,8 @@ hgraph: partial
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
-  deltas even when they hold different types (TYPE-16, TST-16).
+  deltas at the recorded instants, even when their runs start at different times
+  or they hold different types (TYPE-16, TST-16).
 - Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
 - Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
@@ -189,6 +190,7 @@ runner: planned
 
 hgraph: done
 
+- An input before the resolved start fails construction with `trace.before_start` (ERR-19).
 - Emits timed replay from duration offsets or absolute times and compares a timed
   expectation at its recorded timestamps.
 - The C++ harness checks the order of absolute datetime keys in both input
@@ -196,7 +198,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Replay inputs must be at or after the start (CEVAL-2). Computed keys remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Earlier replay inputs raise `trace.before_start` during construction (CEVAL-2, ERR-19). Computed keys remain unsupported.
 
 ## TST-8
 
@@ -336,6 +338,7 @@ analyser: done
 
 hgraph: partial
 
+- Two recordings keep their publication times in a comparison (TST-4).
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
   An inferred optional recording keeps the run's result type through aliases,
   including atomic and delta results, and is checked for presence before

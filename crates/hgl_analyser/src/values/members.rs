@@ -400,6 +400,15 @@ impl Typer<'_> {
     /// GEN-7 D1, TIME-1: require whole admission in the declaration
     /// where every type the requirement permits needs it.
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        // GEN-7q: the `T?` of a type parameter has the children of T (TYPE-9).
+        let ty: &Type = match ty {
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                payload
+            }
+            _ => ty,
+        };
         super::children::read_whole_all_valid(ty)
             || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
                 && (self.requires_struct(ty)

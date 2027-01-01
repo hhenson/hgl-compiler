@@ -159,7 +159,18 @@ pub(super) fn judged(
         let fault = RefCell::new(None);
         let unvalued = Cell::new(None);
         let trial = place.reads.map(|_| PredicateReads::default());
+        // GEN-10a, GEN-17a: types visits every expanded position, but
+        // arg_keys keeps one symbolic key for a named spread. Give it the
+        // same trial length so even the second type witnesses a key.
+        let caller_pack = |at| {
+            let stated = (place.caller_pack)(at);
+            match now.iter().find(|source| source.named && source.at == at) {
+                Some(source) => stated.at_length(source.length),
+                None => stated,
+            }
+        };
         let held = judge(&Told {
+            caller_pack: &caller_pack,
             named_types: &named_types,
             reads: trial.as_ref(),
             type_packs: &packs,

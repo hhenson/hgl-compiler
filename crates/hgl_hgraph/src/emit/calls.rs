@@ -144,6 +144,8 @@ impl Emitter<'_> {
     }
 
     /// The call `call`, written at `at`, as C++ (FN-5, NATIVE-7).
+    /// EXPR-21, COLL-6: membership calls the selected `in_` implementation
+    /// in entry, collection order, including for dictionary entries.
     pub(super) fn call(&mut self, scope: &mut Scope, call: &Call, at: Location) -> String {
         if let Some(refused) = self.refuses_own_window(scope, call, at) {
             return refused;
@@ -610,7 +612,7 @@ impl Emitter<'_> {
             "auto&".to_string()
         };
         let written = if copied || matches!(argument.pass, Pass::Place { indexed: true, .. }) {
-            self.held_place(scope, place)
+            self.held_place(scope, place, copied)
         } else {
             self.place(scope, place).map(|place| (String::new(), place))
         };

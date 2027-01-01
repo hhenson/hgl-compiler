@@ -376,16 +376,18 @@ test first_empty_fields {
 }
 
 # TYPE-16f.3,7, END-3: the update fits the declared size but contradicts the written size.
-fn write_at(i: i64) -> list<i64, 2> {
-    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: 1) }
+fn write_at(i: i64, n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: n) }
 }
-# TYPE-16e.3, TYPE-16f.7: reducing the pair by one also excludes slot 1.
-fn reduce_at(i: i64) -> list<i64, 2> {
-    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: -1) }
+# TYPE-10, TYPE-16e, ERR-18: a size change alone fails at publication.
+fn resize(n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(size_modified: n) }
 }
 test fixed_update_bounds {
-    assert raises("value.index_out_of_range") { eval write_at(i: [1]) }
-    assert raises("value.index_out_of_range") { eval reduce_at(i: [1]) }
+    assert raises("value.index_out_of_range") { eval write_at(i: [1], n: [1]) }
+    assert raises("value.index_out_of_range") { eval write_at(i: [1], n: [-1]) }
+    assert raises("value.size_mismatch") { eval resize([1]) }
+    assert raises("value.size_mismatch") { eval resize([-1]) }
 }
 
 # eval-run: compiler, 16 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)

@@ -515,7 +515,7 @@ impl<'a> Typer<'a> {
         let reflected = template.named_pack.is_some();
         let candidates =
             self.with_callback_role(template, |typer, _| typer.value_candidates(operator));
-        let candidates: Vec<_> = candidates
+        let mut candidates: Vec<_> = candidates
             .into_iter()
             .filter(|(_, _, signature)| {
                 plain_inputs(signature, template)
@@ -672,6 +672,64 @@ impl<'a> Typer<'a> {
             .known_result_shapes(template, bindings.is_none() || written_shape.is_some())
             .chain(&reflected_result.shapes)
             .collect();
+        // FN-17d.3–5: bind public value arguments from the template and
+        // reflected operands before ordinary admission can take defaults.
+        if node.is_name()
+            && public
+                .generics
+                .iter()
+                .any(|generic| matches!(generic.kind, GenericKind::Value(_)))
+        {
+            let program = self.env.program;
+            let phase = |module: usize, declaration: usize| {
+                program.modules[module].declarations[declaration]
+                    .kind
+                    .role()
+            };
+            let result = inputs.requested_result(node, template, &result_shapes);
+            let operands = if reflected { given.as_slice() } else { &[] };
+            let mut unresolved = None;
+            for role in [Role::Temporal, Role::Value] {
+                if !candidates
+                    .iter()
+                    .any(|&(module, declaration, _)| phase(module, declaration) == Some(role))
+                {
+                    continue;
+                }
+                let mut read = lifted_template(program, template, role == Role::Value);
+                if let Some(result) = result {
+                    read.to_mut().result = Some(result.clone());
+                }
+                let mut found = vec![None; public.generics.len()];
+                infer_from_template(program, public, &read, operands, &mut found, |operand| {
+                    self.held_candidate_input(operand, role == Role::Value)
+                });
+                if let Some((_, generic)) =
+                    public
+                        .generics
+                        .iter()
+                        .enumerate()
+                        .find(|&(index, generic)| {
+                            found[index].is_none()
+                                && matches!(generic.kind, GenericKind::Value(_))
+                                && !operands.iter().any(|argument| {
+                                    argument.key.generic_parameter(public) == Some(index)
+                                })
+                        })
+                {
+                    unresolved.get_or_insert(generic);
+                    candidates.retain(|&(module, declaration, _)| {
+                        phase(module, declaration) != Some(role)
+                    });
+                }
+            }
+            if candidates.is_empty()
+                && let Some(generic) = unresolved
+            {
+                self.unresolved_reference(node, name, Some(&generic.name));
+                return None;
+            }
+        }
         // GEN-16: a cycle found under the callback's test is its
         // rejection, reported at the operator reference: nothing here
         // reports beside it.
@@ -1085,7 +1143,7 @@ impl<'a> Typer<'a> {
                     && !reference_result_decides(public, generic, template)
             })
         {
-            self.unresolved_reference(node, name);
+            self.unresolved_reference(node, name, None);
             return None;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -1204,7 +1262,14 @@ impl<'a> Typer<'a> {
         let value = declared.kind.role() == Some(Role::Value);
         let read = lifted_template(self.env.program, template, value);
         let supplied = given.unwrap_or_default();
-        infer_from_template(self.env.program, signature, &read, supplied, &mut found);
+        infer_from_template(
+            self.env.program,
+            signature,
+            &read,
+            supplied,
+            &mut found,
+            |_| None,
+        );
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1299,7 +1364,10 @@ impl<'a> Typer<'a> {
         // GEN-2d: replay has the final inputs and captured packs.
         // No equation is waiting for a later graph argument here.
         let (_, defaulted) = self.callback_defaults(
-            node.at(),
+            (
+                node.at(),
+                !node.is_name() || declared.kind == crate::DeclarationKind::Operator,
+            ),
             declared,
             &signature.generics,
             &[],
@@ -1313,10 +1381,11 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        let Some(generics) = found.into_iter().collect::<Option<Vec<_>>>() else {
-            self.unresolved_reference(node, name);
+        if let Some(index) = found.iter().position(Option::is_none) {
+            self.unresolved_reference(node, name, Some(&signature.generics[index].name));
             return None;
-        };
+        }
+        let generics = found.into_iter().collect::<Option<Vec<_>>>()?;
         Some(ReferenceArguments {
             generics,
             type_packs,
@@ -1790,15 +1859,28 @@ fn infer_from_template(
     template: &FunctionType,
     given: &[Given],
     found: &mut [Option<Argument>],
+    held_operand: impl Fn(&Given) -> Option<Type>,
 ) {
     // GEN-3, GEN-10: a later input can settle a pack that an earlier
     // tuple could not split, so the equations are read to a fixed
     // point. A split nothing decides stays open.
     let fixed = already_found(&signature.generics, found);
     let mut equations = reference_equations(signature, template);
-    equations.extend(given.iter().filter_map(|given| {
+    // FN-17a: a lifted value candidate reads the held type of a reflected
+    // connection. An operand without type evidence stays open.
+    let held: Vec<_> = given
+        .iter()
+        .map(|operand| {
+            operand
+                .type_evidence
+                .then(|| held_operand(operand))
+                .flatten()
+        })
+        .collect();
+    equations.extend(given.iter().zip(&held).filter_map(|(given, held)| {
         let index = given.key.input_parameter(signature)?;
-        Some((&signature.parameters[index].ty, given.inference_type()))
+        let actual = held.as_ref().unwrap_or_else(|| given.inference_type());
+        Some((&signature.parameters[index].ty, actual))
     }));
     // GEN-2b, item 4: a result known in part leaves a pack to an input
     // that is whole, also one that a later input makes it possible to

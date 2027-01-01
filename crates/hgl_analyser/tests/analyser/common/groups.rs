@@ -23,6 +23,42 @@ pub fn header(text: &str) -> (String, Option<String>) {
 /// Examples that import another example of their own document: the
 /// document, the importing module and the module it imports.
 const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
+    // GEN-4d and GEN-49 use price and its argument types across modules.
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.price_of_bond",
+        "examples.price_rule",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.price_of_bond",
+        "examples.price_bond",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.loan_prices",
+        "examples.price_rule",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.loan_prices",
+        "examples.loans",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.desk_prices",
+        "examples.price_rule",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.desk_prices",
+        "examples.loans",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.fund_prices",
+        "examples.price_rule",
+    ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",

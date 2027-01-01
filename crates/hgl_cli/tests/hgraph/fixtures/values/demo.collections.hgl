@@ -27,9 +27,9 @@ enum BraceSide { buy, sell }
 operator member_score<T>(members: T) -> i64
 impl const fn member_score(members: set<BraceSide>) -> i64 => if members == ({BraceSide.buy,}) { 1 } else { 0 }
 impl const fn member_score(members: dict<BraceSide, i64>) -> i64 => members[.buy]
-operator quote_success<T>(v: result<list<T>, error>) -> i64
+operator quote_success<T, const N: i64>(v: result<list<T, N>, error>) -> i64
 impl const fn quote_success(v: result<list<BraceQuote, 2>, error>) -> i64 => 2
-operator quote_failure<T>(v: result<bool, list<T>>) -> i64
+operator quote_failure<T, const N: i64>(v: result<bool, list<T, N>>) -> i64
 impl const fn quote_failure(v: result<bool, list<BraceQuote, 2>>) -> i64 => 3
 operator nested_dict_value<A>(a:A)->i64
 impl const fn nested_dict_value(a:dict<str,set<i64>>)->i64=>2
@@ -92,10 +92,10 @@ test known_schema_field_literals {
     let envelope: BraceEnvelope = {quote: {bid: 4}}
     assert envelope.quote == brace_origin
     assert quote_total({bid: 4}) == 11
-    assert quote_success<BraceQuote>(ok([{bid: 4}, {bid: 7}])) == 2
-    assert quote_failure<BraceQuote>(err([{bid: 4}, {bid: 7}])) == 3
-    assert quote_success<BraceQuote>(ok([for i in 0..<2: {bid:i}])) == 2
-    assert quote_failure<BraceQuote>(err([for i in 0..<2: {bid:i}])) == 3
+    assert quote_success<BraceQuote, 2>(ok([{bid: 4}, {bid: 7}])) == 2
+    assert quote_failure<BraceQuote, 2>(err([{bid: 4}, {bid: 7}])) == 3
+    assert quote_success<BraceQuote, 2>(ok([for i in 0..<2: {bid:i}])) == 2
+    assert quote_failure<BraceQuote, 2>(err([for i in 0..<2: {bid:i}])) == 3
     assert earlier_quote(BraceQuote(bid: 2), {bid: 3}).bid == 2
     let earlier: BraceQuote = earlier_quote({bid: 3}, BraceQuote(bid: 2))
     assert earlier.bid == 3

@@ -31,6 +31,7 @@ struct Node<T> {
 fn echo(node: Node<i64>) -> Node<i64> => node
 test linked_nodes {
     let end = Node<i64>(value: 2)
-    let start = Node<i64>(value: 1, next: end)
-    assert eval echo([end, start, end]) == [end, start, end]
+    # LEX-1: start is reserved.
+    let head = Node<i64>(value: 1, next: end)
+    assert eval echo([end, head, end]) == [end, head, end]
 }

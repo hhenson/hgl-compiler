@@ -165,8 +165,9 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<T, const size: i64 = 3>(x: list<T, size>) -> result<list<T, size>, error>\n",
         "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
     );
+    // GEN-6b: both declarations agree on the nullable input.
     let nullable = concat!(
-        "operator op<T, const n: i64 = 3>(x: T, y: T) -> T?\n",
+        "operator op<T, const n: i64 = 3>(x: T, y: T?) -> T?\n",
         "impl const fn op<U, const n: i64>(x: U, y: U?) -> U requires U in {i64} => x\n",
     );
     // GEN-15: the operator's `requires` reads a parameter the candidate
@@ -306,9 +307,9 @@ fn a_concrete_request_requires_an_admissible_target() {
 fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
     let checked = module(concat!(
         "operator inspect_any<R>(value: any) -> i64\n",
-        "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+        "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
         "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
-        "impl const fn nested<U>(values: list<list<U>>) -> i64 => 0\n",
+        "impl const fn nested<U>(values: list<list<U, 3>>) -> i64 => 0\n",
         "operator nullable<T, R>(value: T) -> R\n",
         "impl const fn nullable<U>(value: U) -> U? => null\n",
         "operator sized<T, R>(value: T) -> R\n",
@@ -316,7 +317,7 @@ fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
         "abstract struct Base { x: i64 }\n",
         "struct Child : Base { y: i64 }\n",
         "operator child_only<T>(value: T, other: T) -> i64\n",
-        "impl const fn child_only<U>(value: Child, other: U) -> i64 => 0\n",
+        "impl const fn child_only(value: Child, other: Child) -> i64 => 0\n",
         "instantiate inspect_any<i64>\n",
         "instantiate nested<i64, 2>\n",
         "instantiate nullable<i64, i64>\n",
@@ -1590,7 +1591,7 @@ fn a_required_call_reads_configuration_as_its_selected_parameter() {
     // GEN-16, EXPR-5, ERR-5: the selected candidate reads the result's
     // value, and its failure is returned by the function doing the read.
     let checked = module(
-        "operator choose<T>{fallback: result<i64, error> = ok(0)}(value: T) -> i64
+        "operator choose<T, F>{fallback: F = 0}(value: T) -> i64
 impl const fn choose{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T, fallback: result<i64, error>) -> result<i64, error> requires choose(T) -> i64 {
     return ok(choose{fallback: fallback}(value))
