@@ -750,7 +750,7 @@ pub(super) fn report_instance_checks(
     (told_at, named): (ToldAt, NamesInstances<'_>),
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report)
+        if diagnostics.contains(report)
             || crate::key_types::call_key_already_reported(report, diagnostics)
         {
             continue;
