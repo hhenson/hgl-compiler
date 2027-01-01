@@ -432,6 +432,10 @@ impl File<'_, '_> {
                 }
             }
             Expr::MethodCall(call) => {
+                // A copied word, such as `"runtime".to_string()`, is no path.
+                if text_of(&call.receiver).is_some_and(|text| !text.contains('/')) {
+                    return None;
+                }
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
