@@ -6,6 +6,7 @@ use super::packs::CandidateCall;
 use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::requirements::LawAnswer;
 use crate::values::unification::{
     incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
     infer_with_parts, mentions_any,
@@ -411,7 +412,7 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
-        (laws, value_types): (&[(crate::body::Site, Option<bool>)], &[(usize, Type)]),
+        (laws, value_types): (&[LawAnswer], &[(usize, Type)]),
         part: &SourceUse,
     ) -> bool {
         let part = part.condition_term();
