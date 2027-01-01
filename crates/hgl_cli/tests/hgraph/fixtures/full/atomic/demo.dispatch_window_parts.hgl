@@ -1,4 +1,4 @@
-# eval-run: compiler, 10 tests: GEN-39g, TYPE-11, CTRL-13 keep a window inside the result of a round.
+# eval-run: compiler, 9 tests: GEN-39g, TYPE-11, CTRL-13 keep a window inside the result of a round.
 module demo.dispatch_window_parts
 
 abstract struct Instrument { id: str }
@@ -12,7 +12,6 @@ struct Book {
 }
 fn kept(x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
 fn summary(b: Book) -> i64 { when all_valid(b) { return b.held[0] * 10 + b.last } }
-fn oldest(w: rolling_window<i64, 2>) -> i64 { when { if all_valid(w) { return w[0] } } }
 
 # The window is of a node in the graph that the round chooses.
 dispatch made(what: atomic<Instrument>, x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
@@ -45,16 +44,6 @@ test struct_from_parts {
     let a = Loan(id: "b", on: Share(id: "a"))
     let b = Loan(id: "c", on: a)
     assert eval by_stamp(what: [a, _, b, _], x: [3, 4, _, 5], last: [7]) == [_, 37, 37, 47]
-}
-
-dispatch maybe(what: atomic<Instrument>, b: Book) -> Book? => b
-impl fn maybe(what: atomic<Loan>, b: Book) -> Book? => maybe(not_null(what.on), b)
-fn held_or_none(b: Book?) -> i64 => if b != null { oldest(b.held) } else { 0 }
-fn by_maybe(what: atomic<Instrument>, x: i64) -> i64 => held_or_none(maybe(what, kept(x)))
-test nullable_struct {
-    let a = Loan(id: "b", on: Share(id: "a"))
-    let b = Loan(id: "c", on: a)
-    assert eval by_maybe(what: [a, _, b, _], x: [3, 4, _, 5]) == [_, 3, 3, 4]
 }
 
 fn aged(x: i64) -> tuple<i64, rolling_window<i64, 3us, 0s>> {

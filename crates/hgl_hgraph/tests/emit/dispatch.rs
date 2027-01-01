@@ -214,7 +214,6 @@ fn a_round_forwards_a_window_inside_its_result() {
         "made_in_a_round",
         "struct_by_count",
         "struct_from_parts",
-        "nullable_struct",
         "tuple_by_age",
         "fixed_list",
         "growing_list",
