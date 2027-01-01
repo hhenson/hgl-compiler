@@ -394,6 +394,21 @@ fn counted(x: i64) -> Noted {
     assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
 }
 
+/// TYPE-16g: an `i64?` given to a nullable field of a change is written. Its null is no update.
+#[test]
+fn a_nullable_field_takes_a_value_that_can_be_null() {
+    let (text, said) = module(
+        "module m
+struct Row { count: i64? }
+fn counted(x: i64?) -> Row { when { return delta<Row>(count: x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<::std::option::Option<i64>>::from(";
+    assert_eq!(text.matches(part).count(), 1, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
+}
+
 /// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
 /// given a whole with its lists as any list.
 #[test]

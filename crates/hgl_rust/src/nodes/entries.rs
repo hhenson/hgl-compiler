@@ -16,9 +16,9 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::LocalId;
+use hgl_analyser::hir::{LocalId, Value as Literal};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Changes, Collection, Make, Place as To, Step, Value, ValueKind};
+use hgl_lower::code::{Changes, Collection, Constant, Make, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::moves::Written;
@@ -311,6 +311,12 @@ impl Writer<'_> {
     /// TYPE-16c. What the property `part` of a change of a struct or a tuple does to that
     /// field or position, which has the shape `shape`. Null is no update.
     pub(super) fn part_update(&mut self, part: &Value, shape: &Shape, depth: usize) -> String {
+        let null = |value: &Value| {
+            matches!(
+                value.kind,
+                ValueKind::Literal(Constant::PlacedNull | Constant::Written(Literal::Null))
+            )
+        };
         if let Shape::Rolling(window, _) = shape
             && let Some(view) = self.window_view(part, depth)
         {
@@ -326,14 +332,26 @@ impl Writer<'_> {
             Shape::Rolling(..) => {
                 self.missing(part.at, "this change of a window of nullable values")
             }
-            Shape::Nullable(ty) => {
-                // TYPE-16g. The property is a `delta<T?>?`. A null of it, or of a `T?` given for
-                // it, is no update, and a null that was published is one.
-                let published = Repr::Published(Box::new(Repr::Scalar(ty)));
-                let leaf = published.text();
-                let given = Repr::Optional(Box::new(published));
-                let given = self.fitted(part, Some(&given), depth);
-                format!("{PATH}::Moved::<{leaf}>::from({given})")
+            Shape::Nullable(_) => {
+                // TYPE-16g. The change of a nullable is the `T?` that it publishes. Only that
+                // and a value that is no null are told apart here, and a null that is written
+                // out: any other is evaluated, which can fail (EXPR-2).
+                let mut given = part;
+                while let ValueKind::Convert(of) = &given.kind {
+                    given = of;
+                }
+                let published = match self.repr(&given.ty) {
+                    Some(Repr::Scalar(_)) => !given.null_only,
+                    Some(Repr::Published(of)) => Repr::Optional(of) == Repr::part(shape),
+                    _ => false,
+                };
+                if published {
+                    self.entry_change(shape, given, false, depth)
+                } else if null(given) {
+                    "::std::default::Default::default()".to_owned()
+                } else {
+                    self.missing(part.at, "this change of a nullable field")
+                }
             }
             _ => self.entry_change(shape, part, false, depth),
         }

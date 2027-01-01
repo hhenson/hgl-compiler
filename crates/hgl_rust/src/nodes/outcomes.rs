@@ -113,46 +113,12 @@ impl Writer<'_> {
                 let checked = matches!(value.ty, Type::Result { .. });
                 let at = place(self.lowered, self.module, value.at);
                 let read = format!("{}.{method}({at}).cloned()", self.view(*local));
-                if !checked {
-                    return format!("{read}?");
-                }
-                let Type::RollingWindow { value: held, .. } =
-                    self.bindings[*local].ty.omission_removed()
-                else {
-                    unreachable!("lowering plans these reads for a window alone");
-                };
-                // TYPE-11, TYPE-16. What arrived is a change of the V, and what left is a V.
-                let given = match op {
-                    ResultOp::Arrival(_) => Type::delta((**held).clone()),
-                    _ => (**held).clone(),
-                };
-                match self.success_as(read, &given, value) {
-                    Some(read) => format!("{OUTCOME}::from({read})"),
-                    None => String::new(),
+                if checked {
+                    format!("{OUTCOME}::from({read})")
+                } else {
+                    format!("{read}?")
                 }
             }
-        }
-    }
-
-    /// ERR-14, TYPE-14. `read`, an `Option` or a `Result` of a `given`, with the success that
-    /// the place of `value`, a checked read, asks for. That can be wider than what was
-    /// published: an `i64?` for an `i64`. `None` where it is declined.
-    pub(super) fn success_as(
-        &mut self,
-        read: String,
-        given: &Type,
-        value: &Value,
-    ) -> Option<String> {
-        match (self.repr(given), self.repr(&value.ty)) {
-            (Some(given), Some(Repr::Checked(wanted))) if given != *wanted => {
-                let Some(held) = wanted.takes(&given, "temp3".to_owned()) else {
-                    let what = format!("this checked read as a `{}`", value.ty);
-                    self.decline(value.at, what);
-                    return None;
-                };
-                Some(format!("{read}.map(|temp3| {held})"))
-            }
-            _ => Some(read),
         }
     }
 
