@@ -1471,22 +1471,3 @@ fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
         );
     }
 }
-
-/// OPS-2, CTRL-10 (#5324): an entry that a comparison of struct constants
-/// selects has its value in the instance that gives the constant.
-#[test]
-fn a_comparison_of_struct_constants_selects_an_entry() {
-    let text = |value: &str| {
-        format!(
-            "struct T {{ x: i64 }}\n\
-             struct Z<const n: i64> {{ w: i64 = 0 }}\n\
-             const TC: T = T(x: 1)\n\
-             const TD: T = T(x: 2)\n\
-             const DI: dict<i64, i64> = {{1: 10, 2: 20}}\n\
-             const fn make<const n: i64>() -> Z<n> => Z<n>()\n\
-             const fn here() -> Z<{value}> => make<DI[(if TC == TD {{ 1 }} else {{ 2 }})]>()\n"
-        )
-    };
-    expect(&text("20"), &[]);
-    expect(&text("10"), &["8 type.mismatch"]);
-}

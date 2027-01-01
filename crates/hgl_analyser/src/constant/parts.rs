@@ -497,8 +497,9 @@ fn type_of_read<'s>(
     {
         return Some((property.ty(), None));
     }
-    let place = place_of_part(place, last, scope)?;
-    Some((ordinary(place_type(&place, scope)?), Some(place)))
+    // TYPE-9: what is read of an `atomic<i64>` field is an `i64`.
+    let place = place_of_part(place, last, scope)?.held(scope);
+    Some((place_type(&place, scope)?, Some(place)))
 }
 
 /// The type of the field or the entry that `at` reads, without its value
@@ -518,8 +519,8 @@ pub(super) fn type_of_part(at: At, scope: &Scope) -> Option<Type> {
     (!names_parameter(&ty)).then_some(ty)
 }
 
-/// TYPE-9: a constant's part is an ordinary value, and each `atomic<T>` of
-/// its written type, in a collection too, is its T.
+/// TYPE-9: the type that a constant's field of the type `ty` is compared as:
+/// each `atomic<T>` in it, in a collection too, is its T.
 fn ordinary(ty: Type) -> Type {
     let inside = |ty: Box<Type>| Box::new(ordinary(*ty));
     match ty {
