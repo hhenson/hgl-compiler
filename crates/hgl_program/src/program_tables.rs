@@ -256,9 +256,12 @@ impl RequirementUses {
         }
     }
 
-    /// Undo only what this trial added, leaving earlier uses intact.
+    /// Undo only what this trial added, leaving earlier uses intact. An
+    /// earlier rollback may have gone back past `mark` already, as where a
+    /// reading apart ends after a trial in it was taken back.
     pub(crate) fn truncate(&mut self, mark: usize) {
-        for key in self.inserted.drain(mark..) {
+        let kept = mark.min(self.inserted.len());
+        for key in self.inserted.drain(kept..) {
             match key {
                 RequirementUse::Stated(index) => {
                     self.stated.remove(&index);

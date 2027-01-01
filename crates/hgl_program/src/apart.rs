@@ -507,4 +507,40 @@ mod tests {
         }
         assert_eq!(undone(&program), few);
     }
+
+    /// GEN-16i, CORE-11: a trial taken back inside a reading apart drops uses
+    /// that the reading noted. Its end undoes what is left, and keeps the use
+    /// that the owner had before.
+    #[test]
+    fn a_reading_apart_ends_after_a_trial_in_it_was_taken_back() {
+        let owner = OwnerId(0);
+        // What the trial goes back to, and whether the reading goes on then.
+        for (before, goes_on) in [(1, false), (1, true), (0, false), (0, true)] {
+            let program = Program::default();
+            if before == 1 {
+                program.requirement_uses_of(owner).state(0);
+            }
+            program.defer_keys(owner, at(0), Vec::new());
+            let stood = state(&program);
+            {
+                let _apart = program.read_apart();
+                program.requirement_uses_of(owner).state(1);
+                program.requirement_uses_of(owner).state(2);
+                program.defer_keys(owner, at(1), Vec::new());
+                program.defer_keys(owner, at(2), Vec::new());
+                // As `Typer::take_back` does.
+                program.restore_requirement_uses(owner, before);
+                program.restore_deferred_keys(owner, 1);
+                assert_eq!(state(&program), stood);
+                if goes_on {
+                    program.requirement_uses_of(owner).state(3);
+                    program.defer_keys(owner, at(3), Vec::new());
+                    assert_ne!(state(&program), stood);
+                }
+            }
+            assert_eq!(state(&program), stood);
+            let uses = program.requirement_uses.borrow();
+            assert_eq!(uses.get(&owner).map_or(0, RequirementUses::mark), before);
+        }
+    }
 }
