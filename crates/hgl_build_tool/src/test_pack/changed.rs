@@ -48,11 +48,44 @@ enum Plan {
         /// How many tests of changed crates the count left out.
         #[serde(default)]
         beyond_count: usize,
-        /// The edited tests that are ignored, each after its program. The
-        /// step runs none of them (#5821).
+        /// The step runs none of these (#5821).
         #[serde(default)]
-        ignored_edits: Vec<String>,
+        ignored_edits: IgnoredEdits,
     },
+}
+
+/// The ignored tests that the change edits, each after its program.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct IgnoredEdits {
+    /// Those whose own lines the change edits.
+    edited: Vec<String>,
+    /// Those whose place was not listed in time. The change edits a function
+    /// of the name, which can be another one.
+    possible: Vec<String>,
+}
+
+impl IgnoredEdits {
+    fn is_empty(&self) -> bool {
+        self.edited.is_empty() && self.possible.is_empty()
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.edited.extend(other.edited);
+        self.possible.extend(other.possible);
+    }
+
+    fn write(&self, mut out: impl Write) -> io::Result<()> {
+        write_tests(
+            &mut out,
+            "Edited tests not run here, as they are ignored",
+            &self.edited,
+        )?;
+        write_tests(
+            &mut out,
+            "Ignored tests that may be edited, as an edited function has the name",
+            &self.possible,
+        )
+    }
 }
 
 impl Plan {
@@ -113,17 +146,30 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
 }
 
 /// The ignored tests with their places from libtest's discovery JSON. Libtest
-/// does not escape the ignore reason, which can hold quotes and newlines. So
-/// find each record by its start, and take the reason out before reading it.
-fn ignored_cases(output: &str) -> impl Iterator<Item = Case> {
+/// does not escape the ignore reason, which can hold quotes, newlines and the
+/// text of a record. So a record goes on, line by line, until it is complete.
+fn ignored_cases(output: &str) -> Vec<Case> {
     const START: &str = r#"{ "type": "test", "event": "discovered", "#;
-    output.split(START).skip(1).filter_map(|record| {
-        let (head, rest) = record.split_once(r#""ignore_message": ""#)?;
-        let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
-        // The last record has the end of the suite after it.
-        let place = place.lines().next()?;
-        serde_json::from_str(&format!(r#"{{{head}"source_path": {place}"#)).ok()
-    })
+    let mut cases = Vec::new();
+    let mut record = String::new();
+    for line in output.lines() {
+        if record.is_empty() && !line.starts_with(START) {
+            continue;
+        }
+        record.push_str(line);
+        if let Some(case) = ignored_case(&record) {
+            cases.push(case);
+            record.clear();
+        }
+    }
+    cases
+}
+
+/// Read a complete record without its ignore reason.
+fn ignored_case(record: &str) -> Option<Case> {
+    let (head, rest) = record.split_once(r#""ignore_message": ""#)?;
+    let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
+    serde_json::from_str(&format!(r#"{head}"source_path": {place}"#)).ok()
 }
 
 pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
@@ -375,7 +421,7 @@ impl Case {
 
 /// Whether a changed file of the crate has an edited function of the test's
 /// name. This is for a test whose place libtest did not give. A test of the
-/// same name in another module matches too, so the log marks it ([`BY_NAME`]).
+/// same name in another module matches too, so it is only a possible edit.
 fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
     let function = name.rsplit("::").next().unwrap_or(name);
     files.iter().any(|(path, file)| {
@@ -389,10 +435,6 @@ fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
     })
 }
 
-/// Marks a test in the log that may be another than the edited one.
-const BY_NAME: &str =
-    " (perhaps: an edited function has this name, but the test's place is not known)";
-
 /// The program's edited tests among its `ignored` ones. None of them runs, so
 /// one that only lost lines counts as edited too.
 fn ignored_edits(
@@ -402,9 +444,10 @@ fn ignored_edits(
     files: &ChangedFiles,
     ignored: &[&str],
     expired: impl Fn() -> bool,
-) -> Result<Vec<String>> {
+) -> Result<IgnoredEdits> {
+    let mut edits = IgnoredEdits::default();
     if ignored.is_empty() {
-        return Ok(Vec::new());
+        return Ok(edits);
     }
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
@@ -416,21 +459,19 @@ fn ignored_edits(
     // Where time ran out, no test has a place and its name decides.
     let output = discovery_output(&mut command, expired)?.unwrap_or_default();
     let places: BTreeMap<_, _> = ignored_cases(std::str::from_utf8(&output)?)
+        .into_iter()
         .map(|case| (case.name.clone(), case))
         .collect();
     let krate_path = krate.canonicalize()?;
-    let mut edits = Vec::new();
     for &name in ignored {
-        let (edited, mark) = match places.get(name) {
-            Some(case) => {
-                let edits = ChangedFile::edits_or_cuts_function;
-                let edited = case.in_changed_file(files, source, &krate, edits)?;
-                (edited == Some(true), "")
+        let test = || format!("{} {name}", program.id());
+        if let Some(case) = places.get(name) {
+            let edited = ChangedFile::edits_or_cuts_function;
+            if case.in_changed_file(files, source, &krate, edited)? == Some(true) {
+                edits.edited.push(test());
             }
-            None => (edited_by_name(name, files, &krate_path), BY_NAME),
-        };
-        if edited {
-            edits.push(format!("{} {name}{mark}", program.id()));
+        } else if edited_by_name(name, files, &krate_path) {
+            edits.possible.push(test());
         }
     }
     Ok(edits)
@@ -446,7 +487,7 @@ fn discover(
     files: &ChangedFiles,
     (index, near): (usize, Option<&Vec<Vec<String>>>),
     deadline: Instant,
-) -> Result<Option<(Vec<PlannedCase>, Vec<String>)>> {
+) -> Result<Option<(Vec<PlannedCase>, IgnoredEdits)>> {
     let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
@@ -668,7 +709,7 @@ fn pack_cases_for_diff(
     let list_limit = Duration::from_secs(list_seconds);
     let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::<PlannedCase>::new();
-    let mut ignored_edits = Vec::new();
+    let mut ignored_edits = IgnoredEdits::default();
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = Vec::new();
     let near = if crate_limit == 0 {
@@ -999,7 +1040,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                 if !unlisted && ignored_edits.is_empty() {
                     println!("No changed Rust tests");
                 }
-                write_edits(io::stdout(), IGNORED, &ignored_edits)?;
+                ignored_edits.write(io::stdout())?;
                 return Ok(u8::from(unlisted));
             }
             // The known cases still run, so that their failures show too.
@@ -1041,21 +1082,18 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    write_edits(io::stdout(), "deferred", &deferred_edits)?;
-    write_edits(io::stdout(), IGNORED, &ignored_edits)?;
+    write_tests(io::stdout(), "Edited tests deferred", &deferred_edits)?;
+    ignored_edits.write(io::stdout())?;
     Ok(u8::from(failed || unlisted))
 }
 
-/// Why the step has no result for an edited test that is ignored.
-const IGNORED: &str = "not run here, as they are ignored";
-
-/// Count and name the edited tests without a result, and say `why`.
-fn write_edits(mut out: impl Write, why: &str, edits: &[String]) -> io::Result<()> {
-    if !edits.is_empty() {
-        writeln!(out, "Edited tests {why}: {}", edits.len())?;
+/// Count and name the tests without a result under a heading, if there are any.
+fn write_tests(mut out: impl Write, heading: &str, tests: &[String]) -> io::Result<()> {
+    if !tests.is_empty() {
+        writeln!(out, "{heading}: {}", tests.len())?;
     }
-    for line in edits {
-        writeln!(out, "{line}")?;
+    for test in tests {
+        writeln!(out, "{test}")?;
     }
     Ok(())
 }
@@ -1231,10 +1269,25 @@ mod tests {
     #[test]
     fn edits_without_a_result_are_counted_and_named() -> Result<()> {
         let mut out = Vec::new();
-        write_edits(&mut out, "deferred", &[])?;
+        write_tests(&mut out, "Edited tests deferred", &[])?;
+        IgnoredEdits::default().write(&mut out)?;
         assert!(out.is_empty());
-        write_edits(&mut out, "deferred", &["first".into(), "second".into()])?;
+        let deferred = ["first".to_owned(), "second".to_owned()];
+        write_tests(&mut out, "Edited tests deferred", &deferred)?;
         assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
+        // A possible edit is not counted as an edited test.
+        out.clear();
+        let ignored = IgnoredEdits {
+            edited: vec!["third".into()],
+            possible: vec!["fourth".into(), "fifth".into()],
+        };
+        ignored.write(&mut out)?;
+        assert_eq!(
+            String::from_utf8(out)?,
+            "Edited tests not run here, as they are ignored: 1\nthird\n\
+             Ignored tests that may be edited, as an edited function has the name: 2\n\
+             fourth\nfifth\n"
+        );
         Ok(())
     }
 
@@ -1410,7 +1463,7 @@ mod tests {
                 deferred_harnesses,
                 unexamined_harnesses,
                 beyond_count: 0,
-                ignored_edits: Vec::new(),
+                ignored_edits: IgnoredEdits::default(),
             }
             .write(&tree)?;
             assert_eq!(run(root.path(), &pack)?, code);
@@ -1436,7 +1489,7 @@ mod tests {
                 deferred_harnesses: Vec::new(),
                 unexamined_harnesses: Vec::new(),
                 beyond_count: 0,
-                ignored_edits: Vec::new(),
+                ignored_edits: IgnoredEdits::default(),
             }
         );
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -1525,16 +1578,18 @@ mod tests {
         Ok(())
     }
 
-    /// #5821: libtest writes the reason as it is, with its quotes and newlines.
+    /// #5821: libtest writes the reason as it is, here with the starts of records.
     #[test]
     fn the_place_of_an_ignored_test_is_read_past_its_reason() {
         let output = r#"{ "type": "suite", "event": "discovery" }
 { "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "no" reason
-on two lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
+{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "on
+three { "type": "test", "event": "discovered", "name": "lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
 { "type": "test", "event": "discovered", "name": "c", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/c.rs", "start_line": 9, "start_col": 4, "end_line": 9, "end_col": 5 }
 { "type": "suite", "event": "completed", "tests": 2, "benchmarks": 0, "total": 2, "ignored": 2 }
 "#;
         let places: Vec<_> = ignored_cases(output)
+            .into_iter()
             .map(|case| (case.name, case.source_path, case.start_line))
             .collect();
         assert_eq!(
@@ -1567,7 +1622,7 @@ on two lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col":
     }
 
     /// #5821: `ignored` has a twin of its name in another module. Only where
-    /// time ran out before the places were listed are both named, with a mark.
+    /// time ran out before the places were listed are both named, as possible.
     #[test]
     fn an_edited_test_that_is_ignored_is_named_and_not_planned() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1576,23 +1631,26 @@ on two lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col":
         let path = "crates/hgl_build_tool/src/test_pack/changed/fixture.rs";
         let text = fs::read_to_string(source.join(path))?;
         let case = |name: &str| format!("fixture-harness test_pack::changed::fixture::{name}");
-        let marked = |name: &str| case(name) + BY_NAME;
         let names = ["earlier_ignored", "ignored", "twin::ignored"]
             .map(|name| format!("test_pack::changed::fixture::{name}"));
         let names = names.each_ref().map(String::as_str);
-        for (name, expected, without_places) in [
+        for (name, edited, possible) in [
             (
                 "earlier_ignored",
-                vec![case("earlier_ignored")],
-                vec![marked("earlier_ignored")],
+                vec!["earlier_ignored"],
+                vec!["earlier_ignored"],
             ),
-            (
-                "ignored",
-                vec![case("ignored")],
-                vec![marked("ignored"), marked("twin::ignored")],
-            ),
+            ("ignored", vec!["ignored"], vec!["ignored", "twin::ignored"]),
             ("selected", vec![], vec![]),
         ] {
+            let listed = IgnoredEdits {
+                edited: edited.into_iter().map(case).collect(),
+                possible: Vec::new(),
+            };
+            let unlisted = IgnoredEdits {
+                edited: Vec::new(),
+                possible: possible.into_iter().map(case).collect(),
+            };
             let function = format!("fn {name}()");
             let line = text
                 .lines()
@@ -1614,10 +1672,10 @@ on two lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col":
                 };
                 let planned = cases.iter().any(|case| case.group == Group::Edited);
                 assert_eq!(planned, name == "selected" && writes, "{hunk}");
-                assert_eq!(ignored_edits, expected, "{hunk}");
+                assert_eq!(ignored_edits, listed, "{hunk}");
                 let program = &pack.programs[0];
                 let edits = super::ignored_edits(&tree, program, &source, &files, &names, || true)?;
-                assert_eq!(edits, without_places, "{hunk}");
+                assert_eq!(edits, unlisted, "{hunk}");
             }
         }
         Ok(())

@@ -12,7 +12,7 @@ fn selected() -> std::io::Result<()> {
 }
 
 #[test]
-#[ignore = "a \"quoted\" reason\nwith a newline"]
+#[ignore = "a \"quoted\" reason\n{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"no\" after a newline"]
 fn ignored() {
     panic!("ignored fixture should never run");
 }
@@ -27,7 +27,7 @@ fn helper() -> usize {
 }
 
 #[test]
-#[ignore = "a \"quoted\" reason"]
+#[ignore = "a \"quoted\" reason with { \"type\": \"test\", \"event\": \"discovered\", \"name\": \"no\""]
 fn earlier_ignored() {
     panic!("ignored fixture should never run");
 }
