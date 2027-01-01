@@ -194,8 +194,8 @@ test arrivals {
     for part in [
         "let seen = test.keep::<::std::option::Option<i64>>(",
         "let again = test.keep::<::std::option::Option<i64>>(",
-        "seen.compare(&again, true)?;",
-        "seen.compare(&_right, false)?;",
+        "seen.compare(&again, true, None)?;",
+        "seen.compare(&_right, false, None)?;",
     ] {
         assert!(text.contains(part), "no `{part}` in\n{text}");
     }

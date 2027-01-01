@@ -142,7 +142,7 @@ fn a_refusal_lists_only_possible_results() {
     for (other, suffix) in [("str", ""), ("f64", " and gives `f64`")] {
         let checked = module(&format!(
             "operator choose<A, B, R>(x: i64) -> R requires R in {{i64, f64}} && R in {{A, bool}}
-impl const fn choose(x: i64) -> f64 => 2.5
+impl const fn choose<B>(x: i64) -> f64 => 2.5
 test t {{ let a = choose<{other}, f64>(true) }}"
         ));
         let refusal = checked
