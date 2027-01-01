@@ -79,6 +79,9 @@ struct Ended {
     record: Option<TempPath>,
     /// Its exit code, none if it was deferred, or that the runner failed.
     result: std::result::Result<Option<u8>, ()>,
+    /// Its batch lost results before the deadline, and not every case of the
+    /// batch then passed alone. Set on the first case of the batch.
+    crashed: bool,
 }
 
 /// Write a record to a file of its own.
@@ -113,7 +116,12 @@ impl<W: Write> Printer<'_, W> {
     /// `rest`, pass over the cases that never started.
     fn print(&mut self, rest: bool) -> io::Result<()> {
         while let Some(ended) = self.ended.get_mut(self.printed) {
-            let Some(Ended { record, result }) = ended.take() else {
+            let Some(Ended {
+                record,
+                result,
+                crashed,
+            }) = ended.take()
+            else {
                 if rest {
                     self.printed += 1;
                     continue;
@@ -128,6 +136,7 @@ impl<W: Write> Printer<'_, W> {
             if let Some(record) = record {
                 io::copy(&mut File::open(&record)?, &mut self.out)?;
             }
+            self.failed |= crashed;
             match result {
                 Ok(Some(code)) => self.failed |= code != 0,
                 Ok(None) => match group {
@@ -143,14 +152,17 @@ impl<W: Write> Printer<'_, W> {
         self.out.flush()
     }
 
-    /// Whether a case failed, and the lines on what the limit left over.
-    fn finish(self) -> (bool, Vec<String>) {
-        let mut lines = self.deferred_edits;
-        lines.extend(self.not_run.into_iter().map(|(krate, count)| {
+    /// Count the cases of the third group that the limit left over. Give
+    /// whether a case failed, and the deferred edits.
+    fn finish(mut self) -> io::Result<(bool, Vec<String>)> {
+        for (krate, count) in self.not_run {
             let krate = krate.file_name().unwrap_or_default().display();
-            format!("Not run for time: {count} tests of {krate} (they run on main)")
-        }));
-        (self.failed, lines)
+            writeln!(
+                self.out,
+                "Not run for time: {count} tests of {krate} (they run on main)"
+            )?;
+        }
+        Ok((self.failed, self.deferred_edits))
     }
 }
 
@@ -183,10 +195,17 @@ fn batches(
     batches
 }
 
-/// Per-name results, and whether an incomplete batch needs individual retries.
+/// Per-name results, and whether the process finished with all of them.
 pub(super) struct BatchResult {
     pub(super) codes: Vec<Option<u8>>,
+    /// The process did not finish with every result. A batch then needs
+    /// individual retries, and a single case has not passed, also where it
+    /// reported `ok` before the deadline stopped it.
     pub(super) retry: bool,
+    /// How the process ended where it lost results by itself, and not because
+    /// the deadline stopped it. The step then fails unless each case passes
+    /// alone (#5484).
+    pub(super) crash: Option<String>,
 }
 
 impl From<Vec<Option<u8>>> for BatchResult {
@@ -194,6 +213,7 @@ impl From<Vec<Option<u8>>> for BatchResult {
         Self {
             codes,
             retry: false,
+            crash: None,
         }
     }
 }
@@ -266,16 +286,24 @@ where
                 return;
             };
             let (record, result) = match running {
-                None => (None, Ok(vec![None; indices.len()])),
+                None => (None, Ok((vec![None; indices.len()], false))),
                 Some(running) => {
                     // Reap the child even if opening the transcript fails.
                     let record = wait(running);
                     keep(scratch, |out| {
-                        let BatchResult { mut codes, retry } = record(out)?;
+                        let BatchResult {
+                            mut codes,
+                            retry,
+                            crash,
+                        } = record(out)?;
                         if codes.len() != indices.len() {
                             return Err("changed-test batch has the wrong number of results".into());
                         }
-                        if retry {
+                        let mut unproven: Vec<_> = indices
+                            .iter()
+                            .map(|&index| plan[index].name.as_str())
+                            .collect();
+                        if retry && indices.len() > 1 {
                             for (&index, code) in indices.iter().zip(&mut codes) {
                                 let running = {
                                     let mut schedule = schedule.lock().unwrap();
@@ -290,6 +318,9 @@ where
                                         let [retried] = single.codes.as_slice() else {
                                             return Err("changed-test retry has the wrong number of results".into());
                                         };
+                                        if *retried == Some(0) && !single.retry {
+                                            unproven.retain(|&name| name != plan[index].name);
+                                        }
                                         // A deferred retry keeps the first result. An observed
                                         // failure remains a failure even if its retry passes.
                                         if !matches!(*code, Some(value) if value != 0) {
@@ -300,17 +331,29 @@ where
                                 }
                             }
                         }
-                        Ok(codes)
+                        let crash = crash.filter(|_| !unproven.is_empty());
+                        if let Some(crash) = &crash {
+                            writeln!(
+                                out,
+                                "error: {}: a batch ended without all its results ({crash}), \
+                                 and these cases did not pass alone: {}",
+                                programs[indices[0]].label,
+                                unproven.join(", ")
+                            )?;
+                        }
+                        Ok((codes, crash.is_some()))
                     })
                 }
             };
             let mut record = record;
-            let mut results = result.map_err(fail).into_iter().flatten();
+            let (codes, mut crashed) = result.map_err(fail).unwrap_or_default();
+            let mut results = codes.into_iter();
             for index in indices {
                 // Keep the shared transcript with the first case in plan order.
                 let ended = Ended {
                     record: record.take(),
                     result: results.next().ok_or(()),
+                    crashed: std::mem::take(&mut crashed),
                 };
                 let _ = sender.send((index, ended));
             }
@@ -373,7 +416,7 @@ where
         }
         return Err(error);
     }
-    Ok(printer.finish())
+    Ok(printer.finish()?)
 }
 
 /// Adapt the single-case scheduler fixtures to the batch interface.
@@ -524,7 +567,7 @@ mod tests {
             ended.store(0, Ordering::SeqCst);
             let mut sizes = Vec::new();
             let mut log = Vec::new();
-            let (failed, left_over) = run_batches(
+            let (failed, deferred) = run_batches(
                 &plan,
                 &pack,
                 2,
@@ -555,11 +598,11 @@ mod tests {
             )?;
             assert_eq!(failed, failing);
             assert_eq!(sizes, [64, 64, 22]);
+            assert!(deferred.is_empty());
             assert_eq!(
-                left_over,
-                ["Not run for time: 86 tests of example (they run on main)"]
+                String::from_utf8(log)?,
+                "Not run for time: 86 tests of example (they run on main)\n"
             );
-            assert!(log.is_empty());
         }
         Ok(())
     }
@@ -576,7 +619,7 @@ mod tests {
             of_crate("a::far", usize::MAX),
         ];
         let mut launched = Vec::new();
-        let (failed, left_over) = run_batches(
+        let (failed, deferred) = run_batches(
             &plan,
             &pack,
             1,
@@ -591,6 +634,7 @@ mod tests {
                             BatchResult {
                                 codes: vec![None, None],
                                 retry: true,
+                                crash: None,
                             }
                         } else {
                             vec![Some(0)].into()
@@ -600,7 +644,7 @@ mod tests {
             },
         )?;
         assert!(!failed);
-        assert!(left_over.is_empty());
+        assert!(deferred.is_empty());
         assert_eq!(
             launched,
             [
@@ -642,6 +686,7 @@ mod tests {
                             BatchResult {
                                 codes: vec![Some(101), None],
                                 retry: true,
+                                crash: None,
                             }
                         } else {
                             vec![Some(0)].into()
@@ -661,6 +706,122 @@ mod tests {
                 vec!["kept"]
             ]
         );
+        Ok(())
+    }
+
+    /// #5484: the retry of a crashed batch can meet the deadline before its
+    /// start or while it runs. The crash then still fails the step.
+    #[test]
+    fn a_crashed_batch_fails_unless_each_case_passes_alone() -> Result<()> {
+        let mut pack = two_programs();
+        pack.programs[0].crate_dir = "crates/hgl_analyser".into();
+        let scratch = tempfile::tempdir()?;
+        let signal = Some("signal: 6");
+        // What each retry gives, and whether its process finished.
+        let unstarted = None;
+        let passed = Some((Some(0), true));
+        let crashed = Some((Some(134), false));
+        let stopped = Some((None, false));
+        let stopped_after_ok = Some((Some(0), false));
+        // What the batch gave, how it ended and its retries. Then whether the
+        // step fails, and how many cases are deferred.
+        let lost = [None, None];
+        let rows = [
+            (lost, signal, [unstarted, unstarted], true, 2),
+            (lost, signal, [stopped, unstarted], true, 2),
+            (lost, signal, [passed, unstarted], true, 1),
+            (lost, signal, [passed, stopped_after_ok], true, 0),
+            (lost, signal, [passed, passed], false, 0),
+            (lost, signal, [passed, crashed], true, 0),
+            // Each case had passed when the process crashed at its end.
+            ([Some(0), Some(0)], signal, [unstarted, unstarted], true, 0),
+            // The deadline alone defers.
+            (lost, None, [unstarted, unstarted], false, 2),
+            (lost, None, [stopped, unstarted], false, 2),
+            (lost, None, [passed, stopped_after_ok], false, 0),
+        ];
+        for group in [Group::Edited, Group::File, Group::Crate(0)] {
+            let plan = ["a", "b"].map(|name| PlannedCase {
+                program: 0,
+                name: name.into(),
+                group,
+            });
+            for (row, (codes, crash, retries, fails, deferred)) in rows.into_iter().enumerate() {
+                let mut log = Vec::new();
+                let (failed, deferred_edits) = run_batches(
+                    &plan,
+                    &pack,
+                    1,
+                    scratch.path(),
+                    &mut log,
+                    |_, names, _, _| {
+                        let result = if names.len() > 1 {
+                            BatchResult {
+                                codes: codes.to_vec(),
+                                retry: true,
+                                crash: crash.map(String::from),
+                            }
+                        } else {
+                            match retries[usize::from(names[0] == "b")] {
+                                Some((code, finished)) => BatchResult {
+                                    codes: vec![code],
+                                    retry: !finished,
+                                    crash: None,
+                                },
+                                None => return Ok(None),
+                            }
+                        };
+                        Ok(Some(move || (Ok(()), move |_: &mut File| Ok(result))))
+                    },
+                )?;
+                let log = String::from_utf8(log)?;
+                assert_eq!(failed, fails, "row {row}: {log}");
+                let named = log.matches("Deferred: calls ").count();
+                let counted = log
+                    .split_once("Not run for time: ")
+                    .and_then(|(_, line)| line.split(' ').next())
+                    .map_or(Ok(0), str::parse::<usize>)?;
+                let expected = match group {
+                    Group::Edited => (deferred, 0, 0),
+                    Group::File => (0, deferred, 0),
+                    Group::Crate(_) => (0, 0, deferred),
+                };
+                assert_eq!(
+                    (deferred_edits.len(), named, counted),
+                    expected,
+                    "row {row}: {log}"
+                );
+                assert_eq!(
+                    log.contains("error: calls: a batch ended without all its results (signal: 6)"),
+                    fails,
+                    "row {row}: {log}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfinished_single_case_is_not_started_again() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let plan = [planned(0, "only", true)];
+        let mut starts = 0;
+        let (failed, _) =
+            run_batches(&plan, &pack, 1, scratch.path(), io::sink(), |_, _, _, _| {
+                starts += 1;
+                Ok(Some(|| {
+                    (Ok(()), |_: &mut File| {
+                        Ok(BatchResult {
+                            codes: vec![Some(134)],
+                            retry: true,
+                            crash: None,
+                        })
+                    })
+                }))
+            })?;
+        assert!(failed);
+        assert_eq!(starts, 1);
         Ok(())
     }
 

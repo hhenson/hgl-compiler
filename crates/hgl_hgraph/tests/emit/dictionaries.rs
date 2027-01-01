@@ -566,39 +566,58 @@ fn a_dictionary_or_list_out_is_read_whole() {
     );
 }
 
-/// TIME-1: an element of a list `out`, and a part of a dictionary's entry, is a
-/// child endpoint, read under its own admission. It is not written as an index
-/// of `out` read whole, and stays reported (#2026).
+/// The program that reads `read`, an element of its result, in a handler.
+fn element_read(result: &str, read: &str, value: &str) -> String {
+    format!(
+        concat!(
+            "module m\n",
+            "fn output(key: str) -> {result} {{\n",
+            "    inject out\n",
+            "    when valid(key) {{\n",
+            "        if valid({read}) && {read} == 2 {{ return {value} }}\n",
+            "        return {value}\n",
+            "    }}\n",
+            "}}\n",
+            "test output_read {{\n",
+            "    assert eval output(key: [\"B\"]) == [{value}]\n",
+            "}}\n",
+        ),
+        result = result,
+        read = read,
+        value = value,
+    )
+}
+
+/// TIME-1: an element of a list `out` is a child endpoint, read under its own
+/// admission. It is not written as an index of `out` read whole, and stays
+/// reported.
 #[test]
-fn an_element_or_entry_with_parts_of_out_is_reported() {
-    for (result, read, value) in [
-        ("list<i64>", "out[0]", "[1]"),
-        ("dict<str, list<i64>>", "out[\"A\"][0]", "{\"A\": [1]}"),
-    ] {
-        let source = format!(
-            concat!(
-                "module m\n",
-                "fn output(key: str) -> {result} {{\n",
-                "    inject out\n",
-                "    when valid(key) {{\n",
-                "        if valid(out) && {read} == 2 {{ return {value} }}\n",
-                "        return {value}\n",
-                "    }}\n",
-                "}}\n",
-                "test output_read {{\n",
-                "    assert eval output(key: [\"B\"]) == [{value}]\n",
-                "}}\n",
-            ),
-            result = result,
-            read = read,
-            value = value,
-        );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
-        assert!(
-            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
-            "{read}: {:?}",
-            emitted.reported
-        );
-    }
+fn an_element_of_a_list_out_is_reported() {
+    let source = element_read("list<i64>", "out[0]", "[1]");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+    assert!(
+        emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// TIME-1, TIME-7: an element of a list in a dictionary's entry is read through
+/// the entry, and the dictionary is not read whole.
+#[test]
+fn an_element_of_a_list_in_an_entry_of_out_is_read() {
+    let source = element_read("dict<str, list<i64>>", "out[\"A\"][0]", "{\"A\": [1]}");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("output_read"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hglrt::keyed_child(out_, "), "{unit}");
+    assert!(!unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
 }

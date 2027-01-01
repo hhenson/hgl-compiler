@@ -799,6 +799,139 @@ fn a_return_value_can_start_with_a_contextual_switch_name() {
     }
 }
 
+/// CTRL-6: beside the value it takes, the parser keeps the label that `case`
+/// would begin. Every byte of the other reading keeps its place.
+#[test]
+fn the_other_reading_of_a_return_before_a_label_is_kept() {
+    use hgl_parser::{HasSpan, with_return_ended};
+
+    let other = |text: &str| {
+        let parsed = run(Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let (root, comparisons) = (parsed.tree, parsed.comparisons);
+        let found = root.descendants().find_map(|node| {
+            let label = comparisons.label_after(&node)?;
+            assert_eq!(node.kind(), SyntaxKind::ReturnStmt);
+            Some((node.first_child()?.span(), label))
+        });
+        found.map(|(name, label)| {
+            let ended = with_return_ended(&root, &[&comparisons], name);
+            assert_eq!(ended.text().to_string(), text);
+            (label, hgl_parser::outline(&ended))
+        })
+    };
+    for (text, label, same) in [
+        (
+            "switch x { case 1: return case case -1: return 5 default: return 0 }",
+            "case -1:",
+            "switch x { case 1: return\ncase case -1: return 5 default: return 0 }",
+        ),
+        (
+            "switch x { case 1: return /* a */ case default: return 0 }",
+            "default:",
+            "switch x { case 1: return\ncase default: return 0 }",
+        ),
+    ] {
+        let (found, outline) = other(text).expect(text);
+        assert_eq!(found, label);
+        let same = statements(same);
+        assert!(outline.contains(&same), "{outline}\n{same}");
+    }
+    for text in [
+        "switch x { case 1: return (case) default: return 0 }",
+        "switch x { case 1: return case\n default: return 0 }",
+        "switch x { case 1: return case 2: return 0 }",
+        "switch x { case 1: return case case 2: return 0 }",
+        // LEX-27: a call's `(` touches its name, so this is no call of `case`.
+        "switch x { case 1: return case case (2): return 0 }",
+        "switch x { case 1: return case }",
+    ] {
+        assert_eq!(other(text), None, "{text}");
+    }
+}
+
+/// CTRL-6: one `return` ends before its name, and another stays as it is: one
+/// that follows it, one in an arm of its `switch`, and one in the label that
+/// its name begins.
+#[test]
+fn one_return_of_two_ends_before_its_name() {
+    use hgl_parser::{HasSpan, with_return_ended};
+
+    for (text, first, second) in [
+        (
+            "switch x { case 1: return case case -1: return case default: return 0 }",
+            "switch x { case 1: return\ncase case -1: return case default: return 0 }",
+            "switch x { case 1: return case case -1: return\ncase default: return 0 }",
+        ),
+        (
+            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn case default: return 0 }",
+            "switch x { case 1: switch y { case 2: return\ncase default: {} }\nreturn case default: return 0 }",
+            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn\ncase default: return 0 }",
+        ),
+        (
+            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
+            "switch x { case 1: return\ncase case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
+            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return\ncase default: return 0 } })(1): return 5 default: return 0 }",
+        ),
+    ] {
+        let parsed = run(Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let kept = &parsed.comparisons;
+        let found = parsed.tree.descendants().filter_map(|node| {
+            kept.label_after(&node)?;
+            Some(node.first_child()?.span())
+        });
+        let mut names: Vec<_> = found.collect();
+        names.sort_unstable();
+        assert_eq!(names.len(), 2, "{text}");
+        for (name, same) in names.into_iter().zip([first, second]) {
+            let ended = with_return_ended(&parsed.tree, &[kept], name);
+            assert_eq!(ended.text().to_string(), text);
+            let same = statements(same);
+            let outline = hgl_parser::outline(&ended);
+            assert!(outline.contains(&same), "{outline}\n{same}");
+        }
+    }
+}
+
+/// CTRL-6: the label that `case` would begin can nest deeper than the one
+/// there. It is kept only where the tree with it is within the limit.
+#[test]
+fn a_label_too_deep_for_the_tree_is_no_other_reading() {
+    use common::run_within;
+    use hgl_parser::{HasSpan, Limits, SyntaxNode, with_return_ended};
+
+    fn depth(node: &SyntaxNode) -> usize {
+        1 + node
+            .children()
+            .map(|child| depth(&child))
+            .max()
+            .unwrap_or(0)
+    }
+    let text = "switch x { case 1: return case case(2): return 0 default: return 0 }";
+    let name = |parsed: &common::Outcome| {
+        let mut nodes = parsed.tree.descendants();
+        nodes.find_map(|node| {
+            parsed.comparisons.label_after(&node)?;
+            Some(node.first_child()?.span())
+        })
+    };
+    let parsed = run(Entry::Statements, text);
+    let kept = name(&parsed).expect("another reading");
+    let ended = with_return_ended(&parsed.tree, &[&parsed.comparisons], kept);
+    let needed = depth(&ended);
+    assert!(needed > depth(&parsed.tree));
+    for (tree_depth, expected) in [(needed, Some(kept)), (needed - 1, None)] {
+        let limits = Limits {
+            tree_depth,
+            ..Limits::DEFAULT
+        };
+        let parsed = run_within(limits, Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{tree_depth}");
+        assert_eq!(name(&parsed), expected, "{tree_depth}");
+    }
+}
+
 #[test]
 fn switch_and_raises_are_reserved_except_as_member_names() {
     // LEX-9, LEX-10: keywords may name members and argument labels.
@@ -2934,6 +3067,72 @@ fn a_constraint_call_names_its_options_in_braces() {
         tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"),
         "{tree}"
     );
+}
+
+#[test]
+fn an_argument_of_a_constraint_call_states_a_modifier() {
+    // GEN-16g: "An argument of a requirement may state a modifier, `var`
+    // or `const`, before its type".
+    assert_eq!(
+        declarations("fn f() requires bump(var T, const list<T>, T) {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"bump\" \"(\" ConstraintArg[\"var\" NamedType[\"T\"]] \",\" \
+         ConstraintArg[\"const\" ListType[\"list\" \"<\" NamedType[\"T\"] \">\"]] \",\" \
+         NamedType[\"T\"] \")\"]] Block[\"{\" \"}\"]]"
+    );
+    // LEX-5: line breaks do not count inside the parentheses.
+    same_tree(
+        Entry::Declarations,
+        "fn f() requires bump(\n    var T,\n    var\n    T) {}",
+        "fn f() requires bump(var T, var T) {}",
+    );
+    // LEX-9: `const` is a name where no operand follows it.
+    for text in [
+        "fn f() requires bump(const, T) {}",
+        "fn f() requires bump(const) {}",
+        "fn f() requires bump(const + 1) {}",
+    ] {
+        let tree = declarations(text);
+        assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
+    }
+    // One modifier, and an operand after it.
+    for text in [
+        "fn f() requires bump(var) {}",
+        "fn f() requires bump(var var T) {}",
+        "fn f() requires bump(ref T) {}",
+    ] {
+        assert!(
+            !run(Entry::Declarations, text).findings.is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_compound_assignment_takes_a_configuration() {
+    // EXPR-3: "assignment = place, ( "=" | compound_operator,
+    // [ operator_configuration ] ), expression". EXPR-18: it "may carry
+    // configuration after its token, `count //={zero: .fail} step`".
+    assert_eq!(
+        statements("count //={zero: .fail} step"),
+        "AssignStmt[NameExpr[\"count\"] \"//=\" OperatorConfig[\"{\" \
+         ConfigArg[\"zero\" \":\" ImpliedMember[\".\" \"fail\"]] \"}\"] NameExpr[\"step\"]]"
+    );
+    for operator in ["+=", "-=", "*=", "/=", "//=", "%="] {
+        let tree = statements(&format!("a.b[0] {operator}{{mode: 1}} {{ 2 }}"));
+        assert!(tree.contains("OperatorConfig["), "{operator}: {tree}");
+        assert!(tree.contains("Block["), "{operator}: {tree}");
+    }
+    // "A brace after the token is read as one after a symbol is (EXPR-10)".
+    let keyed = statements("point += ({x: 1.0})");
+    assert!(!keyed.contains("OperatorConfig["), "{keyed}");
+    assert!(!statements("a += { b }").contains("OperatorConfig["));
+    assert_eq!(
+        rejected(Entry::Statements, "a +={} b"),
+        ["EXPR-10 1:5: an operator configuration has at least one entry"]
+    );
+    // A plain assignment has none: the brace is its value.
+    assert!(!statements("a = {x: 1}").contains("OperatorConfig["));
 }
 
 #[test]

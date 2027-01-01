@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use hgl_analyser::instance_set::{GenericArg, TypeKey};
 use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
@@ -24,7 +23,7 @@ use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
-use crate::names::{Names, ProgramNames, writes_text};
+use crate::names::{Names, ProgramNames, is_called};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
@@ -421,7 +420,7 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
                             unit.declarations[declaration].kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
-                        ) || writes_text(names.core, module, &unit.declarations[declaration])
+                        ) || is_called(lowered.program, (module, declaration))
                     })
                     .map(|instance| {
                         let piece = declared(lowered, names, (module, declaration), Some(instance));
@@ -454,10 +453,13 @@ fn declared(
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
     // MESH-1. The ask reports the unsupported operation. TYPE-7 and
-    // UNIT-13. Member indices and simple constants are written at their uses.
-    if matches!(written.kind, DeclarationKind::Mesh | DeclarationKind::Enum)
-        || (written.kind == DeclarationKind::Constant
-            && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
+    // UNIT-13. Member indices and simple constants are written at their uses. GEN-4. An
+    // operator has no code: a call is of the candidate selected.
+    if matches!(
+        written.kind,
+        DeclarationKind::Mesh | DeclarationKind::Enum | DeclarationKind::Operator
+    ) || (written.kind == DeclarationKind::Constant
+        && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
     {
         return Piece::default();
     }
@@ -485,12 +487,9 @@ fn declared(
         return nodes::constant(lowered, names, constant);
     }
     let phase = match (written.kind, unit.phases[declaration]) {
-        (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
-            phase
-        }
         // GEN-5. A graph calls the candidate that was selected for it as it does a function.
         (_, Some(phase @ (Phase::Node | Phase::Graph)))
-            if writes_text(names.core, module, written) =>
+            if is_called(lowered.program, (module, declaration)) =>
         {
             phase
         }
@@ -509,38 +508,9 @@ fn declared(
         return named("temporal function");
     };
     if let Some(instance) = instance {
-        // GEN-2: only the engine's scalar types can specialize a Rust
-        // function here. A program type could require a reverse crate dependency.
+        // GEN-2. No type of the program is a Rust type, so an instance of one needs no crate
+        // but those of what it calls. A type that is not written is refused where it stands.
         let key = instance.key();
-        let types = key.generics.iter().flat_map(|generic| match generic {
-            GenericArg::Type(ty) => std::slice::from_ref(ty),
-            GenericArg::Pack(pack) => &pack.types,
-            _ => &[],
-        });
-        let arguments = key.pack_entries.iter().flatten().map(|(_, _, ty)| ty);
-        if let Some(ty) = types
-            .chain(arguments)
-            .filter_map(TypeKey::whole)
-            .find(|ty| {
-                !matches!(
-                    *ty,
-                    "i64"
-                        | "f64"
-                        | "bool"
-                        | "str"
-                        | "date"
-                        | "time"
-                        | "duration"
-                        | "datetime"
-                        | "civil_datetime"
-                )
-            })
-        {
-            return Piece::left_out(
-                written.at,
-                format!("the type `{ty}` in an instance of `{}`", written.name),
-            );
-        }
         if !key.functions.is_empty() {
             return named("function specialized with a callable argument");
         }

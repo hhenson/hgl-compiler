@@ -43,6 +43,17 @@ fn repeated_writes_of_a_result_with_parts_share_an_evaluation() {
         ("dict<str, tuple<i64, i64>>", "Keyed"),
         ("dict<str, list<i64, 2>>", "Keyed"),
         ("dict<str, dict<str, Pair>>", "Keyed"),
+        // TYPE-16e: the length of a list that grows is held too.
+        ("list<i64>", "Parts"),
+        ("list<list<i64>>", "Parts"),
+        ("list<Grown, 2>", "Parts"),
+        ("Grown", "Parts"),
+        ("dict<str, list<i64>>", "Keyed"),
+        // TYPE-11: and the last arrival at each window in a part.
+        ("Recent", "Parts"),
+        ("list<rolling_window<i64, 3, 1>>", "Parts"),
+        ("list<rolling_window<i64, 2us, 0s>, 1>", "Parts"),
+        ("dict<str, rolling_window<i64, 3, 1>>", "Keyed"),
     ] {
         let unit = twice(ty);
         let made = format!("::hglrt::{form}Evaluation<decltype(out_)>");
@@ -59,29 +70,25 @@ fn repeated_writes_of_a_result_with_parts_share_an_evaluation() {
     }
 }
 
-/// #2026, A4: a growing list or a window in a result leaves its writes direct.
+/// TIME-7, TYPE-16e: two positions of a list that grows can move its length twice, so
+/// they are held, also where no write shares a position with another.
 #[test]
-fn a_result_that_can_grow_or_holds_a_window_is_not_held() {
-    for ty in [
+fn positions_of_a_list_that_grows_are_held() {
+    let unit = asking(
         "list<i64>",
-        "Grown",
-        "dict<str, list<i64>>",
-        "list<Grown, 2>",
-    ] {
-        assert!(!twice(ty).contains("Evaluation<"), "{ty}");
-    }
-    let unit = module(&format!(
-        "{TYPES}export fn recent(x: i64) -> Recent {{
-    inject out
-    when {{
-        out.last = x
-        out.tag = x
-        out.tag = x + 1
-    }}
-}}
-"
-    ));
-    assert!(!unit.contains("Evaluation<"), "{unit}");
+        "out[0] = x
+        out[3] = x",
+    );
+    super::in_order(
+        &unit,
+        &[
+            "::hglrt::PartsEvaluation<decltype(out_)> parts_evaluation_{out_};",
+            "::hglrt::out_position(out_, 0, ",
+            "::hglrt::out_position(out_, 3, ",
+        ],
+    );
+    let once = asking("list<i64>", "out[3] = x");
+    assert!(!once.contains("Evaluation<"), "{once}");
 }
 
 /// TIME-7, point 5 of #2026: a node with one write needs no builder. This is the
@@ -211,24 +218,19 @@ fn a_node_that_asks_for_the_time_of_a_part_holds_its_writes() {
             "Keyed",
             "::hglrt::fn_last_modified(::hglrt::keyed_child(out_, ",
         ),
+        (
+            "Grown",
+            "out.tag = x
+        let before = last_modified(out.tag)",
+            "Parts",
+            "::hglrt::fn_last_modified(::hglrt::child<1>(out_))",
+        ),
     ] {
         let unit = asking(ty, body);
         let made = format!("::hglrt::{form}Evaluation<decltype(out_)>");
         assert!(unit.contains(&made), "{ty}:\n{unit}");
         assert!(unit.contains(asked), "{ty}:\n{unit}");
     }
-    // #2026, A4: no evaluation holds these writes, so the time is refused.
-    let text = asking_source(
-        "Grown",
-        "out.tag = x
-        let before = last_modified(out.tag)",
-    );
-    let emitted = super::emit_with(&[("m.hgl", text.as_str())], &hgl_hgraph::runtime::provides);
-    let reported = format!("{:?}", emitted.reported);
-    assert!(
-        reported.contains("`last_modified` of a part of this `out`"),
-        "{reported}"
-    );
 }
 
 /// TIME-9: a native borrows a part of `out`, of any form, through the view that its

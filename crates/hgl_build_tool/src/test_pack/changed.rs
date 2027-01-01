@@ -749,6 +749,11 @@ fn record_cases(
         .and_then(|state| state.as_ref().ok())
         .copied()
         .flatten();
+    // A start that failed or a process that ended by itself is no timeout.
+    let crash = match &ended.state {
+        Ok(_) => status.map(|status| status.to_string()),
+        Err(error) => Some(format!("could not start: {error}")),
+    };
     let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
     if names.len() == 1 {
         let code = ended.record(&report, &mut *out)?;
@@ -758,7 +763,11 @@ fn record_cases(
         } else if let Some(code) = code {
             codes[0] = Some(code);
         }
-        return Ok(codes.into());
+        return Ok(runner::BatchResult {
+            codes,
+            retry: !complete,
+            crash: None,
+        });
     }
     if complete {
         ended.record(&report, out)?;
@@ -775,11 +784,13 @@ fn record_cases(
     Ok(runner::BatchResult {
         codes,
         retry: !complete,
+        crash: crash.filter(|_| !complete),
     })
 }
 
 /// Record the cases of the third group that failed before the limit stopped
-/// their process. The runner counts those left over, so name none of them.
+/// their process. The runner counts those left over, so name none of them. No
+/// process finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
@@ -806,7 +817,11 @@ fn record_stopped(
             ended.program.crate_dir.display()
         )?;
     }
-    Ok(codes.into())
+    Ok(runner::BatchResult {
+        codes,
+        retry: true,
+        crash: None,
+    })
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
@@ -845,7 +860,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     children::watch()?;
     let tree = &tree;
     let scratch = tree.join("target/tmp");
-    let (failed, left_over) = runner::run_batches(
+    let (failed, deferred_edits) = runner::run_batches(
         &plan,
         pack,
         jobs,
@@ -873,10 +888,19 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    for line in left_over {
-        println!("{line}");
-    }
+    write_deferred_edits(io::stdout(), &deferred_edits)?;
     Ok(u8::from(failed))
+}
+
+/// Count and name the edited tests that the deadline left without a result.
+fn write_deferred_edits(mut out: impl Write, deferred: &[String]) -> io::Result<()> {
+    if !deferred.is_empty() {
+        writeln!(out, "Edited tests deferred: {}", deferred.len())?;
+    }
+    for line in deferred {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -943,6 +967,35 @@ mod tests {
                 (vec![Some(101), None], false)
             );
         }
+
+        // #5484: a crash is told from a stop at the deadline.
+        fs::write(tree.join("crash-changed-case"), "")?;
+        let batch = run(&names, &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.codes, [Some(0), None]);
+        let crash = batch.crash.ok_or("expected a crash")?;
+        assert!(crash.starts_with("signal: 6"), "{crash}");
+        let analyser = Program {
+            crate_dir: "crates/hgl_analyser".into(),
+            kind: program.kind.clone(),
+            label: program.label.clone(),
+            path: program.path.clone(),
+        };
+        fs::create_dir_all(tree.join(&analyser.crate_dir))?;
+        for (program, group) in [(&program, group), (&analyser, Group::Edited)] {
+            let mut stopped = |names: &[&str]| {
+                let ended = start_cases(tree, program, names, 1, group)?
+                    .wait(|child| children::wait(child).map(|_| None));
+                record_cases(ended, names, group, &mut record)
+            };
+            let batch = stopped(&names)?;
+            assert!(batch.retry);
+            assert_eq!(batch.crash, None);
+            // An `ok` event alone does not show that a single case passed.
+            let single = stopped(&names[..1])?;
+            assert_eq!(single.codes, [Some(0)]);
+            assert!(single.retry);
+        }
         Ok(())
     }
 
@@ -978,7 +1031,8 @@ mod tests {
                 record.rewind()?;
                 let mut text = String::new();
                 record.read_to_string(&mut text)?;
-                assert!(!result.retry);
+                assert!(result.retry);
+                assert_eq!(result.crash, None);
                 assert_eq!(result.codes.last(), Some(&None));
                 assert!(!text.contains("late"), "{text}");
                 if names.len() > 1 {
@@ -988,6 +1042,16 @@ mod tests {
                 assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_edits_are_counted_and_named() -> Result<()> {
+        let mut out = Vec::new();
+        write_deferred_edits(&mut out, &[])?;
+        assert!(out.is_empty());
+        write_deferred_edits(&mut out, &["first".into(), "second".into()])?;
+        assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
         Ok(())
     }
 

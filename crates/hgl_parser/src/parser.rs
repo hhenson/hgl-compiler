@@ -353,6 +353,9 @@ pub(crate) struct Parser<'a> {
     pub(crate) type_test_end: Option<usize>,
     /// The expression nodes and commas of successful comparison trials.
     comparisons: crate::angles::Trials,
+    /// CTRL-6: for the name that a `return` takes before a label on its
+    /// line, the events of the label that the name begins without it.
+    labels: crate::return_labels::Labels,
     /// Answers already worked out, so that probes nested in probes do not
     /// repeat work. The key is the question, the token position and the
     /// context.
@@ -432,6 +435,7 @@ impl<'a> Parser<'a> {
             comparison_end: None,
             type_test_end: None,
             comparisons: Default::default(),
+            labels: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
@@ -445,14 +449,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Ends the parse, giving the events and the errors found.
-    pub(crate) fn finish_parse(self) -> (Vec<Event>, Vec<Diagnostic>, crate::angles::Trials) {
+    /// Ends the parse, giving the events, the errors found and the other
+    /// readings kept.
+    pub(crate) fn finish_parse(
+        self,
+    ) -> (
+        Vec<Event>,
+        Vec<Diagnostic>,
+        crate::angles::Trials,
+        crate::return_labels::Labels,
+    ) {
         let reports = self
             .reports
             .into_iter()
             .map(|report| report.diagnostic)
             .collect();
-        (self.events, reports, self.comparisons)
+        (self.events, reports, self.comparisons, self.labels)
     }
 
     /// Keep a successful trial across rollback (GEN-14). Its marks
@@ -464,12 +476,7 @@ impl<'a> Parser<'a> {
         nested_call: Option<(usize, usize)>,
     ) {
         let first = snapshot.events;
-        let mut events = vec![Event::Start(SyntaxKind::Fragment)];
-        events.extend(self.events[first..].iter().map(|event| match *event {
-            Event::StartAt(mark, kind) => Event::StartAt(mark - first + 1, kind),
-            other => other,
-        }));
-        events.push(Event::Finish);
+        let events = self.fragment_since(snapshot);
         let nested = self.runs[snapshot.runs..]
             .iter()
             .filter_map(|&(event, key)| {
@@ -497,6 +504,40 @@ impl<'a> Parser<'a> {
                 nested,
             },
         );
+    }
+
+    /// The events since `snapshot` as a fragment of their own.
+    fn fragment_since(&self, snapshot: &Snapshot) -> Vec<Event> {
+        let first = snapshot.events;
+        let mut events = vec![Event::Start(SyntaxKind::Fragment)];
+        events.extend(self.events[first..].iter().map(|event| match *event {
+            Event::StartAt(mark, kind) => Event::StartAt(mark - first + 1, kind),
+            other => other,
+        }));
+        events.push(Event::Finish);
+        events
+    }
+
+    /// CTRL-6: keep what `label` reads at the cursor, a whole label, beside
+    /// the value that the parser takes there. Nothing moves.
+    pub(crate) fn retain_label(&mut self, label: impl FnOnce(&mut Self)) {
+        // What a probe reads is read again for the tree.
+        if self.probing > 0 {
+            return;
+        }
+        let snapshot = self.snapshot();
+        let no_generic_at = self.no_generic_at;
+        let comparison_end = self.comparison_end;
+        let type_test_end = self.type_test_end;
+        self.probing += 1;
+        label(self);
+        self.probing -= 1;
+        let events = self.fragment_since(&snapshot);
+        self.labels.insert(snapshot.position, events);
+        self.rollback(&snapshot);
+        self.no_generic_at = no_generic_at;
+        self.comparison_end = comparison_end;
+        self.type_test_end = type_test_end;
     }
 
     /// GEN-14: record the event before wrapping the application.
