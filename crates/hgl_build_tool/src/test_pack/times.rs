@@ -3,39 +3,74 @@
 //! The runner adds a program when it ends and prints the tables after the last
 //! one. Nothing is kept for another run, and no time fails a run.
 //!
-//! libtest writes `test NAME ... ok <1.234s>` with `--report-time`. The readers
-//! of such a line in this repository want `ok` at its end: `passed_name` in
-//! `list_checks.rs` and, with several threads, `scripts/check-hgraph-sdk.sh`.
-//! So does the parser of the farm's tester. So the step prints its log without
-//! the times. Only where that copy of the log cannot be made does it print the
-//! first one, with the times: the tester then misses that program's tests, and
-//! the exit code still decides the step.
+//! The names, results and times of the tests come from the file that libtest
+//! writes with `--logfile`. Nothing but the program's own results is in it. The
+//! transcript cannot say that: with one thread libtest prints a test's name
+//! before the test runs, and a harness that the test starts can print results
+//! in between. The option is deprecated. Where a later Rust has dropped it,
+//! each program ends with an error, as `tests/program_times.rs` then shows.
 //!
-//! A program with one thread is not asked for times ([`reports`]). libtest then
-//! writes a test's name before the test runs, and the log does not say which of
-//! the lines that follow are the test's and which its children's. The steps of
-//! `tests.toml` give each program two threads or more.
+//! `--report-time` also adds the time to the transcript: `test NAME ... ok
+//! <1.234s>`. The readers of such a line in this repository want `ok` at its
+//! end: `passed_name` in `list_checks.rs` and, with several threads,
+//! `scripts/check-hgraph-sdk.sh`. So does the parser of the farm's tester. So
+//! the step prints its log without the times. Only where that copy of the log
+//! cannot be made does it print the first one, with the times: the tester then
+//! misses that program's tests, and the exit code still decides the step.
 
-use std::fs::File;
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use regex::bytes::Regex;
+use regex::{Regex, bytes};
+use tempfile::NamedTempFile;
 
 use super::{Program, order, runs_alone};
 
 /// The tests that the second table names.
 const SLOWEST: usize = 30;
 
-/// What follows the name of a test that ran, with the time of `--report-time`.
-static RESULT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:ok|FAILED)( <([0-9]+\.[0-9]+)s>)?$").unwrap());
+/// An entry of libtest's file for a test that ran. The reason of a failure
+/// stands before the name and can have several lines.
+static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:ok (?<passed>\S+)|.*?(?<failed>\S+)) <(?<time>[0-9]+\.[0-9]+)s>$").unwrap()
+});
 
-/// Whether the program is asked for the time of each test. A documentation
-/// test and a bench with its own `main` have no libtest that reads options.
-pub(super) fn reports(program: &Program, threads: usize) -> bool {
-    threads > 1 && !matches!(program.kind.as_str(), "doc" | "bench")
+/// The end of a transcript's line that has a time.
+static TIMED: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new(r"(ok|FAILED)( <([0-9]+\.[0-9]+)s>)$").unwrap());
+
+/// The line with which a harness ends.
+static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^test result: (?:ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed;").unwrap()
+});
+
+/// What libtest writes to standard error, with no end of line, before all else.
+const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
+
+/// The file for the results of a program, or none where it has no libtest that
+/// reads options: a documentation test, or a bench with its own `main`.
+pub(super) fn results_file(program: &Program) -> Option<NamedTempFile> {
+    if matches!(program.kind.as_str(), "doc" | "bench") {
+        return None;
+    }
+    NamedTempFile::new()
+        .inspect_err(|error| eprintln!("{}: no test times: {error}", program.label))
+        .ok()
+}
+
+/// The options that have libtest write its results with their times to `file`.
+/// They need `RUSTC_BOOTSTRAP=1`, with which a stable libtest takes `-Z`.
+pub(super) fn options(file: &NamedTempFile) -> [OsString; 5] {
+    [
+        "-Z".into(),
+        "unstable-options".into(),
+        "--report-time".into(),
+        "--logfile".into(),
+        file.path().into(),
+    ]
 }
 
 /// The programs that have ended, from all lanes.
@@ -55,13 +90,22 @@ struct Ended {
     tests: Tests,
 }
 
-/// The tests that a transcript reports.
-#[derive(Debug, Default, PartialEq)]
+/// The tests of a program that ran.
+#[derive(Default)]
 struct Tests {
-    /// Those that passed or failed. An ignored one did not run.
-    ran: usize,
-    /// The name and the wall seconds of each that has a time.
-    timed: Vec<(String, f64)>,
+    /// How many passed or failed, or none where nothing says it.
+    ran: Option<usize>,
+    /// Each that has a time.
+    timed: Vec<Timed>,
+}
+
+/// A test that ran, from libtest's file.
+#[derive(Debug, PartialEq)]
+struct Timed {
+    name: String,
+    passed: bool,
+    /// The wall seconds as libtest writes them.
+    time: String,
 }
 
 impl Times {
@@ -74,11 +118,11 @@ impl Times {
         cpu: Duration,
         wall: Duration,
         mut log: File,
+        results: Option<NamedTempFile>,
     ) -> File {
-        let timed = reports(program, threads);
-        let tests = match without_times(&mut log, timed, tempfile::tempfile) {
+        let tests = match read(&mut log, results, tempfile::tempfile) {
             Ok((plain, tests)) => {
-                log = plain;
+                log = plain.unwrap_or(log);
                 tests
             }
             Err(error) => {
@@ -121,7 +165,10 @@ impl Times {
                 program.cpu.as_secs_f64(),
                 program.wall.as_secs_f64(),
                 program.threads,
-                program.tests.ran,
+                program
+                    .tests
+                    .ran
+                    .map_or_else(|| "-".to_owned(), |ran| ran.to_string()),
                 program.name
             )?;
         }
@@ -136,18 +183,17 @@ impl Times {
         let mut tests: Vec<_> = programs
             .iter()
             .flat_map(|p| {
-                p.tests
-                    .timed
-                    .iter()
-                    .map(move |(test, wall)| (*wall, test, p))
+                p.tests.timed.iter().map(move |test| {
+                    let wall: f64 = test.time.parse().expect("a decimal number");
+                    (wall, &test.name, p)
+                })
             })
             .collect();
         tests.sort_by(|a, b| b.0.total_cmp(&a.0));
         tests.truncate(SLOWEST);
         writeln!(
             out,
-            "\nSlowest tests, at most {SLOWEST} (wall time on a shared host, not processor time; \
-             none for a program with one thread)"
+            "\nSlowest tests, at most {SLOWEST} (wall time on a shared host, not processor time)"
         )?;
         writeln!(out, "{:>10}  Test", "Wall s")?;
         for (wall, test, program) in tests {
@@ -157,52 +203,109 @@ impl Times {
     }
 }
 
-/// The transcript without the times, in the file that `create` gives.
-fn without_times(
+/// The tests of a program, and its transcript without their times in the file
+/// that `create` gives. A program without a file of results has no times in
+/// its transcript, and its own summary counts its tests.
+fn read(
     log: &mut File,
-    timed: bool,
+    results: Option<NamedTempFile>,
     create: impl FnOnce() -> io::Result<File>,
-) -> io::Result<(File, Tests)> {
+) -> io::Result<(Option<File>, Tests)> {
     log.rewind()?;
+    let log = BufReader::new(log);
+    let Some(results) = results else {
+        let ran = total(log)?;
+        let timed = Vec::new();
+        return Ok((None, Tests { ran, timed }));
+    };
+    let timed = entries(&String::from_utf8_lossy(&fs::read(results.path())?));
     let mut plain = BufWriter::new(create()?);
-    let tests = take_times(BufReader::new(log), &mut plain, timed)?;
-    Ok((plain.into_inner()?, tests))
+    take_times(log, &mut plain, &timed)?;
+    let ran = Some(timed.len());
+    Ok((Some(plain.into_inner()?), Tests { ran, timed }))
 }
 
-/// Copy a transcript without the times of its tests, and give them. `timed`
-/// says that the program was asked for them: a line without one is then from
-/// a harness that a test started.
-fn take_times(mut log: impl BufRead, mut plain: impl Write, timed: bool) -> io::Result<Tests> {
-    let mut tests = Tests::default();
+/// The tests that passed or failed, by the last summary of a transcript. A
+/// program that was cut has none.
+fn total(log: impl BufRead) -> io::Result<Option<usize>> {
+    let mut total = None;
+    for line in log.split(b'\n') {
+        if let Some(found) = SUMMARY.captures(&String::from_utf8_lossy(&line?)) {
+            let count = |group: usize| found[group].parse::<usize>().ok();
+            total = count(1)
+                .zip(count(2))
+                .map(|(passed, failed)| passed + failed);
+        }
+    }
+    Ok(total)
+}
+
+/// The tests in libtest's file, in the order in which they ended. An ignored
+/// one has no time.
+fn entries(file: &str) -> Vec<Timed> {
+    ENTRY
+        .captures_iter(file)
+        .filter_map(|entry| {
+            let passed = entry.name("passed");
+            Some(Timed {
+                name: passed.or(entry.name("failed"))?.as_str().to_owned(),
+                passed: passed.is_some(),
+                time: entry["time"].to_owned(),
+            })
+        })
+        .collect()
+}
+
+impl Timed {
+    /// Whether this is the result, with its time, at the end of a line.
+    fn has(&self, result: &[u8], time: &[u8]) -> bool {
+        self.passed == (result == b"ok") && self.time.as_bytes() == time
+    }
+
+    /// Whether the line has the test's name as libtest prints it. What a child
+    /// printed can stand before it, and ` - should panic` after it.
+    fn is_named(&self, line: &[u8]) -> bool {
+        let line = String::from_utf8_lossy(line);
+        let name = format!("test {}", self.name);
+        line.match_indices(&name).any(|(at, _)| {
+            let rest = &line[at + name.len()..];
+            rest.starts_with(" ... ") || rest.starts_with(" - ")
+        })
+    }
+}
+
+/// Copy a transcript without what the options of [`options`] add to it.
+/// `timed` are the tests in the order in which their results are printed.
+fn take_times(mut log: impl BufRead, mut plain: impl Write, mut timed: &[Timed]) -> io::Result<()> {
+    let mut first = true;
+    // Whether the next test to end has its name on a line before its result.
+    let mut open = false;
     let mut line = Vec::new();
     while log.read_until(b'\n', &mut line)? != 0 {
         let end = line.strip_suffix(b"\n").unwrap_or(&line).len();
-        let mut kept = end;
-        if let Some((name, status)) = test_line(&line[..end])
-            && let Some(result) = RESULT.captures(status)
-            && result.get(1).is_some() == timed
-        {
-            tests.ran += 1;
-            if let (Some(time), Some(seconds)) = (result.get(1), result.get(2)) {
-                let seconds = str::from_utf8(seconds.as_bytes()).expect("ASCII digits");
-                let seconds = seconds.parse().expect("a decimal number");
-                tests.timed.push((name, seconds));
-                kept -= time.len();
+        let mut text = &line[..end];
+        if first {
+            text = text.strip_prefix(DEPRECATED).unwrap_or(text);
+            first = false;
+        }
+        open =
+            open || (text.starts_with(b"test ") && timed.first().is_some_and(|t| t.is_named(text)));
+        if let Some(found) = TIMED.captures(text) {
+            // A line of another harness has the name or the time of no test here.
+            let ended = timed.iter().enumerate().position(|(at, test)| {
+                test.has(&found[1], &found[3]) && ((at == 0 && open) || test.is_named(text))
+            });
+            if let Some(at) = ended {
+                text = &text[..text.len() - found[2].len()];
+                timed = &timed[at + 1..];
+                open = false;
             }
         }
-        plain.write_all(&line[..kept])?;
+        plain.write_all(text)?;
         plain.write_all(&line[end..])?;
         line.clear();
     }
-    Ok(tests)
-}
-
-/// The test that a line of libtest begins with, and what follows its name.
-fn test_line(line: &[u8]) -> Option<(String, &[u8])> {
-    let rest = line.strip_prefix(b"test ")?;
-    let end = rest.windows(5).position(|part| part == b" ... ")?;
-    let name = String::from_utf8_lossy(&rest[..end]).into_owned();
-    Some((name, &rest[end + 5..]))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -211,65 +314,120 @@ mod tests {
     use crate::list_checks::passed_name;
     use std::io::Read;
 
-    /// Read `log`. Gives the log that is printed, and the tests.
-    fn read(log: &[u8], timed: bool) -> (Vec<u8>, usize, Vec<(String, f64)>) {
-        let mut plain = Vec::new();
-        let tests = take_times(log, &mut plain, timed).unwrap();
-        (plain, tests.ran, tests.timed)
+    fn test(name: &str, passed: bool, time: &str) -> Timed {
+        Timed {
+            name: name.into(),
+            passed,
+            time: time.into(),
+        }
     }
 
-    fn named(timed: &[(&str, f64)]) -> Vec<(String, f64)> {
-        timed
-            .iter()
-            .map(|&(name, s)| (name.to_owned(), s))
-            .collect()
+    /// The transcript that is printed for the one of a program whose libtest
+    /// wrote `results`.
+    fn printed(log: &[u8], results: &str) -> Vec<u8> {
+        let mut plain = Vec::new();
+        take_times(log, &mut plain, &entries(results)).unwrap();
+        plain
+    }
+
+    #[test]
+    fn libtests_file_gives_each_test_that_ran() {
+        let file = "ok a::b <0.001s>
+ignored: pending ok c
+ignored d
+failed e <61.000s>
+failed: panic did not contain expected string
+      panic message: \"ok x\"
+ expected substring: \"y\" f <2.500s>
+";
+        let expected = [
+            test("a::b", true, "0.001"),
+            test("e", false, "61.000"),
+            test("f", false, "2.500"),
+        ];
+        assert_eq!(entries(file), expected);
     }
 
     /// The log that is printed has every other byte as it was.
     #[test]
     fn the_times_are_taken_out_of_the_transcript() {
-        let log = b"running 4 tests
+        let log = b"warning: `--logfile` is deprecated
+running 6 tests
 test fast ... ok <0.001s>
 test a::b - should panic ... ok <1.250s>
 test slow has been running for over 60 seconds
-test left ... ignored, pending ok
-test other ... ignored, pending ok <1.000s>
+test left ... ignored, pending ok <1.000s>
 \xff ok <3.000s>
-test of a child ... ok
+a child without an end of linetest c ... ok <0.002s>
+test of a child ... ok <0.003s>
 test broken ... FAILED <61.000s>
 
-test result: FAILED. 2 passed; 1 failed; 2 ignored; finished in 61.00s
+test result: FAILED. 3 passed; 1 failed; 1 ignored; finished in 61.00s
 cut";
-        let expected = b"running 4 tests
+        let results = "ok fast <0.001s>
+ok a::b <1.250s>
+ignored: pending ok <1.000s> left
+ok c <0.002s>
+failed broken <61.000s>
+";
+        let expected = b"
+running 6 tests
 test fast ... ok
 test a::b - should panic ... ok
 test slow has been running for over 60 seconds
-test left ... ignored, pending ok
-test other ... ignored, pending ok <1.000s>
+test left ... ignored, pending ok <1.000s>
 \xff ok <3.000s>
-test of a child ... ok
+a child without an end of linetest c ... ok
+test of a child ... ok <0.003s>
 test broken ... FAILED
 
-test result: FAILED. 2 passed; 1 failed; 2 ignored; finished in 61.00s
+test result: FAILED. 3 passed; 1 failed; 1 ignored; finished in 61.00s
 cut";
-        let (plain, ran, timed) = read(log, true);
-        assert_eq!(plain, expected);
-        assert_eq!(ran, 3);
-        let expected = [
-            ("fast", 0.001),
-            ("a::b - should panic", 1.25),
-            ("broken", 61.0),
-        ];
-        assert_eq!(timed, named(&expected));
+        assert_eq!(printed(log, results), expected);
     }
 
+    /// With one thread a harness that a test starts prints between the test's
+    /// name and its result. It can split its own results, die without a
+    /// summary, or leave the name of its test on the line. The last test of the
+    /// program was cut.
     #[test]
-    fn tests_are_counted_where_no_time_was_asked_for() {
-        let log = b"test src/lib.rs - example (line 3) ... ok
-test src/lib.rs - other (line 9) ... FAILED
-test src/lib.rs - left (line 12) ... ignored
+    fn a_nested_harness_keeps_its_lines() {
+        let log = b"running 6 tests
+test outer ... running 2 tests
+test inner ... child output
+ok <0.500s>
+test other ... ok <0.600s>
+test result: ok. 2 passed; 0 failed; finished in 1.10s
+ok <2.000s>
+test died ... running 2 tests
+test inner ... ok <0.700s>
+FAILED <3.000s>
+test killed ... running 1 test
+test inner ... FAILED <4.000s>
+test next ... ok <5.000s>
+test last ... running 1 test
+test inner ... ok <0.800s>
 ";
-        assert_eq!(read(log, false), (log.to_vec(), 2, Vec::new()));
+        let results = "ok outer <2.000s>
+failed died <3.000s>
+failed killed <4.000s>
+ok next <5.000s>
+";
+        let mut expected = str::from_utf8(log).unwrap().to_owned();
+        for seconds in 2..=5 {
+            expected = expected.replace(&format!(" <{seconds}.000s>"), "");
+        }
+        assert_eq!(str::from_utf8(&printed(log, results)).unwrap(), expected);
+    }
+
+    /// Documentation tests have no file of results.
+    #[test]
+    fn a_program_without_times_is_counted_by_its_summary() {
+        let log = b"test src/lib.rs - example (line 3) ... ok
+test result: FAILED. 7 passed; 2 failed; 1 ignored; 0 measured
+";
+        assert_eq!(total(&log[..]).unwrap(), Some(9));
+        assert_eq!(total(&log[..40]).unwrap(), None);
     }
 
     /// The parser of `check-lists` refuses a line with a time. It and any other
@@ -278,7 +436,7 @@ test src/lib.rs - left (line 12) ... ignored
     fn a_reader_of_cargos_output_accepts_the_printed_line() {
         let raw = "test a::b ... ok <1.250s>";
         assert_eq!(passed_name(raw), None);
-        let (plain, ..) = read(raw.as_bytes(), true);
+        let plain = printed(raw.as_bytes(), "ok a::b <1.250s>\n");
         assert_eq!(passed_name(str::from_utf8(&plain).unwrap()), Some("a::b"));
     }
 
@@ -288,11 +446,12 @@ test src/lib.rs - left (line 12) ... ignored
         let text = b"test a ... ok <1.250s>\n";
         let mut log = tempfile::tempfile().unwrap();
         log.write_all(text).unwrap();
-        let source = tempfile::NamedTempFile::new().unwrap();
+        let source = NamedTempFile::new().unwrap();
+        let results = || Some(NamedTempFile::new().unwrap());
         let none = || Err(io::Error::other("no space"));
-        assert!(without_times(&mut log, true, none).is_err());
+        assert!(read(&mut log, results(), none).is_err());
         let read_only = || File::open(source.path());
-        assert!(without_times(&mut log, true, read_only).is_err());
+        assert!(read(&mut log, results(), read_only).is_err());
         log.rewind().unwrap();
         let mut kept = Vec::new();
         log.read_to_end(&mut kept).unwrap();

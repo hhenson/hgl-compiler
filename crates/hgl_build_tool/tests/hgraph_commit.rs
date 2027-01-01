@@ -4,7 +4,8 @@
 //! a staged tree, a clone and each SDK stamp, fresh or cached, and
 //! `scripts/provision-hgraph-sdk.sh` of a cached SDK, a checkout and a staged
 //! tree (hgl-compiler#1775), and the SDK and dependency prefixes
-//! `runtime/hgraph` takes (hgl-compiler#1804).
+//! `runtime/hgraph` takes (hgl-compiler#1804). Also the test files that it is
+//! told to build (hgl-compiler#5317).
 
 // Every test here runs Bash, which Windows need not provide (#1914). The provisioning
 // tests were already Unix-only (#1817); the helpers of the other tests would be dead
@@ -676,4 +677,131 @@ fn a_prefix_ending_in_notfound_is_checked_as_any_other() {
             "{name}: {said}"
         );
     }
+}
+
+/// The files of `tests/` that each of the two test programs of `runtime/hgraph`
+/// compiles where `HGLRT_TEST_FILES` is `selected`, as `PROGRAM FILE`, or what
+/// CMake said where it refused.
+///
+/// The project is the real one. The packages are stand-ins, and CMake is told what
+/// the compiler is instead of asking one, so no host needs the SDK or GCC 15.
+fn runtime_test_sources(root: &Path, name: &str, selected: &str) -> Result<Vec<String>, String> {
+    let build = root.join(format!("build-{name}"));
+    let output = Command::new("cmake")
+        .arg("-S")
+        .arg(root.join("runtime/hgraph"))
+        .arg("-B")
+        .arg(&build)
+        .args(["-G", "Unix Makefiles"])
+        .args([
+            "-DCMAKE_MAKE_PROGRAM=/bin/sh",
+            "-DCMAKE_CXX_COMPILER=/bin/sh",
+            "-DCMAKE_CXX_COMPILER_FORCED=ON",
+            "-DCMAKE_CXX_COMPILER_ID_RUN=ON",
+            "-DCMAKE_CXX_COMPILER_ID=GNU",
+            "-DCMAKE_CXX_COMPILER_VERSION=15.0",
+            "-DCMAKE_CXX_COMPILE_FEATURES=cxx_std_23",
+            "-DCMAKE_HAVE_LIBC_PTHREAD=ON",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        ])
+        .arg(format!("-DHGL_HGRAPH_SDK={}", root.join("sdk").display()))
+        .arg(format!("-DHGL_HGRAPH_DEPS={}", root.join("deps").display()))
+        .arg(format!("-DHGLRT_TEST_FILES={selected}"))
+        .output()
+        .expect("CMake runs");
+    if !output.status.success() {
+        return Err(words(&output.stderr));
+    }
+    let commands = std::fs::read(build.join("compile_commands.json")).unwrap();
+    let commands: serde_json::Value = serde_json::from_slice(&commands).unwrap();
+    let mut found = Vec::new();
+    for command in commands.as_array().unwrap() {
+        let file = command["file"].as_str().unwrap();
+        let object = command["output"].as_str().unwrap();
+        for program in ["hglrt_tests", "hglrt_integration_tests"] {
+            if object.contains(&format!("{program}.dir/"))
+                && let Some((_, file)) = file.rsplit_once("/hgraph/tests/")
+            {
+                found.push(format!("{program} {file}"));
+            }
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// #5317: CMake builds the test files that `HGLRT_TEST_FILES` names and no
+/// other, each in the program that lists it, and refuses a file that neither
+/// lists. Without CMake on `PATH` the test returns early, as the one above.
+#[test]
+fn the_runtime_builds_only_the_selected_test_files() {
+    if !cmake_runs() {
+        eprintln!("skipped: no cmake on PATH; the selection of test files did not run");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    // A copy, so that the pins above the folder ask for no SDK stamp.
+    let source = workspace().join("runtime/hgraph");
+    for entry in walkdir::WalkDir::new(&source) {
+        let entry = entry.unwrap();
+        let copy = root
+            .join("runtime/hgraph")
+            .join(entry.path().strip_prefix(&source).unwrap());
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(copy).unwrap();
+        } else {
+            std::fs::copy(entry.path(), copy).unwrap();
+        }
+    }
+    let hgraph = "
+foreach(name hgraph::runtime hgraph::wiring)
+    add_library(${name} SHARED IMPORTED)
+    set_property(TARGET ${name} PROPERTY IMPORTED_LOCATION \"${HGL_HGRAPH_SDK}/lib/hgraph\")
+endforeach()
+add_library(fmt::fmt SHARED IMPORTED)
+set_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION \"${HGL_HGRAPH_DEPS}/lib/fmt\")
+";
+    for (path, text) in [
+        ("sdk/lib/hgraph", ""),
+        ("sdk/lib/cmake/hgraph/hgraphConfig.cmake", hgraph),
+        ("deps/lib/fmt", ""),
+        ("deps/lib/cmake/fmt/fmtConfig.cmake", ""),
+        ("deps/lib/cmake/spdlog/spdlogConfig.cmake", ""),
+        ("deps/lib/cmake/simdjson/simdjsonConfig.cmake", ""),
+        (
+            "deps/lib/cmake/doctest/doctestConfig.cmake",
+            "add_library(doctest::doctest INTERFACE IMPORTED)",
+        ),
+        (
+            "deps/lib/cmake/doctest/doctestConfigVersion.cmake",
+            "set(PACKAGE_VERSION_COMPATIBLE TRUE)",
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    let selected = runtime_test_sources(root, "some", "host_tests.cpp;timing_run_tests.cpp");
+    assert_eq!(
+        selected.unwrap(),
+        [
+            "hglrt_integration_tests main.cpp",
+            "hglrt_integration_tests timing_run_tests.cpp",
+            "hglrt_tests host_entry.cpp",
+            "hglrt_tests host_tests.cpp",
+            "hglrt_tests main.cpp",
+        ]
+    );
+    let every = runtime_test_sources(root, "every", "").unwrap();
+    for file in ["hglrt_tests any_tests.cpp", "hglrt_tests host_tests.cpp"] {
+        assert!(every.iter().any(|found| found == file), "{file}: {every:?}");
+    }
+    let refused = runtime_test_sources(root, "unknown", "host_tests.cpp;unlisted_tests.cpp");
+    let said = refused.unwrap_err();
+    assert!(
+        said.contains("no test program of runtime/hgraph/CMakeLists.txt has unlisted_tests.cpp"),
+        "{said}"
+    );
 }

@@ -126,68 +126,50 @@ fn a_program_ended_by_the_time_limit_has_a_line() {
     assert!(!log.contains("LONGEST_FIRST"), "{log}");
 }
 
-/// A real libtest has to take the options and give the times.
+/// A real libtest has to take the options and give the times, also with one
+/// thread. The log has nothing of them.
 #[test]
 fn the_tests_of_a_failed_program_have_their_times() {
     if is_probe() {
         return;
     }
-    let scratch = tempfile::tempdir().unwrap();
-    unpack(scratch.path(), &[("probe", None)]);
-    let output = step(scratch.path()).env(PROBE, "1").output().unwrap();
-    assert_eq!(output.status.code(), Some(101), "{output:?}");
-    let log = log(&output);
-    let (transcript, slowest) = log.split_once("\nSlowest tests").expect(&log);
-    for line in [
-        "test a_failed_test_of_the_probe ... FAILED",
-        "test processor_time_goes_to_the_program_that_used_it ... ok",
-    ] {
-        assert!(transcript.lines().any(|said| said == line), "{line}: {log}");
+    for jobs in ["4", "1"] {
+        let scratch = tempfile::tempdir().unwrap();
+        unpack(scratch.path(), &[("probe", None)]);
+        let output = step(scratch.path())
+            .env("RUST_TEST_THREADS", jobs)
+            .env(PROBE, "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(101), "{output:?}");
+        let log = log(&output);
+        let (transcript, slowest) = log.split_once("\nSlowest tests").expect(&log);
+        for line in [
+            "test a_failed_test_of_the_probe ... FAILED",
+            "test processor_time_goes_to_the_program_that_used_it ... ok",
+        ] {
+            assert!(transcript.lines().any(|said| said == line), "{line}: {log}");
+        }
+        assert!(!transcript.contains("s>\n"), "{log}");
+        assert!(!transcript.contains("deprecated"), "{log}");
+        // The ignored test is not counted.
+        let (_, passed) = transcript
+            .split_once("\ntest result: FAILED. ")
+            .expect(&log);
+        let (passed, rest) = passed.split_once(" passed; ").expect(&log);
+        assert!(rest.starts_with("1 failed; 1 ignored;"), "{log}");
+        let [.., tests] = row(&log, "probe").expect(&log);
+        assert_eq!(tests, passed.parse::<f64>().unwrap() + 1.0, "{log}");
+        for (test, lines) in [
+            ("a_failed_test_of_the_probe", 1),
+            ("processor_time_goes_to_the_program_that_used_it", 1),
+            ("an_ignored_test_of_the_probe", 0),
+        ] {
+            let end = format!("  {test} (crates/made_up probe)");
+            let named = slowest.lines().filter(|line| line.ends_with(&end)).count();
+            assert_eq!(named, lines, "{test}: {log}");
+        }
     }
-    assert!(!transcript.contains("s>\n"), "{log}");
-    // The ignored test is not counted.
-    let (_, passed) = transcript
-        .split_once("\ntest result: FAILED. ")
-        .expect(&log);
-    let (passed, rest) = passed.split_once(" passed; ").expect(&log);
-    assert!(rest.starts_with("1 failed; 1 ignored;"), "{log}");
-    let [.., tests] = row(&log, "probe").expect(&log);
-    assert_eq!(tests, passed.parse::<f64>().unwrap() + 1.0, "{log}");
-    let named = |test: &str| {
-        let end = format!("  {test} (crates/made_up probe)");
-        slowest.lines().filter(|line| line.ends_with(&end)).count()
-    };
-    assert_eq!(named("a_failed_test_of_the_probe"), 1, "{log}");
-    assert_eq!(
-        named("processor_time_goes_to_the_program_that_used_it"),
-        1,
-        "{log}"
-    );
-    assert_eq!(named("an_ignored_test_of_the_probe"), 0, "{log}");
-}
-
-/// With one thread the log cannot say whose a result is, so no time is asked for.
-#[test]
-fn a_program_with_one_thread_has_no_test_times() {
-    if is_probe() {
-        return;
-    }
-    let scratch = tempfile::tempdir().unwrap();
-    unpack(scratch.path(), &[("probe", None)]);
-    let output = step(scratch.path())
-        .env("RUST_TEST_THREADS", "1")
-        .env(PROBE, "1")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(101), "{output:?}");
-    let log = log(&output);
-    let line = "test a_failed_test_of_the_probe ... FAILED";
-    assert!(log.lines().any(|said| said == line), "{log}");
-    let [.., threads, tests] = row(&log, "probe").expect(&log);
-    assert_eq!(threads, 1.0, "{log}");
-    assert!(tests > 1.0, "{log}");
-    let (_, slowest) = log.split_once("\nSlowest tests").expect(&log);
-    assert!(!slowest.contains("(crates/made_up probe)"), "{log}");
 }
 
 /// Fails only as a part of the packed program of the test above.

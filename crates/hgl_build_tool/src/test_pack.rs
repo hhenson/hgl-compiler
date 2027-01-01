@@ -404,15 +404,15 @@ fn test(
     report: &Report,
     times: &Times,
 ) -> HarnessResult<u8> {
+    let results = times::results_file(program);
     let configure = |command: &mut Command| {
         command
             .env("RUST_TEST_THREADS", threads.to_string())
             .env("CARGO_BUILD_JOBS", threads.to_string());
-        // The variable lets a stable libtest take `-Z`.
-        if times::reports(program, threads) {
+        if let Some(results) = &results {
             command
                 .env("RUSTC_BOOTSTRAP", "1")
-                .args(["-Z", "unstable-options", "--report-time"]);
+                .args(times::options(results));
         }
         if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
             let passed = list_checks::static_tests(name);
@@ -432,7 +432,7 @@ fn test(
     });
     // Also for a program that a stop ended: its time is then of most interest.
     if let Some(cpu) = cpu {
-        ended.log = times.add(program, threads, cpu, started.elapsed(), ended.log);
+        ended.log = times.add(program, threads, cpu, started.elapsed(), ended.log, results);
     }
     // Take the lock only once the child has ended.
     ended
