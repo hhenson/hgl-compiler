@@ -1372,6 +1372,7 @@ test a_value_after_the_name {
 # GEN-8, FN-1, UNIT-13: what constants compute stands where one is needed.
 const RUNGS: i64 = 2
 const fn twice_of(n: i64) -> i64 => n * 2
+const fn kept_count<T>(n: i64) -> i64 => n
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
@@ -1389,6 +1390,7 @@ test a_computed_constant {
     assert next_fixed(3) == 4
     assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
+    assert sized_by<kept_count<i64>(4)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 
