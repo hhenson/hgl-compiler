@@ -244,7 +244,8 @@ fn cores_cases_are_written() {
 
 /// EXPR-2, CTRL-14: a `var` is read in its turn, before an operand after it rebinds it, by a
 /// comparison, a lifted call, a tuple, a struct and a list. Of a call lowering keeps it.
-/// Nothing is kept where the operand that rebinds it comes first, or where none does.
+/// What rebinds it can be a comprehension (EXPR-17). Nothing is kept where the operand that
+/// rebinds it comes first, or where none does.
 #[test]
 fn an_operand_is_read_before_the_next_rebinds_it() {
     let (text, said) = written(
@@ -281,6 +282,11 @@ fn listed(const gate: bool, x: tuple<i64, i64>, y: tuple<i64, i64>) -> list<tupl
     return [now, if gate { now = y
         y } else { x }]
 }
+fn swept(const gate: bool, x: list<i64, 2>, y: list<i64, 2>) -> list<list<i64, 2>, 2> {
+    var now = x
+    return [now, if gate { now = [for i in 0..<2: less(y[i], x[i])]
+        y } else { x }]
+}
 fn later(const gate: bool, x: i64, y: i64) -> i64 {
     var now = x
     return less(if gate { now = y
@@ -302,6 +308,10 @@ fn unchanged(const gate: bool, x: i64, y: i64) -> i64 {
         ("quoted", "let ahead_0 = now;"),
         (
             "listed",
+            "let ahead_0 = &*::hgl_engine::composite::stored(|| *now.as_ref());",
+        ),
+        (
+            "swept",
             "let ahead_0 = &*::hgl_engine::composite::stored(|| *now.as_ref());",
         ),
     ] {

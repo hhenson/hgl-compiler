@@ -119,12 +119,8 @@ fn note_rebinds(step: &Step, index: usize, latest: &mut HashMap<LocalId, usize>)
             }
         }
         Step::Block(block) => within(&block.body, latest),
-        Step::Each(each) => {
-            if let Some(entry) = &each.entry {
-                binds(std::slice::from_ref(&entry.gives));
-            }
-            within(&each.pass, latest);
-        }
+        // The list that a comprehension makes gets its local by a step after it.
+        Step::Each(each) => within(&each.pass, latest),
         _ => {}
     }
 }
