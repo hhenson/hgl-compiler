@@ -1533,6 +1533,7 @@ const fn flag<const enabled: bool>() -> bool => enabled
 test a_negated_generic_comparison {
     assert flag<(LEFT == RIGHT)>()
     assert !flag<(!(LEFT == RIGHT))>()
+    assert !flag<(LEFT == OTHER)>()
 }
 
 # EXPR-6, GEN-8: join comparisons of boxes in a Boolean generic argument.

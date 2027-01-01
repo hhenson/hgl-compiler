@@ -565,23 +565,7 @@ fn refused(at: Location, reason: &'static Reason) -> Step {
 /// Where `statement` is written: a declaration where the name it
 /// declares is, `locals` being the body's.
 pub fn statement_at(statement: &Stmt, locals: &[Local]) -> Location {
-    match statement {
-        Stmt::Declare { local, .. } => locals[*local].at,
-        Stmt::Assign { at, .. }
-        | Stmt::AssignPlace { at, .. }
-        | Stmt::Inject { at, .. }
-        | Stmt::Hook { at, .. }
-        | Stmt::Return { at, .. }
-        | Stmt::Assert { at, .. }
-        | Stmt::AssertRaises { at, .. }
-        | Stmt::Yield { at, .. }
-        | Stmt::For { at, .. }
-        | Stmt::While { at, .. }
-        | Stmt::Switch { at, .. }
-        | Stmt::Output { at, .. }
-        | Stmt::ChannelStatus { at, .. }
-        | Stmt::Unread { at } => *at,
-        Stmt::Bind(bind) => bind.at,
-        Stmt::Expr(value) => value.at,
-    }
+    statement
+        .at(|local| locals.get(local).map(|local| local.at))
+        .expect("a body holds each local that it declares")
 }
