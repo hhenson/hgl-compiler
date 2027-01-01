@@ -1019,6 +1019,35 @@ const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
         );
         assert_eq!(inputs(&checked, "g"), expected, "{condition}");
     }
+
+    // GEN-3c.3: in either order, `narrow` gives the K that `broad` leaves
+    // between two values, and `outer` then reads J.
+    let each = each.replace("{Ps[a],", "{Ps[a], dict<K, list<Ps[a]>>,");
+    let broad = "any a in arg_keys(As) { As[a] in {dict<K, list<Ps[a]>>, dict<K, Ps[a]>} }";
+    let narrow = "any a in arg_keys(As) { As[a] == dict<K, list<Ps[a]>> }";
+    for condition in [
+        format!("{each} && {broad} && {narrow} && {outer}"),
+        format!("{each} && {narrow} && {broad} && {outer}"),
+        format!("{outer} && {broad} && {narrow} && {each}"),
+    ] {
+        let checked = module(&format!(
+            "const fn ap<K, J, ...Ps, ...As>(f: const fn(...{{Ps}}) -> tuple<K, J>, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: dict<str, list<i64>>, y: dict<str, dict<str, f64>>, z: dict<str, set<str>>, \
+             last: dict<i64, i64>) -> i64 =>\n    \
+             ap(fn(u, v, w: dict<str, set<str>>, t) => (\"a\", \"b\"), x, y, z, last)\n"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(
+            inputs(&checked, "g"),
+            ["i64", "f64", "dict<str, set<str>>", "dict<i64, i64>"],
+            "{condition}"
+        );
+    }
 }
 
 /// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split

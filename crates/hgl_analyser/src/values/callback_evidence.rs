@@ -137,24 +137,44 @@ impl Witness {
     }
 
     /// The value of the generic `at` where every argument that can satisfy
-    /// the `any` gives it the same one.
-    fn value(&self, at: Location, inputs: &[Option<ReachedInput<'_>>]) -> Option<Argument> {
+    /// the `any` gives it the same one. An argument that gives another
+    /// generic a value other than its `resolved` one cannot satisfy it.
+    fn value(
+        &self,
+        at: Location,
+        inputs: &[Option<ReachedInput<'_>>],
+        resolved: [&[Supplied]; 2],
+    ) -> Option<Argument> {
         let rule = &self.rule;
         let slot = rule.generics.iter().position(|generic| generic.at == at)?;
-        let fits: Vec<_> = inputs
-            .iter()
-            .flatten()
-            .filter(|&&(name, ..)| rule.applies(Some(name), None))
-            .flat_map(|&(_, known, actual)| {
-                rule.patterns.iter().filter_map(move |pattern| {
-                    let inferred = rule.fit(pattern, actual)?;
-                    known
-                        .zip(selected_type(&inferred, rule.target))
-                        .is_none_or(|(known, ty)| same_type(known, ty) != Some(false))
-                        .then_some(inferred)
+        let refuted = |inferred: &[Option<Argument>]| {
+            rule.generics.iter().zip(inferred).any(|(generic, given)| {
+                resolved.into_iter().flatten().any(|(other, value)| {
+                    *other == generic.at
+                        && given
+                            .as_ref()
+                            .zip(value.as_ref())
+                            .is_some_and(|(one, two)| same_argument(one, two) == Some(false))
                 })
             })
-            .collect();
+        };
+        let mut fits = Vec::new();
+        for &(name, known, actual) in inputs.iter().flatten() {
+            if !rule.applies(Some(name), None) {
+                continue;
+            }
+            for pattern in &rule.patterns {
+                let Some(inferred) = rule.fit(pattern, actual) else {
+                    continue;
+                };
+                let agrees = known
+                    .zip(selected_type(&inferred, rule.target))
+                    .is_none_or(|(known, ty)| same_type(known, ty) != Some(false));
+                if agrees && !refuted(&inferred) {
+                    fits.push(inferred);
+                }
+            }
+        }
         one_value(fits.iter().map(|inferred| inferred[slot].as_ref()))
     }
 }
@@ -668,7 +688,7 @@ impl CallbackEvidence {
                     }
                     let found: Vec<_> = witness.supplies(known, actual, supplied).collect();
                     for at in found {
-                        progress |= learn(supplied, at, witness.value(at, inputs));
+                        progress |= learn(supplied, at, None);
                     }
                 }
                 // An input with its type written leaves an alternative only
@@ -699,7 +719,22 @@ impl CallbackEvidence {
                         .filter(|(other, _)| *other == at)
                         .map(|(_, value)| Some(value));
                     if let Some(value) = one_value(every) {
-                        learn(values, at, Some(value));
+                        progress |= learn(values, at, Some(value));
+                    }
+                }
+            }
+            // GEN-3c.3: the order of the conjuncts decides nothing, so each
+            // `any` can give the value of a generic that another one, or an
+            // input, has resolved without it.
+            for witness in &self.witnesses {
+                for &at in &witness.named {
+                    let unknown = supplied
+                        .iter()
+                        .any(|(other, value)| *other == at && value.is_none());
+                    if unknown
+                        && let Some(value) = witness.value(at, inputs, [&supplied[..], &values[..]])
+                    {
+                        progress |= learn(supplied, at, Some(value));
                     }
                 }
             }

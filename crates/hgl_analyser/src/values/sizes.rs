@@ -955,7 +955,8 @@ pub(super) fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => Vec::new(),
+        | Type::Unknown
+        | Type::Hole => Vec::new(),
         Type::Function(function) => function.types().collect(),
     }
 }
@@ -1420,7 +1421,7 @@ impl WindowSizeKind {
 fn resolved_size_mismatch(ty: &Type, kinds: &[Scalar]) -> Option<String> {
     match ty {
         Type::Scalar(scalar) if kinds.contains(scalar) => None,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
         other => Some(crate::constant::kind_of(&ConstantValue::Unevaluated, other)),
     }
 }

@@ -849,7 +849,7 @@ impl<'a> Typer<'a> {
         let mut found: Vec<_> = operator_generics
             .iter()
             .map(|argument| match argument {
-                Argument::Type(Type::Unknown) => None,
+                Argument::Type(Type::Unknown | Type::Hole) => None,
                 argument => Some(argument.clone()),
             })
             .collect();
