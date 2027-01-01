@@ -643,7 +643,11 @@ fn record_cases(
         } else if let Some(code) = code {
             codes[0] = Some(code);
         }
-        return Ok(codes.into());
+        return Ok(runner::BatchResult {
+            codes,
+            retry: !complete,
+            crash: None,
+        });
     }
     if complete {
         ended.record(&report, out)?;
@@ -801,11 +805,18 @@ mod tests {
         assert_eq!(batch.codes, [Some(0), None]);
         let crash = batch.crash.ok_or("expected a crash")?;
         assert!(crash.starts_with("signal: 6"), "{crash}");
-        let stopped = start_cases(tree, &program, &names, 1, true)?
-            .wait(|child| children::wait(child).map(|_| None));
-        let batch = record_cases(stopped, &names, true, &mut record)?;
+        let mut stopped = |names: &[&str]| {
+            let ended = start_cases(tree, &program, names, 1, true)?
+                .wait(|child| children::wait(child).map(|_| None));
+            record_cases(ended, names, true, &mut record)
+        };
+        let batch = stopped(&names)?;
         assert!(batch.retry);
         assert_eq!(batch.crash, None);
+        // An `ok` event alone does not show that a single case passed.
+        let single = stopped(&names[..1])?;
+        assert_eq!(single.codes, [Some(0)]);
+        assert!(single.retry);
         Ok(())
     }
 

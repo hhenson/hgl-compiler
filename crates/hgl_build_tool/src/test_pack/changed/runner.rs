@@ -167,9 +167,12 @@ fn batches(
     batches
 }
 
-/// Per-name results, and whether an incomplete batch needs individual retries.
+/// Per-name results, and whether the process finished with all of them.
 pub(super) struct BatchResult {
     pub(super) codes: Vec<Option<u8>>,
+    /// The process did not finish with every result. A batch then needs
+    /// individual retries, and a single case has not passed, also where it
+    /// reported `ok` before the deadline stopped it.
     pub(super) retry: bool,
     /// How the process ended where it lost results by itself, and not because
     /// the deadline stopped it. The step then fails unless each case passes
@@ -265,7 +268,7 @@ where
                             .iter()
                             .map(|&index| plan[index].name.as_str())
                             .collect();
-                        if retry {
+                        if retry && indices.len() > 1 {
                             for (&index, code) in indices.iter().zip(&mut codes) {
                                 let running = {
                                     let mut schedule = schedule.lock().unwrap();
@@ -280,7 +283,7 @@ where
                                         let [retried] = single.codes.as_slice() else {
                                             return Err("changed-test retry has the wrong number of results".into());
                                         };
-                                        if *retried == Some(0) {
+                                        if *retried == Some(0) && !single.retry {
                                             unproven.retain(|&name| name != plan[index].name);
                                         }
                                         // A deferred retry keeps the first result. An observed
@@ -555,21 +558,28 @@ mod tests {
         pack.programs[0].crate_dir = "crates/hgl_analyser".into();
         let scratch = tempfile::tempdir()?;
         let signal = Some("signal: 6");
-        // What the batch gave, how it ended, and what each retry gives: none
-        // where it does not start, and `Some(None)` where it is stopped. Then
-        // whether the step fails, and how many cases are deferred.
+        // What each retry gives, and whether its process finished.
+        let unstarted = None;
+        let passed = Some((Some(0), true));
+        let crashed = Some((Some(134), false));
+        let stopped = Some((None, false));
+        let stopped_after_ok = Some((Some(0), false));
+        // What the batch gave, how it ended and its retries. Then whether the
+        // step fails, and how many cases are deferred.
         let lost = [None, None];
         let rows = [
-            (lost, signal, [None, None], true, 2),
-            (lost, signal, [Some(None), None], true, 2),
-            (lost, signal, [Some(Some(0)), None], true, 1),
-            (lost, signal, [Some(Some(0)), Some(Some(0))], false, 0),
-            (lost, signal, [Some(Some(0)), Some(Some(134))], true, 0),
+            (lost, signal, [unstarted, unstarted], true, 2),
+            (lost, signal, [stopped, unstarted], true, 2),
+            (lost, signal, [passed, unstarted], true, 1),
+            (lost, signal, [passed, stopped_after_ok], true, 0),
+            (lost, signal, [passed, passed], false, 0),
+            (lost, signal, [passed, crashed], true, 0),
             // Each case had passed when the process crashed at its end.
-            ([Some(0), Some(0)], signal, [None, None], true, 0),
+            ([Some(0), Some(0)], signal, [unstarted, unstarted], true, 0),
             // The deadline alone defers.
-            (lost, None, [None, None], false, 2),
-            (lost, None, [Some(None), None], false, 2),
+            (lost, None, [unstarted, unstarted], false, 2),
+            (lost, None, [stopped, unstarted], false, 2),
+            (lost, None, [passed, stopped_after_ok], false, 0),
         ];
         for edited in [true, false] {
             let plan = ["a", "b"].map(|name| planned(0, name, edited));
@@ -585,7 +595,11 @@ mod tests {
                             }
                         } else {
                             match retries[usize::from(names[0] == "b")] {
-                                Some(code) => vec![code].into(),
+                                Some((code, finished)) => BatchResult {
+                                    codes: vec![code],
+                                    retry: !finished,
+                                    crash: None,
+                                },
                                 None => return Ok(None),
                             }
                         };
@@ -603,6 +617,29 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfinished_single_case_is_not_started_again() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let plan = [planned(0, "only", true)];
+        let mut starts = 0;
+        let (failed, _) = run_batches(&plan, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
+            starts += 1;
+            Ok(Some(|| {
+                (Ok(()), |_: &mut File| {
+                    Ok(BatchResult {
+                        codes: vec![Some(134)],
+                        retry: true,
+                        crash: None,
+                    })
+                })
+            }))
+        })?;
+        assert!(failed);
+        assert_eq!(starts, 1);
         Ok(())
     }
 
