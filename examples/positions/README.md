@@ -694,19 +694,20 @@ test a_snapshot_projects_to_reporting_rows {
 
 A price update belongs to the same session until the quote is withdrawn.
 When the instrument returns, `map` builds a fresh child ([MAP-7][core-mapping]).
-That child takes the next number from the run's shared store before any of
-its nodes start ([FN-9][functions], [CRUN-7][core-execution]).
+Its node takes the next number from the run's shared store in `start`, which
+runs once in each child ([FN-9][functions], [TIME-5][temporal]). A call on
+the store in a graph's own body is evaluated once, before the run, and would
+give every session the same number.
 
 ```hgl
 /** Give each uninterrupted price feed a number shared across the book. */
 fn quote_session(price: f64) -> i64 {
+    state number: i64 = 0
     inject global_state
-    let previous: i64 = get(global_state, "sessions")
-    put(global_state, "sessions", previous + 1)
-    return session_number(price, previous + 1)
-}
-
-fn session_number(price: f64, const number: i64) -> i64 {
+    start {
+        number = get<i64>(global_state, "sessions") + 1
+        put(global_state, "sessions", number)
+    }
     when { return number }
 }
 

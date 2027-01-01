@@ -1,0 +1,72 @@
+# eval-run: compiler, 3 tests: temporary, two examples (#5370)
+module demo.positions_probe
+
+/** Give each uninterrupted price feed a number shared across the book. */
+fn quote_session(price: f64) -> i64 {
+    state number: i64 = 0
+    inject global_state
+    start {
+        number = get<i64>(global_state, "sessions") + 1
+        put(global_state, "sessions", number)
+    }
+    when { return number }
+}
+
+fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
+    inject global_state
+    put(global_state, "sessions", 0)
+    return map(quote_session, prices)
+}
+
+test a_returning_price_starts_a_new_session {
+    assert eval quote_sessions(prices: [
+        {"AAPL": 10.0}, {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+    ]) == [
+        {"AAPL": 1}, {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+    ]
+}
+
+fn choose_prices(use_backup: bool, ref primary: dict<str, f64>, ref backup: dict<str, f64>) -> ref dict<str, f64> {
+    when modified(use_backup) {
+        if use_backup { return backup }
+        return primary
+    }
+}
+
+fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f64>) -> dict<str, i64> =>
+    quote_sessions(choose_prices(use_backup, primary, backup))
+
+test a_feed_switch_keeps_an_uninterrupted_session {
+    assert eval feed_sessions(
+        use_backup: [false, true, true, false],
+        primary: [{"AAPL": 10.0}],
+        backup: [{"MSFT": 25.0, "AAPL": 10.0}],
+    ) == [{"AAPL": 1}, {"AAPL": 1, "MSFT": 2}, _, {"AAPL": 1}]
+}
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+/** One instrument's quotes, from the venue it is listed on and from another. */
+struct VenueQuotes {
+    listed: Quote
+    other: Quote
+}
+
+/** The quote of the listing venue. Nothing is published while only the other venue moves. */
+fn listed_quote(quotes: VenueQuotes) -> Quote {
+    when valid(quotes.listed) { return quotes.listed }
+}
+
+# TIME-7: a field of an input passes on the change that it received.
+test the_listed_quote_is_quiet_while_the_other_venue_moves {
+    assert eval listed_quote([
+        delta<VenueQuotes>(listed: delta<Quote>(bid: 99.0)),
+        delta<VenueQuotes>(other: delta<Quote>(bid: 98.0, ask: 102.0)),
+        delta<VenueQuotes>(listed: delta<Quote>(ask: 101.0)),
+    ]) == [delta<Quote>(bid: 99.0), _, delta<Quote>(ask: 101.0)]
+}

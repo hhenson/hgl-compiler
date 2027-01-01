@@ -531,7 +531,7 @@ fn quoted(book: dict<str, Quote>) -> bool => has(book, \"VOD\")
     );
 }
 
-/// LIST-1, LIST-2, COLL-4, SET-1, FN-15: a native changes the local itself, after what it
+/// LIST-1, LIST-2, LIST-3, COLL-4, SET-1, FN-15: a native changes the local itself, after what it
 /// is given is evaluated. The keys of an input are read in place.
 #[test]
 fn a_native_changes_a_local_in_place() {
