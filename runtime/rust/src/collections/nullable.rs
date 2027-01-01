@@ -20,7 +20,7 @@ use crate::types::Value;
 use crate::views::{In, Out};
 
 /// An output that can hold a null in place of its value.
-pub trait Nullable: Stored {
+pub trait Nullable: Stored + Sized {
     /// Whether it holds a null. Only one that has a value holds anything.
     fn is_null(&self) -> bool;
     /// Takes out all that is in it. It fails after an `invalidate` (END-4).
