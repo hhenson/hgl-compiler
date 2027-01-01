@@ -211,7 +211,13 @@ struct SourceId { label: str }
 impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResult =>
     if lhs.label == rhs.label { .equivalent } else { .unordered }
 
+const SOURCE: SourceId = SourceId(label: "venue")
+
+const fn source_match<const Matches: bool>() -> bool => Matches
+
 test source_identity {
     assert SourceId(label: "venue") == SourceId(label: "venue")
     assert SourceId(label: "venue") != SourceId(label: "consolidated")
+    assert source_match<(SOURCE == SourceId(label: "venue"))>()
+    assert !source_match<(SOURCE == SourceId(label: "consolidated"))>()
 }
