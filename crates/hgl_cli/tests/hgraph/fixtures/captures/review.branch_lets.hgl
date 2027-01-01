@@ -1,0 +1,39 @@
+module review.branch_lets
+
+# eval-run: compiler, 3 tests: a branch in a callback declares each captured `let` in the C++ written
+# FN-14, CTRL-7 (#5276). The test `a_branch_takes_a_captured_let` of hgl_rust_driver
+# runs this file on hgl-rust.
+
+fn local(xs: dict<str, i64>, c: bool, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    let low = 5
+    return map(fn(x: i64) => if c { x + low } else { x + k }, xs)
+}
+
+fn routed(xs: dict<str, i64>, n: i64, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    let low = 5
+    return map(fn(x: i64) -> i64 {
+        switch n {
+            case 1: return x + k
+            default: return x + low
+        }
+    }, xs)
+}
+
+fn folded(a: i64, b: i64, c: bool, y: i64) -> i64 {
+    let k = y + 1
+    return reduce{associative: true}(fn(l: i64, r: i64) => if c { l + r } else { l + r * k }, [a, b])
+}
+
+test a_mapped_branch {
+    assert eval local([{"a": 1}, _], [false, true], [10, 20]) == [{"a": 12}, {"a": 6}]
+}
+
+test a_mapped_switch {
+    assert eval routed([{"a": 1}, _], [1, 2], [10, _]) == [{"a": 12}, {"a": 6}]
+}
+
+test a_reduced_branch {
+    assert eval folded([1, _], [2, _], [false, true], [10, 20]) == [23, 3]
+}

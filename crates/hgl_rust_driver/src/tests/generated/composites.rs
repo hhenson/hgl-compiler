@@ -68,6 +68,22 @@ test runs {
     );
 }
 
+/// TYPE-3, TYPE-5, TYPE-9, CTRL-7, ERR-8, TIME-9a: a struct with a field of each kind as the
+/// result of a branch and of a `capture`, as an entry of a dictionary, and cast from its
+/// generic parent; a list of structs; and two applications of one struct in one graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn fields_of_each_kind_go_everywhere() {
+    // The check of changed fixtures reads this file, so what the analyser says of it is seen
+    // before the program is built.
+    let source = include_str!("../../../tests/goldens/composite_fields/composite_fields.hgl");
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 8]);
+}
+
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a
 /// sibling still holds a value. Losing the last field only wakes the reader.
 #[test]
