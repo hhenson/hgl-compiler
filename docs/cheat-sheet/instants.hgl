@@ -300,6 +300,46 @@ test one_field_of_an_entry {
     ]
 }
 
+/** The ask starts one above the first bid, and then stays. */
+fn with_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if !valid(out.ask) { out.ask = bid + 1.0 }
+    }
+}
+
+/** The ask is the first bid: the field's own write does not move its time. */
+fn first_as_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if last_modified(out.bid) == null { out.ask = bid }
+    }
+}
+
+test a_field_of_the_result_is_asked {
+    assert eval with_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 2.0), delta<Sides>(bid: 2.0)]
+    assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
+}
+
+/** Each name's last price, and the newest name's first: an entry's own write does not move its time. */
+fn with_opening(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        out[name] = price
+        if last_modified(out[name]) == null { out["opening"] = price }
+    }
+}
+
+test an_entry_of_the_result_is_asked {
+    assert eval with_opening(name: ["a", "a", "b"], price: [1.0, 2.0, 3.0]) == [
+        {"a": 1.0, "opening": 1.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(updated: {"b": 3.0, "opening": 3.0}),
+    ]
+}
+
 /** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
 fn narrowed(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
     inject out

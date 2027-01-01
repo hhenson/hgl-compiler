@@ -155,8 +155,8 @@ test a_dispatch_widens_the_struct_of_a_candidate {
     assert eval sides_filled(order: [bought, sold, Buy(lots: 1)]) == [1, 2, -1]
 }
 
-# TIME-9a: the nullable of an abstract struct is held whole, so it waits for
-# every field of the struct given.
+# TIME-9a: the nullable of an abstract struct has the fields that the struct
+# declares, each valid on its own.
 fn named(shape: Shape?) -> str {
     when all_valid(shape) {
         if shape == null { return "none" }
@@ -168,9 +168,10 @@ fn relay(shape: Shape) -> str => named(shape)
 fn named_shape(round: Round) -> str => relay(round)
 
 test a_struct_is_taken_as_its_parents_nullable {
-    # The name alone is every field of a `Shape`, and not of the `Round` given.
-    assert eval named_round(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == [_, "a"]
-    assert eval named_shape(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == [_, "a"]
+    # The name alone is every field of a `Shape`. The radius of the `Round` given
+    # wakes no reader of one.
+    assert eval named_round(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == ["a", _]
+    assert eval named_shape(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == ["a", _]
 }
 
 # eval-run: compiler, 10 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch, a map and a dispatch too #2501

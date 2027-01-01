@@ -969,6 +969,7 @@ fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
                 of: Ok(Operand::Local { local: 0 }),
                 ty: Type::Named { name, .. },
                 operation,
+                ..
             }, ..
         })] if *operation == expected && name == "Round"),
             "{run:#?}"
@@ -1117,6 +1118,7 @@ fn lifted(shape: atomic<Shape>) -> bool => shape is Round
                     of: Ok(Operand::Temp { .. }),
                     ty: Type::Named { name, .. },
                     operation: asked,
+                    ..
                 },
                 gives: None,
                 ..

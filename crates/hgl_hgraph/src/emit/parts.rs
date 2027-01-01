@@ -15,7 +15,7 @@
 
 use hgl_analyser::{Program, Type};
 use hgl_lower::nodes::When;
-use hgl_lower::types::{fixed_list_size, nullable_children};
+use hgl_lower::types::{fixed_list_size, has_members};
 
 use super::Emitter;
 use super::forms::Family;
@@ -55,7 +55,7 @@ impl Family for Parts {
         handlers: &str,
     ) -> Option<String> {
         let parted = match ty {
-            Type::Nullable(inner) => nullable_children(emitter.program, inner),
+            Type::Nullable(inner) => has_members(inner),
             Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
             _ => has_parts(emitter, ty),
         };
