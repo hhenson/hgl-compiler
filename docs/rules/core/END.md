@@ -197,7 +197,9 @@ analyser: partial
 - An inferred `let` holds its child and a value use reads it. A checked child,
   dictionary or unsized-list read takes the requested value, result or nullable form.
 - A statically known struct, tuple or fixed list read whole still requires its own
-  `all_valid` (TIME-1), as core's `quote_without_admission` rejection checks.
+  `all_valid` for a copy such as `var saved = quote` (TIME-1). Passing the input
+  directly to a matching result or output field forwards its delta (TIME-7).
+  The pinned `quote_without_admission` expectation awaits hgl_core#726.
 
 hgraph: partial
 
