@@ -41,7 +41,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
 | `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
 | `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
-| `has_shape(circle as Shape)` | `[true]` once the round has an area. A `Shape?` has the fields of `Shape`, each valid on its own | [EXPR-34][expr] |
+| `has_shape(circle)`, `has_shape(circle as Shape)` | `[true]` once the round has an area. A `Shape?` has the fields of `Shape`, each valid on its own, and takes a round with or without the cast | [TYPE-3][types], [EXPR-34][expr] |
 | `fn first_rounds(shapes: ...Shape{2}) -> i64 {`<br>`let round = shapes[0] as Round`<br>`return count_if(round != null)` | 1 for a round first and 0 for a square. The null test of a cast of a pack's entry is known as the graph is built, so a `const` parameter takes it | [EXPR-34][expr], [FN-19][fn] |
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |

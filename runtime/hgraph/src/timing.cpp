@@ -1112,6 +1112,57 @@ std::optional<detail::ListBefore> detail::list_before(const hgraph::TSInputView&
     return result;
 }
 
+namespace {
+
+/// Whether `schema` is a struct, a tuple or a fixed list.
+bool is_fixed_composite(const hgraph::TSValueTypeMetaData* schema) {
+    return schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
+                                 (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()));
+}
+
+/// Calls `visit` with each part, down to the ones with no parts of their own,
+/// that a struct, a tuple or a fixed list followed through a reference has a
+/// link for. Stops where `visit` returns true, and returns whether one did.
+template <class F>
+bool any_linked_part(const hgraph::TSInputView& input, F visit) {
+    const auto& data = input.data_view();
+    if (!is_fixed_composite(input.schema()) || !data.valid() || !hgraph::detail::has_input_children(data)) {
+        return false;
+    }
+    const auto count = data.indexed_child_count();
+    for (std::size_t index = 0; index < count; ++index) {
+        auto part = input.indexed_child_at(index);
+        // A part that is a composite too can follow a reference of its own.
+        const bool found = is_fixed_composite(part.schema()) ? any_linked_part(part, visit)
+                                                             : part.is_bindable() && visit(part);
+        if (found) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+void detail::watch_parts(const hgraph::TSInputView& input, bool watch) {
+    any_linked_part(input, [watch](hgraph::TSInputView& part) {
+        if (watch) {
+            part.make_active();
+        } else {
+            part.make_passive();
+        }
+        return false;
+    });
+}
+
+bool detail::has_unbound_part(const hgraph::TSInputView& input) {
+    return any_linked_part(input, [](const hgraph::TSInputView& part) {
+        // hgraph gives the part's own link here where it has no source.
+        const auto* link = hgraph::detail::target_link_storage(part.input_data_view());
+        return link != nullptr && !link->producer_view().valid();
+    });
+}
+
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
     const auto now = input.evaluation_time();
     const auto endpoint = input.input_data_view();

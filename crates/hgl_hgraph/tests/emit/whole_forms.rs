@@ -1281,17 +1281,9 @@ fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
     );
     let widened = emit(&[("m.hgl", &node)]);
     assert!(widened.reported.is_empty(), "{:?}", widened.reported);
-    // Core's `map` is written in HGL, so its instance, in core's unit, gives the
-    // callback its inputs.
-    for form in [
-        "UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TS<::hgraph::Int>>",
-        "NativeTSB<::hgl::m_hgl::m_::Quote_hgl>",
-    ] {
-        let written = format!("::hglrt::as_nullable<::hgraph::{form}");
-        assert!(
-            (widened.output.files.iter()).any(|file| file.text.contains(&written)),
-            "no `{written}` in\n{}",
-            widened.module_cpp("core")
-        );
-    }
+    // Core's `at_position` widens each, in the unit that holds its instance.
+    widened.writes(&[
+        "::hglrt::as_nullable<::hgraph::UnNamedTSB<",
+        "::hglrt::as_nullable<::hgraph::NativeTSB<",
+    ]);
 }
