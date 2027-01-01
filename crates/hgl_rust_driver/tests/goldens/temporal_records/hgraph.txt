@@ -1,0 +1,45 @@
+target hgraph
+test demo.temporal_records::sets
+eval 10
+cell 0 delta<set<date>>(added: {@2026-01-05, @2026-11-22}), holding {@2026-01-05, @2026-11-22}
+cell 1 delta<set<date>>(added: {@2026-02-01,}, removed: {@2026-11-22,}), holding {@2026-01-05, @2026-02-01}
+ended
+eval 12
+cell 0 delta<set<time>>(added: {@09:30, @09:30:00.25, @09:30:01}), holding {@09:30, @09:30:00.25, @09:30:01}
+ended
+eval 13
+cell 0 delta<set<datetime>>(added: {@2026-11-22T09:30:01Z, @2026-11-22T09:30Z}), holding {@2026-11-22T09:30:01Z, @2026-11-22T09:30Z}
+ended
+passed
+test demo.temporal_records::dictionaries
+eval 19
+cell 0 delta<dict<time, datetime>>(updated: {@09:30: @2026-11-22T09:30Z, @09:30:00.25: @2026-11-22T09:30:00.25Z}), holding {@09:30: @2026-11-22T09:30Z, @09:30:00.25: @2026-11-22T09:30:00.25Z}
+cell 1 delta<dict<time, datetime>>(updated: {@09:30: @2026-11-23T09:30Z}, removed: {@09:30:00.25,}), holding {@09:30: @2026-11-23T09:30Z}
+ended
+eval 26
+cell 0 delta<dict<date, tuple<time, datetime>>>(updated: {@2026-11-22: delta<tuple<time, datetime>>(updated: (@09:30, @2026-11-22T09:30Z))}), holding {@2026-11-22: (@09:30, @2026-11-22T09:30Z)}
+ended
+passed
+test demo.temporal_records::lists
+eval 32
+cell 0 delta<list<datetime>>(updated: {0: @2026-11-22T09:30Z, 1: @2026-11-22T09:30:01Z}, size_modified: 2), holding [@2026-11-22T09:30Z, @2026-11-22T09:30:01Z]
+cell 1 delta<list<datetime>>(updated: {1: @2026-11-22T10:00Z}), holding [@2026-11-22T09:30Z, @2026-11-22T10:00Z]
+ended
+eval 39
+cell 0 delta<list<time, 2>>(updated: {0: @09:30, 1: @16:00:30}), holding [@09:30, @16:00:30]
+ended
+passed
+test demo.temporal_records::parts
+eval 50
+cell 0 delta<tuple<date, time>>(updated: (@2026-11-22, @09:30)), holding (@2026-11-22, @09:30)
+ended
+eval 51
+cell 0 delta<demo.temporal_records::Fix>(day: @2026-11-22, at: @09:30, last: delta<datetime?>()), holding demo.temporal_records::Fix(day: @2026-11-22, at: @09:30, last: null)
+cell 1 delta<demo.temporal_records::Fix>(last: delta<datetime?>(value: @2026-11-22T09:30Z)), holding demo.temporal_records::Fix(day: @2026-11-22, at: @09:30, last: @2026-11-22T09:30Z)
+ended
+passed
+test demo.temporal_records::an_atomic
+eval 65
+cell 0 demo.temporal_records::Log(instants: {@2026-11-22T09:30:01Z, @2026-11-22T09:30Z}, closes: {@2026-11-22: @16:00}, seen: [@2026-11-22T09:30Z], last: @2026-11-22T09:30:00.5Z, span: (@09:30, 1h30m))
+ended
+passed

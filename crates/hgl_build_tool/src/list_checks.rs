@@ -178,6 +178,11 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("format"),
+        tests: &["the_examples_have_the_layout"],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("hgraph"),
         tests: &["documents::every_checked_document_has_an_ignored_test"],
     },
@@ -205,6 +210,11 @@ const STATIC: &[Check] = &[
         krate: "hgl_format",
         program: Program::Test("dependencies"),
         tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
+        krate: "hgl_format",
+        program: Program::Test("corpus"),
+        tests: &["std_keeps_its_program_at_each_width"],
     },
     Check {
         krate: "hgl_hgraph",

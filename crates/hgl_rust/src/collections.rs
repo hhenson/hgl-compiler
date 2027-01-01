@@ -19,6 +19,9 @@
 //! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
 //! ```
 //!
+//! An entry that is a window ([`Window`](crate::windows::Window)) has one part, itself, and
+//! its change is what arrived.
+//!
 //! A dictionary of sets or of dictionaries of scalars ([`nested`]) is a connection of a
 //! graph that a `map` gives and another one splits. A node and a trace have no form for
 //! one yet, nor is there one for a set of anything but scalars. A list of scalars that
@@ -128,7 +131,8 @@ pub(crate) fn nested(ty: &Type) -> Option<String> {
     Some(format!("::hgl_engine::Dict<{key}, {value}>"))
 }
 
-/// A dictionary whose entries have parts (TYPE-9): structs, tuples or fixed lists.
+/// A dictionary whose entries have parts (TYPE-9): structs, tuples, fixed lists, or windows,
+/// each of which is a part by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entries {
     /// The Rust type of its keys.
@@ -145,7 +149,7 @@ impl Entries {
             return None;
         };
         let key = scalar_type(key).filter(|&key| key != CMP)?;
-        let shape = Shape::of(program, value).filter(Shape::is_kept)?;
+        let shape = Shape::entry(program, value).filter(Shape::is_kept)?;
         Some(Self { key, shape })
     }
 

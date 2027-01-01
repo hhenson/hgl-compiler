@@ -141,9 +141,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         if !self.modified() {
             return None;
         }
-        let updated = self.updated().map(|(key, entry)| {
+        let updated = self.updated().filter_map(|(key, entry)| {
             let parts = entry.value().map(|entry| &entry.0);
-            (key, P::moved(&P::views(parts, entry)))
+            let change = P::moved(&P::views(parts, entry));
+            // END-9. A value that only left a window is no change of the entry.
+            let mut told = !P::TIMED;
+            if !told {
+                P::visit(&change, 0, &mut |_, _| told = true);
+            }
+            told.then_some((key, change))
         });
         Some(DictDelta {
             updated: updated.collect(),

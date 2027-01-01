@@ -106,7 +106,7 @@ pub(in crate::values) fn required(
 }
 
 /// The generic parameters that a condition of a function or a struct can name.
-fn condition_parameters(
+pub(super) fn condition_parameters(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> Option<&[GenericParameter]> {

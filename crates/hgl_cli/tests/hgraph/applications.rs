@@ -321,6 +321,12 @@ fn an_unmatched_connection_selector_fails_the_run() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let rows: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         rows[0], "FAILED   executable  demo.routed::another_value",
@@ -427,6 +433,7 @@ fn an_application_runs_on_the_sdk() {
 
     // RUN-2: an argument replaced.
     let output = run("demo.ticks.backtest", &["--arg", "values=[5]"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  10\nran demo.ticks.backtest on hgraph: 1 publication\n",
@@ -488,6 +495,7 @@ fn an_application_runs_on_the_sdk() {
     // CRUN-2: the run's own start, and an end that is exclusive; a field
     // replaced (RUN-2).
     let output = run("demo.ticks.later", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(
@@ -499,6 +507,7 @@ fn an_application_runs_on_the_sdk() {
         text(&output.stderr)
     );
     let output = run("demo.ticks.later", &["--config", "length=2s"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "2026-01-02T00:00:01Z  2\nran demo.ticks.later on hgraph: 1 publication\n",
@@ -510,6 +519,7 @@ fn an_application_runs_on_the_sdk() {
     // application's defaults, then a start supplied over them, and an end
     // supplied, which replaces the default length.
     let output = run("demo.ticks.started", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  false\n1970-01-01T00:00:02.000001Z  false\n\
@@ -519,6 +529,7 @@ fn an_application_runs_on_the_sdk() {
     );
     let opening = ["--config", "start=@2026-01-02T00:00:00Z"];
     let output = run("demo.ticks.started", &opening);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "2026-01-02T00:00:01Z  true\n2026-01-02T00:00:02Z  true\n\
@@ -535,6 +546,7 @@ fn an_application_runs_on_the_sdk() {
             "end=@2026-01-02T00:00:02Z",
         ],
     );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "2026-01-02T00:00:01Z  true\nran demo.ticks.started on hgraph: 1 publication\n",
@@ -836,6 +848,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
     );
     assert_eq!(output.status.code(), Some(0));
     let output = run("demo.sides.sided", &["--arg", "side=.sell"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(
@@ -847,6 +860,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
         text(&output.stderr)
     );
     let output = run("demo.sides.echoed", &["--arg", "value=4 + 1"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  5\nran demo.sides.echoed on hgraph: 1 publication\n",
@@ -854,6 +868,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
         text(&output.stderr)
     );
     let output = run("demo.sides.member", &["--arg", "value=.sell"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  Side.sell\nran demo.sides.member on hgraph: 1 publication\n",
@@ -861,6 +876,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
         text(&output.stderr)
     );
     let output = run("demo.sides.real", &["--arg", "value=3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.real on hgraph: 1 publication\n",
@@ -869,6 +885,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
     );
     // RUN-2, GEN-8c: the reread keeps N by name and still makes 3 an f64.
     let output = run("demo.sides.suffix", &["--arg", "value=3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.suffix on hgraph: 1 publication\n",
@@ -878,6 +895,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
     // RUN-2, GEN-8c, GEN-8d: the guarded reread moves N to reach M's
     // default. The override then supplies the first ordinary argument.
     let output = run("demo.sides.omitted", &["--arg", "value=3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  3\nran demo.sides.omitted on hgraph: 1 publication\n",
@@ -886,6 +904,7 @@ fn an_application_runs_with_what_starts_it_replaces() {
     );
     // With nothing replaced it runs as it is written.
     let output = run("demo.ticks.paced", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(

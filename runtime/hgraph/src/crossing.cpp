@@ -358,7 +358,7 @@ void withdraw(const hgraph::TSOutputView& far, const Crossing& crossing) {
             if (*crossing.size < held) {
                 hglrt::detail::withdraw_tail(far, *crossing.size);
             } else if (*crossing.size > held) {
-                far.as_list().resize(*crossing.size);
+                hglrt::detail::resize_keeping(far, *crossing.size);
             }
         }
         for (const auto& [index, child] : crossing.parts) {
@@ -473,7 +473,7 @@ void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
     case Kind::indexed:
         if (crossing.size.has_value()) {
             hglrt::detail::withdraw_tail(far, static_cast<std::size_t>(*crossing.size));
-            far.as_list().resize(*crossing.size);
+            hglrt::detail::resize_keeping(far, *crossing.size);
         }
         for (const auto& [index, child] : crossing.parts) {
             deliver(far.indexed_child_at(index), child);
@@ -549,7 +549,7 @@ void apply_fields(const hgraph::TSOutputView& out, const Snapshot& part, bool fr
         remember_first_value(out);
         if (part.size && (fresh || *part.size != out.data_view().indexed_child_count())) {
             withdraw_tail(out, *part.size);
-            out.as_list().resize(*part.size);
+            hglrt::detail::resize_keeping(out, *part.size);
         }
         for (const auto& [index, child] : part.parts) {
             apply_fields(out.indexed_child_at(index), child, fresh);

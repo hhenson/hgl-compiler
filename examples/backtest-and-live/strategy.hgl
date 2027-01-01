@@ -21,6 +21,7 @@ fn line(price: f64) -> str {
 
 /** The time between quotes for a given price type. */
 export operator cadence<T>(price: T) -> duration
+
 impl const fn cadence<T>(price: T) -> duration => 1s
 
 const interval: duration = cadence(100.0)
@@ -99,7 +100,9 @@ fn enabled_quote(enabled: bool, price: f64) -> f64 {
     if enabled {
         let skew: f64 = get(global_state, "skew_bps")
         shifted(price, skew)
-    } else { price }
+    } else {
+        price
+    }
 }
 
 test a_selected_quote_reads_the_run_store {
