@@ -208,6 +208,17 @@ pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scop
 /// The payloads copied with a constant, including the outer value.
 /// The iterator keeps the pending children between calls to `next`.
 pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, false)
+}
+
+/// The [`copied_parts`] that every instance evaluates: not the right side of
+/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
+/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
+pub(super) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, true)
+}
+
+fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
     let mut waiting = vec![value];
     std::iter::from_fn(move || {
         let value = waiting.pop()?;
@@ -219,6 +230,12 @@ pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
+            ConstantValue::Binary(operator, left, _)
+                if sure && super::skipping(*operator).is_some() && symbolic(left) =>
+            {
+                waiting.push(left)
+            }
+            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
             ConstantValue::Binary(_, left, right)
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
