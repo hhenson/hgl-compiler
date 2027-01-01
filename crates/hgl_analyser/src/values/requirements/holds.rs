@@ -161,9 +161,10 @@ pub(in crate::values) struct GuardFacts {
 
 /// Whether a named operator requirement inside a quantifier holds: the
 /// call, how its operands are typed on this pass, and the pack entries the
-/// quantifiers around it bind (GEN-10, GEN-16).
-pub(super) type QuantifiedCall<'a> =
-    dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
+/// quantifiers around it bind (GEN-10, GEN-16). Once its types are read, the
+/// last says whether they take [`one_entry_of_each`] pack of the caller's.
+pub(super) type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>, (&[PackEntry], &dyn Fn() -> bool)) -> Option<bool>
+    + 'a;
 
 /// EXPR-6, GEN-10a: the solver can inspect a later operand or pack
 /// entry to settle the verdict even when an instance might skip it.
@@ -190,6 +191,8 @@ pub(super) struct Told<'t> {
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller's `requires` settles.
     pub(super) stated: &'t [StatedPart],
+    /// GEN-7c.2: the quantifiers known for the entries of a pack of the caller's.
+    pub(super) stated_entries: &'t [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -507,12 +510,17 @@ pub(super) fn requires_holds(
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         // One that names a parameter of the caller is read there.
+        let read = std::cell::RefCell::new(Vec::new());
         let written = |operand: &SourceUse| {
             let ty = placed(keyed_type(operand, keys)?, &own);
+            let as_written = program.written_of(operand.owner, operand.used)?;
+            read.borrow_mut().push(as_written.ty.clone());
             whole(&ty).then_some(ty)
         };
         let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry.clone()).collect();
-        (place.quantified)(call, &written, &entries)
+        let one_of_each =
+            || one_entry_of_each(&read.borrow(), keys, (parameters, place.type_packs));
+        (place.quantified)(call, &written, (&entries, &one_of_each))
     };
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
@@ -593,6 +601,7 @@ pub(super) fn requires_holds(
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
+        stated_entries: place.stated_entries,
         deferred: place.deferred,
         callable: &callable,
         constant: place.constant,
@@ -714,6 +723,100 @@ pub(super) struct ConstraintKey<'a> {
     pub(super) named: Option<pack_keys::NameKey>,
 }
 
+/// GEN-10, GEN-17: whether `read`, the types of a requirement as it is written
+/// inside the quantifiers of `keys`, take one entry at most of each pack that
+/// the caller passes on. A pack's marker stands for any entry of it: two passes
+/// over it, or a pass and `Ts[0]`, read alike but do not take the same one.
+fn one_entry_of_each(
+    read: &[Type],
+    keys: &[ConstraintKey<'_>],
+    (parameters, packs): (&[GenericParameter], &[hir::TypePackArgument]),
+) -> bool {
+    let given = |at: Location| {
+        let of = |pack: &&hir::TypePackArgument| {
+            (parameters.get(pack.parameter)).is_some_and(|parameter| parameter.at == at)
+        };
+        packs.iter().find(of)
+    };
+    // `Ts[k]` of `each k in arg_keys(Ps)` is the entry of that pass only where
+    // the two packs are laid out alike.
+    let of_pass = |pack: Location, key: &ConstraintKey<'_>| {
+        key.entry.as_ref().is_some_and(|entry| {
+            let alike = |one: &hir::TypePackArgument, other: &hir::TypePackArgument| {
+                one.types == other.types && one.keys == other.keys
+            };
+            entry.pack == pack
+                || (given(entry.pack).zip(given(pack)))
+                    .is_some_and(|(one, other)| alike(one, other))
+        })
+    };
+    let passes = std::cell::RefCell::new(vec![false; keys.len()]);
+    let others = std::cell::Cell::new(0);
+    for ty in read {
+        ty.any_part(
+            &|part| {
+                match part {
+                    Type::Parameter { at, .. } => {
+                        if let Some(index) = keys.iter().position(|key| key.at == *at) {
+                            passes.borrow_mut()[index] = true;
+                        }
+                    }
+                    Type::PackMember { pack, key, .. } => {
+                        let pass = match &key.value {
+                            ConstantValue::Parameter { at, .. } => {
+                                keys.iter().position(|key| key.at == *at)
+                            }
+                            _ => None,
+                        };
+                        if let Some(index) = pass {
+                            passes.borrow_mut()[index] = true;
+                        }
+                        if pass.is_none_or(|index| !of_pass(*pack, &keys[index]))
+                            && given(*pack).is_none_or(|pack| !pack_keys::exact(pack))
+                        {
+                            others.set(others.get() + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                false
+            },
+            &|constant| {
+                for (index, key) in keys.iter().enumerate() {
+                    if constant.value.names_one_of(&[key.at]) {
+                        passes.borrow_mut()[index] = true;
+                    }
+                }
+                false
+            },
+        );
+    }
+    // The pack that each takes its entry from: `None` where that is not known.
+    let mut sources = vec![None; others.get()];
+    for (key, _) in keys
+        .iter()
+        .zip(passes.into_inner())
+        .filter(|(_, used)| *used)
+    {
+        let marker = key.entry.as_ref().and_then(|entry| {
+            let pack = given(entry.pack)?;
+            Some(pack.element_source(pack.types.get(entry.position)?).0)
+        });
+        match (marker, &key.argument) {
+            (Some(Some(source)), _) => sources.push(Some(source)),
+            // The pass is over a type that the call writes.
+            (Some(None), _) => {}
+            (None, Argument::Type(ty)) if !names_parameter(ty) => {}
+            (None, _) => sources.push(None),
+        }
+    }
+    sources.len() < 2
+        || sources
+            .iter()
+            .enumerate()
+            .all(|(index, source)| source.is_some() && !sources[..index].contains(source))
+}
+
 impl ConstraintKey<'_> {
     /// The constant it stands for; `None` where it stands for a type.
     pub(super) fn value(&self) -> Option<&ConstantValue> {
@@ -778,6 +881,8 @@ pub(super) struct PackScope<'a> {
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [StatedPart],
+    /// See [`Told::stated_entries`].
+    pub(super) stated_entries: &'a [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.

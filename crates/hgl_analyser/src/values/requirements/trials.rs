@@ -7,6 +7,15 @@ use super::of_callee::conjuncts_of_spreads;
 use super::*;
 use crate::declared::{substitute_with_members, weight};
 
+/// GEN-7c: what the caller's `requires` makes known of a callee's condition.
+#[derive(Clone, Copy)]
+struct StatedOfCallee<'s> {
+    /// The parts that it settles, and those that each instance answers.
+    parts: &'s [StatedPart],
+    /// The quantifiers that hold for the entries of one pack of the caller's.
+    entries: &'s [stated::StatedEntry],
+}
+
 impl<'a> Typer<'a> {
     /// The rejection of a call at `at`, in the generic body being read, of
     /// `callee` with `generics`, which pass on the body's own generic
@@ -55,12 +64,25 @@ impl<'a> Typer<'a> {
                 })
                 .chain(arguments.1.iter().flat_map(|pack| &pack.types))
                 .collect();
-            ordinary = self.each_side(&types, &mut |typer| {
+            let by_sides = self.each_side(&types, &mut |typer| {
                 let before = typer.results.diagnostics.len();
                 typer.check_requirement_trials(at, callee, arguments, condition, laws, pending);
                 typer.results.diagnostics.len() == before
-            }) || self
-                .check_requirement_trials(at, callee, arguments, condition, laws, pending);
+            });
+            match by_sides {
+                BySides::Proved => ordinary = true,
+                BySides::Unproved => {
+                    ordinary = self
+                        .check_requirement_trials(at, callee, arguments, condition, laws, pending);
+                }
+                BySides::PastLimit => self.report_branch_admission(untold_with_reason(
+                    self.env.program,
+                    callee,
+                    at,
+                    condition,
+                    TRIAL_LIMIT,
+                )),
+            }
         }
         // GEN-7e, GEN-16: the types a trial lists may each select another
         // candidate for a requirement of the callee. Each instance reads
@@ -118,6 +140,7 @@ impl<'a> Typer<'a> {
         let (memberships, past_limit) = (choices.memberships, choices.past_limit);
         let mut combinations = choices.trials;
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
+        let entries = self.stated_entries_of(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
         stated.extend(stated_to_hold(
@@ -137,6 +160,10 @@ impl<'a> Typer<'a> {
                 .map(SourceUse::site),
         ));
         stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
+        let stated = StatedOfCallee {
+            parts: &stated,
+            entries: &entries,
+        };
         if !memberships.is_empty() && combinations.is_empty() {
             self.report_branch_admission(untold_with_reason(
                 program,
@@ -267,7 +294,7 @@ impl<'a> Typer<'a> {
                     callee,
                     (&placed_generics, &placed_packs),
                     laws,
-                    (&stated, if wait_for_types { &empty } else { pending }),
+                    (stated, if wait_for_types { &empty } else { pending }),
                     (&[], None),
                 );
                 if held == Some(Some(true)) {
@@ -275,43 +302,28 @@ impl<'a> Typer<'a> {
                 }
                 // GEN-7c.2: try the value types alongside this ordinary
                 // choice. Cache the domains, never a verdict for another choice.
-                if self.solver.cycles() == cycles_before
-                    && self.solver.past_requiring() == before
-                    && self.results.diagnostics.len() == reports
-                    && let Some(trials) =
-                        value_trials.get_or_init(|| self.stated_type_trials(generics))
-                {
-                    let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
-                        return Some(Err(()));
-                    };
-                    remaining = rest;
-                    let mark = self.mark();
-                    if self.prove_stated_types(
-                        callee,
-                        (&placed_generics, &placed_packs),
-                        trials,
-                        laws,
-                        (&stated, pending),
-                    ) && self.results.diagnostics.len() == reports
+                // GEN-13b: then those linked to one another or to a type of it.
+                for linked in [false, true] {
+                    if self.solver.cycles() != cycles_before
+                        || self.solver.past_requiring() != before
+                        || self.results.diagnostics.len() != reports
                     {
-                        return None;
+                        break;
                     }
-                    self.take_back(mark, false);
-                }
-                // GEN-7c.2, GEN-13b: the same where the types are linked to
-                // one another or to a type of this trial.
-                if self.solver.cycles() == cycles_before
-                    && self.solver.past_requiring() == before
-                    && self.results.diagnostics.len() == reports
-                    && let Some(trials) = self.linked_type_trials(
-                        generics,
-                        domains.value_type_trials(
+                    let trials: Option<Cow<'_, [Vec<(usize, Type)>]>> = if linked {
+                        let trials = domains.value_type_trials(
                             &values_given,
                             &self.env.signature.generics,
                             (&given, members),
-                        ),
-                    )
-                {
+                        );
+                        self.linked_type_trials(generics, trials).map(Cow::Owned)
+                    } else {
+                        let trials = value_trials.get_or_init(|| self.stated_type_trials(generics));
+                        trials.as_deref().map(Cow::Borrowed)
+                    };
+                    let Some(trials) = trials else {
+                        continue;
+                    };
                     let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
                         return Some(Err(()));
                     };
@@ -322,7 +334,7 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         &trials,
                         laws,
-                        (&stated, pending),
+                        (stated, pending),
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
@@ -427,7 +439,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[StatedPart], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
         let judge = |typer: &mut Self,
@@ -440,7 +452,8 @@ impl<'a> Typer<'a> {
                     None,
                     TrialFacts {
                         laws,
-                        stated,
+                        stated: stated.parts,
+                        stated_entries: stated.entries,
                         deferred,
                         reflected_views,
                         value_types,
@@ -497,7 +510,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[StatedPart], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();

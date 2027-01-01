@@ -732,9 +732,7 @@ impl Typer<'_> {
                 let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported
                 // this pair of occurrences before the expression read.
-                if !self.results.diagnostics.as_slice().contains(&report) {
-                    self.results.diagnostics.emit(report);
-                }
+                self.results.diagnostics.emit(report);
             }
         }
     }

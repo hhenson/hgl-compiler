@@ -5,7 +5,8 @@
 use super::{
     Categories, MemberChoices, PackPredicate, RequirementSource, StatedMemberTypes, StatedPackKey,
     StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
-    pack_view, solving::resolved_argument, strip_null_where_resolved, type_tests,
+    pack_view, solving::resolved_argument, stated_types::declared_value_types,
+    strip_null_where_resolved, type_tests,
 };
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::constant::{ConstantSubstitution, QueryType};
@@ -1644,20 +1645,29 @@ impl FiniteDomains {
     /// GEN-7c, GEN-13b: the types that the values of the parameters at
     /// `forwarded` can have together, where `given` and `members` are the types
     /// of a trial. One that nothing lists is the type it is linked to, or one
-    /// type of its own, equal to nothing but itself. `None` where nothing is
-    /// said of one, or where its type is not plain.
+    /// type of its own, equal to nothing but itself. One of no class has the
+    /// type that its `const` writes. `None` where nothing is said of one, where
+    /// its type is not plain, or where none is of a class.
+    ///
+    /// Past the limit there is one combination more than it, as
+    /// [`combinations`] gives.
     pub(super) fn value_type_trials(
         &self,
         forwarded: &[Location],
         generics: &[GenericParameter],
         (given, members): (&[(Location, &Argument)], &[MemberType]),
     ) -> Option<Vec<Vec<(Location, Type)>>> {
-        if forwarded.is_empty() {
+        let group = |at: &Location| self.group(&FiniteSlot::ValueType(*at));
+        if forwarded.iter().all(|at| group(at).is_none()) {
             return None;
         }
-        let group = |at: &Location| self.group(&FiniteSlot::ValueType(*at));
         let bounds = forwarded.iter().map(|at| {
-            let domain = &self.groups[group(at)?];
+            let Some(of_class) = group(at) else {
+                let generic = generics.iter().find(|generic| generic.at == *at)?;
+                let types = declared_value_types(generic)?;
+                return types.iter().all(plain_value_type).then_some((*at, types));
+            };
+            let domain = &self.groups[of_class];
             let tried = domain.slots.iter().find_map(|slot| match slot {
                 FiniteSlot::Parameter(at) => {
                     let (_, given) = given.iter().find(|(of, _)| of == at)?;
@@ -1687,9 +1697,6 @@ impl FiniteDomains {
             types.iter().all(plain_value_type).then_some((*at, types))
         });
         let bounds: Vec<_> = bounds.collect::<Option<_>>()?;
-        if trial_count(&bounds) > crate::INSTANCES {
-            return None;
-        }
         Some(self.trials(&bounds, group, same_type))
     }
 

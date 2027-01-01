@@ -105,6 +105,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
   [EXPR-34][expressions], [TYPE-14][types]).
+- A `requires` that offers alternatives, `T in {i64} || lt_(T, T) -> bool`,
+  and one of each cell of a row that is turned into text by `convert`
+  ([GEN-7b][generics], [GEN-10][generics], [GEN-16][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -731,6 +734,33 @@ test missing_currency_keeps_the_amount {
     })
     assert checked[0] == ["missing currency"]
     assert checked[1] == 250
+}
+```
+
+`went_up` offers two ways to meet its `requires`. Each of them makes the
+`<` in its body known: the list names a type that has it, and the other
+side asks for it ([GEN-7b][generics]). `cells_text` offers two for each
+cell. The candidate of `convert` that takes a tuple asks a `convert` of
+every cell, and both ways give one ([GEN-10][generics],
+[GEN-16][generics]):
+
+```hgl
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
 }
 ```
 

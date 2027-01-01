@@ -53,20 +53,7 @@ impl Typer<'_> {
                 .generics
                 .iter()
                 .find(|parameter| parameter.at == *at)?;
-            let GenericKind::Value(mark) = &parameter.kind else {
-                return None;
-            };
-            let types = match &parameter.stated_types {
-                Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
-                Some(types) => types
-                    .iter()
-                    .filter(|ty| same_type(ty, mark) == Some(true))
-                    .cloned()
-                    .collect(),
-                None => vec![mark.clone()],
-            };
-            bounds.push((*at, types));
+            bounds.push((*at, declared_value_types(parameter)?));
         }
         let trials = combinations(&bounds);
         // Keep the extra combination that signals overflow. The caller
@@ -488,6 +475,24 @@ impl Typer<'_> {
             unless: Vec::new(),
         })
     }
+}
+
+/// GEN-7c, condition 2: the types that the declaration of a value parameter
+/// leaves for its value. `None` where it writes none that is known.
+pub(super) fn declared_value_types(parameter: &GenericParameter) -> Option<Vec<Type>> {
+    let GenericKind::Value(mark) = &parameter.kind else {
+        return None;
+    };
+    Some(match &parameter.stated_types {
+        Some(types) if *mark == Type::Unknown => types.clone(),
+        _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
+        Some(types) => types
+            .iter()
+            .filter(|ty| same_type(ty, mark) == Some(true))
+            .cloned()
+            .collect(),
+        None => vec![mark.clone()],
+    })
 }
 
 /// A pack and key paired with the member types admitted for this trial.

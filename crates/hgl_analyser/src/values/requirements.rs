@@ -105,6 +105,7 @@ use instances::{
     passes_on, reflects,
 };
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
+pub(in crate::values) use sides::BySides;
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -1356,6 +1357,7 @@ impl<'a> Typer<'a> {
                 reads: None,
                 field: None,
                 stated: &[],
+                stated_entries: &[],
                 deferred: &[],
                 reflected_views: &[],
                 value_types: &[],

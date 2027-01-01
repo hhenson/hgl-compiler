@@ -175,6 +175,9 @@ pub(super) struct TrialFacts<'a> {
     pub(super) options: &'a [CandidateOption],
     /// GEN-7c: the parts of the condition the caller's `requires` settles.
     pub(super) stated: &'a [StatedPart],
+    /// GEN-7c.2: the quantifiers of the condition that the caller's `requires`
+    /// makes known for the entries of a pack of its own.
+    pub(super) stated_entries: &'a [super::stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -367,9 +370,12 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
         let opened = with_open_values(generics.0, value_types);
-        let stated = self.stated_parts(callee, (&opened, generics.1), part);
+        let given = (&opened[..], generics.1);
+        let stated = self.stated_parts(callee, given, part);
+        let stated_entries = self.stated_entries_of(callee, given, part);
         let trial = TrialFacts {
             stated: &stated,
+            stated_entries: &stated_entries,
             reads,
             laws,
             options,
@@ -532,6 +538,7 @@ impl<'a> Typer<'a> {
             entries_named(ty, &packs, &mut given);
         }
         let mark = self.mark();
+        let past_requiring = self.solver.past_requiring();
         let faults = (Cell::new(None), Cell::new(None));
         let outer = program.give_entries(given);
         self.nullable_ties.ask_on_passes(entries);
@@ -542,7 +549,11 @@ impl<'a> Typer<'a> {
         if held == Some(true) {
             return held;
         }
+        let limited = self.solver.past_requiring() > past_requiring;
         self.take_back(mark, false);
+        if limited {
+            self.solver.note_requirement_limit();
+        }
         None
     }
 
@@ -696,11 +707,14 @@ impl<'a> Typer<'a> {
         // pass go with the requirement to the nullable-tie replay.
         let quantified = |call: &SourceUse,
                           written: &RequirementType<'_>,
-                          entries: &[PackEntry]|
+                          (entries, one_of_each): (&[PackEntry], &dyn Fn() -> bool)|
          -> Option<bool> {
             let scope = (parameters, asked.of(&[call]));
             let read = read_requirement(&typer.borrow(), owner, call, written, scope)?;
             if names_a_parameter(&read) {
+                if !one_of_each() {
+                    return None;
+                }
                 return typer.borrow_mut().entry_requirement(read, call, entries);
             }
             let kept = trial
@@ -727,6 +741,7 @@ impl<'a> Typer<'a> {
                 reads: trial.reads,
                 field: None,
                 stated: trial.stated,
+                stated_entries: trial.stated_entries,
                 deferred: trial.deferred,
                 reflected_views: trial.reflected_views,
                 value_types: trial.value_types,
@@ -1810,8 +1825,10 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "which candidate this call takes is not told: a candidate's `requires` \
-                     exceeds the type-size bound or requires one operator more than \
-                     {REQUIRING} times over"
+                     exceeds the type-size bound, requires one operator more than \
+                     {REQUIRING} times over, or is asked for more than {} combinations of \
+                     stated alternatives",
+                    crate::INSTANCES
                 ),
                 "GEN-13",
             )
@@ -1845,9 +1862,7 @@ impl<'a> Typer<'a> {
         };
         if !unmet_reported(self.results.diagnostics, at) {
             let report = unjudged_candidate(self.env.program, unjudged, at);
-            if !self.results.diagnostics.as_slice().contains(&report) {
-                self.results.diagnostics.emit(report);
-            }
+            self.results.diagnostics.emit(report);
         }
         true
     }
@@ -2086,11 +2101,16 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let cycles = self.solver.cycles();
         let answered = self.answered_whole(asked, (file, operands.clone()), result, true, false);
-        if !matches!(answered, None | Some(Answered::Unmet))
-            || self.solver.cycles() > cycles
-            || !self.holds_for_entry(asked, (file, &operands), result)
-        {
+        if !matches!(answered, None | Some(Answered::Unmet)) || self.solver.cycles() > cycles {
             return answered;
+        }
+        match self.holds_for_entry(asked, (file, &operands), result) {
+            BySides::Proved => {}
+            BySides::Unproved => return answered,
+            BySides::PastLimit => {
+                self.solver.note_requirement_limit();
+                return None;
+            }
         }
         self.take_back(mark, false);
         self.solver.note_provisional();

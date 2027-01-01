@@ -30,9 +30,6 @@ use hgl_source::FileId;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-/// The most sides that one use is judged by. Past it nothing is proved.
-const SIDES: usize = 64;
-
 /// One way in which the `requires` holds, as far as it has been split.
 #[derive(Clone)]
 struct Side {
@@ -40,6 +37,15 @@ struct Side {
     condition: SourceUse,
     /// What is assumed of the entry that the use names.
     entries: Vec<EntrySide>,
+}
+
+/// What the sides of a `requires` say of a use between them.
+pub(in crate::values) enum BySides {
+    /// Each one proves it.
+    Proved,
+    Unproved,
+    /// There are more than [`crate::INSTANCES`] to judge.
+    PastLimit,
 }
 
 /// What a side says of a use.
@@ -75,12 +81,12 @@ impl<'a> Typer<'a> {
         &mut self,
         types: &[&Type],
         judge: &mut dyn FnMut(&mut Self) -> bool,
-    ) -> bool {
+    ) -> BySides {
         if !self.has_sides() {
-            return false;
+            return BySides::Unproved;
         }
         let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
-            return false;
+            return BySides::Unproved;
         };
         let entry = self.lone_entry(types);
         let whole = Side {
@@ -88,26 +94,26 @@ impl<'a> Typer<'a> {
             entries: Vec::new(),
         };
         let Some(sides) = self.split(&whole, entry.as_ref()) else {
-            return false;
+            return BySides::Unproved;
         };
         let mut pending = Vec::from(sides);
         let mut tried = 0;
         let mut proved = false;
         while let Some(side) = pending.pop() {
             tried += 1;
-            if tried > SIDES {
-                return false;
+            if tried > crate::INSTANCES {
+                return BySides::PastLimit;
             }
             match self.under_side(&side, judge) {
                 Judged::Proved => proved = true,
                 Judged::Empty => {}
                 Judged::Open => match self.split(&side, entry.as_ref()) {
                     Some(sides) => pending.extend(sides),
-                    None => return false,
+                    None => return BySides::Unproved,
                 },
             }
         }
-        proved
+        BySides::proved(proved)
     }
 
     /// What `judge` makes of a use where `side` is the whole `requires`.
@@ -314,13 +320,13 @@ impl<'a> Typer<'a> {
         (operator, asking): (OperatorRef, &Asking),
         (file, operands): (FileId, &[(SourceUse, Type)]),
         result: Option<&Type>,
-    ) -> bool {
+    ) -> BySides {
         let types: Vec<_> = operands.iter().map(|(_, ty)| ty).chain(result).collect();
         let Some(entry) = self.lone_entry(&types) else {
-            return false;
+            return BySides::Unproved;
         };
         let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
-            return false;
+            return BySides::Unproved;
         };
         let mut pending = vec![Side {
             condition,
@@ -330,8 +336,8 @@ impl<'a> Typer<'a> {
         let mut proved = false;
         while let Some(side) = pending.pop() {
             tried += 1;
-            if tried > SIDES {
-                return false;
+            if tried > crate::INSTANCES {
+                return BySides::PastLimit;
             }
             let listed = self.types_left_for_entry(&side, &entry);
             if listed.as_ref().is_some_and(Vec::is_empty) {
@@ -359,10 +365,10 @@ impl<'a> Typer<'a> {
             } else if let Some(sides) = self.split_entry(&side, &entry) {
                 pending.extend(sides);
             } else {
-                return false;
+                return BySides::Unproved;
             }
         }
-        proved
+        BySides::proved(proved)
     }
 
     /// Whether one candidate, or what is assumed of an entry, meets the
@@ -385,6 +391,14 @@ impl<'a> Typer<'a> {
                 Some(Answered::Selected { .. } | Answered::Stated(_) | Answered::StatedOfMember)
             );
         self.take_back(mark, false) && held
+    }
+}
+
+impl BySides {
+    /// What is known once no side is left open: a `requires` whose every side is
+    /// empty proves nothing.
+    fn proved(proved: bool) -> Self {
+        if proved { Self::Proved } else { Self::Unproved }
     }
 }
 

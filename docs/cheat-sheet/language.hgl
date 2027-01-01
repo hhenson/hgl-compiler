@@ -280,6 +280,15 @@ const fn smaller<T>(a: T, b: T) -> bool
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
 # GEN-7b. Each side of the condition makes the comparison known.
 const fn before<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool => a < b
+# GEN-7c. Each side admits only what the called function takes.
+const fn text_or_real<T>(x: T) -> bool requires T in {str, f64} => true
+const fn on_either_side<T>(x: T) -> bool requires T in {str} || T == f64 => text_or_real(x)
+# GEN-7c, GEN-13b. The mark T of N is the type that the called function asks.
+const fn value_of_type<T, N>(x: T) -> bool requires type(N) == T => true
+const fn marked_value<T, const N: T>(x: T) -> bool => value_of_type<T, N>(x)
+# GEN-7b, GEN-10. convert takes the tuple because it takes each entry.
+const fn entries_text<...Ts{2:*}>(row: tuple<...Ts>) -> str
+    requires each T in types(Ts) { convert(T) -> str } => convert<str>(row)
 
 # GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
 # UNIT-5. This dispatch has its own name, separate from the combine operator.
@@ -553,6 +562,9 @@ test integer_literal_selection {
 test operators_and_packs {
     assert smaller(1, 2)
     assert before(1, 2) && before(1.5, 2.5)
+    assert on_either_side("a") && on_either_side(1.5)
+    assert marked_value<i64, 1>(2)
+    assert entries_text((4, true)) == "(4, true)"
     assert negative<-1>()
     assert !negative<1.5>()
     assert held<type(1)>() == 1

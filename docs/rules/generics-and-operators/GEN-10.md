@@ -8,7 +8,7 @@ analyser: partial
 
 - A struct that gives its pack to another, `struct Duo<...Us> { both: Pair<...Us> }`, is counted where it is applied, through its parents and its fields at any depth: `Duo<i64>` is `generic.argument_count` where `Pair` takes two. Left: one in a parameter's default, which UNIT-8 judges for the call that leaves it out.
 - Left: other conditions on the wrapper, a constrained struct or an operator can still leave a forwarded pack represented by a single entry.
-- Left: where what an `each` states of every entry is followed through a second operator, an entry known only by a name and a requirement with options (GEN-16).
+- Left: where what an `each` states of every entry is followed through a second operator, an entry known only by a name, a requirement with options (GEN-16), and one of two entries of the pack, `pair(A, B)` of two passes over it.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292).
 
 lowering: partial

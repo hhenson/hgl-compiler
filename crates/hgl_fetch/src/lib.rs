@@ -339,8 +339,8 @@ pub const FETCH_LOCK_FILE: &str = ".hgl-fetch.lock";
 
 /// Takes the lock of `file`, making it where it is missing, and calls
 /// `waiting` first where another process holds it. The lock is let go when
-/// the file is dropped.
-fn hold(file: &Path, waiting: impl FnOnce()) -> io::Result<fs::File> {
+/// the file is dropped. The hgraph driver takes its locks with it too.
+pub fn hold(file: &Path, waiting: impl FnOnce()) -> io::Result<fs::File> {
     let handle = fs::File::options()
         .read(true)
         .write(true)
