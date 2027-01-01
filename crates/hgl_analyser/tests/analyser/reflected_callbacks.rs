@@ -1171,14 +1171,14 @@ fn a_short_callback_search_that_fails_has_one_report() {
 #[test]
 fn an_operators_own_requires_takes_part_in_the_choice() {
     for count in [1, 20] {
-        let inputs = numbered(count, |_| String::new());
+        let names = numbered(count, |_| String::new());
         let pairs = vec!["pair"; count].join(", ");
         let checked = module(&format!(
             "operator pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
     requires each T in types(Ps) {{ T == list<i64, 2> }}
 impl const fn pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
     requires each a in arg_keys(As) {{ As[a] in {{Ps[a], list<Ps[a], 2>}} }} => 1
-const fn g(pair: list<i64, 2>) -> i64 => pick(fn({inputs}) => 1, {pairs})
+const fn g(pair: list<i64, 2>) -> i64 => pick(fn({names}) => 1, {pairs})
 "
         ));
         assert!(checked.findings.is_empty(), "{count}: {}", checked.report);
