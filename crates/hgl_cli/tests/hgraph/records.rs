@@ -603,6 +603,16 @@ fn reductions_on_the_sdk() {
     }
 }
 
+/// FN-16, TIME-10, END-4, END-10, CTRL-13, MAP-10. Same record as the generated Rust
+/// runner's `references_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn references_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("references/references", "", 0);
+    }
+}
+
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

@@ -393,7 +393,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     }
 
     /// TIME-7: the list ticks for what left a window in it alone: it keeps its
-    /// size and its values, and no other position changed.
+    /// size and its values, and no other position changed or lost its value.
     template <class E>
     static bool only_departures(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
@@ -416,7 +416,18 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 return false;
             }
         }
-        return parts.some();
+        if (!parts.some()) {
+            return false;
+        }
+        if constexpr (detail::tracked_position<C>) {
+            // TIME-7, END-5: hgraph names a row that lost its last value in neither
+            // range above, so the delta's own removals are asked.
+            delta_type change;
+            losses(view, change);
+            return change.removed.empty();
+        } else {
+            return true;
+        }
     }
 
     /// END-7, TIME-9: "`all_valid` is true where every one is, by its own

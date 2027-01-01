@@ -169,6 +169,31 @@ test the_opening_venue_is_kept {
 }
 ```
 
+Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
+whether the node has named a venue ([TIME-10][temporal]). This runs on both
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far.
+
+```hgl
+/** The price of the venue selected first, of two feeds that give one price each. */
+export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
+    inject out
+    when modified(backup) && valid(backup) {
+        if !valid(out) {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+# FN-16, TIME-10: readers follow the primary's price, and not the backup's.
+test the_opening_price_follows_its_venue {
+    assert eval opening_price(
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
+}
+```
+
 The venues' prices can also arrive as one dictionary, which holds only the
 venues that show a price. `all_valid(prices)` admits the entries it holds,
 and does not say that a given venue is among them. So the read of one takes

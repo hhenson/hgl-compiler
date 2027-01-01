@@ -1,0 +1,330 @@
+//! The text of a node with a `ref` input or a `ref` result (FN-16, TIME-10, END-10), and
+//! the forms of one that are refused.
+
+use super::module;
+
+/// Holds `text` to each of `parts`.
+fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-16, TIME-10. A `ref` parameter is sampled from its one input. It is in no test of the
+/// default admission, and a caller has an ordinary connection on both sides.
+#[test]
+fn a_reference_is_an_input_and_a_result() {
+    let (text, said) = module(
+        "module m
+fn pick(first: bool, ref a: f64, ref b: f64) -> ref f64 {
+    when modified(first) {
+        let other = b
+        if first { return a }
+        return other
+    }
+}
+fn present(probe: bool, ref x: str) -> bool {
+    when modified(probe) { return valid(x) && !modified(x) }
+}
+fn picked(first: bool, a: f64, b: f64) -> f64 => pick(first, a, b)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "a: Wire<f64>, b: Wire<f64>) -> Wire<f64>",
+            "type In = (bool, ::hgl_engine::Named<f64>, ::hgl_engine::Named<f64>,);",
+            "type Out = ::hgl_engine::Ref<f64>;",
+            "const PASSIVE: u64 = 0b110;",
+            "if !(first.valid()) { return Ok(()); }",
+            "temp0.name(a.get());",
+            "temp0.name(b.get());",
+            "wiring.follow(temp0)",
+            "::hgl_engine::Named<::hgl_engine::types::Str>",
+            "x.valid()",
+            "x.modified()",
+        ],
+    );
+    assert!(!text.contains("_follows"), "{text}");
+}
+
+/// FN-16. An ordinary input that is named is an input of the node once more. The wake by its
+/// designation runs no handler, and a result that is cleared follows nothing.
+#[test]
+fn a_named_input_is_followed() {
+    let (text, said) = module(
+        "module m
+fn offer(action: i64, price: i64, other: i64) -> ref i64 {
+    inject out
+    when modified(action) && valid(action) {
+        if action == 1 { return price }
+        if action == 2 { out = other }
+        if action == 3 { invalidate(out) }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "_follows: i64,",
+            "_follows: 0,",
+            "type In = (i64, i64, i64, ::hgl_engine::Named<i64>, ::hgl_engine::Named<i64>,);",
+            "const PASSIVE: u64 = 0b110;",
+            "if self._follows == 1 && ::hgl_engine::composite::Seen::changed(&follows_0) { temp0.name(follows_0.get()); }",
+            "if !(::hgl_engine::composite::Seen::changed(&action)) { return Ok(()); }",
+            "self._follows = 1;",
+            "self._follows = 2;",
+            "temp0.name(follows_1.get());",
+            "self._follows = 0; temp0.invalidate()",
+            "value.write_after_invalidate",
+            "(action, price, other, price, other,), [action.node(), price.node(), other.node()]",
+        ],
+    );
+}
+
+/// FN-16, EXPR-7, TYPE-5. Each position of a fixed list is an input of its own, a field is
+/// one, and a dictionary is one that wakes nothing, whose entry the engine follows.
+#[test]
+fn a_child_of_an_input_is_followed() {
+    let (text, said) = module(
+        "module m
+fn nth(i: i64, xs: list<i64, 2>) -> ref i64 { when modified(i) { return xs[i] } }
+fn second(xs: tuple<str, i64>) -> ref i64 { when { return xs[1] } }
+fn entry(key: str, book: dict<str, i64>) -> ref i64 { when modified(key) { return book[key] } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "(i, xs, xs[0], xs[1],)",
+            "::hgl_engine::composite::place_of(2, ",
+            "self._follows = 1 + temp3 as i64;",
+            "match temp3 { 0 => follows_0.get(), 1 => follows_1.get(), _ => unreachable!() }",
+            "(xs, xs.rest.first,)",
+            "::hgl_engine::Keyed<::hgl_engine::types::Str, i64>,);",
+            "(key, book, book,)",
+            "temp0.name(follows_0.at(temp3));",
+        ],
+    );
+}
+
+/// TIME-9, FN-16. A timer is another cause that runs the handlers.
+#[test]
+fn a_timer_runs_the_handlers_too() {
+    let (text, said) = module(
+        "module m
+fn later(x: i64) -> ref i64 {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &["if !(_input_woke || _timer_woke) { return Ok(()); }"],
+    );
+}
+
+/// Each form that is not written is named where it stands.
+#[test]
+fn the_other_references_are_named() {
+    let (_, said) = module(
+        "module m
+fn lists(go: bool, ref xs: list<i64, 2>) -> ref list<i64, 2> { when modified(go) { return xs } }
+fn sets(go: bool, xs: set<i64>) -> ref set<i64> { when modified(go) { return xs } }
+fn texts(go: bool, ref x: str?) -> ref str? { when modified(go) { return x } }
+fn grows(i: i64, xs: list<i64>) -> ref i64 { when modified(i) { return xs[i] } }
+fn many(i: i64, xs: list<i64, 11>) -> ref i64 { when modified(i) { return xs[i] } }
+fn switched(on: bool, x: i64) -> ref i64 {
+    when modified(on) {
+        passivate(x)
+        return x
+    }
+}
+fn widened(ref x: i64) -> ref i64? { when { return x } }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "2: the `ref` input `xs` of the type `list<i64, 2>`",
+            "3: a `ref` result of the type `set<i64>`",
+            "4: the `ref` input `x` of the type `str?`",
+            "5: a designation of a position of a list that grows",
+            "6: a node with more than twelve inputs, those that it designates counted again",
+            "10: a designated input beside one that is switched",
+            "13: a designation of an endpoint of another type",
+        ]
+    );
+}
+
+/// EXPR-7, ERR-17.3. An index outside the list fails at the line of the index.
+#[test]
+fn an_index_fails_where_it_is_written() {
+    let (text, said) = module(
+        "module m
+fn nth(i: i64, xs: list<i64, 2>) -> ref i64 {
+    when modified(i) {
+        return xs[
+            i
+        ]
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["\"value.index_out_of_range\", crate::at(5)"]);
+}
+
+/// TIME-10, CTRL-13, ERR-8. The engine copies the value of what leads to another endpoint in
+/// turn and leaves a branch, a member or a captured part. So no `ref` input takes that, through
+/// whatever graphs it comes, and no `capture` gives it. An ordinary reader takes it.
+#[test]
+fn a_reference_that_left_a_graph_is_refused() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn same(x: i64) -> i64 => x
+fn quote(on: bool, a: i64, b: i64) -> i64 => if on { a } else { b }
+fn early(on: bool, a: i64, b: i64) -> i64 {
+    if on { return a }
+    return b
+}
+fn passes(x: i64) -> bool => noticed(x)
+fn members(d: dict<str, bool>, a: i64) -> dict<str, i64> => map(fn(on: bool) => offer(on, a), d)
+fn direct(on: bool, a: i64, b: i64) -> bool => noticed(if on { a } else { b })
+fn called(on: bool, a: i64, b: i64) -> bool => noticed(same(quote(on, a, b)))
+fn through(on: bool, a: i64, b: i64) -> bool => passes(quote(on, a, b))
+fn returned(on: bool, a: i64, b: i64) -> bool => noticed(early(on, a, b))
+fn followed(on: bool, a: i64, b: i64) -> i64 => offer(on, quote(on, a, b))
+fn entry(d: dict<str, bool>, a: i64) -> bool => noticed(members(d, a)[\"x\"])
+fn captured(on: bool, a: i64) -> i64 {
+    let seen = capture(offer, on, a)
+    return seen.value
+}
+fn kept(on: bool, a: i64) -> bool => noticed(offer(on, same(a)))
+fn inside(on: bool, a: i64) -> bool => if on { noticed(offer(on, a)) } else { on }
+fn ordinary(on: bool, a: i64, b: i64) -> i64 => same(quote(on, offer(on, a), b))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    let mut expected: Vec<_> = (12..17).map(|line| format!("{line}: {selected}")).collect();
+    expected.extend([
+        "17: a `ref` input that is given what a `map` makes of a reference".to_owned(),
+        "19: a `capture` of a call that gives a reference".to_owned(),
+    ]);
+    assert_eq!(said, expected);
+}
+
+/// RED-2, ERR-7, TYPE-14. The same of a `reduce`, of the value of a `capture`, and of a
+/// connection that a node of the engine gives on as another type.
+#[test]
+fn each_boundary_has_its_own_refusal() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn asked(ref x: i64?) -> bool { when modified(x) { return valid(x) } }
+fn same(x: i64) -> i64 => x
+fn folded(d: dict<str, i64>) -> bool => noticed(reduce(add_, d))
+fn listed(xs: list<i64, 3>) -> bool => noticed(reduce(add_, xs))
+fn captured(a: i64) -> bool {
+    let seen = capture(same, a)
+    return noticed(seen.value)
+}
+fn widened(a: i64) -> bool => asked(a)
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "5: a `ref` input that is given what a `reduce` gives, or a side of its step",
+            "6: a `ref` input that is given what a `reduce` gives, or a side of its step",
+            "9: a `ref` input that is given the value of a `capture`",
+            "11: a `ref` input that is given another form of a reference",
+        ]
+    );
+}
+
+/// MAP-7, RED-9, FN-14. What is done at a position of a fixed list is wired where the `map` or
+/// the `reduce` is, with what it captures there.
+#[test]
+fn a_captured_selection_is_refused_at_a_position() {
+    let (_, said) = module(
+        "module m
+fn live(ref q: i64, x: i64) -> bool { when modified(x) && valid(x) { return valid(q) } }
+fn weighed(ref q: i64, l: i64, r: i64) -> i64 { when { return if valid(q) { l + r } else { l } } }
+fn mapped(on: bool, a: i64, b: i64, xs: list<i64, 2>) -> list<bool, 2> {
+    let t = if on { a } else { b }
+    return map(fn(x: i64) => live(t, x), xs)
+}
+fn folded(on: bool, a: i64, b: i64, xs: list<i64, 2>) -> i64 {
+    let t = if on { a } else { b }
+    return reduce(fn(l: i64, r: i64) -> i64 => weighed(t, l, r), xs, 0)
+}
+fn direct(a: i64, xs: list<i64, 2>) -> list<bool, 2> => map(fn(x: i64) => live(a, x), xs)
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [format!("6: {selected}"), format!("10: {selected}")]);
+}
+
+/// ERR-7, TIME-10. A live key moves the designation, whatever dictionary it is in. The value of
+/// the `capture` is an ordinary connection, which an ordinary reader takes.
+#[test]
+fn an_entry_that_left_a_capture_is_no_reference() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn table(x: i64) -> dict<str, i64> { when { return {\"a\": x} } }
+fn entry(x: i64, key: str) -> i64 => table(x)[key]
+fn followed(x: i64, key: str) -> bool {
+    let seen = capture(entry, x, key)
+    return noticed(seen.value)
+}
+fn inside(x: i64, key: str) -> bool => noticed(entry(x, key))
+fn ordinary(x: i64, key: str) -> i64 {
+    let seen = capture(entry, x, key)
+    return seen.value
+}
+",
+    );
+    assert_eq!(
+        said,
+        ["7: a `ref` input that is given the value of a `capture`"]
+    );
+}
+
+/// ERR-8.3. A designation starts a new part where a `ref` parameter takes the argument, also
+/// through a graph. An ordinary input that a node in the part designates starts one by its value.
+#[test]
+fn a_capture_gives_no_argument_to_a_reference() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn passes(x: i64) -> bool => noticed(x)
+fn offers(on: bool, x: i64) -> bool => noticed(offer(on, x))
+fn through(on: bool, a: i64) -> bool {
+    let seen = capture(passes, offer(on, a))
+    return seen.value
+}
+fn plain(a: i64) -> bool {
+    let seen = capture(passes, a)
+    return seen.value
+}
+fn ordinary(on: bool, a: i64) -> bool {
+    let seen = capture(offers, on, a)
+    return seen.value
+}
+",
+    );
+    let referred = "a `capture` that gives a connection to a `ref` parameter";
+    assert_eq!(said, [format!("7: {referred}"), format!("11: {referred}")]);
+}

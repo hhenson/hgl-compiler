@@ -191,6 +191,7 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     holds(
         copied,
         &[
+            "wiring.switch_in_order(const {",
             "if !wiring.continues(1) { return ",
             "if !wiring.continues(2) { return ",
         ],

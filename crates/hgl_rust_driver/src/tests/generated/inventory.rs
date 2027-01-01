@@ -77,6 +77,10 @@ const FIXTURES: &[Fixture] = &[
         "tests/goldens/recordings/recordings.hgl",
     ),
     fixture("reductions.txt", "tests/goldens/reductions.hgl"),
+    fixture(
+        "references/references.txt",
+        "tests/goldens/references/references.hgl",
+    ),
     fixture("results.txt", "tests/goldens/results.hgl"),
     folder(
         "scalar/hgraph.txt",

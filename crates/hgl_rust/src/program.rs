@@ -601,7 +601,14 @@ fn declared(
     match lowered.graphs.body(id) {
         Some(Ok(graph)) => {
             let home = names.home((module, declaration), instance);
-            Writer::new(lowered, names, home).graph((module, declaration), instance, graph)
+            let writer = Writer::new(lowered, names, home);
+            let mut piece = writer.graph((module, declaration), instance, graph);
+            if piece.reach.broken.is_none()
+                && let Some((at, what)) = names.designations.refused(id)
+            {
+                piece.reach.broken = Some(unsupported(at, what));
+            }
+            piece
         }
         Some(Err(unwritten)) => Piece::broken(refused(unwritten.at, unwritten.reason, None)),
         None if instance.is_some() => named("graph instance"),

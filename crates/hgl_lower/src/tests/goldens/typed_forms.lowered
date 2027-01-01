@@ -1,5 +1,6 @@
+statement designate: 4
 statement do: 7
-statement none: 7
+statement none: 3
 statement set: 4
 statement set part: 1
 statement var: 6
