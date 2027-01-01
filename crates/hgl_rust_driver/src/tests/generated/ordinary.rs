@@ -284,7 +284,11 @@ test blocks {
 "#;
     let directory = scratch();
     let made = record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(made, "target hgl-rust\ntest m::blocks\npassed\n");
+    // The test's one `eval` is on line 86 of its source (docs/architecture/runner.md).
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::blocks\neval 86\ncell 0 21\nended\npassed\n"
+    );
 }
 
 /// CTRL-15, CTRL-16: the part of the audit records example that loops over the fields of a
