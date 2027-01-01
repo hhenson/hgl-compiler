@@ -228,7 +228,7 @@ pub(in crate::values) fn category_holds(
     };
     for (index, module) in program.modules.iter().enumerate() {
         for (position, declaration) in module.declarations.iter().enumerate() {
-            let Some((parameters, condition)) = required(program, (index, position)) else {
+            let Some((parameters, condition)) = required_of_body(program, (index, position)) else {
                 continue;
             };
             if parameters.iter().any(|generic| generic.at == at) {
