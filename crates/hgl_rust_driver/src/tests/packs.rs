@@ -76,7 +76,8 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
 /// Strip a source location only when its complete path is in the pack's sources.
 fn without_location<'a>(message: &'a str, files: &BTreeSet<&str>) -> &'a str {
     let located = message.strip_prefix("build: ").unwrap_or(message);
-    for (end, _) in located.match_indices(": ") {
+    // Try the longest prefix first: a path can itself contain a location suffix.
+    for (end, _) in located.rmatch_indices(": ") {
         let mut place = located[..end].rsplitn(3, ':');
         let (Some(column), Some(line), Some(path)) = (place.next(), place.next(), place.next())
         else {
@@ -145,11 +146,13 @@ fn fixed_construct(before: &str, quoted: &str, after: &str) -> bool {
 
 #[test]
 fn only_locations_in_the_pack_are_stripped() {
-    let files = BTreeSet::from(["a.hgl", "a.hgl:archive/b.hgl"]);
+    let files = BTreeSet::from(["a.hgl", "a.hgl:archive/b.hgl", "a.hgl:1:2: b.hgl"]);
     for located in [
         "a.hgl:1:2: unsupported",
         "build: a.hgl:archive/b.hgl:3:4: unsupported",
         "a.hgl:archive/b.hgl:3:4: unsupported",
+        "a.hgl:1:2: b.hgl:3:4: unsupported",
+        "build: a.hgl:1:2: b.hgl:3:4: unsupported",
     ] {
         assert_eq!(without_location(located, &files), "unsupported");
     }
