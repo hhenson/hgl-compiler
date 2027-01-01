@@ -267,10 +267,12 @@ test combine_two_fill_counts {
 # GEN-7c, FN-19. The caller states that its counts are `i64`, and the opening
 # count written before them is one too.
 const fn first_two_counts<...Cs>(counts: ...Cs) -> i64
-    requires each C in types(Cs) { C == i64 } => counts[0] + counts[1]
+    requires each C in types(Cs) { C == i64 }
+    => counts[0] + counts[1]
 
 const fn after_opening<...Cs{1:*}>(counts: ...Cs) -> i64
-    requires each C in types(Cs) { C == i64 } => first_two_counts(10, ...counts)
+    requires each C in types(Cs) { C == i64 }
+    => first_two_counts(10, ...counts)
 
 test an_opening_count_goes_before_the_fills {
     assert after_opening(2) == 12

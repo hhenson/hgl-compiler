@@ -17,7 +17,9 @@ test each_pack_keeps_its_own_entries {
 }
 
 # The statement of one pack says nothing of the other.
-# expect-error(constraint, "requires.unmet")
 const fn costs_unstated<...Us{1:*}, ...Ks>(sizes: ...Us, costs: ...{Ks}) -> i64
     requires each U in types(Us) { U == i64 }
-    => charged(7, ...sizes, fee: 1, ...costs)
+{
+    # expect-error(constraint, "requires.unmet")
+    return charged(7, ...sizes, fee: 1, ...costs)
+}
