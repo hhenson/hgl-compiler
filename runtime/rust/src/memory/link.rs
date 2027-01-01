@@ -69,8 +69,7 @@ impl<T: Stored> Link<T> {
         Link { levels, ..self }
     }
 
-    /// The same place, for a reader in the graph around this one. `None` if it lies in
-    /// this one.
+    /// The same place, for a reader in the graph around this one. `None` if it lies in this one.
     pub(crate) fn outer(self) -> Option<Self> {
         let levels = self.levels.checked_sub(1)?;
         Some(Link { levels, ..self })

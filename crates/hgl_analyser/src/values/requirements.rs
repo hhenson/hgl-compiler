@@ -872,7 +872,7 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if let Some(report) = self.outside_applied_tuple(at, callee, (generics, &[])) {
+        if let Some(report) = self.outside_tuple_rejects(at, callee, (generics, &[])) {
             return report;
         }
         if let Some(why) = unvalued
@@ -903,14 +903,30 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> bool {
-        let Some(report) = self.outside_applied_tuple(at, callee, (generics, type_packs)) else {
+        let Some(report) = self.outside_tuple_rejects(at, callee, (generics, type_packs)) else {
             return false;
         };
-        // One that names no parameter is reported where it is written (ERR-9).
         if let Some(report) = report {
             self.reject(report, callee, generics, type_packs);
         }
         true
+    }
+
+    /// [`Typer::outside_applied_tuple`], for a caller that reports the
+    /// rejection it returns. An index that names no parameter has its report
+    /// where it is written (ERR-9), so the rejection is only recorded here: no
+    /// instance is made of the application (GEN-3).
+    fn outside_tuple_rejects(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+    ) -> Option<Option<Diagnostic>> {
+        let report = self.outside_applied_tuple(at, callee, given)?;
+        if report.is_none() {
+            self.record_rejected_in_callee(at, callee, given);
+        }
+        Some(report)
     }
 
     /// [`Typer::outside_written_tuple`] with what a whole call or application
@@ -1178,7 +1194,7 @@ impl<'a> Typer<'a> {
                 && !law_unknown(laws)
                 && !self.passes_own_on(generics, type_packs)
                 && let Some(Some(report)) =
-                    self.outside_applied_tuple(at, callee, (generics, type_packs))
+                    self.outside_tuple_rejects(at, callee, (generics, type_packs))
             {
                 self.reject_beside_unmet(report, callee, (generics, type_packs));
             }
@@ -1229,7 +1245,7 @@ impl<'a> Typer<'a> {
             // EXPR-7: one that names no parameter is reported where it is
             // written.
             None if let Some(report) =
-                self.outside_applied_tuple(at, callee, (generics, type_packs)) =>
+                self.outside_tuple_rejects(at, callee, (generics, type_packs)) =>
             {
                 match report {
                     Some(report) => report,

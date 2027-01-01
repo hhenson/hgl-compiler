@@ -312,7 +312,7 @@ declared. This is `native const fn outline<R>() -> str`:
   `` `Fill.legs[].zone` is a `timezone`, which has no description for a native function ``.
 - What a function does not take, its `requires` says: `each T in field_types(R) { ... }`. A call
   it refuses names the first field that does not hold.
-- A parameter or a result whose type names a generic parameter is not written yet (#5765).
+- A parameter or a result whose type names a generic parameter is not written yet (#5915, #5916).
 
 **A native adaptor** (SVC-30, core's CSVC-9) is a class in its module's
 header, after the functions. This is module `std.file`, whose channel is

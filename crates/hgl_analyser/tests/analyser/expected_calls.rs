@@ -1390,3 +1390,21 @@ const fn trial() -> i64 => distinct(NUMBERS, WORDS) + distinct(NUMBERS, NUMBERS)
         ]
     );
 }
+
+/// TYPE-3, GEN-13, FN-20: a line reads the field of a child given for its
+/// parent by the field's name. `Solid` has `area` second, `Shape` first (#5750).
+#[test]
+fn a_line_reads_the_field_of_a_child_given_for_its_parent() {
+    let source = r#"abstract struct Priced { price: f64 }
+abstract struct Shape { area: f64 }
+struct Solid : Priced, Shape { depth: f64 }
+const FLAT: Solid = Solid(price: 1.0, area: 0.0, depth: 1.0)
+const FULL: Solid = Solid(price: 0.0, area: 1.0, depth: 1.0)
+const fn area<const s: Shape>() -> f64
+    expect s.area > 0.0 raises "order.lot"
+=> s.area
+const fn flat() -> f64 => area<FLAT>()
+const fn full() -> f64 => area<FULL>()
+"#;
+    assert_eq!(found(source), ["9 constraint/order.lot area<FLAT>()"]);
+}
