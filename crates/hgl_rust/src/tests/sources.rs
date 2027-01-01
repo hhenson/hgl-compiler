@@ -1,7 +1,7 @@
 //! Sources as text (`nodes::sources`). The driver's `generated::sources` compiles and runs
 //! programs of them.
 
-use crate::tests::module;
+use crate::tests::{module, refusals};
 
 /// SOURCE-2, SOURCE-4, ERR-17: the body is a machine with a stage after each `yield`, whose
 /// state is in the piece, and a `yield` has its own line.
@@ -135,10 +135,11 @@ fn plain() -> i64 { yield 1us: 1 }
     );
 }
 
-/// Each form that a source does not have yet is named where it stands.
+/// CAP-6, TIME-5: each form that a source does not have yet is named where it stands, with
+/// its name in the catalogue where it has one.
 #[test]
 fn the_other_sources_are_named() {
-    let (_, said) = module(
+    let said = refusals(
         "module m
 fn stored(const key: str) -> i64 {
     inject global_state
@@ -157,14 +158,21 @@ fn opened() -> datetime {
 }
 ",
     );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "3: a store key that the node's settings give",
-            "6: the type `list<i64>` of the result",
-            "7: the type `set<i64>` of the setting",
-            "9: the `state` cell `seen`",
-            "14: a capability in the first value of a cell",
+            (
+                Some("STORE_KEY"),
+                "3: a store key that the node's settings give"
+            ),
+            (None, "6: the type `list<i64>` of the result"),
+            (None, "7: the type `set<i64>` of the setting"),
+            (None, "9: the `state` cell `seen`"),
+            (
+                Some("CELL_CAPABILITY"),
+                "14: a capability in the first value of a cell"
+            ),
         ]
     );
 }

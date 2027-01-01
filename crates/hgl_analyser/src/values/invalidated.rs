@@ -668,7 +668,7 @@ impl Handler<'_> {
         }
         // What is not read, or has an error of its own, is not judged as
         // well (ERR-9).
-        if matches!(value.kind, ExprKind::Unread) || (value.ty == Type::Unknown && !null(value)) {
+        if matches!(value.kind, ExprKind::Unread) || (value.ty.is_untold() && !null(value)) {
             return;
         }
         let held = match steps {
@@ -1319,7 +1319,7 @@ impl Handler<'_> {
 fn unsettled(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 

@@ -2,7 +2,7 @@
 //! TST-16). The driver's `recordings_match_the_sdk` and
 //! `computed_traces_run_and_fail_in_place` compile and run programs of these forms.
 
-use super::module;
+use super::{module, refusals};
 
 /// The `parts` stand in `text`, each after the one before it.
 pub(super) fn in_order(text: &str, parts: &[&str]) {
@@ -362,10 +362,11 @@ fn a_computed_value_of_endless_parts_is_refused_at_once() {
     );
 }
 
-/// Each form that stays is named where it stands.
+/// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its
+/// name in the catalogue.
 #[test]
 fn what_no_trace_takes_is_named() {
-    let (_, said) = module(&format!(
+    let said = refusals(&format!(
         "{FUNCTIONS}fn kept(ids: set<i64>) -> set<i64> {{ when {{ return ids }} }}
 test changed {{
     let change = delta<set<i64>>(added: {{1,}})
@@ -381,12 +382,22 @@ test compared {{
 }}
 "
     ));
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "10: a change in a trace that is not written out",
-            "14: a trace that is not written out",
-            "18: a comparison of two recordings that are not of one scalar",
+            (
+                Some("TRACE_CHANGE"),
+                "10: a change in a trace that is not written out"
+            ),
+            (
+                Some("TRACE_UNWRITTEN"),
+                "14: a trace that is not written out"
+            ),
+            (
+                Some("COMPARED_RECORDINGS"),
+                "18: a comparison of two recordings that are not of one scalar"
+            ),
         ]
     );
 }

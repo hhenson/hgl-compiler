@@ -74,7 +74,7 @@ impl Typer<'_> {
             .zip(arguments)
             .filter(|(generic, argument)| {
                 matches!(generic.kind, GenericKind::Type)
-                    && matches!(argument, Argument::Type(Type::Unknown))
+                    && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                     && mentions(result, &[generic.at])
             })
             .map(|(generic, _)| generic.name.as_str())

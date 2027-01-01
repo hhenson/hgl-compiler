@@ -476,7 +476,10 @@ fn no_field_is_checked(condition: &str) {
     let unmet = "constraint/requires.unmet";
     let declared = format!(
         "{REFUSES_TWO}struct Fixed<const m: i64> requires {condition} {{ bad: Inner<m>? }}\n\
-         struct Packed<const m: i64, ...Ps> requires {condition} {{ bad: Inner<m>?, p: tuple<...Ps> }}\n\
+         struct Packed<const m: i64, ...Ps> requires {condition} {{\n\
+         bad: Inner<m>?\n\
+         p: tuple<...Ps>\n\
+         }}\n\
          struct Flag<const b: bool> requires b == true {{ v: i64 }}\n\
          const fn called<const m: i64>() -> i64 requires {condition} => 1\n"
     );
@@ -512,8 +515,7 @@ fn a_written_index_and_a_false_condition_leave_no_field_to_check() {
 }
 
 /// EXPR-7, GEN-3, ERR-9: the same where only the index keeps the condition from
-/// being told. An equality, `m == 2`, would bind `m` in the declaration itself,
-/// whose field is then another question (#5814).
+/// being told (#5814).
 #[test]
 fn a_written_index_and_an_untold_condition_leave_no_field_to_check() {
     no_field_is_checked("m != 3 && (4, 5)[2] == 5");
