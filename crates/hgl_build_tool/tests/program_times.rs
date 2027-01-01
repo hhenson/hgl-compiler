@@ -3,17 +3,18 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use hgl_test_paths::path;
 use rustix::process::{Pid, Signal, kill_process};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "support/pack.rs"]
+mod pack;
 
 /// Set where the packed runner has started this file as one of its programs.
 /// Each test below then ends at once, but for the one that has to fail.
@@ -26,38 +27,18 @@ fn is_probe() -> bool {
 /// Unpack a pack of the named programs in `root`. One with no script is this
 /// test program itself.
 fn unpack(root: &Path, programs: &[(&str, Option<&str>)]) {
-    let tree = root.join("tree");
-    let tests = tree.join("target/debug/tests");
-    fs::create_dir_all(&tests).unwrap();
-    fs::create_dir_all(tree.join("crates/made_up")).unwrap();
-    let mut listed = Vec::new();
+    let names: Vec<_> = programs.iter().map(|(name, _)| *name).collect();
+    pack::unpack(root, "crates/made_up", &names);
     for (name, body) in programs {
-        let program = tests.join(name);
         if let Some(body) = body {
             executable::publish_executable(
-                &program,
+                &root.join("tree/target/debug/tests").join(name),
                 format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes(),
                 fs::Permissions::from_mode(0o755),
             );
-        } else {
-            symlink(env::current_exe().unwrap(), program).unwrap();
         }
-        listed.push(serde_json::json!({
-            "crate_dir": "crates/made_up", "kind": "test", "label": name,
-            "path": format!("target/debug/tests/{name}"),
-        }));
     }
-    let manifest = serde_json::json!({"kind": "full", "programs": listed});
-    fs::write(
-        tree.join("target/debug/programs.json"),
-        manifest.to_string(),
-    )
-    .unwrap();
-    fs::copy(
-        path!("CARGO_BIN_EXE_hgl_build_tool"),
-        root.join("hgl-tests"),
-    )
-    .unwrap();
+    pack::launcher(root);
 }
 
 /// The step `test` with four jobs, which are two lanes.

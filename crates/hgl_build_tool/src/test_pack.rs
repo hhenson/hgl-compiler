@@ -433,7 +433,7 @@ fn test(
     });
     // Also for a program that a stop ended: its time is then of most interest.
     if let Some(cpu) = cpu {
-        ended.log = times.add(program, threads, cpu, started.elapsed(), ended.log)?;
+        ended.log = times.add(program, threads, cpu, started.elapsed(), ended.log);
     }
     // Take the lock only once the child has ended.
     ended
