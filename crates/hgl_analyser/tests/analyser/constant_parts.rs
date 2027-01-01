@@ -977,6 +977,88 @@ fn a_generic_call_computes_a_generic_argument() {
     );
 }
 
+/// GEN-8c, CTRL-10, OPS-2, UNIT-13: an `if` whose guard compares two struct
+/// constants has the value of the arm that their fields select, or the
+/// program's `compare_` (OPS-12), in the argument itself and in a function that
+/// it calls (#5922).
+#[test]
+fn a_comparison_of_struct_constants_selects_an_argument() {
+    let shared = format!("{COMPUTED}const WIDE: Settings = Settings(width: 5)\n");
+    // The cases start on line 37.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn of_width() -> i64 => if settings == WIDE {{ 1 }} else {{ 2 }}\n\
+             const fn a() -> list<f64, 2> => wide<f64, (if settings == WIDE {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn b() -> list<f64, 1> => wide<f64, (if settings != WIDE {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn c() -> list<f64, 2> => wide(1.0, n: (if settings == WIDE {{ 1 }} else {{ 2 }}))\n\
+             const fn d() -> list<f64, 3> => wide<f64, (if settings == WIDE {{ 1 }} \
+             else if WIDE == WIDE {{ 3 }} else {{ 2 }})>(1.0)\n\
+             const fn e() -> list<f64, 2> => wide<f64, of_width()>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    let chosen = |size: i64| {
+        format!(
+            "const fn a() -> list<f64, {size}> => \
+             wide<f64, (if settings == WIDE {{ 1 }} else {{ 2 }})>(1.0)\n"
+        )
+    };
+    assert_eq!(
+        found(&format!("{shared}{}", chosen(1))),
+        ["37 type/type.mismatch"]
+    );
+    let compare = |given: &str| {
+        format!("impl const fn compare_(a: Settings, b: Settings) -> CmpResult => {given}\n")
+    };
+    assert_eq!(
+        found(&format!("{shared}{}{}", compare(".equivalent"), chosen(1))),
+        [""; 0]
+    );
+    let fails = compare("if 1 // (a.width - a.width) == 0 { .equivalent } else { .less }");
+    assert_eq!(
+        found(&format!("{shared}{fails}{}", chosen(1))),
+        ["38 type/constant.failure"]
+    );
+}
+
+/// FN-7, UNIT-13, GEN-8c: a direct call of an anonymous function in a generic
+/// value argument is one of a `const fn`, and the argument is what it gives
+/// (#5339). FN-14: its body sees the names around it. One that the run gives a
+/// value, and a recursion without end, leave it no constant.
+#[test]
+fn a_direct_call_computes_a_generic_argument() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 4> => wide<f64, (fn(x: i64) => x + 1)(3)>(1.0)\n\
+             const fn b() -> list<f64, 5> => wide<f64, (fn(x) => x + K)(3)>(1.0)\n\
+             const fn c() -> list<f64, 1> => wide(1.0, n: (fn() => 1)())\n\
+             const fn d() -> list<f64, 4> => wide<f64, (fn(x: i64) {{ return x + 1 }})(3)>(1.0)\n\
+             const fn e() -> list<f64, 6> => wide<f64, (fn(x: i64, y: i64) -> i64 {{\n    \
+             let z = x * y\n    return z\n}})(2, 3)>(1.0)\n\
+             const fn f() -> list<f64, 7> => wide<f64, (fn(x: i64) => (fn(y: i64) => x + y)(4))(3)>(1.0)\n\
+             const fn g<const m: i64>() -> i64 => sized<f64, (fn(x: i64) => x + m)(1)>(1.0)\n\
+             const fn h() -> i64 => g<2>()\n"
+        )),
+        [""; 0]
+    );
+    // The cases start on line 36.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 5> => wide<f64, (fn(x: i64) => x + 1)(3)>(1.0)\n\
+             const fn b(p: i64) -> i64 => sized<f64, (fn(x: i64) => x + p)(3)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, (fn(x: i64) => 1 // x)(0)>(1.0)\n\
+             const fn d() -> i64 => sized<f64, fall(100000)>(1.0)\n\
+             const fn fall(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ (fn(x: i64) => fall(x))(n - 1) }}\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/generic.argument_constant",
+            "38 type/constant.failure",
+            "39 type/generic.argument_constant",
+        ]
+    );
+}
+
 /// GEN-8c: in a followed call too, a generic value is given in braces or by
 /// name before an ordinary parameter of that name, and may have a type that a
 /// later one completes. GEN-14: the call may be all that a body gives (#4908).
