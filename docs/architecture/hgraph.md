@@ -1109,7 +1109,9 @@ jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 `--integration` to run the names in the adjacent `integration.txt` one case
-at a time, or `--full` to run the full SDK list. Sanitized full runs omit
+at a time, or `--full` to run the SDK list except for the isolated
+ordinary-install case `build_reuse::native_build_ignores_inherited_header_search_paths`.
+Sanitized full runs also omit
 `build_reuse::native_optimisation_levels_preserve_results_and_reuse`, which clears
 the sanitizer flags. The script requires that name in the full harness list and
 in `gate.txt`. Plain nightly and release runs require the serial
