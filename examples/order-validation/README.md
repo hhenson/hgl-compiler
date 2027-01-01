@@ -361,6 +361,11 @@ test a_desk_caps_each_order {
 }
 ```
 
+From this directory, `hgl test desk_cap.hgl --target hgl-rust --optimise full`
+runs that test on the experimental hgl-rust as a release build, which takes
+longer to compile and keeps the same checks. Without `--optimise` a test run
+uses `none`.
+
 A generic function's lines are checked in each instance of it
 ([GEN-2][generics]). `at_least` is written once for a quantity and a price;
 the membership its `requires` states authorises `>=`, and each instance

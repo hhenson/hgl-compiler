@@ -386,7 +386,7 @@ fn sum_with_a_nullable(l: Amount, r: Amount?) {
     # expect-error(operator, "operator.no_candidate")
     let combined = l +{invalid: .identity} r
 }
-fn sum_of_a_nullable(l: Amount?, r: Amount) {
+fn sum_of_a_nullable(r: Amount, l: Amount?) {
     # expect-error(operator, "operator.no_candidate")
     let combined = l +{invalid: .identity} r
 }
@@ -394,7 +394,7 @@ fn difference_with_a_nullable(l: Amount, r: Amount?) {
     # expect-error(operator, "operator.no_candidate")
     let combined = l -{invalid: .identity} r
 }
-fn difference_of_a_nullable(l: Amount?, r: Amount) {
+fn difference_of_a_nullable(r: Amount, l: Amount?) {
     # expect-error(operator, "operator.no_candidate")
     let combined = l -{invalid: .identity} r
 }

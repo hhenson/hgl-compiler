@@ -90,6 +90,8 @@ pub enum Operand {
         parameter: usize,
         /// The checked default with this call's generic arguments in place (GEN-2).
         value: Box<DefaultExpr>,
+        /// EXPR-2: as [`Ordinary::after`].
+        after: usize,
     },
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
@@ -714,7 +716,10 @@ impl<'a, 'p> Builder<'a, 'p> {
     /// The operand that is the ordinary value `value`.
     fn ordinary(&self, value: &Expr) -> Operand {
         Operand::Value {
-            value: Box::new(statement::ordinary(&self.here(), value)),
+            value: Box::new(Ordinary {
+                after: self.steps.len(),
+                ..statement::ordinary(&self.here(), value)
+            }),
         }
     }
 
