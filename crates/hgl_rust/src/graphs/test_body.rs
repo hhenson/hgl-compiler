@@ -559,9 +559,7 @@ impl Writer<'_> {
         let recorded = plan.record.as_ref().map(|record| &record.ty);
         match &plan.call {
             Ok(run) => {
-                for step in &run.steps {
-                    wired.push_str(&self.step(step, plan.at, depth + 1, false));
-                }
+                wired.push_str(&self.steps(&run.steps, plan.at, depth + 1, false));
                 // CEVAL-1: the result is recorded. A target with none is a
                 // sink (TST-8).
                 if let Some(ty) = recorded {
@@ -774,20 +772,35 @@ impl Writer<'_> {
                 let _ = writeln!(replays, "{}let {name} = {replay};", indent(depth));
                 name
             }
-            // EXPR-2. Evaluate computed defaults before borrowing wiring for the call.
-            Given::Held { value, ty, .. }
-                if matches!(value, hgl_lower::wire::Operand::Default { .. })
-                    && value.simple().is_none() =>
-            {
+            // EXPR-2, FN-15. What follows can change a `var` that it reads, and can fail.
+            Given::Held { value, ty, .. } if let Some(name) = self.held_argument(value, ty) => {
+                wired.push_str(&std::mem::take(&mut self.computed.before));
+                name
+            }
+            Given::Held { value, .. } if value.simple() == Some(Simple::Null) => {
+                "::std::option::Option::None".to_owned()
+            }
+            // EXPR-2. Evaluate what is computed before borrowing wiring for the call.
+            Given::Held { value, ty, .. } if value.simple().is_none() => {
                 let name = names::input(self.inputs.len());
-                let ty = self.scalar(ty, at);
+                if let Some(from) = self.built(value, Some(ty)) {
+                    let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
+                    return name;
+                }
+                if matches!(value, Operand::Value { .. }) {
+                    return self.operand(value, at);
+                }
+                let ty = self.setting_type(ty, at);
                 let from = self.operand(value, at);
                 let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
                 name
             }
-            // EXPR-2, FN-15. What follows can change a `var` that it reads, and can fail.
-            Given::Held { value, ty, .. } if let Some(name) = self.held_argument(value, ty) => {
-                wired.push_str(&std::mem::take(&mut self.computed.before));
+            // EXPR-2, FN-15. The same of a `var` that is no scalar.
+            Given::Held { value, .. } if matches!(value.simple(), Some(Simple::Local(local)) if self.vars[local]) =>
+            {
+                let name = names::input(self.inputs.len());
+                let from = self.operand(value, at);
+                let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
                 name
             }
             Given::Held { value, .. } => self.operand(value, at),

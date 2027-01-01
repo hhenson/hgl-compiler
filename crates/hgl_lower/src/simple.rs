@@ -10,7 +10,9 @@
 //! `docs/design/hgl-rust/PLAN.md` lowers every ordinary value to a `Value` of
 //! the node IR and takes this module away.
 
-use hgl_analyser::hir::{Argument, Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
+use hgl_analyser::hir::{
+    Argument, Expr, ExprKind, Form, LocalId, Node, Stmt, UnaryOperator, Value,
+};
 use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
@@ -72,7 +74,7 @@ pub fn payload(value: &Expr) -> Expr {
 }
 
 /// TST-3, TST-5, TST-7. A value of a trace, or the time of a cell, as value code of the
-/// test whose `locals` those are: for one that is no literal. The cell keeps the typed
+/// test or the graph whose `locals` those are: for one that is no literal. The cell keeps the typed
 /// expression beside it.
 pub fn worked_out(
     lowered: &crate::Lowered,
@@ -81,7 +83,8 @@ pub fn worked_out(
 ) -> (Vec<crate::nodes::Local>, crate::code::Value) {
     let body = hgl_analyser::hir::Body {
         locals: locals.to_vec(),
-        statements: Vec::new(),
+        // UNIT-12. What a `switch` in a block of it binds is looked for here.
+        statements: vec![Stmt::Expr(value.clone())],
     };
     crate::code::isolated(lowered, &body, value)
 }
@@ -768,6 +771,16 @@ pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
 }
 
 impl Operand {
+    /// EXPR-2. How many steps of its run come before this ordinary value in the order
+    /// written. `None` for any other operand.
+    pub fn after(&self) -> Option<usize> {
+        match self {
+            Operand::Value { value } => Some(value.after),
+            Operand::Default { after, .. } => Some(*after),
+            _ => None,
+        }
+    }
+
     /// ERR-5. The first read of this default that can raise.
     pub fn default_read(&self) -> Option<crate::code::DefaultRead> {
         match self {
@@ -797,13 +810,17 @@ impl Operand {
 
 impl crate::statement::Ordinary {
     /// FN-3. The value as value code of its own, which reads the ordinary `locals` of
-    /// the graph around it. `None` where a part of it wires.
+    /// the graph around it. `None` where a part of it wires or returns from that graph.
     pub fn lowered(
         &self,
         lowered: &crate::Lowered,
         locals: &[hgl_analyser::hir::Local],
     ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
-        if !self.inside.is_empty() {
+        let mut returns = false;
+        self.value.walk_nodes(&mut |node| {
+            returns |= matches!(node, Node::Statement(Stmt::Return { .. }));
+        });
+        if returns || !self.inside.is_empty() {
             return None;
         }
         Some(worked_out(lowered, locals, &self.value))

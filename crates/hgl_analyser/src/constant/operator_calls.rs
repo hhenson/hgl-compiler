@@ -226,8 +226,9 @@ pub(super) fn declared_result(
 /// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
 /// select a candidate that a program declares, in place of core. `equality`
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
-/// parameter of another type that the source tells apart does not take them;
-/// what its `requires` says is left to the typing pass.
+/// parameter of another type that the source tells apart does not take them, and
+/// nor does one that needs an input beside the two (GEN-6f): this comparison is
+/// written with no options. What its `requires` says is left to the typing pass.
 pub(super) fn may_compare(
     program: &Program,
     equality: bool,
@@ -250,14 +251,30 @@ pub(super) fn may_compare(
                 };
                 let body = program.body_tree.owner(of);
                 let parameters = &body.declaration.parameters;
-                parameters.iter().zip(operands).all(|(parameter, ty)| {
-                    let taken = parameter
-                        .annotation
-                        .and_then(|used| written_type(program, (of, body), used));
-                    taken.is_none_or(|taken| may_take(taken.shape, ty))
-                })
+                takes_operands_alone(program, operator, (of, body))
+                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                        let taken = parameter
+                            .annotation
+                            .and_then(|used| written_type(program, (of, body), used));
+                        taken.is_none_or(|taken| may_take(taken.shape, ty))
+                    })
             })
     })
+}
+
+/// GEN-6f.3, GEN-6f.4: whether the candidate `body` of a binary `operator` may be
+/// selected where the operation gives its two operands and no option.
+fn takes_operands_alone(
+    program: &Program,
+    operator: Id,
+    (of, body): (OwnerId, &OwnerBody),
+) -> bool {
+    options_supplied(program, operator, (of, body), &[]) != Some(false)
+        && (body.declaration.parameters.iter().skip(2)).all(|parameter| {
+            parameter.policy == Policy::Pack
+                || default_of(body, parameter).is_some()
+                || written_nullable(body, parameter)
+        })
 }
 
 /// Whether a parameter written with the shape `taken` may take a value of `ty`.
@@ -322,8 +339,9 @@ fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
     })
 }
 
-/// Whether the candidate `id` may take two operands of the shape `compared`.
-fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
+/// Whether the candidate `id` of `operator` may take two operands of the shape
+/// `compared`, and nothing else.
+fn takes_two(program: &Program, operator: Id, id: Id, compared: Option<Shape>) -> bool {
     let declared = &program.modules[id.0].declarations[id.1];
     let Some(owner) = declared.owner else {
         return false;
@@ -339,8 +357,8 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
             (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
         }
     };
-    // The others are options or have a default.
-    body.declaration.parameters.iter().filter(takes).count() >= 2
+    takes_operands_alone(program, operator, (owner, body))
+        && body.declaration.parameters.iter().filter(takes).count() >= 2
 }
 
 /// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
@@ -374,7 +392,7 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
                 .filter(|id| id.0 != module)
                 .collect()
         });
-        (declared.iter()).any(|&id| takes_two(program, id, compared))
+        (declared.iter()).any(|&id| takes_two(program, operator, id, compared))
     })
 }
 
@@ -513,15 +531,7 @@ fn options_supplied(
         }
         // GEN-6g.4, UNIT-8: a `T?` has the `null` of its own, whatever the
         // operator's default is.
-        let nullable = option.annotation.is_some_and(|ty| {
-            matches!(
-                candidate.term(walk::own(candidate, ty).term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                    ..
-                }
-            )
-        });
+        let nullable = written_nullable(candidate, option);
         let inherited = named(&body.declaration.configuration, &name.text)
             .and_then(|(_, option)| Some((option, default_of(body, option)?)));
         let admitted = match inherited {
@@ -560,6 +570,19 @@ fn options_supplied(
         }
     }
     all
+}
+
+/// Whether the type of `binder` is written as a `T?`.
+fn written_nullable(body: &OwnerBody, binder: &Binder) -> bool {
+    binder.annotation.is_some_and(|ty| {
+        matches!(
+            body.term(walk::own(body, ty).term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+                ..
+            }
+        )
+    })
 }
 
 /// GEN-6g.3, TYPE-3: a named constant already has its declared type.

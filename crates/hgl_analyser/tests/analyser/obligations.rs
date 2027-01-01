@@ -132,6 +132,33 @@ fn a_trial_types_a_selected_result_as_the_members_instance_does() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7, EXPR-5 (#734, #5630): a trial follows nine calls below the outermost. With
+/// one more, the innermost literal result keeps its provisional `i64`, which no
+/// candidate takes for `V` = `f64`.
+#[test]
+fn a_trial_follows_nested_calls_to_its_depth() {
+    let summary = |calls: usize| {
+        let nested = (1..calls).fold("n1(items, 1)".to_owned(), |inner, _| {
+            format!("n1(items, {inner})")
+        });
+        module(&format!(
+            concat!(
+                "operator n1<L, C>(items: C, zero: L? = null) -> L\n",
+                "impl const fn n1<V>(items: list<V>, zero: V? = null) -> V\n",
+                "    requires V in {{i64, f64}} => if zero == null {{ items[0] }} else {{ zero + items[0] }}\n",
+                "const fn chained<V>(items: list<V>) -> V requires V in {{i64, f64}} => {nested}\n",
+            ),
+            nested = nested
+        ))
+        .summary()
+    };
+    assert_eq!(summary(10), NONE);
+    assert_eq!(
+        summary(11),
+        ["m.hgl:5:70 operator/operator.no_candidate GEN-5"]
+    );
+}
+
 /// GEN-7, D2 (#806): a use no listed member admits rejects where it is
 /// declared, with no call: the trial still judges it, with each member's
 /// own result in place.

@@ -309,6 +309,49 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
     }
 }
 
+/// GEN-6f, GEN-8c: a candidate that needs an input beside the two operands is
+/// never the one that `==` selects, so a comparison of a constant with no value
+/// here is held beside it, one of two boxes too (TYPE-8). One whose further
+/// input has a default, or may be null, can be selected.
+#[test]
+fn a_candidate_that_needs_another_input_decides_no_comparison() {
+    let text = format!(
+        "{SHARED}{UNREAD}{}",
+        r#"
+const fn kept<T>(value: T) -> T => value
+const fn missing<T>() -> T? => null
+const N: i64 = kept(2)
+const NO_NUMBER: i64? = missing<i64>()
+const NO_TEXT: str? = missing<str>()
+const LEFT: any? = NO_NUMBER
+const RIGHT: any? = NO_TEXT
+const OTHER: any? = 1
+"#
+    );
+    for (further, expected) in [
+        (", forced: bool", &NONE[..]),
+        (
+            ", forced: bool = true",
+            &["type/generic.argument_constant"][..],
+        ),
+        (", forced: bool?", &["type/generic.argument_constant"][..]),
+    ] {
+        let eq = format!("impl const fn eq_(lhs: i64, rhs: i64{further}) -> bool => true\n");
+        let text = format!("{text}{eq}const fn asked() -> bool => told<(N == 2)>()\n");
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+    let eq = "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced\n";
+    for comparison in [
+        "LEFT == RIGHT",
+        "!(LEFT == RIGHT)",
+        "!(LEFT == RIGHT) && (LEFT != OTHER)",
+        "!(LEFT == RIGHT) || (LEFT != OTHER)",
+    ] {
+        let text = format!("{text}{eq}const fn asked() -> bool => told<({comparison})>()\n");
+        assert_eq!(codes(&text), NONE, "{text}");
+    }
+}
+
 /// GEN-8c: a part that waits for a generic parameter excuses no other part,
 /// and a comparison that waited with it is reported for the call that gives it.
 #[test]

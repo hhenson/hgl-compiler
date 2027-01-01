@@ -260,6 +260,14 @@ impl Entries {
         format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 
+    /// TYPE-10. That sequence in an endpoint and in value code, where an entry is the
+    /// `ordinary` Rust type. The engine's `Form` converts between these two, and not
+    /// between the indexed values: the index is dropped before, and built after.
+    pub(crate) fn sequences(&self, ordinary: &str) -> [String; 2] {
+        let plain = format!("::std::vec::Vec<({}, {ordinary})>", self.key);
+        [self.wholes(), plain]
+    }
+
     /// The Rust type of a change of it.
     pub(crate) fn delta(&self) -> String {
         let (key, parts) = (self.key, self.shape.entry_parts());

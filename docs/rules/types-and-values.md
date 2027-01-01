@@ -700,8 +700,8 @@ hgl-rust: partial
   `map` splits and gives one (MAP-6, #5192).
 - Left, as a connection: an empty fixed list, `len` of a fixed list, a fixed list given to an
   unsized input of a node or a graph, and a list held in a local as a node's result; and a
-  growing one of anything but scalars, as an entry of a dictionary, among several results or as
-  a setting, and a position of it in a graph.
+  growing one of anything but scalars, as an entry of a dictionary or among several results,
+  and a position of it in a graph.
 
 ## TYPE-11
 

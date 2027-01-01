@@ -187,8 +187,8 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
 call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection, as value code alone writes
-its text; and every zone.
+hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
+of a lifted call, as value code alone writes its text; and every zone.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
 #5200). Left is one that holds a change.
@@ -232,10 +232,10 @@ of 2b writes the value functions `step` and `mixed` and the piece that lifts
 locations inside handlers.
 
 Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
-state machine of them, with `state`, `cache`, `start`, `stop`, `clock`, `logger` and the store (#5223), loops, scalar settings and each type of
+state machine of them, with `state`, `cache`, `start`, `stop`, `clock`, `logger` and the store (#5223), loops, settings that are scalars or lists of them, and each type of
 result that a node gives but two: a window of a duration over lists, sets or dictionaries, and a nullable
 composite. The scalar example runs whole from it. Reported with their place: those two,
-and a setting that is no scalar, a growing list among them. Of 3e,
+and a setting of any other type. Of 3e,
 core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
 and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 
