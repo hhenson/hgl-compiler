@@ -833,7 +833,8 @@ calls in the runtime and provider link inputs (#4149).
   The library pricing test checks a helper used only in a handler.
 - A silent parent can need a leaf without calling its constructor (TYPE-3).
   The consuming module includes the leaf's types header even when the
-  parent is reached through fields in other modules or parts. Test-only
+  parent is reached through fields in other modules or parts. Its module
+  header registers the generic leaves of parents reached that way. Test-only
   descendants contribute dependencies after the production inventory
   is fixed (TST-2). The nullable parent test and `whole_forms` cover
   concrete and generic registrations.
@@ -1166,12 +1167,18 @@ number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
+After the fixtures, the same step runs the tests that the change adds or
+edits in the sources of the cheat sheet or of an example, and no other test
+or command of the document ([Checked documents](../examples.md)). The packer
+finds them by their lines, and the document's own test in
+`hgraph/documents.rs` runs them by name. A release note is not among them.
 The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, with a longer limit and the same two failures. It is paused on
-the landing train, whose groups only compile for now, and runs only when it
-is dispatched. It and `run-changed-fixtures` unpack the SDK only if the
-change leaves them a file, which can be a companion module with no case.
+leave out, and the changed tests of the documents that they leave out. It
+has a longer limit and the same two failures. It is paused on the landing
+train, whose groups only compile for now, and runs only when it is
+dispatched. It and `run-changed-fixtures` unpack the SDK only if the change
+leaves them a file, which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
@@ -1549,10 +1556,12 @@ marks `output_flush` too, a process for each stream that `write` flushes
 
 On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
 the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
-adds or edits. Their cases still first run on main. CMake takes the files as
-`HGLRT_TEST_FILES` and refuses one that no test program has. Without a base to
-compare with, or where the change only removes such files, every test is built.
-A change to the library or to a test header alone is first built on main.
+adds or edits, and `runtime-changed-test` (`macos-runtime-changed-test`) runs
+their cases. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
+test program has. Without a base to compare with, or where the change only
+removes such files, every test is built and run. A landing group builds and runs
+none. A change to the library or to a test header alone is first built and
+tested on main.
 
 The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest

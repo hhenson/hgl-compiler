@@ -130,13 +130,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                item.statement.at,
-                format!("this statement {why}"),
-                "UNIT-14",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    item.statement.at,
+                    format!("this statement {why}"),
+                    "UNIT-14",
+                ));
+            }
             None => module.store.push(item.statement),
         }
     }
@@ -154,13 +156,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                bind.statement.at,
-                format!("this `bind` {why}"),
-                "SVC-11",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    bind.statement.at,
+                    format!("this `bind` {why}"),
+                    "SVC-11",
+                ));
+            }
             None => module.binds.push(bind.statement),
         }
     }
@@ -1308,19 +1312,21 @@ fn check_tests(module: &Module, diagnostics: &mut Diagnostics) {
     let mut first: HashMap<&str, Location> = HashMap::new();
     for test in &module.tests {
         match first.get(test.name.as_str()) {
-            Some(&earlier) => diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::TEST_DUPLICATE_NAME,
-                    test.at,
-                    format!(
-                        "module `{}` has two tests named `{}`",
-                        module.path, test.name
-                    ),
-                    "TST-2",
-                )
-                .with_related(earlier, "the other is here"),
-            ),
+            Some(&earlier) => {
+                diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::TEST_DUPLICATE_NAME,
+                        test.at,
+                        format!(
+                            "module `{}` has two tests named `{}`",
+                            module.path, test.name
+                        ),
+                        "TST-2",
+                    )
+                    .with_related(earlier, "the other is here"),
+                );
+            }
             None => {
                 first.insert(&test.name, test.at);
             }

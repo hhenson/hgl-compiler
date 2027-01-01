@@ -2,8 +2,7 @@
 //! `hgl_program` outside its `body` is checked, including integration tests and new files.
 //! Parser and rowan names are checked as tokens, including renamed imports
 //! and re-exports. The only exceptions are exact lines for comment text,
-//! the front end that `core_base.rs` runs for bundled core and for the driver's
-//! files, test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
+//! the reading of bundled core in `core_base.rs`, test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
 //! The check also covers `hgl_doc/src`, allowing only text-based SDOC
 //! layout helpers. The former accessors stay forbidden even through type
 //! inference (#1653). The lexical reader checks (#1553) apply to every
@@ -317,15 +316,15 @@ const ENTRIES: &[&str] = &[
     "files: &'a [ParsedFile],",
 ];
 
-/// The front end of bundled core and of the driver's files, run before any pass.
+/// The reading of bundled core, run before any pass.
 const CORE_BASE: &str = "src/core_base.rs";
 
-/// UNIT-11: exact lines that parse a file, for core here and for the program's
-/// own files in the driver, and that find core's tests to leave out (TST-14).
+/// UNIT-11: exact lines that read core's files, and that find core's tests to
+/// leave out (TST-14).
 /// Core's trees go only to `CoreInput::new` and `ParsedFile::new`.
 const CORE_PARSING: &[&str] = &[
     "use hgl_parser::ast::{AstNode, TestDecl};",
-    "use hgl_parser::{Entry, HasSpan, Limits, Parse, SyntaxNode, parse};",
+    "use hgl_parser::{Entry, HasSpan, Limits, SyntaxNode, parse_file};",
     "use crate::{CORE_FILES, CoreInput, ParsedFile};",
     "let omit = supplied_omissions(&tree.syntax());",
     "pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {",
@@ -340,14 +339,15 @@ const CORE_PARSING: &[&str] = &[
 const PARSING: &[&str] = &[
     "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
     "use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};",
-    "use hgl_parser::{Entry, Limits, parse};",
+    "use hgl_parser::{Entry, Limits};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
     "fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {",
     "pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {",
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
-    "let tree = parse(",
+    "let tree = hgl_parser::parse_file(",
+    "let tree = hgl_parser::parse_file(&sources, file, entry, Limits::default(), &mut diagnostics);",
     "let mut parsed = ParsedFile::new(file, &tree);",
     "let parsed_root = tree.syntax();",
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
@@ -1833,7 +1833,7 @@ mod tests {
         assert!(violations_in(PIPELINE, "let omitted = file.omit.as_slice();").is_empty());
     }
 
-    /// UNIT-11: only the front end's file may parse, on its exact lines,
+    /// UNIT-11: only core's own reader may parse, on its exact lines,
     /// and each of those lines is still there.
     #[test]
     fn core_is_parsed_on_exact_lines_of_its_own_file() {
