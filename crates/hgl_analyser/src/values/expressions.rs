@@ -10,6 +10,7 @@ use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
 use super::part_equalities::compare_constants;
 use crate::hir;
+use crate::near_names::among_unwritten;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
@@ -2900,7 +2901,16 @@ impl<'a> Typer<'a> {
                             format!("`{ty}` has no property `{}`", name.text.as_ref()),
                             "TYPE-16",
                         )
-                        .with_note(format!("it has {}", listed(&properties))),
+                        .with_note(format!("it has {}", listed(&properties)))
+                        .seeking(
+                            &name.text,
+                            among_unwritten(
+                                format!("`{ty}`"),
+                                "a property",
+                                properties.iter().map(|(property, _)| property),
+                                (node.owner, node.used),
+                            ),
+                        ),
                     );
                 }
                 arguments.push(hir::Argument {

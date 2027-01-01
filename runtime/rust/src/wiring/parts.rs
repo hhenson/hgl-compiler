@@ -181,9 +181,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         let now = entry.map(|(entry, _)| entry);
         let moved = std::mem::replace(&mut self.had, now) != now;
         // The stamp of a leaf that an earlier walk wrote is of this time too.
-        let edited = told.is_none_or(|news| {
-            news == News::Value && now.is_some_and(|entry| dict.edited_leaf(entry, nth.0))
-        });
+        let edited = now.is_some_and(|entry| dict.leaf_ticked(told, entry, nth.0));
         let leaf = entry.and_then(|(_, parts)| parts?.leaf(nth.0));
         let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {
             leaf.downcast_ref()
