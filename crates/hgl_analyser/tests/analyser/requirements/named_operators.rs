@@ -466,19 +466,44 @@ fn a_graphs_requirement_takes_a_temporal_candidate() {
     );
 }
 
-/// GEN-16b, GEN-10e, TYPE-12 (#5146). A value requirement on an
-/// atomic field can use the list payload only with a const candidate.
+/// GEN-16b, GEN-10e, TYPE-12 (#5146). Both a reflected field and an
+/// explicit atomic operand ask for a const candidate taking the payload.
 #[test]
-fn an_atomic_field_requires_a_value_candidate_for_its_payload() {
+fn an_atomic_operand_requires_a_value_candidate_for_its_payload() {
     for (kind, admitted) in [("const fn", true), ("fn", false)] {
-        let checked = module(&format!(
-            "struct Row {{ items: atomic<list<i64>> }}
+        for (guard, input) in [
+            (
+                "each T in field_types(S) { matches_items(T, T) -> bool }",
+                "Row",
+            ),
+            ("matches_items(atomic<S>, atomic<S>) -> bool", "list<i64>"),
+        ] {
+            let checked = module(&format!(
+                "struct Row {{ items: atomic<list<i64>> }}
 operator matches_items<T>(lhs: T, rhs: T) -> bool
-impl {kind} matches_items(lhs: list<i64>, rhs: list<i64>) -> bool => true
+impl {kind} matches_items<T>(lhs: list<T>, rhs: list<T>) -> bool => true
 operator matches_row<S>(lhs: S, rhs: S) -> bool
 impl const fn matches_row<S>(lhs: S, rhs: S) -> bool
-    requires each T in field_types(S) {{ matches_items(T, T) -> bool }} => true
-const fn check_row(row: Row) -> bool => matches_row(row, row)
+    requires {guard} => true
+const fn check_row(row: {input}) -> bool => matches_row(row, row)
+"
+            ));
+            checked.assert_operator_admission(admitted);
+        }
+    }
+}
+
+/// GEN-16b, TYPE-12 (#5146). A graph can select a temporal candidate
+/// for an atomic endpoint, but cannot give that candidate its payload.
+#[test]
+fn a_temporal_candidate_takes_the_atomic_endpoint_whole() {
+    for (input, admitted) in [("atomic<list<i64>>", true), ("list<i64>", false)] {
+        let checked = module(&format!(
+            "operator depth<T>(items: T) -> i64
+impl fn depth(items: {input}) -> i64 {{ when {{ return 1 }} }}
+operator watch<T>(items: T) -> i64
+impl fn watch<T>(items: T) -> i64 requires depth(T) -> i64 => 1
+fn observe(items: atomic<list<i64>>) -> i64 => watch(items)
 "
         ));
         checked.assert_operator_admission(admitted);

@@ -678,6 +678,9 @@ test compare_recursive_trees {{
     let rhs = Tree(value: 0, children: [Tree(value: 2)])
     assert declared(lhs)
     assert (lhs <=> rhs) == .less
+    assert lhs == lhs
+    assert !(lhs == rhs)
+    assert lhs < rhs
 }}
 "
     ));

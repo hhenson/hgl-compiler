@@ -25,7 +25,9 @@ impl Typer<'_> {
         let options = &requirement.asking.options;
         let mut found = options_of_operator(public, options);
         let said = found.iter().any(Option::is_some);
-        let supplied = requirement_inputs(public, &requirement.operands, options);
+        let supplied = requirement
+            .asking
+            .candidate_inputs(public, &requirement.operands);
         from_place(public, arrow, &supplied, &mut found);
         let Requested { place, unfit, .. } =
             self.output_requested(operator, public, found, &supplied, said);
@@ -1002,25 +1004,9 @@ pub(in crate::values) fn read_requirement(
         if !part.source_type() && !part.index_operand() {
             return None;
         }
-        let mut ty = written(&part)?;
-        // GEN-10e, GEN-16b, TYPE-12 (#5146). Resolve a field's atomic
-        // payload only for a value lookup. The same temporal flag limits
-        // requirement_candidates to impl const fn in that lookup.
-        if !temporal
-            && part.named_type()
-            && let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)
-            && call.enclosing_conditions().any(|node| {
-                over_fields(&node)
-                    && node
-                        .quantifier_name()
-                        .is_some_and(|name| Location::new(node.at().file, name.span) == *at)
-            })
-        {
-            ty = crate::values::held::ordinary_place(program, &ty).into_owned();
-        }
+        let ty = written(&part)?;
         operands.push((part, ty));
     }
-    // GEN-16c.3, GEN-16h.2. Result arrows and options keep the written type.
     let result = call.requirement_result(written)?;
     let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
