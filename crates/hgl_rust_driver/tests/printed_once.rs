@@ -1,6 +1,6 @@
 //! A graph as hgl-rust writes it, compiled with this test and wired. So what it prints is
-//! checked with no Cargo at hand. `the_program_that_prints_once_is_written_whole` of
-//! `hgl_rust` holds the text to what the transpiler writes for `printed_once.hgl` beside it.
+//! checked with no Cargo at hand. `tests/whole.rs` of `hgl_rust` holds the text to what the
+//! transpiler writes for `printed_once.hgl` beside it.
 
 // What the head of a generated crate allows, and its style is not checked.
 #![allow(

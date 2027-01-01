@@ -282,32 +282,6 @@ fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
     }
 }
 
-/// FN-3, FMT-6, #5776: a list of members that is a setting is kept as their positions, which
-/// two enums of one name can share. The key has the module of each.
-#[test]
-fn the_modules_of_listed_enums_tell_two_lifted_calls_apart() {
-    let side = |module: &str, members: &str, first: &str| {
-        format!(
-            "module {module}
-enum Side {{ {members} }}
-export fn labelled(span: duration) -> str {{
-    let labels: list<Side> = [Side.{first}]
-    return format(\"{{}} {{}}\", span, labels)
-}}
-"
-        )
-    };
-    let left = side("left", "buy, sell", "buy");
-    let right = side("right", "sell, buy", "sell");
-    let (output, said) = written(&[("left.hgl", &*left), ("right.hgl", &*right)]);
-    assert_eq!(said, [""; 0]);
-    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
-    let keys = keys_in(&text);
-    assert_eq!(keys.len(), 2, "{keys:?}");
-    assert!(keys[0].contains("left::Side"), "{keys:?}");
-    assert_eq!(keys[0].replace("left::Side", "right::Side"), keys[1]);
-}
-
 /// END-4, EXPR-2: the arguments of a call take a `temp` each, and the last of six can still
 /// ask whether the result was invalidated.
 #[test]

@@ -125,9 +125,8 @@ impl Writer<'_> {
         let apart = std::mem::replace(&mut self.apart, apart);
         self.around.push(selection.at);
         let (method, branches) = match selection.form {
-            Form::If if in_order(selection) => self.ordered_branches(selection, results, depth),
-            Form::If => self.condition_branches(selection, results, depth),
-            Form::Switch => self.case_branches(selection, results, depth),
+            Form::If if !in_order(selection) => self.condition_branches(selection, results, depth),
+            Form::If | Form::Switch => self.case_branches(selection, results, depth),
         };
         self.around.pop();
         self.abort = abort;
@@ -297,27 +296,8 @@ impl Writer<'_> {
         }
     }
 
-    /// The same for an `if` whose branches are wired [`in_order`]: a case for each.
-    fn ordered_branches(
-        &mut self,
-        selection: &Selection,
-        results: &[Type],
-        depth: usize,
-    ) -> (&'static str, String) {
-        let tab = indent(depth);
-        let mut cases = String::from("|cases| {\n");
-        for branch in &selection.branches {
-            let Key::Condition(holds) = branch.key else {
-                unreachable!("an `if` has a branch for true and one for false");
-            };
-            let body = self.branch(selection, branch, results, depth + 1);
-            let _ = writeln!(cases, "{tab}    cases.case({holds}, {body});");
-        }
-        let _ = write!(cases, "{tab}}}");
-        (switch_method(selection, results), cases)
-    }
-
-    /// The method for a `switch`, and the closure that adds its cases.
+    /// The method for a `switch`, or for an `if` whose branches are wired [`in_order`], and
+    /// the closure that adds its cases.
     fn case_branches(
         &mut self,
         selection: &Selection,
@@ -329,7 +309,9 @@ impl Writer<'_> {
         for branch in &selection.branches {
             let label = match &branch.key {
                 Key::Label(_, Some(LabelValue::Int(value))) => format!("case({value}, "),
-                Key::Label(_, Some(LabelValue::Bool(value))) => format!("case({value}, "),
+                Key::Condition(value) | Key::Label(_, Some(LabelValue::Bool(value))) => {
+                    format!("case({value}, ")
+                }
                 Key::Label(_, Some(LabelValue::Str(text))) => {
                     format!("case({STR}::from({text:?}), ")
                 }
@@ -343,7 +325,6 @@ impl Writer<'_> {
                 Key::Default => "default(".to_owned(),
                 // CTRL-6: the engine fails where no case matches.
                 Key::Unmatched => continue,
-                Key::Condition(_) => unreachable!("a `switch` has labels"),
             };
             let body = self.branch(selection, branch, results, depth + 1);
             let _ = writeln!(cases, "{tab}    cases.{label}{body});");
