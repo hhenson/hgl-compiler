@@ -202,8 +202,8 @@ test m::slices
 passed
 test m::cells
 eval 62
-cell 0 2026-03-01
-cell 2 2026-03-02
+cell 0 @2026-03-01
+cell 2 @2026-03-02
 ended
 passed
 test m::numbers

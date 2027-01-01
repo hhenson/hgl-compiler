@@ -5,7 +5,7 @@
 //!
 //! * the tokens cover the text exactly, in order, with no gap or overlap;
 //! * no token is `Unknown`;
-//! * lexing and literal validation report nothing.
+//! * lexing, which checks the values of literals too, reports nothing.
 //!
 //! A second test rewrites every item with Windows (CRLF) and classic Mac
 //! (CR) line breaks and checks that nothing but the line-break text changes.
@@ -21,7 +21,7 @@ mod spec;
 use std::fs;
 
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{Token, TokenKind, lex, literal};
+use hgl_lexer::{Token, TokenKind, lex};
 use hgl_source::{LineCol, SourceMap};
 use spec::{files_under, hgl_blocks, spec_root};
 
@@ -258,7 +258,6 @@ fn the_specification_corpus_lexes_cleanly() {
             .unwrap();
         let mut diagnostics = Diagnostics::new();
         let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
 
         // Lossless: each token starts where the last one ended, and the last
         // one ends at the end of the text.
@@ -343,7 +342,6 @@ fn observe(origin: &str, text: &str) -> (Vec<Observation>, usize) {
     let file = sources.add(origin, text).unwrap();
     let mut diagnostics = Diagnostics::new();
     let tokens: Vec<Token> = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
     let source = sources.file(file);
     let observations = tokens
         .iter()
