@@ -918,11 +918,13 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
+        let map: Vec<(Location, &Argument)> = (self.env.instance().iter())
+            .chain(self.flow.bound())
+            .map(|(declared, given)| (*declared, given))
+            .collect();
+        let read = crate::substitution::operand_types_placed(read, &map);
         let placed = read.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
+            map.iter()
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),

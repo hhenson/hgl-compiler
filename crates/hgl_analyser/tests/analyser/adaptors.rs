@@ -158,14 +158,14 @@ adaptor returning serves limit {
 }
 adaptor hooked serves limit {
     limit = 1
-    when true { } #! local:phase/adaptor.body SVC-10
+    when true { } #! phase/node.in_composition SVC-10
 }
 adaptor stateful serves limit {
-    state s: i64 = 1 #! local:phase/adaptor.body SVC-10
+    state s: i64 = 1 #! phase/node.in_composition SVC-10
     limit = 1
 }
 adaptor clocked serves limit {
-    inject clock #! local:phase/adaptor.body SVC-10
+    inject clock #! phase/node.in_composition SVC-10
     limit = 1
 }
 adaptor yielding serves limit {
