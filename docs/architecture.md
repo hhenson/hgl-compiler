@@ -307,7 +307,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery and the CLI source guard |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, the tests of `hgl_cli` and `hgl_rust_driver` | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard and the list of hgraph's records |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
@@ -332,6 +332,8 @@ does not see author-requested names, so a missing program fails its check.
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
+A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
+`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`

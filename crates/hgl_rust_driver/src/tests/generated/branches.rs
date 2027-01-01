@@ -9,10 +9,7 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn branch_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branch_parts.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branch_parts.txt"),
-    );
+    matches_its_record("branch_parts.txt");
 }
 
 /// CTRL-4, CTRL-13, CTRL-14, TIME-6, TYPE-7, TYPE-9, TYPE-14: an enum and a nullable in a
@@ -23,13 +20,10 @@ fn branch_parts_have_one_record_on_both_targets() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn results_have_one_record_on_both_targets() {
     ends_uncaught(
-        (
-            "results.hgl",
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/results.hgl"),
-        ),
+        "results.hgl",
         "test uncaught { eval beyond([2]) }",
         (7, "results.hgl:263: value.index_out_of_range"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/results.txt"),
+        "results.txt",
     );
 }
 
