@@ -224,7 +224,18 @@ pub fn held_value(
 /// value, and asks `matches` only of what none of those is. So a predicate
 /// that looks for one of those composite values itself never sees it.
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    contains_leaf(value, matches, true)
+    contains_leaf(value, matches, true, None)
+}
+
+/// [`contains_query`], or true where `types` holds of a type at any depth in
+/// `value`. It looks also inside two leaves, which `matches` is asked of too:
+/// what a type query binds, and the key whose place in a pack is asked.
+pub fn contains_part(
+    value: &ConstantValue,
+    types: &dyn Fn(&Type) -> bool,
+    matches: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    contains_leaf(value, matches, true, Some(types))
 }
 
 /// UNIT-13: a computed byte string is complete. Its source name serves
@@ -241,24 +252,40 @@ pub fn contains_unresolved_leaf(value: &ConstantValue) -> bool {
             )
         },
         false,
+        None,
     )
 }
 
+/// The walk of [`contains_query`], and with `types` that of [`contains_part`].
 fn contains_leaf(
     value: &ConstantValue,
     matches: &dyn Fn(&ConstantValue) -> bool,
     follow_octets: bool,
+    types: Option<&dyn Fn(&Type) -> bool>,
 ) -> bool {
-    let nested = |value: &ConstantValue| contains_leaf(value, matches, follow_octets);
+    let nested = |value: &ConstantValue| contains_leaf(value, matches, follow_octets, types);
+    let inside = |ty: &Type| {
+        ty.any_part(&|part| types.is_some_and(|test| test(part)), &|c| {
+            nested(&c.value)
+        })
+    };
     match value {
-        ConstantValue::Boxed(ty, value, _) => {
-            nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
-        }
+        ConstantValue::Boxed(ty, value, _) => nested(value) || inside(ty),
         ConstantValue::Struct(ty, fields) => {
-            fields.iter().any(|(_, value)| nested(value))
-                || ty.any_part(&|_| false, &|c| nested(&c.value))
+            fields.iter().any(|(_, value)| nested(value)) || inside(ty)
         }
-        ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
+        ConstantValue::Type(ty) => inside(ty),
+        ConstantValue::InstanceTypeQuery { bindings, .. } if types.is_some() => {
+            matches(value)
+                || bindings.iter().any(|(_, argument)| match argument {
+                    Argument::Type(ty) => inside(ty),
+                    Argument::Constant(constant) => nested(&constant.value),
+                    Argument::NoResult => false,
+                })
+        }
+        ConstantValue::PackKeyMembership { key, .. } if types.is_some() => {
+            matches(value) || nested(key)
+        }
         ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Compared(operand)
