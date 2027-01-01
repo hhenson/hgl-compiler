@@ -24,7 +24,7 @@ use crate::packs::Slot;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
-use crate::types::unwidened;
+use crate::types::{fixed_list_size, unwidened};
 use crate::work::{Work, note};
 
 /// EXPR-2, FN-15: sequence even one argument that can write a place.
@@ -293,7 +293,7 @@ impl Builder<'_, '_> {
             let reading = reads.iter().find(|read| read.parameter == index);
             let given = held.given.iter().position(|&p| p == position);
             // TYPE-10: taken as the fixed-size list that it is, and then grown.
-            let grows = !parameter.constant && fixed_for_unsized(program, &parameter.ty, &value.ty);
+            let grows = !parameter.constant && grows_list(&parameter.ty, &value.ty);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
             let mut from = if let Some(index) = given {
@@ -579,24 +579,20 @@ impl Builder<'_, '_> {
                 // `T?`" never valid. That of an `atomic<V?>` is its constant.
                 let silent_null = matches!(default.ty, Type::Nullable(_))
                     && written_optional(self.site.program, callee, index, parameter);
-                // TYPE-10: a fixed-size list is a constant of its own type.
-                let fixed = fixed_for_unsized(self.site.program, ty, &default.ty)
-                    .then(|| default.ty.clone());
                 let value = default_operand(index, default);
                 // TYPE-14: a `?` that marks omission is no part of what the
                 // constant publishes.
-                let held = fixed.as_ref().unwrap_or(ty);
-                let published = omission_removed(self.site.program, held).clone();
-                let constant = Wired::Constant {
-                    value,
-                    ty: published,
-                    silent_null,
-                };
-                let constant = self.push(at, constant, held, false);
-                Ok(match &fixed {
-                    Some(from) => self.grown(at, constant, from, ty),
-                    None => constant,
-                })
+                let published = omission_removed(self.site.program, ty);
+                Ok(self.push(
+                    at,
+                    Wired::Constant {
+                        value,
+                        ty: published.clone(),
+                        silent_null,
+                    },
+                    ty,
+                    false,
+                ))
             }
             // UNIT-8: omitted temporal null means silence, never a null tick.
             Some(_) => Ok(self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)),
@@ -700,13 +696,24 @@ pub(super) fn held_defaults(defaults: &[usize]) -> HashMap<usize, usize> {
 }
 
 /// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
-pub(super) fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool {
+fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool {
     matches!(
         (unwidened(parameter), omission_removed(program, given)),
         (
             Type::List { size: None, .. },
             Type::List { size: Some(_), .. }
         )
+    )
+}
+
+/// TYPE-10, TYPE-14: whether a connection of the type `given` is a fixed-size
+/// list, null or not, and a temporal parameter takes it as a growing one. A
+/// `list<T, unbounded>` grows already.
+fn grows_list(parameter: &Type, given: &Type) -> bool {
+    matches!(
+        (unwidened(parameter), unwidened(given)),
+        (Type::List { size: None, .. }, Type::List { size, .. })
+            if fixed_list_size(size.as_ref()).is_some()
     )
 }
 

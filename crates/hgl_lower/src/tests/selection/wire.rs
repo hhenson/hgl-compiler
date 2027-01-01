@@ -3,6 +3,7 @@
 use super::{At, program};
 use crate::selection::{Output, Step};
 use crate::tests::{lifted, returned};
+use crate::types::unwidened;
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -946,20 +947,22 @@ fn atomic_child_connection_widens_to_abstract_parent() {
 }
 
 /// TYPE-10, GEN-5d: a fixed-size list given to an unsized temporal input is
-/// one step before the call, in a graph's body, for an input already held and
-/// for a parameter's default.
+/// one step before the call, in a graph's body and for an input already held.
+/// A nullable one grows too (TYPE-14), and a `list<T, unbounded>` is given as
+/// it is.
 #[test]
 fn a_fixed_list_grows_at_an_unsized_temporal_input() {
     let program = program(&[(
         "m.hgl",
         "module m\n\
-         const L: list<i64, 2> = [4, 5]\n\
-         fn first(xs: list<i64> = L) -> i64 => xs[0]\n\
+         fn first(xs: list<i64>) -> i64 => xs[0]\n\
+         fn maybe(xs: list<i64>?) -> i64 { when { return 1 } }\n\
          fn given(p: list<i64, 2>) -> i64 => first(p)\n\
-         fn left_out() -> i64 => first()\n",
+         fn nullable(p: list<i64, 2>?) -> i64 => maybe(p)\n\
+         fn open_ended(p: list<i64, unbounded>) -> i64 => first(p)\n",
     )]);
-    let fixed = |ty: &Type| matches!(ty, Type::List { size: Some(_), .. });
-    let growing = |ty: &Type| matches!(ty, Type::List { size: None, .. });
+    let fixed = |ty: &Type| matches!(unwidened(ty), Type::List { size: Some(_), .. });
+    let growing = |ty: &Type| matches!(unwidened(ty), Type::List { size: None, .. });
     let at = At::new(&program, "given", 0);
     let run = wire::held_call(
         &at.site(false, true),
@@ -970,10 +973,11 @@ fn a_fixed_list_grows_at_an_unsized_temporal_input() {
         },
     )
     .unwrap();
-    for (steps, held) in [
-        (steps(&program, "given"), false),
-        (run.steps, true),
-        (steps(&program, "left_out"), false),
+    for (steps, held, count) in [
+        (steps(&program, "given"), false, 1),
+        (run.steps, true, 1),
+        (steps(&program, "nullable"), false, 1),
+        (steps(&program, "open_ended"), false, 0),
     ] {
         let grown = steps.iter().filter(|step| {
             matches!(
@@ -986,7 +990,7 @@ fn a_fixed_list_grows_at_an_unsized_temporal_input() {
                     && matches!(of, Operand::Input { index: 0 }) == held
             )
         });
-        assert_eq!(grown.count(), 1, "{steps:#?}");
+        assert_eq!(grown.count(), count, "{steps:#?}");
     }
 }
 

@@ -103,7 +103,6 @@ fn to_pack(p: list<f64, 2>) -> i64 => count_all<list<f64>>(p)
     let temporal = emit(&[(
         "m.hgl",
         "module m
-const L: list<f64, 2> = [1.0, 2.0]
 fn first(xs: list<f64>) -> f64 => xs[0]
 fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
 fn to_graph(p: list<f64, 2>) -> f64 => first(p)
@@ -112,7 +111,6 @@ fn same<T>(x: T) -> i64 => 1
 fn all<...Ts>(xs: ...Ts) -> i64 => 1
 fn to_written(p: list<f64, 2>) -> i64 => same<list<f64>>(p)
 fn to_pack(p: list<f64, 2>) -> i64 => all<list<f64>>(p)
-fn to_constant() -> f64 => node(L)
 ",
     )]);
     assert!(temporal.reported.is_empty(), "{:?}", temporal.reported);
@@ -121,7 +119,7 @@ fn to_constant() -> f64 => node(L)
     let grown = format!(
         "::hglrt::unsized_list<::hgraph::TSL<{element}>, ::hgraph::TSL<{element}, 2>>(wiring_, "
     );
-    assert_eq!(text.matches(&grown).count(), 5, "{text}");
+    assert_eq!(text.matches(&grown).count(), 4, "{text}");
 }
 
 /// EXPR-9, TYPE-10: a list of connections has a fixed length through

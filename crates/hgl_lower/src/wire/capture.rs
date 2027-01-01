@@ -1,7 +1,7 @@
 //! ERR-7: lower the ordinary and temporal inputs outside a capture,
 //! then lower its call in a separate graph with its own temporary names.
 
-use super::calls::{Order, Placed, core_collection, fixed_for_unsized};
+use super::calls::{Order, Placed, core_collection};
 use super::dispatch::Public;
 use super::mapping::{asks, names_path, problem};
 use super::{
@@ -255,8 +255,6 @@ impl Builder<'_, '_> {
                     } else if !lifted && !arg.is_connection() {
                         match &selector {
                             Some((slot, ty)) if argument.parameter == Some(*slot) => ty,
-                            // TYPE-10: the call inside the child grows it.
-                            _ if fixed_for_unsized(site.program, &parameter.ty, &arg.ty) => &arg.ty,
                             _ => &parameter.ty,
                         }
                     } else if !lifted && arg.widened {

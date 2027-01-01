@@ -123,11 +123,9 @@ test a_nullable_temporal_input_takes_either {
 }
 
 fn last(xs: list<i64> = L) -> i64 => xs[1]
-fn with_constant(a: i64) -> i64 => a + last(L)
 fn with_default(a: i64) -> i64 => a + last()
 
-test a_constant_and_a_default_are_taken {
-    assert eval with_constant(a: [1, 2]) == [6, 7]
+test a_temporal_default_is_taken {
     assert eval with_default(a: [1, 2]) == [6, 7]
 }
 

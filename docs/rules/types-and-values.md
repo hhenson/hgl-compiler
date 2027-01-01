@@ -607,7 +607,8 @@ analyser: partial
   connection until Core's reduction candidates allow it (#2995, hgl_core#748).
   An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
-  (#1046). A live
+  (#1046). A fixed-size constant that a call gives to a node's or a graph's
+  `list<T>` input is refused, where a default is taken (#5406). A live
   local list extent can pass source checking (#929).
 
 lowering: partial
@@ -632,8 +633,7 @@ hgraph: partial
   For a nullable fixed list in a value call, only a present payload is copied,
   including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
-- A fixed-size connection, constant or default given to an unsized input of a node
-  or a graph is the growing list of its positions (`wire::Wired::Unsized`,
+- A fixed-size connection given to an unsized input of a node or a graph is the growing list of its positions (`wire::Wired::Unsized`,
   `hglrt::unsized_list`), each with its own validity and ticks, so a whole read needs
   `valid` only (FN-3, TIME-1). A nullable one keeps its null (TYPE-14). Tested in
   `fixed_lists`, `nullable_collections` and `probe.fixed_list_parameters` (#1045, #2587).
