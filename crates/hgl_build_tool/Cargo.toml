@@ -39,6 +39,7 @@ nix = { version = "0.32", features = ["resource"] }
 proc-macro2.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true
+wait4.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["fs"] }
