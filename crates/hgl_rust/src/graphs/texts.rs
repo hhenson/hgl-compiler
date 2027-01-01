@@ -12,7 +12,8 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_analyser::instance_set::TypeKey;
+use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::simple::{enum_member, scalar_literal};
 use hgl_lower::wire::{Admits, Lifted, Operand};
@@ -170,16 +171,10 @@ impl Writer<'_> {
     }
 }
 
-/// The name of `ty` in the key of a shared node: two modules can each have a struct of one
-/// name.
-pub(super) fn named(ty: &Type) -> String {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => format!("{ty}@{module}.{declaration}"),
-        Type::Dict { key, value } => format!("dict<{key}, {}>", named(value)),
-        _ => ty.to_string(),
-    }
+/// The name of `ty` in the key of a shared node (FN-3): two modules can each have a struct
+/// of one name, which a list, a tuple or a generic argument can hold too.
+pub(super) fn named(program: &Program, ty: &Type) -> String {
+    let key = TypeKey::of(program, ty);
+    key.whole()
+        .map_or_else(|| format!("{key:?}"), str::to_owned)
 }

@@ -827,4 +827,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.
+- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share, a `let` or a `var`, lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.

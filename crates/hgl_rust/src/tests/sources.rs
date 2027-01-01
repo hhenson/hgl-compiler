@@ -85,6 +85,33 @@ fn passes() -> bool {
     assert!(text.contains("Some({ 7_i64 })"), "{text}");
 }
 
+/// SOURCE-4, EXPR-18: a `var` that outlives a `yield` is a field too, and its statement a
+/// write of that. Without a value a nullable is `null` again in each pass.
+#[test]
+fn a_variable_outlives_a_yield() {
+    let (text, said) = module(
+        r#"module m
+fn counter() -> i64 {
+    var x = 0
+    var word = "a"
+    while x < 3 {
+        var last: i64?
+        x += 1
+        word += "b"
+        yield 1us: x
+        if last == null { last = len(word) }
+        yield 1us: x
+    }
+}
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for part in ["self.x = 0_i64;", "self.word = ", "self.last = None;"] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    assert!(!text.contains("let mut self."), "{text}");
+}
+
 /// SOURCE-1, CAP-1, CAP-8: each hook asks the run where it uses a capability. The edit of a
 /// result with parts borrows the run, so its stages have a view beside that. Only a source
 /// that reads the wall clock is marked for it, and one that asks nothing has none of this.

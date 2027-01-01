@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::module;
+use crate::tests::{module, written};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -84,6 +84,11 @@ fn both(day: date) -> str => format(\"{:%m}\", day) + format(\"{:%Y}\", day)
 fn keys(source: &str) -> Vec<String> {
     let (text, said) = module(source);
     assert_eq!(said, [""; 0]);
+    keys_in(&text)
+}
+
+/// The same of the generated `text`.
+fn keys_in(text: &str) -> Vec<String> {
     text.split("\"format:")
         .skip(1)
         .map(|rest| rest.split_once("\", ").unwrap().0.to_string())
@@ -138,7 +143,7 @@ const fn listed(n: i64) -> str {
 "#,
     );
     assert!(said.is_empty(), "{said:?}");
-    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+    assert!(text.contains("text.push_str(&_appended)"), "{text}");
     assert!(!text.contains(".concat()"));
 }
 
@@ -164,7 +169,7 @@ const fn repeated(source: str, n: i64) -> str {
         "{text}"
     );
     assert!(text.contains("held.clone()"), "{text}");
-    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+    assert!(text.contains("text.push_str(&_appended)"), "{text}");
 }
 
 /// FMT-5, OPS-4: a part is written by the conversion that its own type selects, from
@@ -253,6 +258,84 @@ fn two(x: Two) -> str => format(\"{}\", x)
     );
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_ne!(keys[0], keys[1]);
+}
+
+/// FN-3, FMT-6: nor do two structs of one name share a node where a list, a tuple or a
+/// generic struct holds them, as the key has the module of each.
+#[test]
+fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
+    let (output, said) = written(&[
+        ("a.hgl", "module a\nexport struct Item { val: i64 }\n"),
+        ("b.hgl", "module b\nexport struct Item { qty: i64 }\n"),
+        (
+            "m.hgl",
+            r#"module m
+use a
+use b
+struct Held<T> { of: T }
+fn list_a(x: i64) -> str => format("{}", [a::Item(val: x)])
+fn list_b(x: i64) -> str => format("{}", [b::Item(qty: x)])
+fn tuple_a(x: i64) -> str => format("{}", (a::Item(val: x), x))
+fn tuple_b(x: i64) -> str => format("{}", (b::Item(qty: x), x))
+fn held_a(x: Held<a::Item>) -> str => format("{}", x)
+fn held_b(x: Held<b::Item>) -> str => format("{}", x)
+"#,
+        ),
+    ]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let keys = keys_in(&text);
+    assert_eq!(keys.len(), 6, "{keys:?}");
+    for pair in keys.chunks(2) {
+        assert!(pair[0].contains("a::Item"), "{pair:?}");
+        assert_eq!(pair[0].replace("a::Item", "b::Item"), pair[1]);
+    }
+}
+
+/// EXPR-18: what a `+=` adds can read the result of the node, whose name the text that is
+/// put together does not take.
+#[test]
+fn an_append_reads_the_result_of_its_node() {
+    let (text, said) = module(
+        r#"module m
+fn gathered(x: str) -> str {
+    inject out
+    when {
+        var text = ""
+        if valid(out) { text += out }
+        return text + x
+    }
+}
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("_appended.push_str(&("), "{text}");
+    assert!(text.contains("temp0.value()"), "{text}");
+    assert!(!text.contains("let mut temp0"), "{text}");
+}
+
+/// END-4, EXPR-2: the arguments of a call take a `temp` each, and the last of six can still
+/// ask whether the result was invalidated.
+#[test]
+fn a_late_argument_asks_whether_the_result_is_cleared() {
+    let (text, said) = module(
+        r#"module m
+fn shown(x: i64) -> str {
+    inject out
+    when {
+        if x < 0 {
+            invalidate(out)
+            return
+        }
+        return format("{}{}{}{}{}{}", 1, 2, 3, 4, 5, if x == 0 { return "zero" } else { "pos" })
+    }
+}
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, last) = text.split_once("let temp7: i64 = ").unwrap();
+    assert!(last.contains("if _cleared.get()"), "{text}");
+    assert!(!text.contains("temp7.get()"), "{text}");
 }
 
 /// OUT-1, OUT-2, DBG-2: `write` in value code, and as a node where a graph calls it. A

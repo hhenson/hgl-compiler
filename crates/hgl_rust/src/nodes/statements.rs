@@ -18,6 +18,10 @@ use crate::program::place;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
+/// The text that a `+=` adds, until it is whole. `temp0` is the output of a node, which
+/// what is added can read.
+const APPENDED: &str = "_appended";
+
 impl Writer<'_> {
     /// EXPR-18. Decide the representation at declaration time. Expression
     /// blocks start a separate scan, so an append there cannot change the
@@ -237,20 +241,20 @@ impl Writer<'_> {
                 } => {
                     let _ = writeln!(
                         text,
-                        "{tab}{{ let mut temp0 = ::std::string::String::new();"
+                        "{tab}{{ let mut {APPENDED} = ::std::string::String::new();"
                     );
                     for part in parts {
-                        let _ =
-                            writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
+                        let part = self.value(part, depth);
+                        let _ = writeln!(text, "{tab}{APPENDED}.push_str(&({part}));");
                     }
                     let name = self.name(*local);
                     if self.buffers.contains(local) {
-                        let _ = writeln!(text, "{tab}{name}.push_str(&temp0); }}");
+                        let _ = writeln!(text, "{tab}{name}.push_str(&{APPENDED}); }}");
                         continue;
                     }
                     let _ = writeln!(
                         text,
-                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
+                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &{APPENDED}].concat()); }}"
                     );
                 }
                 StatementKind::Append {

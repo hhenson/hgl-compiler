@@ -551,6 +551,19 @@ impl Writer<'_> {
                     let from = self.fitted(value, repr.as_ref(), DEPTH);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                 }
+                // EXPR-18. The field is there, so a `var` is a write of it. One with no
+                // value is written before it is read, and a nullable is `null` in each pass.
+                StatementKind::Var { local, value } if self.is_field(*local) => {
+                    let Some((repr, _)) = self.local_form(&self.bindings[*local].ty) else {
+                        unreachable!("a field has a form");
+                    };
+                    let from = match value {
+                        Some(value) => self.fitted(value, repr.as_ref(), DEPTH),
+                        None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
+                        None => continue,
+                    };
+                    let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                }
                 _ => {
                     let statements = vec![statement.clone()];
                     text.push_str(&self.block(&Block { statements }, DEPTH));
