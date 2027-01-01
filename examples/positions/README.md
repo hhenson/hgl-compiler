@@ -23,6 +23,8 @@ and not the whole book each time.
   [TIME-7][temporal]).
 - A position-book change carried whole to another node as
   `delta<dict<str, i64>>` ([TYPE-16][types]).
+- The properties of a change: an entry that it `updated`, read by its key,
+  and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -159,6 +161,38 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
+}
+```
+
+A node can read what a change says instead of the whole book: the entries
+that it updated, by their keys, and the keys that left
+([TYPE-16][types], [END-3][core-endpoints]):
+
+```hgl
+/** The new position in one instrument, where a change of the book moved it. */
+fn moved_position(book: dict<str, i64>, instrument: str) -> i64 {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, instrument) { return change.updated[instrument] }
+    }
+}
+
+/** How many instruments each change of the prices withdrew. */
+fn withdrawn(prices: dict<str, f64>) -> i64 {
+    when modified(prices) { return len(delta_value(prices).removed) }
+}
+```
+
+```hgl
+test a_change_says_what_moved_and_what_left {
+    assert eval moved_position(
+        book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],
+        instrument: ["AAPL"],
+    ) == [100, _, 60]
+    assert eval withdrawn(prices: [
+        {"AAPL": 10.0, "MSFT": 20.0},
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+    ]) == [0, 1]
 }
 ```
 
