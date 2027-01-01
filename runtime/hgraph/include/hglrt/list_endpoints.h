@@ -85,6 +85,21 @@ struct schema_value<hgraph::TSL<C, N>> {
 
 // ---- Children (TIME-1, TIME-9) --------------------------------------------
 
+namespace detail {
+
+/// The position that `index` names in a list of `Shape` that holds `held`
+/// positions, counted from the start (EXPR-3, EXPR-7).
+template <class Shape>
+i64 place_from_start([[maybe_unused]] std::size_t held, i64 index, std::source_location where) {
+    if constexpr (Shape::growing) {
+        return index >= 0 ? index : static_cast<i64>(list_position(index, held, where));
+    } else {
+        return static_cast<i64>(list_position(index, Shape::size, where));
+    }
+}
+
+} // namespace detail
+
 /// The position that `index` names in the temporal list `values`, a view or a
 /// child of one, counted from the start, and fails as `child` does. It reads the
 /// list's size alone, so it can be asked before a write extends the list
@@ -92,16 +107,8 @@ struct schema_value<hgraph::TSL<C, N>> {
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
 i64 list_place(const E& values, i64 index, std::source_location where = std::source_location::current()) {
-    using Shape = detail::list_schema<schema_of<E>>;
-    if constexpr (Shape::growing) {
-        if (index >= 0) {
-            return index;
-        }
-        const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-        return static_cast<i64>(detail::list_position(index, held, where));
-    } else {
-        return static_cast<i64>(detail::list_position(index, Shape::size, where));
-    }
+    const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
+    return detail::place_from_start<detail::list_schema<schema_of<E>>>(held, index, where);
 }
 
 /// `values[index]`, the child at `index` of the temporal list `values`, a
@@ -116,7 +123,8 @@ template <class E>
 auto child(const E& values, i64 index, std::source_location where = std::source_location::current()) {
     using View = std::remove_cvref_t<decltype(std::declval<const detail::viewed_t<E>&>()[std::size_t{}])>;
     const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-    const auto position = static_cast<std::uint64_t>(list_place(values, index, where));
+    const auto position = static_cast<std::uint64_t>(
+        detail::place_from_start<detail::list_schema<schema_of<E>>>(held, index, where));
     if constexpr (detail::staged_place<detail::viewed_t<E>>) {
         // TIME-7: what an evaluation holds of a fixed list has every position.
         return detail::viewed(values)[static_cast<std::size_t>(position)];

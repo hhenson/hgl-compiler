@@ -530,8 +530,9 @@ test a_position_or_an_entry_of_a_field_fails_where_the_field_was_invalidated {
     assert raises("value.write_after_invalidate") { eval wide(step: [6], i: [0]) }
 }
 
-# TIME-7, END-11: growing-list Reach::Known and Reach::Entry check invalidation
-# before extending the list or adding an entry (hgl-compiler#3183).
+# TIME-7, END-11: a write at a constant position of a growing list, as
+# `out[2] = 5`, or of a dictionary entry below one, as `out.rows[2]["a"] = 5`,
+# is checked before it extends the list or adds the entry (hgl-compiler#3183).
 struct RowBooks {
     rows: list<dict<str, i64>>
     ask: i64
