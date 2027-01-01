@@ -289,6 +289,12 @@ fn a_null_leaves_an_optional_atomic_field_out() {
         if let Some(from) = from {
             let withdrawn = format!("::hglrt::withdraw_part({from}, ");
             assert!(unit.contains(&withdrawn), "{place} = {value}:\n{unit}");
+            // Below an index or a key only a field with a value is reached.
+            assert_eq!(
+                unit.contains("[&] { if (::hglrt::fn_valid("),
+                place.contains('['),
+                "{place} = {value}:\n{unit}"
+            );
         }
     }
 }

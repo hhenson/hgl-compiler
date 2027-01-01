@@ -1363,11 +1363,15 @@ fn a_null_gives_a_left_out_field_no_value() {
         rejected(&format!(
             "\nfn node(v: list<i64>?) -> Trade {{ inject out\n when {{\n\
              invalidate(out.{field})\nout.{field} = {value}\n}} }}\n\
-             struct Trade {{\n tags: atomic<list<i64>>?\n note: str?\n}}\n"
+             struct Box<T> {{ value: T }}\n\
+             struct Trade {{\n tags: atomic<list<i64>>?\n note: str?\n \
+             box: Box<atomic<list<i64>>>?\n}}\n"
         ))
     };
     assert!(check("tags", "null").is_empty());
     assert!(check("tags", "v").is_empty());
     assert_eq!(check("tags", "[1]"), [6]);
     assert_eq!(check("note", "null"), [6]);
+    // TYPE-12: the field of the named type says that its `?` marks omission.
+    assert!(check("box", "null").is_empty());
 }

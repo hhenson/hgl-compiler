@@ -141,6 +141,7 @@ impl<'a> Typer<'a> {
                     Some(super::list_extent::Key { value, slot })
                 },
                 fields: &|ty| self.env.program.field_types(ty),
+                omission_removed: &|ty| super::omission_removed(self.env.program, ty).clone(),
                 locals: self.flow.locals(),
                 typed_lets: self.flow.typed_lets(),
                 out,

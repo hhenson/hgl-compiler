@@ -102,6 +102,7 @@ test a_position {
 
 # TIME-10, CTRL-13: a position of another list is sampled. Each field that holds a value
 # is given, one that both lists take from one connection too, and a lost one is removed.
+# TYPE-16: the update of a position in a list's delta is the delta of its element.
 fn shared_bid(second: bool, bid: i64, low: i64, high: i64) -> Level {
     let near: list<Level, 2> = [Level(bid: bid, ask: low), Level(bid: bid, ask: low)]
     let far: list<Level, 2> = [Level(bid: bid, ask: high), Level(bid: bid, ask: high)]

@@ -53,7 +53,7 @@ hgraph: partial
   This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
 - A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where an evaluation can hold the entry's writes (#4702, #5198): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, of a part of an entry, and of an entry that is or holds a growing list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
-- A null assigned to a field `V?` of `out`, V an atomic (`atomic<list<i64>>?`), takes the field's value, as it leaves the field out of a whole struct. It adds no list position and is no `invalidate`: a later write may give a value (TYPE-14, #5278). Tests: `demo.left_out_places`, `emit/out_places.rs`.
+- A null assigned to a field `V?` of `out`, V an atomic (`atomic<list<i64>>?`), takes the field's value, as it leaves the field out of a whole struct. It adds no list position and no key, and gives an unset dictionary no value. It is no `invalidate`: a later write may give a value (TYPE-14, #5278). Tests: `demo.left_out_places`, `emit/out_places.rs`.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
   A position at or past the end of a list that grows extends it, as a delta that

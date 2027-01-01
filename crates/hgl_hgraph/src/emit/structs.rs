@@ -1451,6 +1451,7 @@ impl Family for Structs {
             let written = emitter.expression(scope, value);
             let held = names::temporary("held", emitter.temporary());
             let admitted = emitter.admitted_part(&view, &path, &held);
+            let ty = omission_removed(emitter.program, &ty).clone();
             let published = emitter.temporal_publish(&ty, &view, &admitted, *at);
             let steps: Vec<String> = path.iter().map(ToString::to_string).collect();
             let withdrawn = withdrawn(emitter, OUT, &steps, *at);
