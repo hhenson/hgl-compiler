@@ -50,7 +50,11 @@ const WRITTEN: &[&str] = &[
     "_called",
     "_graph",
     "_input_woke",
+    "_left",
+    "_right",
     "_run",
+    "_seen",
+    "_started",
     "_timer_woke",
     "at",
     "cases",
@@ -99,6 +103,7 @@ fn kept(name: &str) -> bool {
     let numbered = [
         TEMPORARY,
         INPUT,
+        CELL,
         MEMBER,
         ANONYMOUS,
         "default_arg_",
@@ -163,6 +168,17 @@ pub(crate) fn anonymous(number: usize) -> String {
 pub(crate) fn input(number: usize) -> String {
     format!("{INPUT}{number}")
 }
+
+/// What the name of a value that a test works out for a trace begins with.
+const CELL: &str = "cell";
+
+/// The name of such a value, `number` of the test.
+pub(crate) fn cell(number: usize) -> String {
+    format!("{CELL}{number}")
+}
+
+/// The start of the run at hand, in microseconds from 1970.
+pub(crate) const STARTED: &str = "_started";
 
 /// The name of each local of a body, by its place there. Two locals with one
 /// HGL name are in blocks beside each other (UNIT-12), and share the Rust one.

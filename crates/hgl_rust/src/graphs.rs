@@ -293,6 +293,8 @@ pub(crate) struct Writer<'a> {
     ahead_count: usize,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
+    /// What the trace at hand needs that the test works out (TST-5, TST-7).
+    computed: test_body::Computed,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -330,6 +332,7 @@ impl<'a> Writer<'a> {
             ahead: HashMap::new(),
             ahead_count: 0,
             unknown_start: false,
+            computed: test_body::Computed::default(),
             nodes: String::new(),
             node_count: 0,
             member_count: 0,

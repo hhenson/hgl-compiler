@@ -3,6 +3,7 @@
 //! runs a program of them.
 
 use hgl_diagnostics::Diagnostics;
+use hgl_parser::Limits;
 
 use crate::tests::{lowering, module};
 use crate::transpile;
@@ -131,14 +132,28 @@ fn spread(quote: Quote) -> i64
     );
 }
 
-/// What the target does not write of each test of `files`, by the name of the test.
+/// What the target does not write of each test of `files`, by the name of the test. It works on
+/// a thread with the stack that `hgl` has: core nests some expressions deeply, and a test's own
+/// thread has 2 MiB.
 pub(super) fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-    // Some of core's runs fail admission on purpose, so what lowering says is left.
-    let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
-    let tests = output.tests.into_iter();
-    tests
-        .map(|test| (test.name, test.blocked.map(|report| report.message)))
-        .collect()
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(Limits::default()))
+            .spawn_scoped(scope, || {
+                // Some of core's runs fail admission on purpose, so what lowering says is left.
+                let (output, _) =
+                    lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
+                let tests = output.tests.into_iter();
+                tests
+                    .map(|test| (test.name, test.blocked.map(|report| report.message)))
+                    .collect()
+            })
+            .expect("a thread starts");
+        // A failed assertion carries on here, as if there had been no thread.
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// TIME-5: each of core's cases that needs a hook is written whole, or names the next form
