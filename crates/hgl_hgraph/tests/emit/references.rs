@@ -333,7 +333,11 @@ export fn twice(low: {ty}, ref high: {ty}) -> ref {ty} {{
         in_order(
             &unit,
             &[
+                "::hglrt::FollowedInput designates_{state_.modify().designates_};",
                 "const auto refresh_ = ::hglrt::after_eval([&]",
+                // A write or a clear decides over the refresh, a repeat too.
+                "if (designates_.written())",
+                "::hglrt::publish_designation(out_, ::hglrt::designation(designated_00_));",
                 "::hglrt::ReferenceEvaluation<decltype(out_)> reference_evaluation_{out_};",
                 "reference_evaluation_.run([&](auto& out_) {",
                 "designates_ = 0;",

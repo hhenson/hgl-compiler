@@ -426,7 +426,8 @@ fn route(cmd: i64, live: i64, ref sampled: i64, ref other: i64) -> ref i64 {
     }
 }
 
-fn through(cmd: i64, on_b: bool, a: i64, b: i64) -> ref i64 {
+# A graph passes the designation on, and its result takes no `ref` (FN-16).
+fn through(cmd: i64, on_b: bool, a: i64, b: i64) -> i64 {
     let selected = pick(on_b, a, b)
     return route(cmd, selected, selected, b)
 }
@@ -669,7 +670,8 @@ test a_failure_after_the_route_changed {
 
 # ERR-8.3: the same with the default restart. The selector moves to B at 2, where
 # both inputs tick and the new part fails after the same writes. The reader has
-# B's price where the selector is followed, and A's where A is sampled.
+# B's price where the selector is followed, and A's where A is sampled. The
+# binding that the failed part left is checked in `references_tests.cpp`.
 fn restarted_price(cmd: i64, divisor: i64, on_b: bool, a: i64, b: i64) -> i64 {
     let seen = capture(live_or_saved, cmd, divisor, b, pick(on_b, a, b), a)
     return copied(seen.value)

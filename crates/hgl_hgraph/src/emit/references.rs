@@ -408,18 +408,18 @@ impl Emitter<'_> {
         }
         let indent = INDENT.repeat(2);
         let inner = INDENT.repeat(3);
+        let lib = runtime::NAMESPACE;
         let mut text = format!(
             "{indent}// FN-16: the input the `ref` result follows, kept in the node's state.\n\
-             {indent}::hgraph::Int& {DESIGNATES} = {STATE}.modify().{DESIGNATES};\n\
+             {indent}::{lib}::FollowedInput {DESIGNATES}{{{STATE}.modify().{DESIGNATES}}};\n\
              {indent}// FN-16: \"Readers follow a later rebinding of that endpoint without\n\
              {indent}// waking the node for it\". The refresh runs as `eval` ends, so that\n\
              {indent}// a handler's designation of this wake is the one a reader observes,\n\
              {indent}// and the designation the node held is not published first (TIME-10).\n"
         );
-        let lib = runtime::NAMESPACE;
         text.push_str(&format!(
             "{indent}[[maybe_unused]] const auto {REFRESH} = ::{lib}::after_eval([&]\n{indent}{{\n\
-             {inner}if ({OUT}.modified())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+             {inner}if ({DESIGNATES}.written())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
         ));
         for (place, (followed, _)) in designated.followed.iter().enumerate() {
             let view = followed.follower();
@@ -439,7 +439,7 @@ impl Emitter<'_> {
                 // designation and keep following the selected path.
                 text.push_str(&format!(
                     "{inner}if ({DESIGNATES} == {place} && (::{lib}::ticked({view}) || !{view}.valid()))\n{inner}{{\n\
-                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
+                     {inner}{INDENT}::{lib}::publish_designation({OUT}, ::{lib}::designation({view}));\n{inner}}}\n"
                 ));
             }
         }

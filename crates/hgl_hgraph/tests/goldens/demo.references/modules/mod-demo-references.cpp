@@ -239,24 +239,24 @@ struct impl_
     {
         [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{flag_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         // FN-16: the input the `ref` result follows, kept in the node's state.
-        ::hgraph::Int& designates_ = state_.modify().designates_;
+        ::hglrt::FollowedInput designates_{state_.modify().designates_};
         // FN-16: "Readers follow a later rebinding of that endpoint without
         // waking the node for it". The refresh runs as `eval` ends, so that
         // a handler's designation of this wake is the one a reader observes,
         // and the designation the node held is not published first (TIME-10).
         [[maybe_unused]] const auto refresh_ = ::hglrt::after_eval([&]
         {
-            if (out_.modified())
+            if (designates_.written())
             {
                 return;
             }
             if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))
             {
-                out_.set(::hglrt::designation(designated_01_));
+                ::hglrt::publish_designation(out_, ::hglrt::designation(designated_01_));
             }
             if (designates_ == 1 && (::hglrt::ticked(designated_02_) || !designated_02_.valid()))
             {
-                out_.set(::hglrt::designation(designated_02_));
+                ::hglrt::publish_designation(out_, ::hglrt::designation(designated_02_));
             }
         });
         if (!(::hglrt::ticked(flag_hgl, input_loss_0_)))
@@ -375,24 +375,24 @@ struct impl_
     {
         [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{idx_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         // FN-16: the input the `ref` result follows, kept in the node's state.
-        ::hgraph::Int& designates_ = state_.modify().designates_;
+        ::hglrt::FollowedInput designates_{state_.modify().designates_};
         // FN-16: "Readers follow a later rebinding of that endpoint without
         // waking the node for it". The refresh runs as `eval` ends, so that
         // a handler's designation of this wake is the one a reader observes,
         // and the designation the node held is not published first (TIME-10).
         [[maybe_unused]] const auto refresh_ = ::hglrt::after_eval([&]
         {
-            if (out_.modified())
+            if (designates_.written())
             {
                 return;
             }
             if (designates_ == 0 && (::hglrt::ticked(designated_01_0_) || !designated_01_0_.valid()))
             {
-                out_.set(::hglrt::designation(designated_01_0_));
+                ::hglrt::publish_designation(out_, ::hglrt::designation(designated_01_0_));
             }
             if (designates_ == 1 && (::hglrt::ticked(designated_01_1_) || !designated_01_1_.valid()))
             {
-                out_.set(::hglrt::designation(designated_01_1_));
+                ::hglrt::publish_designation(out_, ::hglrt::designation(designated_01_1_));
             }
         });
         if (!(::hglrt::ticked(idx_hgl, input_loss_0_)))

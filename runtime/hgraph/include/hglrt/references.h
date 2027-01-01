@@ -245,14 +245,67 @@ bool fn_all_valid(const E& reference) {
     return fn_valid(reference);
 }
 
+/// Gives the `ref` result `out` the designation `reference`, or hgraph no write
+/// where the result holds it already (TIME-7). An expired target compares equal
+/// to none, so a copy of what is held is asked first whether it still has one:
+/// the loss is a change that the result has not published (TIME-10).
+template <class O>
+void publish_designation(const O& out, const hgraph::TimeSeriesReference& reference) {
+    if (fn_valid(out)) {
+        hgraph::TimeSeriesReference before = out.value().template checked_as<hgraph::TimeSeriesReference>();
+        if (!before.release_expired_peers() &&
+            (before == reference || (before.is_empty() && reference.is_empty()))) {
+            return;
+        }
+    }
+    out.set(reference);
+}
+
+namespace detail {
+
+/// A `ref` result as a refresh writes it: a repeat is no write.
+template <class O>
+struct RefreshedReference {
+    const O& out;
+
+    void set(const hgraph::TimeSeriesReference& reference) const { publish_designation(out, reference); }
+};
+
+} // namespace detail
+
+/// The input a `ref` result follows, in one evaluation of its node (FN-16).
+/// The number is the node's state, -1 for none, and each write or clear of the
+/// result assigns it. One that did decides over the refresh of that
+/// evaluation, also where it gave the designation held before (TIME-7).
+class FollowedInput {
+  public:
+    explicit FollowedInput(i64& state) : state_(state) {}
+    FollowedInput(const FollowedInput&) = delete;
+
+    FollowedInput& operator=(i64 input) {
+        state_ = input;
+        written_ = true;
+        return *this;
+    }
+
+    /// Whether a handler of this evaluation wrote or cleared the result.
+    [[nodiscard]] bool written() const { return written_; }
+
+    friend bool operator==(const FollowedInput& followed, i64 input) { return followed.state_ == input; }
+
+  private:
+    i64& state_;
+    bool written_{};
+};
+
 /// The evaluation of a node that can write its `ref` result more than once
 /// (TIME-7, END-5, FN-16). It stands for `out_` in the handlers, takes each
 /// designation and each clear in order, and gives hgraph the last of them once,
 /// when the handlers have ended or one has failed (ERR-8). A repeat of the
 /// designation that the result held before gives hgraph no write, and the first
-/// write after a live target expired is one (TIME-10). Which input the result follows from here is the node's state.
-/// Each write sets it, a repeat too, so a later rebinding moves the result by
-/// the input written last.
+/// write after a live target expired is one (TIME-10). Which input the result
+/// follows from here is the node's state (`FollowedInput`). Each write sets it, a
+/// repeat too, so a later rebinding moves the result by the input written last.
 template <class O>
 class ReferenceEvaluation {
   public:
@@ -289,9 +342,7 @@ class ReferenceEvaluation {
     void run(F&& handlers) {
         detail::run_and_commit(*this, handlers, [this] {
             if (held_) {
-                if (!repeats(*held_)) {
-                    output_.set(*held_);
-                }
+                publish_designation(output_, *held_);
             } else if (cleared_ && fn_valid(output_)) {
                 fn_invalidate(output_);
             }
@@ -299,20 +350,6 @@ class ReferenceEvaluation {
     }
 
   private:
-    /// Whether the result holds `reference` already. An expired target compares
-    /// equal to none, so a copy is asked first whether it still holds one: the
-    /// loss is a change that the result has not published (TIME-10).
-    [[nodiscard]] bool repeats(const hgraph::TimeSeriesReference& reference) const {
-        if (!fn_valid(output_)) {
-            return false;
-        }
-        hgraph::TimeSeriesReference before = output_.value().template checked_as<hgraph::TimeSeriesReference>();
-        if (before.release_expired_peers()) {
-            return false;
-        }
-        return before == reference || (before.is_empty() && reference.is_empty());
-    }
-
     const O& output_;
     mutable std::optional<hgraph::TimeSeriesReference> held_;
     bool cleared_{};
@@ -450,9 +487,11 @@ struct KeyDesignation {
 
 /// Refresh the selected key after a dictionary membership or binding
 /// change. A missing key can receive a binding without running user code.
+/// A designation that stays is no write.
 template <class Dictionary, class Out>
 void refresh_key_designation(Dictionary& dictionary, KeyDesignation& held, const Out& out) {
-    detail::select_entry<typename Dictionary::key_type>(dictionary, held.key.view(), held.watch, out, true);
+    detail::select_entry<typename Dictionary::key_type>(dictionary, held.key.view(), held.watch,
+                                                        detail::RefreshedReference<Out>{out}, true);
 }
 
 /// A `return` or `out =` chooses a key once, then follows that logical
@@ -461,7 +500,7 @@ template <class Dictionary, class Out>
 void designate_key(Dictionary& dictionary, const typename Dictionary::key_type& key,
                    KeyDesignation& held, const Out& out) {
     held.key = hgraph::Value{key};
-    refresh_key_designation(dictionary, held, out);
+    detail::select_entry<typename Dictionary::key_type>(dictionary, held.key.view(), held.watch, out, true);
 }
 
 namespace detail {
@@ -496,11 +535,12 @@ void select_element(const hgraph::TSLInputView& list, i64 index, const Out& out)
 /// growing list `list`, after the list grew, shrank or was bound again
 /// (FN-16: "Readers follow a later rebinding of that endpoint"). An index
 /// below zero is counted from the end the list has now, so that `xs[-1]`
-/// moves to the new last position when `xs` grows (TIME-10).
+/// moves to the new last position when `xs` grows (TIME-10). A designation that
+/// stays is no write.
 template <class List, class Out>
 void refresh_element_designation(const List& list, const i64& held, const Out& out) {
     const hgraph::TSLInputView& view = list;
-    detail::select_element(view, held, out);
+    detail::select_element(view, held, detail::RefreshedReference<Out>{out});
 }
 
 /// `return items[idx]` of a growing list: `index` is read once, as a key is,
@@ -512,7 +552,8 @@ void refresh_element_designation(const List& list, const i64& held, const Out& o
 template <class List, class Out>
 void designate_element(const List& list, i64 index, i64& held, const Out& out) {
     held = index;
-    refresh_element_designation(list, held, out);
+    const hgraph::TSLInputView& view = list;
+    detail::select_element(view, held, out);
 }
 
 /// `values[index]` of a growing list in a graph, by a node of its own
