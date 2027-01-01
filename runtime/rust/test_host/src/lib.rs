@@ -195,22 +195,24 @@ impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
     }
 }
 
-// TYPE-9. A node of the result's own feeds the recorder here too.
-impl<V: Stored + Told + Default + PartialEq, D: Described> Recorded for AtomicRecord<V, D> {
+// TYPE-9. One value, told with the names of its parts.
+impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
     type Cell = Self;
 
     fn text(&self) -> String {
         self.to_text()
     }
 
-    fn observe(_: &mut Wiring, _: Held) {}
+    fn observe(wiring: &mut Wiring, _: Held) {
+        wiring.record_atomic::<V, D>();
+    }
 }
 
-impl<V: Stored + Told + Default + PartialEq, D: Described> Cell for AtomicRecord<V, D> {
+impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
     type Of = Self;
 
     fn met_by(&self, seen: &Self) -> bool {
-        self == seen
+        seen.meets(self)
     }
 
     fn cell_text(&self) -> String {

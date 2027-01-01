@@ -281,12 +281,6 @@ impl Writer<'_> {
                             wired,
                             "{pad}let parts = {parts};\n{pad}<{result}>::record(wiring, parts);"
                         );
-                    } else if matches!(ty, Type::Atomic(_)) {
-                        // TYPE-9. The record has the names of the parts of the one value.
-                        let _ = writeln!(
-                            wired,
-                            "{pad}let whole = {connection};\n{pad}<{result}>::record(wiring, whole);"
-                        );
                     } else {
                         let _ = writeln!(wired, "{pad}wiring.result({connection});");
                     }

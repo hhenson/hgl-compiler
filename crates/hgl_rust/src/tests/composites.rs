@@ -220,6 +220,96 @@ test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
     );
 }
 
+/// TYPE-9, TYPE-10, EXPR-7: a graph reads a list out of an `atomic` that value code's form
+/// holds, a fixed one in the form of its own connection, and a literal index of one that
+/// grows is looked up at each publication. A set and a dictionary have a trace and a record.
+#[test]
+fn a_graph_reads_the_lists_of_an_atomic_struct() {
+    let (text, said) = module(
+        "module m
+struct Mixed {
+    fixed: list<i64, 2>
+    growing: list<i64>
+    tags: set<str>
+    sizes: dict<str, i64>
+}
+fn first(m: atomic<Mixed>) -> i64 => m.fixed[0]
+fn last(m: atomic<Mixed>) -> i64 => m.growing[-1]
+fn same(m: atomic<Mixed>) -> atomic<Mixed> => m
+test t { assert eval same([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})]) == [Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})] }
+",
+    );
+    assert_eq!(
+        said,
+        ["2: the field `growing: list<i64>` of the struct `Mixed`"]
+    );
+    holds(
+        &text,
+        &[
+            "out.write(::hgl_engine::composite::engine::<::hgl_engine::composite::Row<i64, 2>, \
+             ::std::vec::Vec<i64>>(whole.first.clone()))",
+            "::hgl_engine::composite::place_of(whole.len(), -1)",
+            "\"value.index_out_of_range\"",
+            "::hgl_engine::collections::set(::std::vec![",
+            "::hgl_engine::collections::dict(::std::vec![(",
+            "Kind::Set",
+            "Kind::Dict",
+        ],
+    );
+}
+
+/// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
+/// is not written, and the key of an entry is evaluated once for a nullable part of it.
+#[test]
+fn a_nullable_field_evaluates_what_it_is_given_once() {
+    let (text, said) = module(
+        "module m
+struct Noted {
+    bid: i64
+    note: str?
+}
+fn named(book: dict<i64, Noted>, key: i64) -> str? {
+    when {
+        var at = key
+        return book[{
+            at += 1
+            at
+        }].note
+    }
+}
+fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, read) = text.split_once("let temp40 = book.parts(").unwrap();
+    let (key, read) = read
+        .split_once("::optional(&temp40, temp40.rest.first)")
+        .unwrap();
+    assert!(
+        !key.contains("temp40.") && !read.contains("book.parts("),
+        "{text}"
+    );
+    assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
+    let (_, said) = module(
+        "module m
+struct Noted {
+    bid: i64
+    note: str?
+}
+fn counted(x: i64) -> Noted {
+    state seen: i64 = 0
+    when {
+        return delta<Noted>(bid: x, note: {
+            seen += 1
+            null
+        })
+    }
+}
+",
+    );
+    assert_eq!(said, ["9: this change of a nullable field"]);
+}
+
 /// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
 /// given a whole with its lists as any list.
 #[test]
@@ -251,7 +341,7 @@ fn lifted(book: Book) -> i64 => total(book)
     holds(
         &text,
         &[
-            "::hgl_engine::composite::optional(&book, book.first)",
+            "{ let temp40 = book; ::hgl_engine::composite::optional(&temp40, temp40.first) }",
             "let mut held: ::hgl_engine::composite::Both<::std::option::Option<\
              ::hgl_engine::types::Str>, ::hgl_engine::composite::Both<::std::vec::Vec<i64>, \
              ()>> = ::hgl_engine::composite::ordinary::<",

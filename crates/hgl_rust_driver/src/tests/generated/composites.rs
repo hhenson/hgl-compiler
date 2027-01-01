@@ -113,6 +113,15 @@ fn two(a: Packet<i64>, b: Packet<str>) -> tuple<i64, str> => (number(a), label(b
 fn rung(l: Ladder) -> i64 => l.rungs[1].price
 fn rungs(one: Level, two: Level) -> i64 => rung(Ladder(rungs: [one, two]))
 fn wide(b: atomic<Ladder>) -> i64 => b.rungs[1].price
+struct Mixed {
+    fixed: list<i64, 2>
+    growing: list<i64>
+    tags: set<str>
+    sizes: dict<str, i64>
+}
+fn first(m: atomic<Mixed>) -> i64 => m.fixed[0]
+fn last(m: atomic<Mixed>) -> i64 => m.growing[-1]
+fn same(m: atomic<Mixed>) -> atomic<Mixed> => m
 
 test branches {
     assert eval chosen(on: [true, false], a: [Book(side: Side.buy, levels: [1, 2]), _], b: [Book(side: Side.buy, levels: [3, 4]), _]) == [2, 4]
@@ -126,6 +135,14 @@ test casts { assert eval cast_back([Packet<i64>(value: 1, levels: [5, 6])]) == [
 test applications {
     assert eval two([Packet<i64>(value: 1, levels: [5, 6])], [Packet<str>(value: \"s\", levels: [7, 8])]) == [(1, \"s\")]
 }
+test collections_in_an_atomic {
+    assert eval first([Mixed(fixed: [1, 2], growing: [3, 4], tags: {\"a\",}, sizes: {\"b\": 3})]) == [1]
+    assert eval last([Mixed(fixed: [1, 2], growing: [3, 4], tags: {\"a\",}, sizes: {\"b\": 3})]) == [4]
+    assert eval same([Mixed(fixed: [1, 2], growing: [], tags: {\"a\", \"c\"}, sizes: {\"b\": 3, \"d\": 4})]) == [Mixed(fixed: [1, 2], growing: [], tags: {\"c\", \"a\"}, sizes: {\"d\": 4, \"b\": 3})]
+    assert raises(\"value.index_out_of_range\") {
+        eval last([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {:})])
+    }
+}
 test lists_of_structs {
     assert eval rungs([Level(price: 1)], [Level(price: 2)]) == [2]
     assert eval wide([Ladder(rungs: [Level(price: 3), Level(price: 4)]), Ladder(rungs: [Level(price: 3), Level(price: 4)])]) == [4, 4]
@@ -135,7 +152,7 @@ test lists_of_structs {
     let file = directory.path().join("m.hgl");
     fs::write(&file, source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
-    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 6]);
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 7]);
 }
 
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a

@@ -312,7 +312,7 @@ pub(crate) enum Held {
 }
 
 /// TYPE-9. The Rust type of the value that an `atomic` of `whole` publishes, a struct, a
-/// tuple or a fixed list, and how that lies. `None` where neither form has it.
+/// tuple or a list, and how that lies. `None` where neither form has it.
 pub(crate) fn atomic_type(program: &Program, whole: &Type) -> Option<(String, Held)> {
     if let Some(shape) = Shape::of(program, whole) {
         return Some((shape.value(), Held::Engine));
@@ -323,7 +323,7 @@ pub(crate) fn atomic_type(program: &Program, whole: &Type) -> Option<(String, He
             ..
         } => !fields_of(program, whole)?.is_empty(),
         Type::Tuple(positions) => !positions.is_empty(),
-        Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
+        Type::List { .. } => true,
         _ => false,
     };
     // `ordinary_type` is asked first: it ends for a struct that holds itself.

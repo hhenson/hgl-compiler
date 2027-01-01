@@ -14,20 +14,32 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 use super::entries::{element, struct_text, tuple_text};
 use super::{Both, Described, Kind, Names, Row};
-use crate::memory::{In, Out, Stored};
-use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
+use crate::collections::{dict_literal, set_literal, sorted};
+use crate::memory::Stored;
 use crate::stored::registered;
 use crate::types::{Member, Str, Value};
-use crate::wiring::{Wire, Wiring};
 
 /// A value that a record can tell within another (`docs/architecture/runner.md`).
-pub trait Told: Clone {
+pub trait Told: Clone + PartialEq {
     /// Its text, with the names that its type does not have.
     fn told(&self, names: &Names) -> String;
 
     /// The texts of the members of a struct or a tuple, this one's and those after it.
     #[doc(hidden)]
     fn members(&self, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
+
+    /// Whether it is equal to `other`, where a set and a dictionary in either promise no
+    /// order (OPS-2).
+    #[doc(hidden)]
+    fn same(&self, other: &Self, _: &Names) -> bool {
+        self == other
+    }
+
+    /// The same of the members of a struct or a tuple.
+    #[doc(hidden)]
+    fn same_members(&self, _: &Self, _: &[(&'static str, Names)]) -> bool {
+        true
+    }
 }
 
 macro_rules! scalars {
@@ -68,11 +80,55 @@ impl<T: Told> Told for Option<T> {
             None => "null".to_owned(),
         }
     }
+
+    fn same(&self, other: &Self, names: &Names) -> bool {
+        match (self, other) {
+            (Some(one), Some(other)) => one.same(other, names),
+            (one, other) => one.is_none() && other.is_none(),
+        }
+    }
 }
 
+/// An entry of a dictionary, whose `names` are those of its key and its value.
+impl<K: Told, V: Told> Told for (K, V) {
+    fn told(&self, names: &Names) -> String {
+        let [(_, key), (_, value)] = names.parts else {
+            panic!("a dictionary names its key and its value");
+        };
+        format!("{}: {}", self.0.told(key), self.1.told(value))
+    }
+
+    fn same(&self, other: &Self, names: &Names) -> bool {
+        let [(_, key), (_, value)] = names.parts else {
+            panic!("a dictionary names its key and its value");
+        };
+        self.0.same(&other.0, key) && self.1.same(&other.1, value)
+    }
+}
+
+/// A list, a set or the entries of a dictionary, as the names say.
 impl<T: Told> Told for Vec<T> {
     fn told(&self, names: &Names) -> String {
-        list_text(self, names)
+        let texts = |of: &Names| sorted(self.iter().map(|part| part.told(of)).collect());
+        match names.kind {
+            Kind::Set => set_literal(&texts(element(names))),
+            Kind::Dict => dict_literal(&texts(names)),
+            _ => list_text(self, names),
+        }
+    }
+
+    fn same(&self, other: &Self, names: &Names) -> bool {
+        // Each member and each key is there once.
+        let held = |of: &Names| {
+            let mut parts = self.iter();
+            parts.all(|part| other.iter().any(|held| part.same(held, of)))
+        };
+        self.len() == other.len()
+            && match names.kind {
+                Kind::Set => held(element(names)),
+                Kind::Dict => held(names),
+                _ => same_list(self, other, names),
+            }
     }
 }
 
@@ -80,6 +136,15 @@ impl<T: Told, const N: usize> Told for Row<T, N> {
     fn told(&self, names: &Names) -> String {
         list_text(&self.0, names)
     }
+
+    fn same(&self, other: &Self, names: &Names) -> bool {
+        same_list(&self.0, &other.0, names)
+    }
+}
+
+fn same_list<T: Told>(one: &[T], other: &[T], names: &Names) -> bool {
+    let mut pairs = one.iter().zip(other);
+    pairs.all(|(one, other)| one.same(other, element(names)))
 }
 
 fn list_text<T: Told>(elements: &[T], names: &Names) -> String {
@@ -110,6 +175,16 @@ impl<A: Told, B: Told> Told for Both<A, B> {
             texts.push(self.first.told(first));
             self.rest.members(rest, texts);
         }
+    }
+
+    fn same(&self, other: &Self, names: &Names) -> bool {
+        self.same_members(other, names.parts)
+    }
+
+    fn same_members(&self, other: &Self, names: &[(&'static str, Names)]) -> bool {
+        names.split_first().is_none_or(|((_, first), rest)| {
+            self.first.same(&other.first, first) && self.rest.same_members(&other.rest, rest)
+        })
     }
 }
 
@@ -147,58 +222,16 @@ impl<V, D> AtomicRecord<V, D> {
     }
 }
 
-impl<V: PartialEq, D> PartialEq for AtomicRecord<V, D> {
-    fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-    }
-}
-
-impl<V: Stored + Told + Default, D: Described> AtomicRecord<V, D> {
+impl<V: Told, D: Described> AtomicRecord<V, D> {
     /// The text of the value.
     pub fn to_text(&self) -> String {
         self.value.told(D::NAMES)
     }
 
-    /// CEVAL-4. Observe the result through a node at recorder rank.
-    pub fn record(wiring: &mut Wiring, wire: Wire<V>) {
-        let result = wiring.node::<RecordAtomic<V, D>>((), (wire,));
-        wiring.result(result);
-    }
-}
-
-struct RecordAtomic<V, D>(PhantomData<crate::replay::Of<V, D>>);
-
-registered! {
-    [V: Stored, D: Described] RecordAtomic<V, D> { Self(marker) }
-}
-
-impl<V: Stored + Clone + Default, D: Described> Piece for RecordAtomic<V, D> {
-    const DESC: &'static NodeDesc = &NodeDesc {
-        name: "record",
-        at: Place {
-            file: file!(),
-            line: line!(),
-        },
-    };
-    type Consts = ();
-    type In = (V,);
-    type Out = AtomicRecord<V, D>;
-
-    fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Self(PhantomData))
-    }
-
-    fn run(
-        &mut self,
-        _: &(),
-        (whole,): (In<'_, V>,),
-        out: &mut Out<'_, Self::Out>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        if let Some(value) = whole.value().filter(|_| whole.modified()) {
-            out.write(AtomicRecord::new(value.clone()));
-        }
-        Ok(())
+    /// Whether it is the value that the cell `expected` has. A set and a dictionary
+    /// promise no order (OPS-2).
+    pub fn meets(&self, expected: &Self) -> bool {
+        self.value.same(&expected.value, D::NAMES)
     }
 }
 
@@ -260,5 +293,35 @@ mod tests {
             book(None).told(&NAMES),
             "m::Book(side: Side.sell, note: null, levels: [(3,)])"
         );
+    }
+
+    /// COLL-7, OPS-2, EXPR-9: a set and a dictionary have one text and are equal in any
+    /// order, and a list is not.
+    #[test]
+    fn a_collection_within_a_value_has_no_order() {
+        const NUMBER: Names = Names {
+            ty: "i64",
+            kind: Kind::Scalar,
+            parts: &[],
+        };
+        const fn of(kind: Kind, parts: &'static [(&'static str, Names)]) -> Names {
+            Names {
+                ty: "",
+                kind,
+                parts,
+            }
+        }
+        const SET: Names = of(Kind::Set, &[("", NUMBER)]);
+        const DICT: Names = of(Kind::Dict, &[("", NUMBER), ("", SET)]);
+        const LIST: Names = of(Kind::List, &[("", NUMBER)]);
+        let (one, other) = (vec![1_i64, 2], vec![2_i64, 1]);
+        assert_eq!(other.told(&SET), "{1, 2}");
+        assert!(one.same(&other, &SET) && !one.same(&other, &LIST));
+        assert!(!one.same(&vec![1, 3], &SET));
+        let books = |first: &Vec<i64>, last: i64| vec![(last, vec![5]), (7, first.clone())];
+        assert_eq!(books(&other, 8).told(&DICT), "{7: {1, 2}, 8: {5,}}");
+        let turned = vec![(7, one.clone()), (8, vec![5])];
+        assert!(books(&other, 8).same(&turned, &DICT));
+        assert!(!books(&other, 9).same(&turned, &DICT));
     }
 }

@@ -87,6 +87,10 @@ pub enum Kind {
     Tuple,
     /// `[1.0, 2.0]`
     List,
+    /// `{1.0, 2.0}`, in an ordinary value alone.
+    Set,
+    /// `{"a": 1.0}`, in an ordinary value alone. Its parts are its key and its value.
+    Dict,
 }
 
 /// A type that stands for the [`Names`] of one HGL type. Generated code has one for
@@ -174,7 +178,7 @@ impl<'a> Taken<'a> {
 
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
-pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
+pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     /// What happened to each of them.
     type Change: Clone + Default + PartialEq + Stored;
 
@@ -242,9 +246,6 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     #[doc(hidden)]
     fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32);
 
-    /// The text of a value.
-    #[doc(hidden)]
-    fn text(value: &Self::Value, names: &Names) -> String;
     /// The text of a change of it, where that gives any part a value.
     #[doc(hidden)]
     fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
@@ -259,10 +260,8 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
         root: bool,
         valid: &[bool],
     ) -> Moved<String>;
-    /// The texts of the members of a struct or a tuple, this one's and those after it.
-    #[doc(hidden)]
-    fn member_texts(_: &Self::Value, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
-    /// The same of a change.
+    /// The texts of the changes of the members of a struct or a tuple, this one's and those
+    /// after it.
     #[doc(hidden)]
     fn member_changes(
         _: &Self::Change,
@@ -417,10 +416,6 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
-    fn text(value: &T, names: &Names) -> String {
-        value.told(names)
-    }
-
     fn describe_change(change: &Moved<T>, names: &Names, _: bool, _: &[bool]) -> Moved<String> {
         match change {
             Moved::Kept => Moved::Kept,
@@ -428,10 +423,10 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
             Moved::Given(value) if T::OPTIONAL => Moved::Given(if *value == T::default() {
                 format!("delta<{}>()", names.ty)
             } else {
-                let text = <Self as EntryParts>::text(value, names);
+                let text = value.told(names);
                 format!("delta<{}>(value: {text})", names.ty)
             }),
-            Moved::Given(value) => Moved::Given(<Self as EntryParts>::text(value, names)),
+            Moved::Given(value) => Moved::Given(value.told(names)),
             Moved::Lost => Moved::Lost,
         }
     }
@@ -479,10 +474,6 @@ impl EntryParts for () {
     }
 
     fn follow<W: EntryParts>(_: &mut Wiring, _: Wire<InPlace<W>>, _: &mut u32) {}
-
-    fn text((): &(), _: &Names) -> String {
-        String::new()
-    }
 
     fn describe_change((): &(), _: &Names, _: bool, _: &[bool]) -> Moved<String> {
         Moved::Kept
@@ -583,15 +574,6 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         B::follow(wiring, entry, nth);
     }
 
-    fn text(value: &Self::Value, names: &Names) -> String {
-        let mut texts = Vec::with_capacity(names.parts.len());
-        Self::member_texts(value, names.parts, &mut texts);
-        if names.kind != Kind::Struct {
-            return tuple_text(&texts);
-        }
-        struct_text(names, texts)
-    }
-
     fn describe_change(
         change: &Self::Change,
         names: &Names,
@@ -635,13 +617,6 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
             }
         }
         Moved::Given(format!("delta<{}>({})", names.ty, properties.join(", ")))
-    }
-
-    fn member_texts(value: &Self::Value, names: &[(&'static str, Names)], texts: &mut Vec<String>) {
-        if let Some(((_, first), rest)) = names.split_first() {
-            texts.push(A::text(&value.first, first));
-            B::member_texts(&value.rest, rest, texts);
-        }
     }
 
     fn member_changes(
@@ -735,12 +710,6 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         for _ in 0..N {
             P::follow(wiring, entry, nth);
         }
-    }
-
-    fn text(value: &Self::Value, names: &Names) -> String {
-        let parts = value.0.iter();
-        let texts: Vec<_> = parts.map(|part| P::text(part, element(names))).collect();
-        format!("[{}]", texts.join(", "))
     }
 
     fn describe_change(

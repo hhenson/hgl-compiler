@@ -570,10 +570,11 @@ hgl-rust: partial
 - An `atomic` struct or tuple is one value: an input and a result of a node, and a
   trace. A graph reads a part of it at each publication (#4543).
 - An `atomic` of a struct, a tuple or a fixed list that holds a list that grows, a set or a
-  dictionary is one too, in the form of value code. A graph reads an element of a list at a
-  literal index, and a test records one whose parts have a text there (#5302).
+  dictionary is one too, in the form of value code, and so is one of a list that grows. A
+  graph reads a list in it, and an element of a list at a literal index. A test gives one and
+  records it, in any order of a set or a dictionary in it (#5302).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
-  that is a list that grows, and an index that is no literal.
+  that is a set or a dictionary, and an index that is no literal.
 
 ## TYPE-10
 

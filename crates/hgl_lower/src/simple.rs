@@ -241,10 +241,14 @@ pub enum Written {
     Members(Vec<Written>),
     /// The elements of a list, of a fixed length or not.
     Elements(Vec<Written>),
+    /// The members of a set, as written: one can be there twice (COLL-7).
+    Set(Vec<Written>),
+    /// The entries of a dictionary, each a key with its value, as written.
+    Dict(Vec<(Written, Written)>),
 }
 
 /// `value`, a value of the type `of`, part by part. `None` where a part of it is not
-/// written out, and for a set or a dictionary in it.
+/// written out, and for a set or a dictionary by an `f64`, which has no hash to find it by.
 pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
     if let Type::Nullable(payload) = of {
         return Some(match nullable_payload(value) {
@@ -265,6 +269,17 @@ pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
             let entries = entries.iter().map(|entry| written(program, element, entry));
             Some(Written::Elements(entries.collect::<Option<_>>()?))
         }
+        (ExprKind::Sequence(members), Type::Set(member)) if **member != float() => {
+            let members = members.iter().map(|value| written(program, member, value));
+            Some(Written::Set(members.collect::<Option<_>>()?))
+        }
+        (ExprKind::Pairs(entries), Type::Dict { key, value: held }) if **key != float() => {
+            let entries = entries.iter().map(|(at, value)| {
+                let at = written(program, key, at)?;
+                Some((at, written(program, held, value)?))
+            });
+            Some(Written::Dict(entries.collect::<Option<_>>()?))
+        }
         (ExprKind::Construct { arguments, .. }, _) => {
             let given = constructed(program, value, arguments)?;
             let members = fields_of(program, &value.ty)?
@@ -284,6 +299,11 @@ pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
             literal.then(|| Written::Scalar(Box::new(value.clone())))
         }
     }
+}
+
+/// The type `f64`.
+fn float() -> Type {
+    Type::Scalar(hgl_analyser::Scalar::F64)
 }
 
 /// What a cell of the trace of a set or a dictionary publishes, where that is

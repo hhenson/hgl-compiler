@@ -15,9 +15,9 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::LocalId;
+use hgl_analyser::hir::{LocalId, Value as Literal};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Changes, Collection, Make, Place as To, Step, Value, ValueKind};
+use hgl_lower::code::{Changes, Collection, Constant, Make, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
@@ -236,14 +236,18 @@ impl Writer<'_> {
                 format!("{PATH}::Moved::<{ty}>::from({given})")
             } else if let Shape::Nullable(_) = shape {
                 // TYPE-16g. Null is no update there, and the change of a nullable is the
-                // `T?` that it publishes. Only a value that is no null is told apart here.
+                // `T?` that it publishes. Only a value that is no null is told apart here, and
+                // a null that is written out: any other is evaluated, which can fail (EXPR-2).
                 let mut given = part;
                 while let ValueKind::Convert(of) = &given.kind {
                     given = of;
                 }
                 if matches!(self.repr(&given.ty), Some(Repr::Scalar(_))) && !given.null_only {
                     self.entry_change(shape, given, depth)
-                } else if given.null_only && given.make.is_none() {
+                } else if matches!(
+                    given.kind,
+                    ValueKind::Literal(Constant::PlacedNull | Constant::Written(Literal::Null))
+                ) {
                     "::std::default::Default::default()".to_owned()
                 } else {
                     return self.missing(part.at, "this change of a nullable field");

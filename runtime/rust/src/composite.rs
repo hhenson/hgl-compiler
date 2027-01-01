@@ -827,7 +827,7 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
+        let held = self.held.as_ref().map(|value| value.told(D::NAMES));
         let Some(change) = &self.change else {
             return held.unwrap_or_default();
         };

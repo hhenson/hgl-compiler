@@ -37,9 +37,9 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, port_type, together,
+    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -431,7 +431,8 @@ impl Writer<'_> {
     }
 
     /// TYPE-9: a part of the value that the connection `of` publishes, an `atomic` of
-    /// `whole`. One that has parts itself is an `atomic` again.
+    /// `whole`, by a node that gives it at each publication of that. One that has parts
+    /// itself is an `atomic` again. Two reads of one part are one node (FN-3).
     fn atomic_part(
         &mut self,
         whole: &Type,
@@ -442,7 +443,8 @@ impl Writer<'_> {
         const PART: &str = "a part of an `atomic`";
         let program = self.lowered.program;
         let (from, held) = atomic_type(program, whole).ok_or(PART)?;
-        let (place, ty) = match (by, whole) {
+        // The way to the part in the value `whole`, that as Rust, and its type.
+        let (way, lies, ty) = match (by, whole) {
             (
                 Selector::Member {
                     save_parent: false,
@@ -452,7 +454,9 @@ impl Writer<'_> {
                 _,
             ) => {
                 let ty = self.part_type(whole, *index).ok_or(PART)?;
-                (composites::member(*index), ty)
+                let way = composites::member(*index);
+                let lies = format!("whole{way}.clone()");
+                (way, lies, ty)
             }
             (
                 Selector::At {
@@ -464,27 +468,55 @@ impl Writer<'_> {
                 let Some(Simple::Int(index)) = index.simple() else {
                     return Err("a part of an `atomic` at an index that is no literal");
                 };
-                let place = placed(length(size.as_ref()).ok_or(PART)?, index)?;
                 let row = if held == Held::Engine { ".0" } else { "" };
-                (format!("{row}[{place}]"), (**element).clone())
+                let (way, lies) = if let Some(length) = length(size.as_ref()) {
+                    let way = format!("{row}[{}]", placed(length, index)?);
+                    let lies = format!("whole{way}.clone()");
+                    (way, lies)
+                } else {
+                    // EXPR-7. Each publication has a length of its own.
+                    let fault = format!(
+                        "Fault::new(\"value.index_out_of_range\", {})",
+                        place_of(self, at)
+                    );
+                    let lies = format!(
+                        "{{ let nth = {PATH}::place_of(whole.len(), {index}).ok_or_else(|| {fault})?; \
+                         whole[nth].clone() }}"
+                    );
+                    (format!("[{index}]"), lies)
+                };
+                (way, lies, (**element).clone())
             }
             _ => return Err(PART),
         };
         // What lies there is in the form of the whole, and a connection of it has its own.
         let ty = program.equality_field_type(&ty);
-        let lies = match (held, Shape::of(program, &ty)) {
-            (Held::Engine, Some(shape)) => Some(shape.value()),
-            _ => crate::nodes::ordinary_type(program, &ty),
+        let shape = Shape::of(program, &ty);
+        let (to, form) = atomic_type(program, &ty)
+            .or_else(|| Some((leaf_type(&ty)?, held)))
+            .ok_or("this part of an `atomic`")?;
+        let value = if form == held || shape.is_none() {
+            lies
+        } else {
+            let plain = crate::nodes::ordinary_type(program, &ty).ok_or(PART)?;
+            format!("{PATH}::engine::<{to}, {plain}>({lies})")
         };
-        let to = port_type(program, &Type::atomic(ty)).ok_or(PART)?;
-        if lies.as_ref() != Some(&to) {
-            return Err("a part of an `atomic` that has parts itself");
-        }
         let of = match of {
             Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
             _ => self.taken(of, at),
         };
-        Ok(self.part_node(&of, &from, (place.as_str(), to.as_str()), at))
+        Ok(self.projection(
+            &of,
+            &Projection {
+                name: "Part",
+                from: &from,
+                to: &to,
+                value: &value,
+                lost: "out.invalidate()",
+                key: &format!("part{way}"),
+            },
+            at,
+        ))
     }
 
     /// EXPR-3, EXPR-7: the element of `of`, a list of `length` connections, at the index
@@ -496,29 +528,6 @@ impl Writer<'_> {
             "{of}[match {PATH}::place_of({length}, {index}) {{ Some(place) => place, None => {{ \
              wiring.fail(::hgl_engine::Fault::new(\"value.index_out_of_range\", {at})); {} }} }}]",
             self.abort
-        )
-    }
-
-    /// TYPE-9: the node that publishes a part of the connection `of` at each
-    /// publication of the whole. Two reads of one part are one node (FN-3).
-    fn part_node(
-        &mut self,
-        of: &str,
-        whole: &str,
-        (place, leaf): (&str, &str),
-        at: Location,
-    ) -> String {
-        self.projection(
-            of,
-            &Projection {
-                name: "Part",
-                from: whole,
-                to: leaf,
-                value: &format!("whole{place}.clone()"),
-                lost: "out.invalidate()",
-                key: &format!("part{place}"),
-            },
-            at,
         )
     }
 
@@ -1057,6 +1066,20 @@ impl Writer<'_> {
                     Held::Ordinary => format!("::std::vec![{parts}]"),
                 }
             }
+            // COLL-7. Each member and each key once.
+            Written::Set(members) => {
+                let members = members.iter().map(|part| self.written_out(part, held));
+                let members = members.collect::<Vec<_>>().join(", ");
+                format!("{COLLECTIONS}::set(::std::vec![{members}])")
+            }
+            Written::Dict(entries) => {
+                let entries = entries.iter().map(|(key, value)| {
+                    let key = self.written_out(key, held);
+                    format!("({key}, {})", self.written_out(value, held))
+                });
+                let entries = entries.collect::<Vec<_>>().join(", ");
+                format!("{COLLECTIONS}::dict(::std::vec![{entries}])")
+            }
         }
     }
 
@@ -1246,6 +1269,11 @@ impl Writer<'_> {
                 )
             }
             Type::List { element, .. } => ("List", vec![(String::new(), (**element).clone())]),
+            Type::Set(member) => ("Set", vec![(String::new(), (**member).clone())]),
+            Type::Dict { key, value } => {
+                let parts = [key, value].map(|ty| (String::new(), (**ty).clone()));
+                ("Dict", parts.to_vec())
+            }
             _ => ("Struct", self.parts_of(ty)),
         };
         let parts = parts.into_iter();
@@ -1283,6 +1311,12 @@ impl Writer<'_> {
                 format!("{name}<{}>", arguments.collect::<Vec<_>>().join(", "))
             }
             Type::Nullable(of) => format!("{}?", self.recorded_name(of)),
+            Type::Atomic(of) => format!("atomic<{}>", self.recorded_name(of)),
+            Type::Set(member) => format!("set<{}>", self.recorded_name(member)),
+            Type::Dict { key, value } => {
+                let [key, value] = [key, value].map(|ty| self.recorded_name(ty));
+                format!("dict<{key}, {value}>")
+            }
             Type::Tuple(positions) => {
                 let positions = positions.iter();
                 let positions: Vec<_> = positions.map(|ty| self.recorded_name(ty)).collect();
@@ -1430,13 +1464,14 @@ fn placed(length: usize, index: i64) -> Result<usize, &'static str> {
     place.ok_or("a part of a connection at an index outside the list")
 }
 
-/// Whether the text of an ordinary value of `ty` is written here. That of a set or a
-/// dictionary is not, and a `bytes` has none of its own yet.
+/// Whether the text of an ordinary value of `ty` is written here. A `bytes` has none of its
+/// own yet.
 fn told(program: &Program, ty: &Type) -> bool {
     let of = |ty: &Type| told(program, ty);
     match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) => of(inner),
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Set(inner) => of(inner),
         Type::List { element, .. } => of(element),
+        Type::Dict { key, value } => of(key) && of(value),
         Type::Tuple(positions) => positions.iter().all(of),
         Type::Named {
             kind: NamedKind::Struct,

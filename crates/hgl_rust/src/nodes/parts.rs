@@ -34,6 +34,9 @@ pub(super) struct Port {
     pub(super) endpoints: Vec<String>,
 }
 
+/// What holds the parent of a nullable part while that is read.
+const PARENT: &str = "temp40";
+
 /// How a node has the composite that a part is read of.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Held {
@@ -272,15 +275,15 @@ impl Writer<'_> {
         // position in path order before borrowing any of the output views.
         let fixed_out = binding.role == Role::Out && self.edited().is_some();
         let mut selectors = String::new();
-        let mut parent = place.clone();
-        // EXPR-2. The parent of a nullable part is looked up twice.
-        let changes = |step: &Step| matches!(step, Step::Position(index) if index.changes);
-        let twice = path.iter().rev().skip(1).any(changes);
+        let mut parent = String::new();
+        // The last step, from a parent that `PARENT` holds.
+        let mut last = String::new();
         for (nth, step) in path.iter().enumerate() {
             parent.clone_from(&place);
             shape = match (shape, step) {
                 (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
                     place.push_str(&member(*nth));
+                    last = format!("{PARENT}{}", member(*nth));
                     members.swap_remove(*nth)
                 }
                 (Shape::List(element, length), Step::Position(index)) => {
@@ -298,13 +301,18 @@ impl Writer<'_> {
                         if fixed_out {
                             let slot = nth + 5;
                             let _ = write!(selectors, "let temp{slot}: usize = {found}; ");
+                            last = format!("{PARENT}[temp{slot}]");
                             format!("{place}[temp{slot}]")
                         } else {
                             format!("{place}.0[{found}]")
                         }
                     } else {
-                        let found = format!("{PATH}::position(&{place}, {index})");
-                        self.take(found, "value.index_out_of_range", at)
+                        let found = |of: &str| {
+                            let found = format!("{PATH}::position(&{of}, {index})");
+                            self.take(found, "value.index_out_of_range", at)
+                        };
+                        last = found(PARENT);
+                        found(&place)
                     };
                     *element
                 }
@@ -316,12 +324,9 @@ impl Writer<'_> {
         }
         let mut optional = None;
         if matches!(shape, Shape::Nullable(_)) && held == Held::Views && of.asks.is_none() {
-            if twice {
-                self.missing(at, "a nullable part below an index that changes a value");
-                return None;
-            }
+            // EXPR-2. The way to the parent can have a key or an index that changes a value.
             optional = Some(format!(
-                "{{ {selectors}{PATH}::optional(&{parent}, {place}) }}"
+                "{{ {selectors}let {PARENT} = {parent}; {PATH}::optional(&{PARENT}, {last}) }}"
             ));
         }
         if !selectors.is_empty() {
