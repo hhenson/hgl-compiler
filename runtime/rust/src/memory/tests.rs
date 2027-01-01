@@ -647,6 +647,7 @@ impl Called for Loud {
             | Job::Stop(..)
             | Job::Mesh(..)
             | Job::Find(..)
+            | Job::Beyond(..)
             | Job::Describe(_) => Flow::Idle,
         }
     }

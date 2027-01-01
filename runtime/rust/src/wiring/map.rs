@@ -249,7 +249,12 @@ impl<K: Key> Called for KeyRecord<K> {
                 start.make(self.0, Node { out, own });
             }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Run(..) | Job::Stop(..) | Job::Mesh(..) | Job::Find(..) => {}
+            Job::Start(..)
+            | Job::Run(..)
+            | Job::Stop(..)
+            | Job::Mesh(..)
+            | Job::Beyond(..)
+            | Job::Find(..) => {}
         }
         Flow::Idle
     }

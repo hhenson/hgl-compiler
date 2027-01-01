@@ -192,6 +192,9 @@ pub(crate) struct Graph {
     refs: References,
     /// The nodes that are parts of outputs. They have readers and nothing else.
     pub(crate) parts: Vec<u32>,
+    /// The nodes that only give on a part of an output, rising: see
+    /// [`Wiring::follow_part`].
+    passes: Vec<u32>,
 }
 
 impl Graph {
@@ -212,6 +215,14 @@ impl Graph {
             Some(_) => self.inputs(node)[0].node(),
             None => node,
         }
+    }
+
+    /// The node whose output this one gives on, or itself.
+    pub(crate) fn passed(&self, mut node: u32) -> u32 {
+        while self.passes.binary_search(&node).is_ok() {
+            node = self.inputs(node)[0].node();
+        }
+        node
     }
 
     /// What a node reads, in the order of its inputs. All of it was wired

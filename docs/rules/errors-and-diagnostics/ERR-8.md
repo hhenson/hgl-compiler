@@ -84,3 +84,10 @@ hgl-rust: partial
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
   of a struct is held and published alone (`generated::captures`, #5191). Its readers and
   those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
+- ERR-8.5: `.value` goes on with an outside endpoint: an argument that the part returns, or
+  the entry that `d[key]` selected, also through a branch, an inner capture or one part of a
+  composite (#5488). It hears of its ticks and losses, in the failing cycle too, until a new
+  part has a value. A later entry of the key is another one (END-10). Tests:
+  `graph::capture`, `generated::captures`.
+- Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
+  dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).

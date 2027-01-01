@@ -5,6 +5,7 @@
 //! out by itself whether the output ticked. A node never sees an offset, a
 //! record or the frame.
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 
@@ -410,6 +411,11 @@ pub trait Piece: Stored + Sized {
     fn activity(&mut self) -> Option<&mut Activity> {
         None
     }
+
+    /// What its output observes outside its graph, for a node of the engine that gives on
+    /// what another endpoint publishes (ERR-8.5). Any other output is the node's own.
+    #[doc(hidden)]
+    fn beyond(&self, _: &Self::Consts, _: &<Self::In as Inputs>::Links, _: &mut dyn Any) {}
 
     /// The hook of the same name in HGL.
     fn start(&mut self, consts: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {

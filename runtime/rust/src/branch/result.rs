@@ -10,7 +10,10 @@
 //! connection held before, and nothing of the branch that was left. In a later walk
 //! only what the branch published or lost is copied.
 
+use std::any::Any;
+
 use super::*;
+use crate::beyond::{self, Beyond, Reach, Seen};
 use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
@@ -84,6 +87,9 @@ pub trait BranchResult: Stored + Default {
     /// Where the result lies in the branch.
     #[doc(hidden)]
     type Links: 'static + Send + Sync;
+    /// What each leaf of it observes outside the branch (ERR-8.5).
+    #[doc(hidden)]
+    type Held: 'static + Send + Sync;
     /// Whether readers hear of keys that come or go without a value (MAP-10).
     #[doc(hidden)]
     const KEYS: bool = false;
@@ -109,6 +115,22 @@ pub trait BranchResult: Stored + Default {
     /// Takes the value away, as no branch is selected (CTRL-2).
     #[doc(hidden)]
     fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told);
+    /// Finds what each leaf observes outside the graph that is about to end.
+    #[doc(hidden)]
+    fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
+    /// Tells who asks for the leaf `nth` what that observes.
+    #[doc(hidden)]
+    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any);
+    /// ERR-8.5. Copies what the endpoints in `held` published or lost on this walk, but
+    /// for a leaf whose news [`retain`](Self::retain) gave already.
+    #[doc(hidden)]
+    fn follow(
+        held: &Self::Held,
+        seen: &Seen<'_, '_>,
+        at: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    );
 }
 
 /// A result that is one output of the branch, and that one node outside it gives.
@@ -141,6 +163,7 @@ fn heard<V: Single>(out: &Out<'_, V>, keyed: bool) -> News {
 
 impl<V: Single> BranchResult for V {
     type Links = Link<Self>;
+    type Held = Beyond<Self>;
     const KEYS: bool = V::HAS_KEYS;
 
     fn link(from: &mut Sources<'_>) -> Link<Self> {
@@ -170,6 +193,32 @@ impl<V: Single> BranchResult for V {
     fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
         let keyed = V::lose(out);
         told.news = heard(out, keyed);
+    }
+
+    fn reach(link: &Link<Self>, from: &mut Reach<'_>) -> Beyond<Self> {
+        from.of(*link)
+    }
+
+    fn give(held: &Beyond<Self>, nth: &mut Option<u32>, into: &mut dyn Any) {
+        beyond::give(held, nth, into);
+    }
+
+    fn follow(
+        held: &Beyond<Self>,
+        seen: &Seen<'_, '_>,
+        _: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    ) {
+        let Some(held) = held.as_ref().filter(|_| told.news == News::None) else {
+            return;
+        };
+        let (input, news) = held.look(seen);
+        // END-10. Nobody is told of an entry that left.
+        if news != News::None || (out.valid() && !input.valid()) {
+            let keyed = V::copy(input, news == News::Value, false, out);
+            told.news = heard(out, keyed);
+        }
     }
 }
 
@@ -252,6 +301,7 @@ impl<K: Key> Single for Set<K> {
 
 impl<P: Retained> BranchResult for InPlace<P> {
     type Links = P::Links;
+    type Held = P::Held;
     const PARTS: bool = true;
 
     fn link(from: &mut Sources<'_>) -> P::Links {
@@ -281,6 +331,27 @@ impl<P: Retained> BranchResult for InPlace<P> {
         out.editing_parts().vacate(now, at.inside().parts(), told);
         settle(out, told);
     }
+
+    fn reach(links: &P::Links, from: &mut Reach<'_>) -> P::Held {
+        P::reach(links, from)
+    }
+
+    fn give(held: &P::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
+        P::give(held, nth, into);
+    }
+
+    fn follow(
+        held: &P::Held,
+        seen: &Seen<'_, '_>,
+        at: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    ) {
+        told.next = 0;
+        let parts = out.editing_parts();
+        parts.follow(held, seen, at.inside().parts(), told);
+        settle(out, told);
+    }
 }
 
 /// TIME-9. The whole ticks where a part does, and has a value while one has.
@@ -295,6 +366,9 @@ fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told) {
 /// The parts of a composite that is copied part by part (TYPE-5). Each may come from
 /// another node of the branch, or from outside it.
 pub trait Retained: crate::composite::SnapshotParts {
+    /// [`BranchResult::Held`] of the parts.
+    #[doc(hidden)]
+    type Held: 'static + Send + Sync;
     /// [`BranchResult::told`] of the parts together.
     #[doc(hidden)]
     fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
@@ -304,6 +378,15 @@ pub trait Retained: crate::composite::SnapshotParts {
     /// Takes the value of each away that has one.
     #[doc(hidden)]
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told);
+    /// [`BranchResult::reach`] of the parts.
+    #[doc(hidden)]
+    fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
+    /// [`BranchResult::give`] of the parts. It counts `nth` down by those that it has.
+    #[doc(hidden)]
+    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any);
+    /// [`BranchResult::follow`] for the parts at `at`.
+    #[doc(hidden)]
+    fn follow(&mut self, held: &Self::Held, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told);
     /// Whether any has a value.
     #[doc(hidden)]
     fn holds(&self) -> bool;
@@ -312,6 +395,20 @@ pub trait Retained: crate::composite::SnapshotParts {
 /// What holds of two parts together, where each says it of itself.
 fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
     (one.0 || other.0, one.1 || other.1)
+}
+
+/// Publishes `value` as the leaf `number`.
+fn publish<T: Stored + Default + Clone>(
+    leaf: &mut Stamped<T>,
+    value: &T,
+    now: Time,
+    at: Spot<Stamped<T>>,
+    number: usize,
+    told: &mut Told,
+) {
+    leaf.inside_mut().clone_from(value);
+    *leaf.history_mut() = leaf.history().changed(now);
+    told.part(number, at.link().offset(), true);
 }
 
 /// Takes the value of the leaf `number` away. END-5: one that had none has lost nothing.
@@ -329,6 +426,8 @@ fn lose<T: Stored + Default + Clone>(
 }
 
 impl<T: Stored + Default + Clone> Retained for Stamped<T> {
+    type Held = Beyond<T>;
+
     fn told(link: &Link<T>, gave: &Gave<'_>) -> (bool, bool) {
         let (input, news) = gave.of(*link);
         (news != News::None, input.valid())
@@ -343,14 +442,36 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let Some(value) = input.value() else {
             return lose(self, gave.now, at, leaf, told);
         };
-        self.inside_mut().clone_from(value);
-        *self.history_mut() = self.history().changed(gave.now);
-        told.part(leaf, at.link().offset(), true);
+        publish(self, value, gave.now, at, leaf, told);
     }
 
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
         let leaf = told.leaf();
         lose(self, now, at, leaf, told);
+    }
+
+    fn reach(link: &Link<T>, from: &mut Reach<'_>) -> Beyond<T> {
+        from.of(*link)
+    }
+
+    fn give(held: &Beyond<T>, nth: &mut Option<u32>, into: &mut dyn Any) {
+        beyond::give(held, nth, into);
+    }
+
+    fn follow(&mut self, held: &Beyond<T>, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told) {
+        let leaf = told.leaf();
+        let given = told.touched.as_ref().is_some_and(|all| all.has(leaf));
+        let Some(held) = held.as_ref().filter(|_| !given) else {
+            return;
+        };
+        let (input, news) = held.look(seen);
+        match input.value() {
+            Some(value) if news == News::Value => {
+                publish(self, value, seen.now(), at, leaf, told);
+            }
+            Some(_) => {}
+            None => lose(self, seen.now(), at, leaf, told),
+        }
     }
 
     fn holds(&self) -> bool {
@@ -360,6 +481,8 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
 
 /// The end of the parts.
 impl Retained for () {
+    type Held = ();
+
     fn told((): &(), _: &Gave<'_>) -> (bool, bool) {
         (false, false)
     }
@@ -368,12 +491,20 @@ impl Retained for () {
 
     fn vacate(&mut self, _: Time, _: Spot<Self>, _: &mut Told) {}
 
+    fn reach((): &(), _: &mut Reach<'_>) {}
+
+    fn give((): &(), _: &mut Option<u32>, _: &mut dyn Any) {}
+
+    fn follow(&mut self, (): &(), _: &Seen<'_, '_>, _: Spot<Self>, _: &mut Told) {}
+
     fn holds(&self) -> bool {
         false
     }
 }
 
 impl<A: Retained, B: Retained> Retained for Both<A, B> {
+    type Held = (A::Held, B::Held);
+
     fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
         either(A::told(&links.first, gave), B::told(&links.rest, gave))
     }
@@ -388,12 +519,30 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         self.rest.vacate(now, at.rest(), told);
     }
 
+    fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held {
+        // In the order of the result's nodes.
+        let first = A::reach(&links.first, from);
+        (first, B::reach(&links.rest, from))
+    }
+
+    fn give((first, rest): &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
+        A::give(first, nth, into);
+        B::give(rest, nth, into);
+    }
+
+    fn follow(&mut self, held: &Self::Held, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told) {
+        self.first.follow(&held.0, seen, at.first(), told);
+        self.rest.follow(&held.1, seen, at.rest(), told);
+    }
+
     fn holds(&self) -> bool {
         self.first.holds() || self.rest.holds()
     }
 }
 
 impl<P: Retained, const N: usize> Retained for Row<P, N> {
+    type Held = Box<[P::Held]>;
+
     fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
         let each = links.iter().map(|links| P::told(links, gave));
         each.fold((false, false), either)
@@ -408,6 +557,22 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
         for (nth, part) in self.0.iter_mut().enumerate() {
             part.vacate(now, at.nth(nth), told);
+        }
+    }
+
+    fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held {
+        links.iter().map(|links| P::reach(links, from)).collect()
+    }
+
+    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
+        for held in held.iter() {
+            P::give(held, nth, into);
+        }
+    }
+
+    fn follow(&mut self, held: &Self::Held, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told) {
+        for (nth, (part, held)) in self.0.iter_mut().zip(held.iter()).enumerate() {
+            part.follow(held, seen, at.nth(nth), told);
         }
     }
 

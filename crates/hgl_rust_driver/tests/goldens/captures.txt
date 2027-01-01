@@ -133,3 +133,31 @@ ended
 eval 216
 broke numeric.division_by_zero
 passed
+test demo.captures::an_entry_outside_the_part
+eval 257
+cell 0 1
+cell 2 3
+cell 4 5
+ended
+eval 258
+cell 0 1
+cell 2 3
+cell 3 3
+cell 4 5
+ended
+eval 259
+cell 0 1
+cell 2 3
+ended
+eval 260
+cell 0 1
+ended
+eval 261
+cell 0 1
+cell 3 3
+ended
+eval 262
+cell 0 102
+cell 2 304
+ended
+passed

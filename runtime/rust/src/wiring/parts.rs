@@ -9,13 +9,15 @@
 //! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone. The
 //! parts of what a branch gives do so too ([`PartLeaf`]).
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
 use crate::activity::Activity;
+use crate::beyond::{Beyond, EntryPart};
 use crate::composite::{EntryParts, InPlace, Placed};
-use crate::memory::{In, LayoutId, NEVER, Out, Stamped, Stored};
+use crate::memory::{In, LayoutId, Link, NEVER, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
 use crate::table::EntryId;
@@ -109,6 +111,7 @@ impl Wiring {
         // later inside the rank.
         let rank = self.graph.nodes[part.node.index as usize].rank;
         self.graph.nodes[leaf.node.index as usize].rank = rank;
+        self.graph.passes.push(leaf.node.index);
         leaf
     }
 
@@ -192,6 +195,20 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
             None => {}
         }
         Ok(())
+    }
+
+    fn beyond(
+        &self,
+        nth: &Nth,
+        (dict, _): &(Link<Dict<K, InPlace<P>>>, Link<K>),
+        into: &mut dyn Any,
+    ) {
+        if let Some(entry) = self.had
+            && let Some(into) = into.downcast_mut::<Beyond<T>>()
+        {
+            let (dict, nth) = (*dict, nth.0);
+            *into = Some(Box::new(EntryPart { dict, entry, nth }));
+        }
     }
 }
 

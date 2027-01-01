@@ -1,6 +1,7 @@
 //! A temporal switch or if. The host owns the output and one queue of
 //! wakes. Only the selected branch has a live frame (CTRL-2, CTRL-13).
 
+use crate::beyond::Reach;
 use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
@@ -368,6 +369,15 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
+            }
+            Job::Beyond(frame, leaf, into) => {
+                let own = &mut frame.split(self.at).1.own;
+                if let Some((_, index)) = &own.active {
+                    let Branch { plan, result, .. } = &self.branches[*index];
+                    let region = own.storage.frame.as_mut().expect("the branch is live");
+                    let held = V::reach(result, &mut Reach::new(plan, region.write()));
+                    V::give(&held, &mut Some(leaf), into);
+                }
             }
             Job::Describe(node) => *node = Some(self.desc),
         }

@@ -53,6 +53,9 @@ pub struct Plan {
     /// (MAP-10), each with the `seq` of that node, rising. Most nodes have none.
     splitters: Box<[(u32, usize)]>,
     result: Option<AnyLink>,
+    /// For each leaf of the result, the `seq` of the node that gives it and the number of
+    /// the leaf in that node's output. A port has [`UNUSED`]: its link leads outside.
+    pub(crate) outputs: Box<[(u32, u32)]>,
     pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
@@ -386,6 +389,10 @@ impl<P: Piece> Record<P> {
                 Ok(())
             }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
+            Job::Beyond(frame, _, into) => {
+                frame.split(*at).1.own.beyond(consts, links, into);
+                Ok(())
+            }
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())
@@ -505,6 +512,15 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         .as_ref()
         .and_then(|r| r.nodes.first())
         .is_some_and(|node| wiring.mesh_aliases.contains(node));
+    let outputs = result.iter().flat_map(|result| &result.nodes);
+    let outputs = outputs.map(|&node| {
+        let node = graph.passed(node);
+        let leaf = graph.nodes[node as usize]
+            .part
+            .map_or(0, |nth| nth.get() - 1);
+        (seqs[graph.giver(node) as usize], leaf)
+    });
+    let outputs = outputs.collect();
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
@@ -533,6 +549,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         splitters: splitters.into(),
         mesh_alias,
         result,
+        outputs,
         ports,
         key,
         clocked,
