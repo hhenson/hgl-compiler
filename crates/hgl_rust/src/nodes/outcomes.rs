@@ -15,7 +15,7 @@
 use hgl_analyser::Type;
 use hgl_analyser::hir::ErrorPart;
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Part, ResultOp, Step, Taken, Value};
+use hgl_lower::code::{ResultOp, Taken, Value};
 
 use super::Writer;
 use super::repr::Repr;
@@ -85,7 +85,6 @@ impl Writer<'_> {
             ResultOp::Part(part, of) => {
                 format!("({}).{}()", self.value(of, depth), part_method(*part))
             }
-            ResultOp::Child(of) => self.checked_part(of, value, depth),
             // END-3, END-9, ERR-14. Only the plain form propagates a
             // missing change. A result place keeps it for the caller.
             ResultOp::Arrival(local) | ResultOp::Departure(local) => {
@@ -104,28 +103,6 @@ impl Writer<'_> {
                 }
             }
         }
-    }
-
-    /// TIME-1, ERR-14. The part `of`, whose read gives its failure as data: no value, or a
-    /// position that the list does not have. A failure of an index or a key itself is none of
-    /// the read, so one that can fail is not written.
-    fn checked_part(&mut self, of: &Part, value: &Value, depth: usize) -> String {
-        let safe = |step: &Step| match step {
-            Step::Position(place) | Step::Key(place) => !place.fails && !place.changes,
-            Step::Member(_) | Step::Property(_) => true,
-        };
-        if !of.path.iter().all(safe) {
-            return self.missing(value.at, "a checked read at an index that can fail");
-        }
-        let Some(Repr::Checked(held)) = self.repr(&value.ty) else {
-            return self.missing(value.at, format!("a value of the type `{}`", value.ty));
-        };
-        let read = self.part(of, value, false, depth);
-        // The closure takes what `?` in the read leaves with.
-        format!(
-            "{OUTCOME}::<{held}>::from((|| -> ::std::result::Result<{held}, \
-             ::hgl_engine::Fault> {{ Ok({read}) }})())"
-        )
     }
 
     /// ERR-3, ERR-5, ERR-15. A payload of the result `of`, read at `at`.

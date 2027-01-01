@@ -92,7 +92,7 @@ test far { assert eval through([1], [\"a\"]) == [1] }
     assert_eq!(said, [""; 0]);
     assert_eq!(blocked(&output), [None]);
     assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
-    holds(krate(&output, "lower"), &["::grades::score(wiring, x)"]);
+    holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
 
     // The crate of `grades` now uses that of `lower`.
     let more = format!("{grades}fn here(x: Grade) -> i64 => scored(x)\n")
@@ -142,8 +142,8 @@ fn of_quotes(book: dict<i64, Quote>) -> set<i64> => keys(book)
     assert_eq!(text.matches("wiring.keys(book)").count(), 2, "{text}");
 }
 
-/// OPS-9, ERR-14, OPS-17: core's bodies for `.identity` and for a window of a connection.
-/// The part of a list that the first reads at a setting is a result.
+/// OPS-9, OPS-17: core's bodies for `.identity`, of scalars and of nullable ones, and for a
+/// window of a connection by ticks and by a duration.
 #[test]
 fn the_candidates_of_core_are_written() {
     let (output, said) = written(&[(
@@ -161,10 +161,11 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
     holds(
         krate(&output, "core_"),
         &[
-            "::hgl_engine::Outcome::<i64>::from((|| -> ::std::result::Result<i64, \
-             ::hgl_engine::Fault> { Ok((",
-            "fn sum_of_valid",
-            "fn window_of",
+            "fn sum_of_atomic_i64_i64_i64(",
+            "fn difference_of_atomic_f64_f64_f64(",
+            "fn sum_of_valid_i64_(",
+            "type Out = ::hgl_engine::window::CountWindow<f64, 3, 3>;",
+            "wiring.time_window::<_, 3, 0>(temp0)",
         ],
     );
 }

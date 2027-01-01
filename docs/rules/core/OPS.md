@@ -224,7 +224,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Scalars, a `T?` of one, a set and a dictionary of scalars.
+- Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
 - Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
 
 ## OPS-10

@@ -445,10 +445,13 @@ fn declared(
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
     // MESH-1. The ask reports the unsupported operation. TYPE-7 and
-    // UNIT-13. Member indices and simple constants are written at their uses.
-    if matches!(written.kind, DeclarationKind::Mesh | DeclarationKind::Enum)
-        || (written.kind == DeclarationKind::Constant
-            && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
+    // UNIT-13. Member indices and simple constants are written at their uses. GEN-4. An
+    // operator has no code: a call is of the candidate selected.
+    if matches!(
+        written.kind,
+        DeclarationKind::Mesh | DeclarationKind::Enum | DeclarationKind::Operator
+    ) || (written.kind == DeclarationKind::Constant
+        && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
     {
         return Piece::default();
     }
