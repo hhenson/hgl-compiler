@@ -1115,11 +1115,7 @@ fn an_untyped_callback_of_two_sizes_ends(count: usize) {
     let inputs = numbered(count + 1, |_| String::new());
     let checked = pick_of_two_sizes(count, &format!("fn({inputs}) => 1"), "");
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
-    assert!(
-        codes.iter().any(|code| *code == "type/reading.limit"),
-        "{count}: {}",
-        checked.report
-    );
+    assert_eq!(codes, ["type/reading.limit"], "{count}: {}", checked.report);
 }
 
 #[test]
@@ -1128,7 +1124,7 @@ fn a_callback_search_over_20_arguments_ends() {
 }
 
 #[test]
-fn a_callback_search_over_40_arguments_ends() {
+fn a_wide_callback_search_over_40_arguments_ends() {
     an_untyped_callback_of_two_sizes_ends(39);
 }
 
@@ -1143,26 +1139,15 @@ fn a_named_callback_search_over_20_arguments_ends() {
     );
     let checked = pick_of_two_sizes(19, "open", &declared);
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
-    assert!(
-        codes.iter().any(|code| *code == "type/reading.limit"),
-        "{}",
-        checked.report
-    );
+    assert_eq!(codes, ["type/reading.limit"], "{}", checked.report);
 }
 
 /// GEN-34.3 (#5902): a short search that fails reports only the open types.
 #[test]
 fn a_short_callback_search_that_fails_has_one_report() {
     let checked = pick_of_two_sizes(2, "fn(x0, x1, x2) => 1", "");
-    assert!(
-        checked
-            .findings
-            .iter()
-            .all(|found| found.code == "type/generic.unresolved"),
-        "{}",
-        checked.report
-    );
-    assert!(checked.rejected, "{}", checked.report);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", checked.report);
 }
 
 /// GEN-34.3 (#5902): what the operator itself requires takes part in the

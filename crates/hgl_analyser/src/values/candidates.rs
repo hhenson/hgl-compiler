@@ -1871,7 +1871,7 @@ impl<'a> Typer<'a> {
                         // is not read: a dictionary form would type `x` as the
                         // whole list, and the calls inside would be read again for
                         // that type.
-                        let Some((completed, false)) =
+                        let Ok((completed, false)) =
                             typer.reflected_template(&source.ungrouped(), &template, &inputs)
                         else {
                             return None;

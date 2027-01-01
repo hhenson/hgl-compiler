@@ -27,7 +27,9 @@ use super::Typer;
 use super::dependent_packs::{
     PackTypes, bind, dependent_slot, pack_exclusions, reads_names, reflected_argument,
 };
-use super::inference::{mentions, partial_bindings, reference_equations, unknown_argument};
+use super::inference::{
+    mentions, partial_bindings, reference_equations, spreads, unknown_argument,
+};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view, trial_arguments};
 use super::selection::{Specific, alternative_specificity};
@@ -1260,15 +1262,14 @@ impl PartTest {
 /// Whether a type in `body` reads the whole of one of `packs`, as
 /// `tuple<...Ps>` does (GEN-10), and not only an entry of it.
 fn expands_a_pack(program: &Program, body: &SourceUse, packs: [Location; 2]) -> bool {
-    let other = |part: &Type| match part {
-        // A pack's own name is a part of a type only where it is spread.
-        Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => packs.contains(at),
-        part => packs.iter().any(|&pack| reads_names(part, pack)),
-    };
     body.operations().any(|node| {
         program
             .written_of(node.owner, node.used)
-            .is_some_and(|written| written.ty.any_part(&other, &|_| false))
+            .is_some_and(|written| {
+                packs
+                    .iter()
+                    .any(|&pack| spreads(&written.ty, pack) || reads_names(&written.ty, pack))
+            })
     })
 }
 
@@ -1278,6 +1279,9 @@ pub(super) enum ReadingFailure {
     NoMatch,
     /// The best compatible readings give different bindings.
     Ambiguous,
+    /// The allowance ended the search, so the types can still choose one.
+    /// `reading.limit` is the report (EXPR-5).
+    Limit,
 }
 
 fn distinct_bindings(
@@ -1614,8 +1618,9 @@ impl<'a> Typer<'a> {
     /// `As[arg] in {Ps[arg], list<Ps[arg], N>}`, the arguments resolve
     /// those members, and they follow the template's own parameters here.
     /// It ends before the first input that stays unresolved, which the
-    /// reading of the function then reports. `None` where the arguments have
-    /// no one best interpretation together (GEN-34.6, GEN-34.7). The flag is
+    /// reading of the function then reports. An error where the arguments have
+    /// no one best interpretation together (GEN-34.6, GEN-34.7), or where the
+    /// allowance ended the search ([`ReadingFailure::Limit`]). The flag is
     /// true where a `requires` is false of every interpretation: the best of
     /// them then only says what the callee rejects.
     pub(super) fn reflected_template<'t>(
@@ -1623,18 +1628,18 @@ impl<'a> Typer<'a> {
         function: &SourceUse,
         template: &'t FunctionType,
         inputs: &CallbackInputs<'_>,
-    ) -> Option<(Cow<'t, FunctionType>, bool)> {
+    ) -> Result<(Cow<'t, FunctionType>, bool), ReadingFailure> {
         let fixed = template.parameters.len();
         let (Some(evidence), Some(supplied)) = (
             inputs.evidence.filter(|evidence| !evidence.is_empty()),
             inputs.supplied,
         ) else {
-            return Some((Cow::Borrowed(template), false));
+            return Ok((Cow::Borrowed(template), false));
         };
         let unwritten = matches!(function.term(), Term::Lambda { params, .. }
             if params.iter().skip(fixed).any(|parameter| parameter.annotation.is_none()));
         if template.named_pack.is_none() || !unwritten {
-            return Some((Cow::Borrowed(template), false));
+            return Ok((Cow::Borrowed(template), false));
         }
         // The reading of the function reports what its written types do.
         let mark = self.mark();
@@ -1752,29 +1757,29 @@ impl<'a> Typer<'a> {
             !refused
         });
         if stopped {
-            return None;
+            return Err(ReadingFailure::Limit);
         }
         let (readings, refused) = match selected {
             Ok(readings) => (readings, false),
-            // Only shared bindings refused a reading, as they would again.
-            Err(ReadingFailure::NoMatch) if !tried => return None,
-            Err(ReadingFailure::NoMatch) => {
+            Err(ReadingFailure::NoMatch) if tried => {
                 let best = select_readings(&choices, |_, step| {
                     stopped = stopped || step.again && !self.may_reread();
                     !stopped
                 });
                 if stopped {
-                    return None;
+                    return Err(ReadingFailure::Limit);
                 }
-                (best.ok()?, true)
+                (best?, true)
             }
-            Err(ReadingFailure::Ambiguous) => return None,
+            // Only shared bindings refused a reading, as they would again,
+            // or the best readings differ.
+            Err(failure) => return Err(failure),
         };
         if let Some(inferred) = inputs.inferred {
             inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
         }
         let readings: Vec<_> = readings.into_iter().map(Some).collect();
-        Some((Cow::Owned(complete(&readings)), refused))
+        Ok((Cow::Owned(complete(&readings)), refused))
     }
 
     /// GEN-3, GEN-34.3: whether a receiver's `requires` is false whatever
