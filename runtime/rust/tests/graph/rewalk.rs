@@ -488,26 +488,43 @@ fn selected_price_hears_only_its_own_writes() {
 #[test]
 fn selected_member_price_hears_only_its_own_writes() {
     for through_switch in [false, true] {
-        check_member_price(through_switch);
+        check_member_price(
+            through_switch,
+            false,
+            &[(10, 2, Some("3")), (10, 3, None), (10, 2, Some("3"))],
+        );
     }
 }
 
-/// CTRL-13. A continuing switch arm must copy only this walk's edits.
-fn check_member_price(through_switch: bool) {
+/// CTRL-13, TIME-3. Both walks at 11 change only the bid. Gathering the
+/// quote must not make the continuing arm publish the ask held since 10.
+#[test]
+fn a_switch_skips_an_older_ask_in_a_gathered_quote() {
+    check_member_price(
+        true,
+        true,
+        &[(10, 2, Some("3")), (11, 3, None), (11, 5, None)],
+    );
+}
+
+fn check_member_price(through_switch: bool, gathered: bool, steps: &[(i64, i64, Option<&str>)]) {
     use crate::common::branches::SWITCH;
-    use crate::common::composites::PartialQuote;
+    use crate::common::composites::{PartialQuote, Quote};
 
     let mut graph = Wiring::new();
-    let source = dict(
-        &mut graph,
-        vec![
-            (1, vec![Set(1, 2)]),
-            (2, vec![Set(1, 3)]),
-            (3, vec![Set(1, 2)]),
-        ],
-    );
+    let script = (1..)
+        .zip(steps)
+        .map(|(step, &(_, value, _))| (step, vec![Set(1, value)]))
+        .collect();
+    let source = dict(&mut graph, script);
     let quotes = graph.map(MAP, Join::Inner, (source,), |inner, (x,)| {
-        inner.node::<PartialQuote>((), (x,))
+        let quote = inner.node::<PartialQuote>((), (x,));
+        if gathered {
+            let parts = inner.parts(quote);
+            inner.owned_parts::<Quote>(parts)
+        } else {
+            quote
+        }
     });
     let key = crate::common::members::value(&mut graph, vec![(1, 1)]);
     let quotes = if through_switch {
@@ -522,10 +539,10 @@ fn check_member_price(through_switch: bool) {
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
     said();
     run.wake(key.node());
-    for expected in [vec!["3"], vec![], vec!["3"]] {
+    for &(now, _, expected) in steps {
         run.wake(source.node());
-        run.cycle(10).unwrap();
-        assert_eq!(said(), expected);
+        run.cycle(now).unwrap();
+        assert_eq!(said(), expected.as_slice());
     }
     run.stop().unwrap();
 }

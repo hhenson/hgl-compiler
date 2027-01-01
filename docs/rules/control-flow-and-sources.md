@@ -387,7 +387,9 @@ hgraph: partial
   or a parameter default.
 - A test can compare the recording selected by an `if`, including in a block (TST-4, #4763). Tests: `demo.trace_choices`.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
-  statements before the statement that reads it (#1585).
+  statements before the statement that reads it (#1585). A tail after a
+  statement that returns on every path, a `switch` in a hook too, gives it no
+  value (CTRL-5, CTRL-6, #4159). Tests: `demo.returning_values`.
 - In a graph, a block that gives a connection is its statements, written before
   the statement that reads it, and then its tail (#3720). Tests: `demo.graph_slices`.
 - Left: one that returns is reported in the condition of a `while`, in an operand
@@ -545,7 +547,8 @@ hgl-rust: partial
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200). On repeated walks a continuing branch copies only the fields
-  its map members published in that walk (`selected_member_price_hears_only_its_own_writes`, #4825).
+  its map members published or lost in that walk. A gathered field also needs a current stamp
+  (`selected_member_price_hears_only_its_own_writes`, `a_switch_skips_an_older_ask_in_a_gathered_quote`, #4825).
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).

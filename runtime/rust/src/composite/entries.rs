@@ -166,11 +166,13 @@ impl<'a> Taken<'a> {
 
     /// Whether it takes the next leaf, which has the stamp `time`.
     fn leaf(&mut self, time: Time) -> bool {
-        let edited = self.edited.as_mut().map(|leaves| leaves.next());
-        match edited {
-            Some(touched) => touched.unwrap_or(false),
-            None => self.whole || time == self.now || time == -self.now,
-        }
+        // CTRL-13, TIME-3. A gathered result may report every leaf even
+        // when a sibling alone changed. Consume one flag even for an old stamp.
+        let touched = self
+            .edited
+            .as_mut()
+            .is_none_or(|leaves| leaves.next() == Some(true));
+        self.whole || (touched && (time == self.now || time == -self.now))
     }
 }
 
