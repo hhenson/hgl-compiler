@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::body::terms::Predicate;
+use crate::values::quantifiers::admitting_alternatives;
 use crate::values::requests::{ordinary_arguments, written_packs};
 use crate::values::requirements::{conjoined_terms, trial_arguments};
 use crate::values::shared_packs::with_written_packs;
@@ -360,11 +361,36 @@ pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericPar
 /// One that the operator's `requires` ties to a parameter or to the result is
 /// none of them: `O in {T, result<T, error>}` holds the written `T` to what
 /// the candidate gives (GEN-5c), as core's `convert<T, V, O>` does, whose
-/// candidates declare no `T`.
+/// candidates declare no `T`. At a call the alternative that admits the type
+/// can tie fewer: see [`taken_by_name_with`].
 pub(in crate::values) fn taken_by_name<'s>(
     program: &Program,
     declared: &Declaration,
     public: &'s Signature,
+) -> Vec<(usize, &'s GenericParameter)> {
+    untied(program, declared, public, None)
+}
+
+/// GEN-8d: [`taken_by_name`] at a call that gives the operator the arguments
+/// in `found`. A membership then ties only what the alternative that admits
+/// the type names: with `T in {i64, list<U>}`, a `T` that is `i64` says nothing
+/// of `U`, and a `list<bool>` says that `U` is `bool`.
+pub(in crate::values) fn taken_by_name_with<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
+    found: &[Option<Argument>],
+) -> Vec<(usize, &'s GenericParameter)> {
+    untied(program, declared, public, Some(found))
+}
+
+/// The type parameters of [`taken_by_name`], or of [`taken_by_name_with`]
+/// where the arguments in `found` are known.
+fn untied<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
+    found: Option<&[Option<Argument>]>,
 ) -> Vec<(usize, &'s GenericParameter)> {
     let mut alone: Vec<_> = (public.generics.iter().enumerate())
         .filter(|(_, generic)| named_alone(public, generic))
@@ -385,8 +411,24 @@ pub(in crate::values) fn taken_by_name<'s>(
         )
     };
     conjoined_terms(&condition, &ties, &mut terms);
-    let reads: Vec<Vec<_>> = (terms.iter())
-        .map(|term| term.generic_reads(program).collect())
+    // What each term reads, once for each alternative that can admit its
+    // subject. A term with no such choice has all of its names in one list.
+    let reads: Vec<Vec<Vec<Location>>> = (terms.iter())
+        .map(|term| {
+            let admitting = found
+                .and_then(|found| admitting_alternatives(program, term, &public.generics, found))
+                .filter(|admitting| !admitting.is_empty());
+            let Some((admitting, (subject, _))) = admitting.zip(term.predicate_pair()) else {
+                return vec![term.generic_reads(program).collect()];
+            };
+            (admitting.iter())
+                .map(|part| {
+                    (subject.generic_reads(program))
+                        .chain(part.generic_reads(program))
+                        .collect()
+                })
+                .collect()
+        })
         .collect();
     let mut matched: Vec<_> = (public.generics.iter())
         .filter(|generic| stands_in_signature(public, generic))
@@ -395,10 +437,12 @@ pub(in crate::values) fn taken_by_name<'s>(
     // A term can tie one parameter to another that a later round ties.
     loop {
         let before = matched.len();
-        for read in &reads {
-            if read.iter().any(|at| matched.contains(at)) {
-                let tied: Vec<_> = (read.iter().copied())
+        for choices in &reads {
+            let reached = (choices.iter()).all(|read| read.iter().any(|at| matched.contains(at)));
+            if reached && let Some((first, others)) = choices.split_first() {
+                let tied: Vec<_> = (first.iter().copied())
                     .filter(|at| !matched.contains(at))
+                    .filter(|at| others.iter().all(|read| read.contains(at)))
                     .collect();
                 matched.extend(tied);
             }
@@ -444,8 +488,53 @@ pub(in crate::values) fn missing_type_parameter<'s>(
         })
 }
 
+/// GEN-8d: whether a call can hand the candidate `signature` a type by name
+/// that the declaration of the operator alone does not: see [`handed_by_name`].
+/// `always` has those of [`taken_by_name`].
+pub(super) fn may_be_untied(
+    always: &[(usize, &GenericParameter)],
+    public: &Signature,
+    signature: &Signature,
+) -> bool {
+    (public.generics.iter().enumerate()).any(|(index, generic)| {
+        named_alone(public, generic)
+            && !always.iter().any(|(taken, _)| *taken == index)
+            && type_parameter(signature, &generic.name)
+                .is_some_and(|own| named_alone(signature, &signature.generics[own]))
+    })
+}
+
+/// GEN-8d: the type parameters of the operator `declared` that the candidate
+/// `signature` takes by name at a call with the arguments in `found`, each as
+/// its position in the operator's list and in the candidate's.
+///
+/// One that only this call leaves untied goes to a parameter that is
+/// [`named_alone`] in the candidate too. The candidate's own signature binds
+/// any other, whose name is free.
+pub(super) fn handed_by_name(
+    program: &Program,
+    (declared, public): (&Declaration, &Signature),
+    signature: &Signature,
+    found: &[Option<Argument>],
+) -> Vec<(usize, usize)> {
+    let always = taken_by_name(program, declared, public);
+    let at_call = if may_be_untied(&always, public, signature) {
+        taken_by_name_with(program, declared, public, found)
+    } else {
+        always.clone()
+    };
+    (at_call.into_iter())
+        .filter_map(|(index, generic)| {
+            let own = type_parameter(signature, &generic.name)?;
+            let by_declaration = always.iter().any(|(taken, _)| *taken == index);
+            (by_declaration || named_alone(signature, &signature.generics[own]))
+                .then_some((index, own))
+        })
+        .collect()
+}
+
 /// GEN-8.1, GEN-8d (hgl_spec#754): a type that a call writes for a parameter
-/// of the operator `declared` that is [`taken_by_name`] is that of the
+/// of the operator `declared` that is [`handed_by_name`] is that of the
 /// candidate's type parameter of the same name. What the call writes stands
 /// before what the candidate's own signature and `requires` bind (GEN-3c),
 /// which the type then has to meet.
@@ -456,10 +545,9 @@ pub(in crate::values) fn bind_written_types(
     said: &[Option<Argument>],
     found: &mut [Option<Argument>],
 ) {
-    for (index, generic) in taken_by_name(program, declared, public) {
+    for (index, own) in handed_by_name(program, (declared, public), signature, said) {
         if let Some(Some(Argument::Type(ty))) = said.get(index)
             && !incomplete(ty)
-            && let Some(own) = type_parameter(signature, &generic.name)
         {
             found[own] = Some(Argument::Type(ty.clone()));
         }

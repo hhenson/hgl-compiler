@@ -298,7 +298,9 @@ impl<'a> Typer<'a> {
     /// by its name, and that the call leaves to an equality of the operator's
     /// `requires`, as `g()` does with `operator g<T>() requires T == i64`. It
     /// stands before what the candidate's own `requires` binds, as a type that
-    /// the call writes does ([`listed::bind_written_types`]).
+    /// the call writes does ([`listed::bind_written_types`]). So does one that
+    /// the call writes and that only the types of its arguments leave untied:
+    /// `pick<bool>(1)` with `T in {i64, list<U>}`.
     fn bind_names_by_operator(
         &self,
         candidate: &Declaration,
@@ -316,12 +318,15 @@ impl<'a> Typer<'a> {
             return;
         };
         let declared = &unit.declarations[operator.declaration];
-        let mut named = listed::taken_by_name(program, declared, public);
-        named.retain(|(index, _)| {
-            let said = wanted.said.and_then(|said| said.get(*index));
-            said.is_none_or(Option::is_none)
-        });
-        if named.is_empty() {
+        let named = listed::taken_by_name(program, declared, public);
+        // What the call writes for one of these is bound already.
+        let bound = |index: usize| {
+            let said = wanted.said.and_then(|said| said.get(index));
+            said.is_some_and(Option::is_some) && named.iter().any(|(taken, _)| *taken == index)
+        };
+        if named.iter().all(|(index, _)| bound(*index))
+            && !listed::may_be_untied(&named, public, signature)
+        {
             return;
         }
         let Some(trial) = self.public_trial(candidate, signature, places, (given, wanted), found)
@@ -329,11 +334,12 @@ impl<'a> Typer<'a> {
             return;
         };
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        for (index, generic) in named {
-            if let Some(Argument::Type(ty)) = &trial.bound[index]
+        let handed = listed::handed_by_name(program, (declared, public), signature, &trial.bound);
+        for (index, slot) in handed {
+            if !bound(index)
+                && let Some(Argument::Type(ty)) = &trial.bound[index]
                 && !incomplete(ty)
                 && !mentions(ty, &own)
-                && let Some(slot) = listed::type_parameter(signature, &generic.name)
             {
                 found[slot] = Some(Argument::Type(ty.clone()));
             }

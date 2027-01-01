@@ -26,7 +26,7 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 use crate::values::call_terms::Wanted;
-use crate::values::candidates::{Chosen, Given, Key, taken_by_name};
+use crate::values::candidates::{Chosen, Given, Key, taken_by_name_with};
 use crate::values::fit::{open, whole};
 use crate::values::operands::written_null;
 use crate::values::operands::{default_at, generic_default};
@@ -474,7 +474,8 @@ const MAX_CONFIG_TRIALS: usize = 256;
 /// Maximum number of DPLL branching steps per subset search query.
 const MAX_DPLL_STEPS: usize = 4096;
 
-/// Maximum number of lists of written types tried for one witness (GEN-8d).
+/// Maximum number of lists of written types tried for one witness (GEN-8d),
+/// the one with the operator's own parameters among them.
 const MAX_WRITINGS: usize = 64;
 
 #[derive(PartialEq)]
@@ -2160,7 +2161,15 @@ fn judge_witness<'t>(
     }
     let among = intersect_results(request.result_sets.into_iter());
     let place = request.place.as_ref().or(witness.output);
-    let writings = witness_writings(typer.env.program, declaration, public, candidates);
+    // What the witness says of the operator's parameters. An open one is none.
+    let known: Vec<_> = (request.generics.iter())
+        .map(|argument| match argument {
+            Argument::Type(ty) if !whole(ty) => None,
+            known => Some(known.clone()),
+        })
+        .collect();
+    let called = (public, &known[..]);
+    let writings = witness_writings(typer.env.program, declaration, called, candidates);
     let mut first = None;
     let mut mark = Some(mark);
     for said in &writings {
@@ -2203,7 +2212,8 @@ fn judge_witness<'t>(
 }
 
 /// The type arguments that a witness writes, each list one call. Most
-/// operators have one, which writes nothing.
+/// operators have one, which writes nothing. `known` is what the inputs of the
+/// witness say of the operator's parameters.
 ///
 /// GEN-6, GEN-8d: only what a call writes says a type parameter that the
 /// candidates take by its name. The first list has the operator's own, as a
@@ -2216,17 +2226,16 @@ fn judge_witness<'t>(
 fn witness_writings(
     program: &Program,
     declaration: &Declaration,
-    public: &Signature,
+    (public, known): (&Signature, &[Option<Argument>]),
     candidates: &[Candidate<'_>],
 ) -> Vec<Vec<Option<Argument>>> {
-    let by_name = taken_by_name(program, declaration, public);
+    let by_name = taken_by_name_with(program, declaration, public, known);
     let mut symbolic = vec![None; public.generics.len()];
     for (index, generic) in &by_name {
         symbolic[*index] = Some(symbolic_argument(generic));
     }
-    let mut writings = vec![symbolic.clone()];
     if by_name.is_empty() || candidates.len() < 2 {
-        return writings;
+        return vec![symbolic];
     }
     let mut read = BTreeSet::new();
     let mut types = Vec::new();
@@ -2247,12 +2256,22 @@ fn witness_writings(
         .map(|(index, _)| *index)
         .collect();
     if constrained.is_empty() {
-        return writings;
+        return vec![symbolic];
     }
     add_types(&mut types, guard_types(program, declaration));
     add_types(&mut types, WITNESS_SCALARS.map(Type::Scalar));
-    let mut lists = vec![symbolic];
-    for index in constrained {
+    bounded_writings(symbolic, &constrained, &types)
+}
+
+/// The list `symbolic`, and then it with each combination of `types` at the
+/// positions `constrained`: at most [`MAX_WRITINGS`] lists in all.
+fn bounded_writings(
+    symbolic: Vec<Option<Argument>>,
+    constrained: &[usize],
+    types: &[Type],
+) -> Vec<Vec<Option<Argument>>> {
+    let mut lists = vec![symbolic.clone()];
+    for &index in constrained {
         lists = (lists.iter())
             .flat_map(|list| {
                 types.iter().map(move |ty| {
@@ -2261,9 +2280,10 @@ fn witness_writings(
                     list
                 })
             })
-            .take(MAX_WRITINGS)
+            .take(MAX_WRITINGS - 1)
             .collect();
     }
+    let mut writings = vec![symbolic];
     writings.extend(lists);
     writings
 }
@@ -3179,4 +3199,51 @@ fn next_witness_generic_choices(
     }
 
     fallback.map(|(index, choices, _)| (index, choices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lists for `parameters` type parameters that a condition reads, each
+    /// of which takes `types`.
+    fn writings(parameters: usize, types: &[Type]) -> Vec<Vec<Option<Argument>>> {
+        let constrained: Vec<_> = (0..parameters).collect();
+        bounded_writings(vec![None; parameters], &constrained, types)
+    }
+
+    /// GEN-6, GEN-6h.2 (#5940): the list with the operator's own parameters
+    /// counts toward the 64. Three parameters with four types each make 64
+    /// combinations, of which the last is not tried.
+    #[test]
+    fn the_symbolic_list_counts_toward_the_limit() {
+        let scalars = WITNESS_SCALARS.map(Type::Scalar);
+        let [first, second, third, last] = scalars.clone().map(|ty| Some(Argument::Type(ty)));
+        let bounded = writings(3, &scalars);
+        assert_eq!(bounded.len(), 64);
+        assert_eq!(bounded[0], [None, None, None]);
+        assert_eq!(bounded[1], [first.clone(), first.clone(), first]);
+        assert_eq!(bounded[63], [last.clone(), last, third]);
+        // Below the limit each combination is there.
+        let all = writings(2, &scalars);
+        assert_eq!(all.len(), 17);
+        assert_eq!(all[2][1], second);
+    }
+
+    /// GEN-6h.2 (#5940): 63 types and the operator's own are 64 lists, and one
+    /// type more adds none.
+    #[test]
+    fn exactly_sixty_four_lists_are_tried() {
+        let mut nested = vec![Type::Scalar(Scalar::I64)];
+        while nested.len() < 64 {
+            let inner = nested[nested.len() - 1].clone();
+            nested.push(Type::Set(Box::new(inner)));
+        }
+        for count in [63, 64] {
+            let bounded = writings(1, &nested[..count]);
+            assert_eq!(bounded.len(), 64, "{count}");
+            let last = Argument::Type(nested[62].clone());
+            assert_eq!(bounded[63], [Some(last)], "{count}");
+        }
+    }
 }

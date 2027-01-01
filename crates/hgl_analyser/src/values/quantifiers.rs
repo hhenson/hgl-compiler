@@ -1658,6 +1658,47 @@ fn first_possible_alternative(
     }
 }
 
+/// GEN-3, GEN-8d: the alternatives of the membership `relation` that admit
+/// its subject, with the arguments in `found` of the operator's or function's
+/// `generics` in place. `None` where that is not told: the subject is open, or
+/// more than one alternative is left and one of them only may be its type.
+pub(super) fn admitting_alternatives(
+    program: &Program,
+    relation: &SourceUse,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Option<Vec<SourceUse>> {
+    let (subject, set) = relation.predicate_pair()?;
+    if relation.predicate() != Some(Predicate::Membership) || !set.constraint_set() {
+        return None;
+    }
+    let sequences = trial_packs(generics, &[], found);
+    let packs = PackTypes::new(generics, &sequences);
+    let read = type_reader(program, generics, &packs, &[], found);
+    let subject = read(&subject)?;
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    if !known_type(&subject) || super::inference::mentions(&subject, &own) {
+        return None;
+    }
+    let mut admitting = Vec::new();
+    let mut all_told = true;
+    for part in set.parts() {
+        let ty = read(&part)?;
+        let same = same_type(&subject, &ty);
+        // TYPE-9, TYPE-16: a type that is still open can take another form.
+        let apart = if names_parameter(&subject) || names_parameter(&ty) {
+            !crate::declared::types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
+        } else {
+            same == Some(false)
+        };
+        if !apart {
+            all_told &= same == Some(true);
+            admitting.push(part);
+        }
+    }
+    (all_told || admitting.len() == 1).then_some(admitting)
+}
+
 /// GEN-10b.2: a set of types can offer a binding only for a
 /// parameter named by every alternative, in the written condition.
 pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Location) -> bool {

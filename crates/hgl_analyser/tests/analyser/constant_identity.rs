@@ -1886,3 +1886,74 @@ fn unread_type_parameters_do_not_hide_a_tie() {
         );
     }
 }
+
+/// An operator whose membership names `U` in one alternative alone (#5940).
+const MEMBER: &str = "operator pick<U, T>(x: T) -> i64 requires T in {i64, list<U>}\n";
+
+/// GEN-3c, GEN-8d (#5940): an alternative that does not name `U` says nothing
+/// of it. The type that the caller writes then goes to the candidate, whose
+/// `requires` is held to it, whether `T` is written or an argument gives it.
+#[test]
+fn an_alternative_without_the_name_leaves_it_to_the_caller() {
+    for (used, held) in [
+        ("const fn go() -> i64 => pick<bool, i64>(1)\n", false),
+        ("const fn go() -> i64 => pick<bool>(1)\n", false),
+        ("instantiate pick<bool, i64>\n", false),
+        ("const fn go() -> i64 => pick<str, i64>(1)\n", true),
+        ("const fn go() -> i64 => pick<str>(1)\n", true),
+        ("instantiate pick<str, i64>\n", true),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}impl const fn pick<U>(x: i64) -> i64 requires U == str => 7\n{used}"
+        ));
+        let expected: &[&str] = if held {
+            &[]
+        } else {
+            &["4 operator.no_candidate"]
+        };
+        assert_eq!(found(&checked), expected, "{used}\n{}", checked.report);
+    }
+}
+
+/// GEN-6, GEN-8d (#5940): an alternative that names `U` binds it through the
+/// argument, and the candidate's name for it is free. So is a name that stands
+/// in a parameter of the candidate.
+#[test]
+fn an_alternative_with_the_name_binds_it_through_the_argument() {
+    for (candidate, arguments, value) in [
+        ("pick<U>(x: list<U>)", "bool, list<bool>", "[true]"),
+        ("pick<K>(x: list<K>)", "bool, list<bool>", "[true]"),
+        ("pick<U>(x: U)", "bool, i64", "1"),
+    ] {
+        for used in [
+            format!("const fn go() -> i64 => pick<{arguments}>({value})\n"),
+            format!("instantiate pick<{arguments}>\n"),
+        ] {
+            expect(
+                &format!("{MEMBER}impl const fn {candidate} -> i64 => 1\n{used}"),
+                &[],
+            );
+        }
+    }
+}
+
+/// GEN-6h, GEN-8d (#5940): the trial calls for a tie write a type for a name
+/// that the admitting alternative leaves open.
+#[test]
+fn a_tie_takes_the_name_that_an_alternative_leaves_open() {
+    for (second, expected) in [
+        ("bool", &[][..]),
+        (
+            "str",
+            &["3 operator.candidates_tie", "4 operator.candidates_tie"][..],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}\
+             impl const fn pick<U>(x: i64) -> i64 requires U == str => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == {second} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{second}\n{}", checked.report);
+        assert_eq!(found(&checked), expected, "{second}\n{}", checked.report);
+    }
+}
