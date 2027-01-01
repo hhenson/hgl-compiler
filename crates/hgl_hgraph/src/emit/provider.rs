@@ -484,13 +484,13 @@ pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provid
         for (position, written) in &found.declared {
             let declaration = &program.modules[found.module].declarations[*position];
             if let (Err(why), Some(what)) = (written, native(declaration.kind)) {
-                diagnostics.emit(super::unsupported(
-                    declaration.at,
+                diagnostics.emit(
                     reasons::with(
                         &reasons::NATIVE_PROVIDER,
                         &[&what, &declaration.name, &bracketed(why)],
-                    ),
-                ));
+                    )
+                    .report(declaration.at),
+                );
             }
         }
         providers.extend(found.provider);

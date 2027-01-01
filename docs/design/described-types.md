@@ -135,7 +135,7 @@ A slot allocates once for each struct, list and dictionary that is open, and nev
 
 The library gives a provider the text that core writes (FMT-5) and a reader of it, so that no provider has a second form.
 
-- `text(view)` gives the text that FMT-5 writes with no specifier, of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` or a `duration`. For the last four core has no `convert<str>`, so FMT-5 is the rule. It is not the text of a failure, which has a literal's `@`. An enum's own name comes from `members`.
+- `text(view)` gives the text that FMT-5 writes with no specifier, of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` or a `duration`. For the last four core has no `convert<str>`, so FMT-5 is the rule. An enum's own name comes from `members`.
 - `bytes` has no text here, and `text` of it is a wrong call. `utf8(view)` gives a `result<str>`, whose `err` for octets that are not UTF-8 is that of `convert<str>` (OPS-7). A provider with a form of its own, such as base64, reads `as_bytes()` and fills a slot with `give`.
 - `read(slot, text)` reads an `i64`, an `f64` or a `bool` as `convert` does (OPS-7), and a `date`, a `time`, a `datetime` or a `duration` in exactly the form that FMT-5 writes. Anything else is an `err` with the text and the type.
 - One table of cases, in `runtime/hgraph/tests` beside `temporal_cases.inc`, holds both targets to one reading.
