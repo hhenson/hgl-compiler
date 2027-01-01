@@ -769,12 +769,16 @@ impl Typer<'_> {
         let mut spreads = Vec::new();
         for spread in spread_operands(list) {
             // A pack the body made says nothing here.
-            let parameter = self
-                .source_local(&spread.ungrouped())
-                .and_then(|local| self.parameter_pack(self.pack_origin(local)))?;
+            let local = self.pack_origin(self.source_local(&spread.ungrouped())?);
+            let parameter = self.parameter_pack(local)?;
+            // GEN-7c, FN-19b: a reread without pack inputs still needs the
+            // declared width to determine which entries reach the callee's pack.
+            let source = type_pack(parameter, own)
+                .map(|slot| &own[slot])
+                .or_else(|| self.declared_type_pack(local));
             spreads.push(GivenOn {
                 kind: parameter.pack.unwrap_or(Pack::Positional),
-                types: type_pack(parameter, own).map(|slot| (own[slot].at, own[slot].name.clone())),
+                types: source.map(|generic| (generic.at, generic.name.clone())),
             });
         }
         let dependent = dependent_slot(unit, signature);

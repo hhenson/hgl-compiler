@@ -1321,6 +1321,23 @@ test spread {
     );
 }
 
+/// FN-19b, GEN-17, GEN-10b (#5177). Only the tail supplies keys,
+/// starting at zero even when the instance fills a fixed input first.
+#[test]
+fn an_exact_width_spread_offers_only_the_remaining_positions() {
+    let source = r#"module m
+const fn key_after<const n: i64, ...Ts>(head: str, xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } => n
+const fn forward_after<...Us{2}>(xs: ...Us) -> i64 => key_after(...xs)
+"#;
+    accepts(&format!(
+        r#"{source}
+test witness {{ assert forward_after("header", 7) == 0 }}
+"#
+    ));
+    rejects(&source.replace("{2}", "{1}"), "constraint/requires.unmet");
+}
+
 /// GEN-17b, GEN-3 (#4716). Only the type under the named key decides
 /// the equality, even if another entry is text.
 #[test]
