@@ -93,12 +93,12 @@ impl<'a> Typer<'a> {
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
-        stated.extend(
+        stated.extend(stated_to_hold(
             self.conjuncts_of_operators(callee, (generics, type_packs))
                 .iter()
                 .map(SourceUse::site),
-        );
-        stated.extend(
+        ));
+        stated.extend(stated_to_hold(
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
                 .chain(&conjuncts_of_spreads(
@@ -108,8 +108,8 @@ impl<'a> Typer<'a> {
                 ))
                 .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
-        );
-        stated.extend(&self.left_to_instance);
+        ));
+        stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
         if !memberships.is_empty() && combinations.is_empty() {
             self.report_branch_admission(untold_with_reason(
                 program,
@@ -368,7 +368,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
+        (stated, pending): (&[StatedPart], &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
         let judge = |typer: &mut Self,
@@ -438,7 +438,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
+        (stated, pending): (&[StatedPart], &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
