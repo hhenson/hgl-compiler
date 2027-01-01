@@ -18,11 +18,14 @@ impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
 }
 
 /** The larger of two values of any type that has `<`. */
-export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
-    if a < b { b } else { a }
+export const fn larger<T>(a: T, b: T) -> T
+    requires lt_(T, T) -> bool
+    => if a < b { b } else { a }
 
 # Proposed GEN-34. Start an empty batch from one amount or a pair.
-const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+const fn pending_for<A, P>(sample: A) -> list<P>
+    requires A in {P, list<P, 2>}
+    => []
 
 const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     let pending = pending_for(pair)
@@ -30,8 +33,12 @@ const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
 }
 
 # GEN-3, GEN-5. Start a batch whose sample must be Money.
-operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
-impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+operator empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == Money
+
+impl const fn empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == U
+    => []
 
 const fn new_amount_batch(sample: Money) -> list<Money> {
     let batch = empty_amounts(sample)
@@ -42,6 +49,7 @@ const fn new_amount_batch(sample: Money) -> list<Money> {
 # candidate's result gives them.
 operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
     requires tuple<...Cells> == tuple<str, i64>
+
 impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
     [("opening", amount.currency, amount.minor)]
 
@@ -62,7 +70,9 @@ export struct Summary<T> {
 }
 
 /** The count, total and largest of the values seen so far. */
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
+    requires add_(T, T) -> T
+{
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -96,7 +106,10 @@ test totals_start_at_zero {
 operator absorb<T>(var total: T, next: T)
 impl const fn absorb(var total: i64, next: i64) { total += next }
 impl const fn absorb(var total: Money, next: Money) { total = total + next }
-const fn total_of<T>(entries: list<T>, opening: T) -> T requires absorb(var T, T) {
+
+const fn total_of<T>(entries: list<T>, opening: T) -> T
+    requires absorb(var T, T)
+{
     var total = opening
     for entry in entries { absorb(total, entry) }
     return total
@@ -113,10 +126,12 @@ test totals_absorb_each_entry {
 # GEN-6b. The two take `count` as different types, so the operator declares
 # `T` for it. With `count: i64` there, the second would be rejected.
 operator advance<T>(count: T) -> i64
+
 impl const fn advance(var count: i64) -> i64 {
     count += 1
     return count
 }
+
 impl const fn advance<T>(count: T) -> i64 => 0
 fn advance_input(count: i64) -> i64 => advance(count)
 
@@ -176,9 +191,8 @@ test summary_runs_for_money {
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
     # TYPE-9, TST-5. Start a new summary with the largest previous amount.
-    assert eval summary<Money>(value: [
-        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
-    ]) == [Summary(count: 1, total: a, largest: a)]
+    assert eval summary<Money>(value: [Summary<atomic<Money>>(count: 2, total: c, largest: a).largest])
+        == [Summary(count: 1, total: a, largest: a)]
 }
 
 /** An amount in minor units whose currency is part of its type. */
@@ -198,7 +212,8 @@ const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 
 # GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
 const fn minor_units<T>(amount: T) -> i64
-    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+    requires !(T != Money && T != Amount<"GBP">)
+    => amount.minor
 
 # GEN-8c, GEN-13. A computed currency gives the same type as its literal.
 const fn base_currency() -> str => "GBP"
@@ -217,8 +232,10 @@ test amounts_carry_their_currency {
     assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
     assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
-    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
-        entries })
+    let amounts = type({
+        var entries: set<Money with key {.minor, type, .currency}>
+        entries
+    })
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
@@ -236,10 +253,12 @@ test opening_batch_keeps_the_amount {
 # GEN-7c, GEN-18b. A caller can give an associative operation or
 # supply the exact input types for a single application.
 const fn combine_counts<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
-    requires associative(combine) || each k in arg_keys(As) { As[k] == Ps[k] } => combine(...counts)
+    requires associative(combine) || each k in arg_keys(As) { As[k] == Ps[k] }
+    => combine(...counts)
 
 const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
-    requires each k in arg_keys(As) { As[k] == Ps[k] } => combine_counts(combine, ...counts)
+    requires each k in arg_keys(As) { As[k] == Ps[k] }
+    => combine_counts(combine, ...counts)
 
 test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5

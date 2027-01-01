@@ -26,5 +26,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- `ok`, `err` and a published `result<T, error>` with a scalar T (`hgl_engine::Outcome`, #5191).
-- Left: the equality of two results, a T that is no scalar, and an E that is not `error`.
+- `ok` and `err` of any T that value code holds, a nullable and a list among them, and a
+  published `result<T, error>` with a scalar or an enum T (`hgl_engine::Outcome`, #5191, #5309).
+- Left: the equality of two results, a connection with any other T, and an E that is not
+  `error`.

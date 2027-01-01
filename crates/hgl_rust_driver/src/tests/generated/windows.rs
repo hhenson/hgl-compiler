@@ -53,6 +53,15 @@ fn a_window_passes_on_what_arrived() {
     record(scratch().path(), &[("demo.passed_windows.hgl", source)]);
 }
 
+/// TYPE-9, TYPE-11, TIME-7, TIME-9, END-9, ERR-14. A window that is a field of a struct or an
+/// entry of a dictionary, by count, by duration and of a nullable value. The forms with a
+/// struct are those of `demo.passed_on`, which hgraph runs.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_window_in_a_part_takes_and_gives_arrivals() {
+    record(scratch().path(), &[("parts.hgl", PARTS)]);
+}
+
 /// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by
 /// each member and a window sampled by a member joining on an exit.
 #[test]
@@ -133,5 +142,112 @@ test arrivals {
     assert eval own_time([2, 5, _, 6]) == [4, 9, _, 15]
     assert eval watched([{1: 4}, _, _, {:}]) == [4, _, _, 9]
     assert eval indexed([3, -2]) == [3, -2]
+}
+";
+
+const PARTS: &str = "module parts
+struct Recent { prices: rolling_window<i64, 3, 1> }
+struct Kept { recent: Recent }
+fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+fn keep(r: Recent) -> Kept {
+    inject out
+    when all_valid(r) { out.recent = r }
+}
+fn held(kept: Kept) -> i64 {
+    when valid(kept.recent.prices) { return 100 * len(kept.recent.prices) + kept.recent.prices[0] }
+}
+fn kept_prices(price: i64) -> i64 => held(keep(Recent(prices: collect(price))))
+fn from_field(r: Recent) -> rolling_window<i64, 3, 1> { when valid(r.prices) { return r.prices } }
+fn into_field(poke: i64, w: rolling_window<i64, 3, 1>) -> Recent {
+    inject out
+    when { out.prices = w }
+}
+fn through_fields(poke: i64, price: i64) -> rolling_window<i64, 3, 1> =>
+    from_field(into_field(poke, collect(price)))
+test a_field {
+    assert eval kept_prices([1, 2, 3, 4]) == [101, 201, 301, 302]
+    # Another wake brings no arrival.
+    assert eval through_fields(poke: [1, 2, _], price: [4, _, 5]) == [4, _, 5]
+}
+
+fn into_entry(id: i64, w: rolling_window<i64, 3, 1>) -> dict<i64, rolling_window<i64, 3, 1>> {
+    inject out
+    when { out[id] = w }
+}
+fn of_entry(d: dict<i64, rolling_window<i64, 3, 1>>) -> rolling_window<i64, 3, 1> {
+    when valid(d[0]) {
+        let w = d[0]
+        return w
+    }
+}
+fn through_entries(id: i64, price: i64) -> rolling_window<i64, 3, 1> =>
+    of_entry(into_entry(id, collect(price)))
+test an_entry {
+    assert eval through_entries(id: [0, _, 1, 0, _], price: [4, 5, 6, _, 7]) == [4, 5, _, _, 7]
+}
+
+struct Maybe { prices: rolling_window<i64?, 3, 1> }
+fn into_maybe(price: i64?) -> Maybe {
+    inject out
+    when { out.prices = price }
+}
+fn from_maybe(m: Maybe) -> rolling_window<i64?, 3, 1> { when { return m.prices } }
+fn through_maybe(price: i64?) -> rolling_window<i64?, 3, 1> => from_maybe(into_maybe(price))
+test a_null_that_arrived {
+    assert eval through_maybe([4, null, 5]) == [4, null, 5]
+}
+
+enum Side { buy, sell }
+struct Sides { sides: rolling_window<Side?, 3, 1> }
+fn into_sides(side: Side?) -> Sides {
+    inject out
+    when { out.sides = side }
+}
+fn from_sides(s: Sides) -> rolling_window<Side?, 3, 1> { when { return s.sides } }
+fn through_sides(side: Side?) -> rolling_window<Side?, 3, 1> => from_sides(into_sides(side))
+test a_member_that_arrived {
+    assert eval through_sides([Side.buy, null, Side.sell]) == [Side.buy, null, Side.sell]
+}
+
+struct Aged { prices: rolling_window<i64, 2us, 0us> }
+fn age(price: i64) -> Aged {
+    inject out
+    when { out.prices = price }
+}
+fn aged_field(a: Aged) -> i64 {
+    when valid(a.prices) {
+        if all_valid(a.prices) { return 100 * len(a.prices) + a.prices[0] }
+        return 0
+    }
+}
+fn from_aged(a: Aged) -> rolling_window<i64, 2us, 0us> { when { return a.prices } }
+fn ages(price: i64) -> i64 => aged_field(age(price))
+fn through_ages(price: i64) -> rolling_window<i64, 2us, 0us> => from_aged(age(price))
+test a_field_of_a_duration {
+    assert eval ages([4, 7, _, 9]) == [104, 204, _, 207, 109, _, 0]
+    assert eval through_ages([4, _, _, _, 5]) == [4, _, _, _, 5]
+}
+
+fn age_by(id: i64, price: i64) -> dict<i64, rolling_window<i64, 2us, 0us>> {
+    inject out
+    when { out[id] = price }
+}
+fn aged_entry(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> i64 {
+    when valid(d[0]) {
+        if all_valid(d[0]) { return 100 * len(d[0]) + d[0][0] }
+        return 0
+    }
+}
+fn aged(w: rolling_window<i64, 2us, 0us>) -> i64 {
+    when {
+        if all_valid(w) { return 100 * len(w) + w[0] }
+        return 0
+    }
+}
+fn read_entry(id: i64, price: i64) -> i64 => aged_entry(age_by(id, price))
+fn followed_entry(id: i64, price: i64) -> i64 => aged(age_by(id, price)[0])
+test an_entry_of_a_duration {
+    assert eval read_entry(id: [0], price: [4, 7, _, 9]) == [104, 204, _, 207, 109, _, 0]
+    assert eval followed_entry(id: [0], price: [4, 7, _, 9]) == [104, 204, _, 207, 109, _, 0]
 }
 ";

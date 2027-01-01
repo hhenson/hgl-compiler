@@ -60,6 +60,7 @@ export native type Symbol {
     name: str
     written: str
 }
+
 export native const fn symbol_of(text: str) -> Symbol
 ```
 

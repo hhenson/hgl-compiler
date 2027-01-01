@@ -1,7 +1,7 @@
 module demo.passed_windows
 
-# TIME-7, TYPE-11: a window by itself, passed on, gives what arrived in it. Both targets
-# run this file (`generated::windows` of hgl_rust_driver), so no struct is in it.
+# TIME-7, TYPE-11: a window passed on, by itself or as an entry of a dictionary, gives what
+# arrived in it. Both targets run this file (`generated::windows` of hgl_rust_driver).
 
 # ---- By a tick count -------------------------------------------------------------------
 
@@ -60,4 +60,23 @@ test a_null_that_arrived {
     assert eval maybe_recent_arrivals([4, null, _, _, 5]) == [4, null, _, _, 5]
 }
 
-# eval-run: compiler, 3 tests: both targets on one program of a window passed on (#5233, #5252)
+# ---- An entry of a dictionary ----------------------------------------------------------
+
+# TYPE-9, ERR-14: each name has a window of its own. Another name's arrival brings none.
+fn by_name(name: str, price: i64) -> dict<str, rolling_window<i64, 3, 1>> {
+    when modified(price) {
+        return delta<dict<str, rolling_window<i64, 3, 1>>>(updated: {name: price})
+    }
+}
+fn of_a(windows: dict<str, rolling_window<i64, 3, 1>>) -> rolling_window<i64, 3, 1> {
+    when valid(windows["a"]) {
+        let w = windows["a"]
+        return w
+    }
+}
+fn a_arrivals(name: str, price: i64) -> rolling_window<i64, 3, 1> => of_a(by_name(name, price))
+test an_entry {
+    assert eval a_arrivals(name: ["a", "b", "a"], price: [4, 9, 5]) == [4, _, 5]
+}
+
+# eval-run: compiler, 4 tests: both targets on one program of a window passed on (#5233, #5252, #5316)

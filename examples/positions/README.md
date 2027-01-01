@@ -310,8 +310,7 @@ is no tick, and neither is the fourth, as AAPL is on the list already:
 
 ```hgl
 test a_full_watch_list_admits_no_other {
-    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
-        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) == [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 ```
 
@@ -769,11 +768,15 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
 # FN-9, MAP-7: the child that starts for the returning price takes the next number.
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        {"AAPL": 10.0}, {"AAPL": 11.0},
-        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+        {"AAPL": 10.0},
+        {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}),
+        {"AAPL": 12.0},
     ]) == [
-        {"AAPL": 1}, {"AAPL": 1},
-        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+        {"AAPL": 1},
+        {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}),
+        {"AAPL": 2},
     ]
 }
 ```
@@ -818,7 +821,9 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+        prices: [{"AAPL": 10.0}],
+        instrument: ["AAPL", "MSFT", "AAPL"],
+        trial: [12.0],
     ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 ```
@@ -834,13 +839,15 @@ struct ShareQuote : Quote {}
 struct ContractQuote : Quote { lot: f64 }
 
 dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+
 impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
     when { return quote.price * quote.lot }
 }
 
 test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
-        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+        ShareQuote(price: 3.0),
+        ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
 ```

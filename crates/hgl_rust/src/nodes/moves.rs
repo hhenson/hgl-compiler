@@ -55,7 +55,7 @@ impl Writer<'_> {
                     shape.places()
                 )
             }
-            (Shape::Leaf(_) | Shape::Nullable(_), _) => {
+            (Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..), _) => {
                 self.missing(at, "a property of the change of a scalar")
             }
         }
