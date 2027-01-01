@@ -718,7 +718,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-15 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -1052,6 +1052,20 @@ takes its reading back, which asks for the value and whether it was
 reported. A reused reading spends none of the construct's allowance of
 rereads (`reading.limit`). So a callback holding another such call is
 read once for each level, not twice (#821, #1039).
+
+An anonymous function given to a reflected pack takes the input types it
+does not write from the call's arguments, by the same evidence that types a
+bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
+They complete the template before the body is read, so a kept reading goes
+by them. Each complete choice of types is held to the `requires` before the
+choices are compared. After the first one refused, the conjuncts that can be
+tested with one reading alone prune the search (`PartTest::of`). One prunes
+nothing where it asks a law or an operator, nests a view or a quantifier, or
+visits anything but `arg_keys` of the arguments. There only the construct's
+allowance, which each later step spends, bounds the search (EXPR-5). An
+operator reads the function under each candidate. One whose `requires` is
+false of those types, or whose alternatives are ambiguous (GEN-34.7), is
+left out first, without reading the body.
 
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that
