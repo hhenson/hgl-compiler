@@ -39,6 +39,8 @@ reader may also want to know which reading left.
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
+- The value that arrived, `delta_value`, read as a `result` whose success
+  can be null ([ERR-14][errors], [TYPE-14][types]).
 - An element of a window in a graph, counted from the oldest or, below
   zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
 - A slice of a window in a graph, by a count that ticks
@@ -365,6 +367,27 @@ test a_full_window_drops_its_oldest {
     # TST-16. The trace shows arrivals, even before the average is ready.
     assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
+}
+```
+
+`delta_value` gives the reading that arrived in this cycle, or an `err`
+where none did. The place says what an `ok` holds, here the `f64?` that
+the node returns ([ERR-14][errors], [TYPE-14][types]). The last `ask`
+comes with no reading, so its answer is null:
+
+```hgl
+fn arrived(ask: bool, readings: rolling_window<f64, 3, 2>) -> f64? {
+    when modified(ask) && valid(readings) {
+        let fresh: result<f64?, error> = delta_value(readings)
+        if is_ok(fresh) { return fresh.value }
+        return null
+    }
+}
+
+fn asked(ask: bool, reading: f64) -> f64? => arrived(ask, last_three(reading))
+
+test an_answer_is_the_new_reading_or_null {
+    assert eval asked(ask: [true, _, true, true], reading: [1.0, 2.0, 3.0, _]) == [1.0, _, 3.0, null]
 }
 ```
 

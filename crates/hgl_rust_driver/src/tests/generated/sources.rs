@@ -28,7 +28,7 @@ fn the_scalar_example_runs_whole() {
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3: what fails inside a source is named at its own line, and
-/// a time that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
+/// a time or a late write that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
 /// `hgl_cli` holds hgraph to the same file and lines.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -39,10 +39,11 @@ fn a_failure_in_a_source_names_its_line() {
     fs::write(&file, fixture.source()).unwrap();
     let (outcomes, record) = recorded(&file, directory.path());
     assert_eq!(record, fixture.expected());
-    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes.len(), 3);
     for (outcome, what) in outcomes.iter().zip([
         ": source_failures.hgl:6: numeric.division_by_zero, in run of `late`",
         ": source_failures.hgl:10: yield.non_increasing_time, in run of `twice`",
+        ": source_failures.hgl:16: value.index_out_of_range, in run of `placed`",
     ]) {
         assert!(said(outcome).ends_with(what), "{}", said(outcome));
     }
