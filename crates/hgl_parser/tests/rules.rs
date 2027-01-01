@@ -842,6 +842,8 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
         "switch x { case 1: return case\n default: return 0 }",
         "switch x { case 1: return case 2: return 0 }",
         "switch x { case 1: return case case 2: return 0 }",
+        // LEX-27: a call's `(` touches its name, so this is no call of `case`.
+        "switch x { case 1: return case case (2): return 0 }",
         "switch x { case 1: return case }",
     ] {
         assert_eq!(other(text), None, "{text}");
@@ -891,10 +893,10 @@ fn a_label_after_a_return_says_whether_it_uses_a_name() {
     for (label, plain) in [
         ("default", true),
         ("case -1", true),
-        ("case (2)", true),
+        ("case(2)", true),
         ("case .buy", true),
         ("case -LIMIT", false),
-        ("case (f(1))", false),
+        ("case(f(1))", false),
     ] {
         let text = format!("switch x {{ case 1: return case {label}: return 0 }}");
         let parsed = run(Entry::Statements, &text);
@@ -919,7 +921,7 @@ fn a_label_too_deep_for_the_tree_is_no_other_reading() {
             .max()
             .unwrap_or(0)
     }
-    let text = "switch x { case 1: return case case (2): return 0 default: return 0 }";
+    let text = "switch x { case 1: return case case(2): return 0 default: return 0 }";
     let name = |parsed: &common::Outcome| {
         let mut nodes = parsed.tree.descendants();
         nodes.find_map(|node| {

@@ -116,7 +116,7 @@ parser takes that reading. It also keeps the label `case default:`, which
 `case` would begin had the `return` no value, beside the readings of GEN-14
 (`Parse::comparisons`). `with_returns_ended` puts that label in the tree
 without parsing again. The analyser asks for it to warn. The label can nest
-deeper than the one it replaces, as `case (2)` is a call in `case case (2):`.
+deeper than the one it replaces, as `case(2)` is a call in `case case(2):`.
 It is kept only where the tree with it is within `Limits::tree_depth`.
 
 ## A type or a constant
