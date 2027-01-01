@@ -479,6 +479,8 @@ fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
     // Nothing is expected yet.
     assert!(unreadable(&["--target", "hgraph"]));
     assert_eq!(run(&["--target", "hgraph", "--write-expected"])?, 0);
+    // The lock is a file of its own, and stays.
+    assert!(root.join("target/judge.lock").exists());
     assert_eq!(
         fs::read_to_string(root.join("demo.txt"))?,
         record.replace("target hgraph", "expected")
@@ -542,7 +544,6 @@ fn the_files_of_a_pack_are_distinct() {
 /// one of `failing` fails; so does putting one back.
 fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> Option<String> {
     let lock = directory.join("lock");
-    std::fs::write(&lock, "").unwrap();
     let files: Vec<_> = names
         .iter()
         .map(|name| (directory.join(name), text.to_owned()))
@@ -552,7 +553,11 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
     let done = publish::publish(&lock, &files, |file, path| {
         // No other writer gets in while files are replaced or put back.
         let other = std::fs::File::open(&lock).unwrap();
-        assert!(other.try_lock().is_err());
+        let held = other.try_lock();
+        assert!(
+            matches!(held, Err(std::fs::TryLockError::WouldBlock)),
+            "{held:?}"
+        );
         let name = path.file_name().unwrap().to_str().unwrap();
         let back = !put.insert(name.to_owned());
         let name = if back {
@@ -653,11 +658,18 @@ fn replacing_a_file_keeps_its_rights_and_the_link_to_it() {
     // Neither a temporary file's rights nor those of a usual new file.
     fs::set_permissions(at("old.txt"), fs::Permissions::from_mode(0o640)).unwrap();
     let names = ["old.txt", "last.txt"];
-    for failing in [&["last.txt"][..], &[]] {
-        published(directory, &names, "text", failing);
+    let kept = |text: &str| {
+        assert_eq!(fs::read_to_string(at("old.txt")).unwrap(), text);
         let mode = fs::metadata(at("old.txt")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o640, "{failing:?}");
-    }
+        assert_eq!(mode & 0o777, 0o640, "{text}");
+    };
+    // Replaced and put back, then replaced.
+    let said = published(directory, &names, "text", &["last.txt"]).unwrap();
+    assert!(said.contains("last.txt: no space"), "{said}");
+    assert!(!said.contains("new text"), "{said}");
+    kept("old");
+    assert_eq!(published(directory, &names, "text", &[]), None);
+    kept("text");
 
     std::os::unix::fs::symlink("gone/real.txt", at("link.txt")).unwrap();
     assert_eq!(published(directory, &["link.txt"], "text", &[]), None);

@@ -15,6 +15,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
+use super::moves::Written;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 use crate::collections::{Keyed, PATH, hashed};
@@ -268,13 +269,17 @@ impl Writer<'_> {
                 text + &keyed.delta(given, removed) + " }"
             }
             Collection::Moves(moves) => match self.repr(&value.ty) {
-                Some(Repr::Moved(shape)) => self.moves(moves, &shape, value, false, depth),
+                Some(Repr::Moved(shape)) => {
+                    self.moves(moves, &shape, value, Written::Elsewhere, depth)
+                }
                 _ => self.unheld(value),
             },
             Collection::Published(given) => {
-                let Some(repr @ Repr::Optional(_)) = self.repr(&value.ty) else {
+                let Some(Repr::Published(payload)) = self.repr(&value.ty) else {
                     return self.unheld(value);
                 };
+                // Its `value` is a `T?`, which Rust has as the change itself.
+                let repr = Repr::Optional(payload);
                 match given {
                     Some(given) => self.fitted(given, Some(&repr), depth),
                     None => format!("<{} as ::std::default::Default>::default()", repr.text()),

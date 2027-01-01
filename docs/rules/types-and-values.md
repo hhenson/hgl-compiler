@@ -106,6 +106,10 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
+  Where the parent is reached through the fields of imported structs, the header of the
+  module that uses them registers the leaf, for its tests and for an application (#5579).
+  Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
+  `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
   and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
   own or a parent's, is one too: its separate bundle names its parents
@@ -1069,7 +1073,8 @@ hgl-rust: partial
   `size_modified` (`table::endpoint::positions`, #5192).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
-  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
+  whole a part that lost its last value (#5667). A trace takes parts away too, and its record names them
   (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
   of `size_modified`, a change of a dictionary of anything else, and one of a list that

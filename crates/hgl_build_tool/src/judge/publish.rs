@@ -104,16 +104,21 @@ impl Replacement {
 /// kept, and the error names it. `put` is [`rename`], or one that fails in a
 /// test.
 ///
-/// Every writer of the pack locks the file `lock` from before the copies are
-/// made until the last file is in place or back, so that none puts back a copy
-/// over what another has written.
+/// Every writer of the pack locks the file `lock`, which is made if need be and
+/// stays. It is no file of the pack: a file that is replaced, as an editor does
+/// with `pack.toml`, takes its lock with it. The lock is held from before the
+/// copies are made until the last file is in place or back, so that none puts
+/// back a copy over what another has written.
 pub(super) fn publish(
     lock: &Path,
     files: &[(PathBuf, String)],
     mut put: impl FnMut(NamedTempFile, &Path) -> std::result::Result<(), PersistError>,
 ) -> Result<()> {
+    if let Some(parent) = lock.parent() {
+        fs::create_dir_all(parent)?;
+    }
     // The lock ends as the file is closed, at each return.
-    let held = File::open(lock)?;
+    let held = File::options().create(true).append(true).open(lock)?;
     held.lock()?;
     let all = files
         .iter()

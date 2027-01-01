@@ -16,6 +16,10 @@ use crate::records::Unreadable;
 /// The pack's own file, from the workspace's root.
 const PACK: &str = "conformance/pack.toml";
 
+/// The lock of those who write expected records, from the workspace's root. It
+/// has no content, and Git ignores its directory.
+const LOCK: &str = "target/judge.lock";
+
 /// Arguments of `hgl_build_tool judge`.
 #[derive(Args)]
 pub(crate) struct Options {
@@ -51,7 +55,7 @@ impl Options {
             .map_err(Unreadable)?;
         let files = layout.files().map(PathBuf::as_path);
         let files: Vec<_> = files
-            .chain([Path::new(PACK)])
+            .chain([PACK, LOCK].map(Path::new))
             .map(|file| self.root.join(file))
             .collect();
         distinct(&files).map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
@@ -113,7 +117,7 @@ impl Options {
             clean &= problems.is_empty();
         }
         if clean {
-            publish(&self.root.join(PACK), &made, rename)?;
+            publish(&self.root.join(LOCK), &made, rename)?;
             for (path, _) in &made {
                 println!("wrote {}", path.display());
             }
