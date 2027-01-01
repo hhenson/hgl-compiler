@@ -8,6 +8,10 @@ use super::place::Place;
 use crate::hir::{Hook, ValueCategory};
 use crate::types::Type;
 
+/// What the values at some places are taken to be in a trial of an
+/// instance's selection (GEN-7e).
+pub(super) type Supposed = Rc<[(Location, ValueCategory)]>;
+
 /// The declaration whose initializer is being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Initializer {
@@ -103,7 +107,7 @@ pub(super) struct Modes {
     trying_member: bool,
     /// What the values at these places are taken to be while a call selects as
     /// an instance would (GEN-7e).
-    supposed: Option<Rc<[(Location, ValueCategory)]>>,
+    supposed: Option<Supposed>,
     /// Reads dependencies from both arms of a parameter default (UNIT-8).
     lexical_default_dependencies: bool,
     /// Reads the defaults of a declaration's parameters, which are no part
@@ -230,8 +234,7 @@ impl Modes {
     /// A trial of a stated membership's member (GEN-3, GEN-7).
     pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
     /// The categories an instance may give (GEN-7e).
-    pub(super) const SUPPOSED: Position<Option<Rc<[(Location, ValueCategory)]>>> =
-        Position(|modes| &mut modes.supposed);
+    pub(super) const SUPPOSED: Position<Option<Supposed>> = Position(|modes| &mut modes.supposed);
     /// A callback whose part check waits (OPS-2).
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
     /// A call that only the functions given to the instance settle (GEN-7).

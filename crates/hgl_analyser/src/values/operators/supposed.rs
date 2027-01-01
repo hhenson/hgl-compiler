@@ -2,7 +2,7 @@
 //! only an instance says which of its arguments are connections (GEN-7e).
 
 use super::*;
-use std::rc::Rc;
+use crate::values::modes::Supposed;
 
 /// How many arguments are each supposed a value and a connection on their
 /// own. Any further ones are supposed the same as the last of these.
@@ -106,7 +106,7 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-    ) -> Vec<Rc<[(Location, ValueCategory)]>> {
+    ) -> Vec<Supposed> {
         let local = |value: &Expr| match value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
             _ => None,
