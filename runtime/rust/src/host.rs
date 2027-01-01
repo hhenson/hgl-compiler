@@ -457,13 +457,17 @@ impl<K: Key> Template<K> {
         }
     }
 
-    /// Adds to a failure in a member that it was this host's, and the key.
-    fn of_member(&self, mut failure: Failure, key: &K) -> Box<Failure> {
-        let step = Step {
+    /// What a path says of the member of `key`.
+    fn step(&self, key: &K) -> Step {
+        Step {
             node: self.desc,
             key: key.text().into(),
-        };
-        failure.path.steps.insert(0, step);
+        }
+    }
+
+    /// Adds to a failure in a member that it was this host's, and the key.
+    fn of_member(&self, mut failure: Failure, key: &K) -> Box<Failure> {
+        failure.path.steps.insert(0, self.step(key));
         Box::new(failure)
     }
 
@@ -882,7 +886,9 @@ impl<K: Key> Template<K> {
         crate::trial::starts(number);
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
+        let failed_stops = turn.given.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            turn.given.later_stop_in(failed_stops, || self.step(key));
             own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -929,6 +935,7 @@ impl<K: Key> Template<K> {
             others: None,
         };
         let mut frame = frame.inside(&up);
+        let failed_stops = turn.given.failed_stops();
         let ended = graph::end(
             &self.plan,
             &mut frame,
@@ -937,7 +944,9 @@ impl<K: Key> Template<K> {
             u32::MAX,
             turn.given,
         );
-        ended.map_err(|failure| self.of_member(failure, turn.keys.key(slot)))
+        let key = turn.keys.key(slot);
+        turn.given.later_stop_in(failed_stops, || self.step(key));
+        ended.map_err(|failure| self.of_member(failure, key))
     }
 
     /// Step 3, for one member. `None` where none is due.
@@ -982,6 +991,7 @@ impl<K: Key> Template<K> {
         if parent.is_some() {
             cx.publications = own.publications.as_deref_mut();
         }
+        let failed_stops = turn.given.failed_stops();
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             waiting.push(slot);
@@ -992,7 +1002,9 @@ impl<K: Key> Template<K> {
             turn.keys.note(slot, news, valid);
             own.changed = true;
         }
-        Some(walked.map_err(|failure| self.of_member(*failure, turn.keys.key(slot))))
+        let key = turn.keys.key(slot);
+        turn.given.later_stop_in(failed_stops, || self.step(key));
+        Some(walked.map_err(|failure| self.of_member(*failure, key)))
     }
 
     /// Starts the members that a test asks for in the middle of step 3. No

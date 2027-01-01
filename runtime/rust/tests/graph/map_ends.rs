@@ -5,9 +5,11 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, Dict, Failure, Failures, Fault, In, Join, NodeDesc, Out, Phase, Piece, Run, Wiring, stored,
+    Cx, Dict, Driver, FOREVER, Failure, Failures, Fault, In, Join, Next, NodeDesc, Out, Phase,
+    Piece, Run, Wiring, stored,
 };
 
+use crate::common::START;
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{
     Act, Both, Count, Finds, Hooked, INNER, MAP, OUTER, Shown, Silent, cells, desc, dict, gives,
@@ -195,6 +197,98 @@ fn two_members_fail() {
     assert_eq!(cells, ["1 {1: 12, 2: 6, 3: 4}"]);
     let failed = ended.expect_err("it fails").first;
     assert!(["1", "2"].contains(&&*failed.path.steps[0].key), "{failed}");
+}
+
+/// Runs a graph as a program does, and gives both failures that it ends with.
+fn failures(wiring: Wiring) -> Failures {
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    let mut cycles = || -> Result<(), Failures> {
+        while let Next::Cycle(now) = run.next(Driver::Simulation) {
+            run.cycle(now)?;
+        }
+        run.finish()
+    };
+    LEFT.set(("stop", 0));
+    let ended = cycles();
+    LEFT.set(("", 0));
+    said();
+    ended.expect_err("each `stop` fails")
+}
+
+/// The paths of both failures, each of the `stop` of a [`Weak`], sorted.
+#[track_caller]
+fn stopped(failed: &Failures) -> [Vec<(&'static str, i64)>; 2] {
+    let stop = failed.stop.as_deref().expect("another `stop` failed");
+    let mut paths = [&failed.first, stop].map(|failure| {
+        assert_eq!((failure.code, failure.phase), ("test.weak", Phase::Stop));
+        steps(failure)
+    });
+    paths.sort_unstable();
+    paths
+}
+
+/// ERR-17.6. Two members leave in one cycle and the third stops at the end. The `stop` of
+/// each fails: the two that are reported are those of the cycle.
+#[test]
+fn a_stop_that_fails_at_the_end_does_not_replace_one_before_it() {
+    let sets = vec![Set(1, 1), Set(2, 2), Set(3, 3)];
+    let mut wiring = Wiring::new();
+    let d = dict(
+        &mut wiring,
+        vec![(1, sets), (2, vec![Remove(1), Remove(2)])],
+    );
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let key = inner.key();
+        inner.node::<Weak>((), (key, v))
+    });
+    wiring.result(made);
+    let failed = failures(wiring);
+    assert_eq!(stopped(&failed), [1, 2].map(|key| vec![("map", key)]));
+}
+
+/// ERR-4, ERR-17.6. The `stop` of two members fails at the end of the run, and the report
+/// names both keys.
+#[test]
+fn two_stops_at_the_end_name_their_members() {
+    let mut wiring = Wiring::new();
+    let d = dict(&mut wiring, vec![(1, vec![Set(1, 1), Set(2, 2)])]);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let key = inner.key();
+        inner.node::<Weak>((), (key, v))
+    });
+    wiring.result(made);
+    let failed = failures(wiring);
+    assert_eq!(stopped(&failed), [1, 2].map(|key| vec![("map", key)]));
+    let report = failed.to_string();
+    for key in ["`map`[1]", "`map`[2]"] {
+        assert!(report.contains(key), "{report}");
+    }
+}
+
+/// The same for members of a member: at the end, and as they leave in a cycle, while the
+/// member around them stays.
+#[test]
+fn two_stops_in_a_member_of_a_member_name_the_way() {
+    for leave in [false, true] {
+        let mut wiring = Wiring::new();
+        let around = dict(&mut wiring, vec![(1, vec![Set(7, 1)])]);
+        let mut acts = vec![(1, vec![Set(1, 1), Set(2, 2)])];
+        if leave {
+            acts.push((2, vec![Remove(1), Remove(2)]));
+        }
+        let d = dict(&mut wiring, acts);
+        let made = wiring.map(OUTER, Join::Inner, (around,), |outer, (_,)| {
+            let d = outer.outer(d);
+            outer.map(INNER, Join::Inner, (d,), |inner, (v,)| {
+                let key = inner.key();
+                inner.node::<Weak>((), (key, v))
+            })
+        });
+        wiring.result(made);
+        let failed = failures(wiring);
+        let expected = [1, 2].map(|key| vec![("outer", 7), ("inner", key)]);
+        assert_eq!(stopped(&failed), expected, "leave: {leave}");
+    }
 }
 
 node! {

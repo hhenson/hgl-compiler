@@ -36,7 +36,7 @@ hgl-rust: partial
 - Following a reference preserves the first failure by rank (TIME-2, #3796).
 - Reports a bounds failure at its `eval` (item 5). Preserves the first failure
   and a later stop failure under `assert raises` (item 6), also where the first is that of
-  another `stop` (#5224).
+  another `stop`. Both name the members and branches that they come from (ERR-4, #5224).
 - Scalar arithmetic in value functions, written nodes and lifted calls reports the failing
   operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).

@@ -689,18 +689,13 @@ impl Writer<'_> {
         {
             return self.structural(call, ty, depth);
         }
-        // OPS-12, OPS-14, COLL-11: core's set order gives equivalent
-        // exactly for the same members. Respect a program's compare_.
+        // OPS-12, OPS-14: a program's compare_ is still called.
         if self.names.core == Some(module)
             && name == "eq_"
-            && let [hgl_analyser::Argument::Type(ty @ Type::Set(_))] = call.generics.as_slice()
-            && let hgl_lower::code::Instance::Made(position) = call.instance
-            && let Some(instance) = self.lowered.instances.at(position)
-            && matches!(instance.key().answers.as_slice(),
-                [hgl_analyser::instance_set::AnswerKey::Candidate { declaration: (owner, _), .. }]
-                    if *owner == module)
+            && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
+            && let Some(plan) = self.collection_plan(call, ty)
         {
-            return self.structural(call, ty, depth);
+            return self.compared(call, ty, Some(&plan), depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
@@ -1091,53 +1086,21 @@ fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Arg
         .chain(args.filter(|(_, a)| a.last))
 }
 
-/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
-/// One inside a value is not looked for: where no other stands beside it, the writer
-/// then refuses it.
-pub(super) fn clears_whole(block: &Block) -> bool {
-    let mut statements = block.statements.iter();
-    statements.any(
-        |statement| match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Do { value, .. } => matches!(
-                value.collection.as_deref(),
-                Some(Collection::Invalidate(None))
-            ),
-            StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                clears_whole(body)
-            }
-            StatementKind::If(choice) => {
-                clears_whole(&choice.then) || choice.otherwise.as_ref().is_some_and(clears_whole)
-            }
-            StatementKind::Switch {
-                cases, otherwise, ..
-            } => {
-                cases.iter().any(|(_, arm)| clears_whole(arm))
-                    || matches!(otherwise, Otherwise::Default(arm) if clears_whole(arm))
-            }
-            _ => false,
-        },
-    )
-}
-
-/// EXPR-18. A loop or conditional may append to a variable of its enclosing
-/// block. Visit each lowered statement once, including planned hook actions.
-fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+/// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
+/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
+/// block inside a value is not.
+fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Append {
-                local,
-                kind: Append::Text,
-                ..
-            } => {
-                targets.insert(*local);
-            }
+        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        visit(kind);
+        match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                append_targets(body, targets);
+                each_statement(body, visit);
             }
             StatementKind::If(choice) => {
-                append_targets(&choice.then, targets);
+                each_statement(&choice.then, visit);
                 if let Some(other) = &choice.otherwise {
-                    append_targets(other, targets);
+                    each_statement(other, visit);
                 }
             }
             StatementKind::Switch {
@@ -1146,15 +1109,45 @@ fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
                 otherwise,
                 ..
             } => {
-                append_targets(reserve, targets);
+                each_statement(reserve, visit);
                 for (_, arm) in cases {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
                 if let Otherwise::Default(arm) = otherwise {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
+/// One inside a value is not looked for: where no other stands beside it, the writer
+/// then refuses it.
+pub(super) fn clears_whole(block: &Block) -> bool {
+    let mut clears = false;
+    each_statement(block, &mut |kind| {
+        clears |= matches!(
+            kind,
+            StatementKind::Do { value, .. }
+                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+        );
+    });
+    clears
+}
+
+/// EXPR-18. A loop or conditional may append to a variable of its enclosing
+/// block. Planned hook actions count too.
+fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+    each_statement(block, &mut |kind| {
+        if let StatementKind::Append {
+            local,
+            kind: Append::Text,
+            ..
+        } = kind
+        {
+            targets.insert(*local);
+        }
+    });
 }

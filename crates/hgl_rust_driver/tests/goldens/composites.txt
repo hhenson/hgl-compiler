@@ -99,26 +99,30 @@ cell 2 delta<demo.fixed_parts::Quote>(bid: 2.0), holding demo.fixed_parts::Quote
 ended
 passed
 test demo.fixed_parts::part_missing
-eval 125
+eval 130
+cell 0 1.0
+cell 1 5.0
+ended
+eval 131
 cell 1 6.0
 ended
-eval 126
+eval 132
 cell 1 6.0
 cell 3 8.0
 ended
 passed
 test demo.fixed_parts::aliased_positions
-eval 154
+eval 160
 cell 1 true
 cell 2 false
 ended
-eval 155
+eval 161
 cell 1 true
 cell 2 false
 ended
 passed
 test demo.fixed_parts::a_tuple_position
-eval 171
+eval 177
 cell 1 true
 cell 2 false
 cell 4 true

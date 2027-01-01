@@ -24,6 +24,8 @@ impl Piece for Counts {
     };
     const STARTS: bool = true;
     const STOPS: bool = true;
+    // Both of two stay in the graph, though only one gives the result.
+    const SINK: bool = true;
     type Consts = i64;
     type In = ();
     type Out = i64;
@@ -73,36 +75,6 @@ impl Piece for Counts {
     ) -> Result<(), Fault> {
         if *last < 0 {
             return Err(Fault::new("demo.stop", at(4)));
-        }
-        Ok(())
-    }
-}
-
-hgl_engine::stored! { struct Sum {} }
-
-/// Reads two nodes, so that both are in the graph.
-impl Piece for Sum {
-    const DESC: &'static NodeDesc = &NodeDesc {
-        name: "sum",
-        at: at(5),
-    };
-    type Consts = ();
-    type In = (i64, i64);
-    type Out = i64;
-
-    fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Sum {})
-    }
-
-    fn run(
-        &mut self,
-        _: &(),
-        (one, other): (hgl_engine::In<'_, i64>, hgl_engine::In<'_, i64>),
-        out: &mut Out<'_, i64>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        if let (Some(one), Some(other)) = (one.value(), other.value()) {
-            out.write(one + other);
         }
         Ok(())
     }
@@ -252,10 +224,8 @@ fn cleanup_and_panics_cannot_match() {
             body: |test| {
                 test.raises(1, "demo.stop", |test| {
                     test.eval::<i64>(1, |w| {
-                        let one = w.node::<Counts>(-1, ());
-                        let other = w.node::<Counts>(-3, ());
-                        let sum = w.node::<Sum>((), (one, other));
-                        w.result(sum);
+                        counts(w, -1);
+                        w.node::<Counts>(-3, ());
                     })
                 })
             },

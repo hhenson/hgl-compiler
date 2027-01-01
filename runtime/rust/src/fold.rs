@@ -304,13 +304,17 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         }
     }
 
-    /// ERR-4. Adds to a failure in a step that it was this host's, and of which pair.
-    fn inside(&self, mut failure: Failure, of: &Seat) -> Box<Failure> {
-        let step = Step {
+    /// What a path says of the step in a seat: of which pair it is.
+    fn step(&self, of: &Seat) -> Step {
+        Step {
             node: self.desc,
             key: format!("level {} pair {}", of.level, of.pair).into(),
-        };
-        failure.path.steps.insert(0, step);
+        }
+    }
+
+    /// ERR-4. Adds to a failure in a step that it was this host's, and of which pair.
+    fn inside(&self, mut failure: Failure, of: &Seat) -> Box<Failure> {
+        failure.path.steps.insert(0, self.step(of));
         Box::new(failure)
     }
 
@@ -332,9 +336,11 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         let up = Self::up(turn, seat, from, now, false);
         let mut frame = steps.slab.one(seat).0.inside(&up);
         let mut cx = Cx::new(now, number, &mut steps.hints, true).of(plan, turn.given);
+        let failed_stops = turn.given.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             steps.hints.retire(number);
             let of = &steps.seats[seat as usize];
+            turn.given.later_stop_in(failed_stops, || self.step(of));
             steps.unstopped = failed.stop.map(|failure| self.inside(*failure, of));
             return Err(self.inside(failed.first, of));
         }
@@ -362,10 +368,13 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         let started = steps.slab.read(seat).started();
         let up = Self::up(turn, seat, from, started, true);
         let mut frame = steps.slab.one(seat).0.inside(&up);
+        let failed_stops = turn.given.failed_stops();
         let ended = graph::end(&self.plan, &mut frame, turn.now, 0, u32::MAX, turn.given);
         steps.slab.clear(seat);
         steps.free.push(seat);
-        ended.map_err(|failure| self.inside(failure, &steps.seats[seat as usize]))
+        let of = &steps.seats[seat as usize];
+        turn.given.later_stop_in(failed_stops, || self.step(of));
+        ended.map_err(|failure| self.inside(failure, of))
     }
 
     /// Evaluates a step whose sides in `changed` have something new. Gives whether its
@@ -390,8 +399,10 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
             }
         }
         let mut cx = Cx::new(turn.now, number, &mut steps.hints, true).of(plan, turn.given);
+        let failed_stops = turn.given.failed_stops();
         let walked = graph::walk(plan, &mut frame, &mut cx);
         let of = &steps.seats[seat as usize];
+        turn.given.later_stop_in(failed_stops, || self.step(of));
         if walked.map_err(|failure| self.inside(*failure, of))? == Walked::Waits {
             return Ok(None);
         }

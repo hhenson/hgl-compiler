@@ -377,18 +377,17 @@ pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]
     by_key(one) == by_key(other)
 }
 
-/// The two values of each key, where two dictionaries have the same keys: for values that
-/// Rust's `==` does not compare as the language does (OPS-2). `None` for other keys.
+/// The two values of each key of `one`, in its order: for values that Rust's `==` does
+/// not compare as the language does (OPS-2). `None` stands for a key that `other` has not.
+/// A key is looked up when its turn comes, so a comparison that fails comes before a later
+/// key that is not there (OPS-14). The caller compares the lengths first.
 pub fn by_key<'a, K: Eq + Hash, V>(
     one: &'a [(K, V)],
     other: &'a [(K, V)],
-) -> Option<Vec<(&'a V, &'a V)>> {
-    if one.len() != other.len() {
-        return None;
-    }
-    let found: HashMap<&K, &V> = other.iter().map(|(key, value)| (key, value)).collect();
-    let pair = |(key, value): &'a (K, V)| Some((value, *found.get(key)?));
-    one.iter().map(pair).collect()
+) -> impl Iterator<Item = Option<(&'a V, &'a V)>> {
+    let found: HashMap<&'a K, &'a V> = other.iter().map(|(key, value)| (key, value)).collect();
+    one.iter()
+        .map(move |(key, value)| Some((value, *found.get(key)?)))
 }
 
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
@@ -525,6 +524,15 @@ mod tests {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    /// OPS-14: the values of a key come before a later key that is not there.
+    #[test]
+    fn the_values_of_a_key_come_before_a_later_missing_key() {
+        let one = [("a", 1), ("b", 2), ("c", 3)];
+        let other = [("c", 30), ("x", 20), ("a", 10)];
+        let pairs: Vec<_> = by_key(&one, &other).collect();
+        assert_eq!(pairs, [Some((&1, &10)), None, Some((&3, &30))]);
     }
 
     /// COLL-8, COLL-11. Insertion keeps the first equal value and an older snapshot.
@@ -779,15 +787,14 @@ mod tests {
         assert!(!same_members(&[1, 2], &[1, 3]));
         assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
         assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
-        assert_eq!(
-            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
-            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        assert!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')])
+                .eq([Some((&'a', &'d')), Some((&'b', &'c')),])
         );
         let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
         assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
         assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
-        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
-        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
+        assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.

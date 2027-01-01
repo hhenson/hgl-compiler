@@ -31,9 +31,10 @@ hgraph: partial
   and nullable forms where selected.
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
-- A struct's and a tuple's delta names in `removed` each scalar child that lost its value in the cycle.
-- Left: a lost child that is no scalar is not named, and a scalar child with no value that is written and
-  cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
+- A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and
+  lost it in the cycle (#5198). The child's own output says so, to a passive reader and through a parent made
+  of connections too (`hglrt::detail::lost_its_value`). Test: `demo.cancelled_parts`.
+- Left: reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
 hgl-rust: partial
@@ -68,12 +69,12 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables and atomic structs (TIME-7, #1812, #4837).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and fixed lists (#5198).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
-- Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
+- Left: a write and then an invalidation wake a reader of a result with a growing list in it that was not valid (#2026). Unsupported output shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -149,6 +150,8 @@ hgraph: done
 - `last_modified(out)` in a handler's condition or body is read once, before
   any handler runs, including for window outputs (TIME-9). Guards that need
   the pending window arrival remain unsupported (END-9).
+- Where an evaluation holds its writes, `last_modified(out[key])` and that of a part stay at the time before
+  the evaluation, also once it removes, clears or restores them (TIME-9, #5198). Test: `demo.cancelled_parts`.
 
 hgl-rust: partial
 
@@ -303,7 +306,7 @@ analyser: partial
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
+- A field or a position loses its value, and is in `removed` of the delta (END-3). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
 - A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published.
 - A list position may be known only when the program runs. One past a growing list's end is not valid: nothing happens.
 - For a `Pair?` result `invalidate(out.b)` withdraws `b` alone, and `a` keeps its value. Tests: `review.lost_children` (#3908).

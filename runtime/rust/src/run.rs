@@ -110,13 +110,18 @@ impl Run {
         self.end().map_err(|first| self.failures(first, Ok(())))
     }
 
-    /// `first`, and the failure of a `stop` after it: what the end gave, or where `first`
-    /// is itself that of a `stop`, the next one.
+    /// `first`, and the first failure of a `stop` after it. Where `first` is itself that of
+    /// a `stop`, the next one may have failed before the end, in the same cycle.
     fn failures(&self, first: Failure, ended: Result<(), Failure>) -> Failures {
-        let stopped = first.phase == Phase::Stop;
         let mut failures = Failures::new(first, ended);
-        if stopped && failures.stop.is_none() {
-            failures.stop = self.sched.given().later_stop();
+        let first = &failures.first;
+        // A panic leaves a host at once, before a failure that it kept: it can be the
+        // later one itself.
+        if first.phase == Phase::Stop
+            && let Some(later) = self.sched.given().later_stop()
+            && (first.code != Failure::PANIC || *later != *first)
+        {
+            failures.stop = Some(later);
         }
         failures
     }

@@ -9,7 +9,7 @@
 use std::cell::{Cell, OnceCell};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::failure::{Failure, Phase, caught};
+use crate::failure::{Failure, Phase, Step, caught};
 use crate::log::{Level, LogRecord};
 use crate::piece::{Fault, NodeDesc, Place};
 use crate::plan::Plan;
@@ -164,8 +164,20 @@ impl Given {
         }
     }
 
-    /// Takes the failure of the second `stop` that failed. Its path begins at the graph
-    /// that the node is in.
+    /// ERR-4. Puts `step` before the path of that later failure, if it was noted in the
+    /// graph that `step` names: since `before` of them had failed. A host calls it after
+    /// each call into a graph of its own, as it adds the step to what the call gave.
+    pub(crate) fn later_stop_in(&self, before: u32, step: impl FnOnce() -> Step) {
+        if before < 2 && self.failed_stops.get() >= 2 {
+            let step = step();
+            if let Some(mut later) = self.later_stop.take() {
+                later.path.steps.insert(0, step);
+                self.later_stop.set(Some(later));
+            }
+        }
+    }
+
+    /// Takes the failure of the second `stop` that failed.
     pub(crate) fn later_stop(&self) -> Option<Box<Failure>> {
         self.later_stop.take()
     }
