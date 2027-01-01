@@ -10,9 +10,9 @@
 //!
 //! Each branch is a Rust closure that wires a graph of its own, as the graph around it is
 //! built (FN-3). The engine calls it once. With `switch_in_order` it calls it up to what
-//! follows the selection first, and then whole ([`in_order`], CTRL-5). In it `wiring` is the branch's, and each connection
-//! that it takes has its name again, for the wire that `outer` or `held` brought in. An
-//! ordinary value is captured as any value of a closure is.
+//! follows the selection first, and then whole ([`in_order`], CTRL-5). In it `wiring` is the
+//! branch's, and each connection that it takes has its name again, for the wire that `outer`
+//! or `held` brought in. An ordinary value is captured as any value of a closure is.
 //!
 //! A result of a selection is a scalar, an enum, a nullable of one, a struct, a tuple, a
 //! list of a fixed length, an `atomic` composite, a set of scalars, or a dictionary of
@@ -31,7 +31,7 @@ use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 use super::structs::{holds_window, silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{Shape, nullable_scalar, port_type, together};
+use crate::composites::{Shape, is_signal, nullable_scalar, port_type, together};
 use crate::program::place;
 use crate::windows::Window;
 
@@ -189,6 +189,7 @@ impl Writer<'_> {
         let whole = |ty: &Type| {
             single_type(ty).is_some()
                 || nullable_scalar(ty).is_some()
+                || is_signal(ty)
                 || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
         };
         // A window has no value to hold where a branch starts (CTRL-2), by itself or as a part.

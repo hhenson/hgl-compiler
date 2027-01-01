@@ -17,7 +17,7 @@
 use std::process::Command;
 
 // It names its own functions from the root of its crate, which is this one.
-include!("goldens/printed_once/lib.rs");
+include!("goldens/printed_once/printed_once.txt");
 
 /// Set in the process that wires the graph.
 const WIRES: &str = "HGL_TEST_PRINTED_ONCE";

@@ -1,7 +1,7 @@
 module m
 
 # CTRL-5, FN-3, OUT-1: both branches go on to what follows the early `return`, and the second
-# has work of its own before that. `lib.rs` beside this is what hgl-rust writes for it.
+# has work of its own before that. `printed_once.txt` is what hgl-rust writes for it.
 
 const fn said(text: str) { write(text) }
 

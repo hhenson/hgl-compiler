@@ -55,7 +55,7 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens and literal text to values. Uses `hgl_value_rules::tenors::Tenor` for the counts decoded under LEX-28 and TYPE-17 | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Reads a file: runs `hgl_lexer` and turns its tokens into a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_program` | The first layers of the analyser: the body tree, the typed tree, the program and its tables, modules, imports and name resolution. `hgl_analyser` runs its passes; no later stage names it | implemented; see [Analyser layers](architecture/analyser-layers.md) |
-| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
+| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under the command's limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of `date`, `time`, `datetime`, `duration`, `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); the literal of `civil_datetime` (`@2026-11-22T09:30`), which takes no format specifier (FMT-4); `write` (OUT-1, OUT-2), and the calls that wiring makes once (FN-3, CTRL-5, `once`). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), what a slice of a row takes (IDX-10), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_program` uses the temporal text and literal writers for generic arguments. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. Its own tests use `hgl_driver` to read core's sources and supply the bundled core, and `hgl_test_paths` to find the pinned core |
@@ -177,26 +177,25 @@ chosen. There are two:
 for '--target <TARGET>'` with the values that are listed, status 2, and nothing
 is read.
 
-`hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
-the analysed program under two parameters of the target, its callable limits
-(FN-17) and its returning passes (CTRL-5), and a
+`hgl_lower::Lowered::of(program, limits, diagnostics)` makes one `Lowered` from
+the analysed program under the command's `hgl_lower::Limits`, the callable limits
+(FN-17) and the returning passes (CTRL-5), and a
 transpiler takes it in place of the program. A target's driver makes it
-and hands it over; the transpiler does not make instances or readers
-itself.
+under the limits in the command's arguments and hands it over; the transpiler
+does not make instances or readers itself.
 
 `hgl check`, and `hgl test` without `--target`, emit no target code, but some
 rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
-call `hgl_lower::check_program` with the default target's two parameters:
+call `hgl_lower::check_program` with the default values of these limits:
 
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-Lowering for another target starts from the same two parameters only while all
-targets give the same. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
-commands report.
+No target has limits of its own. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares what each driver gives these two
+commands with the defaults, and not what the commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -327,11 +326,13 @@ records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
-the nearest modules first, in the time left of the step's three minutes (#5287).
+the nearest modules first (#5287).
 A change under `runtime/` can start the step too, but adds no such tests:
 editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
-`HGL_CHANGED_CRATE_TESTS` bounds them when the pack is built: 2,000 by
-default, and 0 for none. The step counts those that it had no time for.
+`HGL_CHANGED_CRATE_TESTS` bounds the unit tests when the pack is built: 2,000 by
+default, and 0 for none. The step counts those left out. It fails without a
+base, where a program's tests were not listed in time, and where a planned
+test has no result at its limit of three minutes (#5598).
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their

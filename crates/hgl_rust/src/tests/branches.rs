@@ -213,7 +213,10 @@ fn the_program_that_prints_once_is_written_whole() {
     assert_eq!(said, [""; 0]);
     // The attributes and the heading can stand only at the start of a crate.
     let (_, text) = text.split_once("Do not edit.\n").unwrap();
-    assert!(text == read("lib.rs"), "`lib.rs` has to be:\n{text}");
+    assert!(
+        text == read("printed_once.txt"),
+        "`printed_once.txt` has to be:\n{text}"
+    );
 }
 
 /// CTRL-7, CTRL-13, TYPE-5: a struct comes in with all its fields, leaves its branch as
