@@ -1434,34 +1434,29 @@ pub(super) fn record_with(
                         }
                         return;
                     }
-                    if let ExprKind::DeferredMember {
-                        base,
-                        name,
-                        at,
-                        variant_proven,
-                        instance_name: None,
-                        expected,
-                        lifted_call,
-                        writing,
-                    } = &value.kind
+                    let brackets = matches!(value.kind, ExprKind::Index { .. });
+                    if (brackets
+                        || matches!(
+                            value.kind,
+                            ExprKind::DeferredMember {
+                                instance_name: None,
+                                ..
+                            }
+                        ))
                         && let Some(typer) = typer.as_deref_mut()
                     {
-                        let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(
-                                base,
-                                name,
-                                *at,
-                                *variant_proven,
-                                (expected.as_deref(), *writing),
-                                *lifted_call,
-                            )
-                        });
-                        if let Some((kind, ty)) = member {
+                        let read =
+                            typer.with_graph_locals(locals, |typer| typer.settle_projection(value));
+                        let settled = read.is_some();
+                        if let Some((kind, ty)) = read {
                             value.kind = kind;
                             value.ty = ty;
                             settling = true;
                         }
-                        return;
+                        // The language's own brackets settle by type below.
+                        if settled || !brackets {
+                            return;
+                        }
                     }
                     if let Some(ty) =
                         settled_type(program, locals, &capture_types, value, typer.as_deref_mut())

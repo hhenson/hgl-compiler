@@ -18,8 +18,9 @@ use crate::types::{
 };
 
 /// GEN-17a: whether the positions in `keys` count the names before them, as
-/// those of inputs that a function type does not name do. The positions of a
-/// function's own pack count that pack's entries alone.
+/// those of inputs that a function type does not name do. Only for a pack
+/// that values or a tuple captured, which has no record of its reflection:
+/// the keys `a, 1` prove it, and `0` after a name that was taken does not.
 fn counts_names(keys: &[PackKey]) -> bool {
     keys.iter()
         .enumerate()
@@ -180,15 +181,14 @@ impl<'p> PackTypes<'p> {
                 // after the fixed inputs are taken. An input with no name
                 // has its place among all that are left. An entry of the
                 // function's own pack has its place among those entries.
-                let prefix = &original.prefix;
-                let by_place =
-                    prefix.iter().any(|(key, _)| key.is_none()) || counts_names(&given.keys);
+                let by_place = original.numbered_by_place;
                 let suffix = given.keys.iter().map(|key| match key {
                     PackKey::Position(_) if by_place => None,
                     key => Some(key.clone()),
                 });
-                let mut inputs =
-                    (prefix.iter().cloned()).chain(suffix.zip(given.types.iter().cloned()));
+                let mut inputs = (original.prefix.iter().cloned())
+                    .chain(suffix.zip(given.types.iter().cloned()));
+                receiving.numbered_by_place = by_place;
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
                 let mut entries = 0;
                 (pack.keys, pack.types) = inputs
@@ -206,6 +206,9 @@ impl<'p> PackTypes<'p> {
                     })
                     .unzip();
             } else {
+                if let Some(receiving) = &mut pack.reflected {
+                    receiving.numbered_by_place |= counts_names(&given.keys);
+                }
                 // GEN-17a: two entries never have one position.
                 let before = next_position(&pack.keys);
                 pack.keys.extend(given.keys.iter().map(|key| match key {
