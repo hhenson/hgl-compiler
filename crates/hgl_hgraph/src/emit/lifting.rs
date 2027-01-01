@@ -47,8 +47,8 @@ use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
 use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::Demand;
 use hgl_lower::reasons as lower;
-use hgl_lower::references::Demand;
 use hgl_lower::selection::Output;
 use hgl_lower::types::may_hold_back;
 use hgl_lower::wire::{self, Admits, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
@@ -838,8 +838,12 @@ impl Emitter<'_> {
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
-        let routes =
-            hgl_lower::references::capture_references(program, self.instances, scope.body, capture);
+        let routes = hgl_hgraph_plan::references::capture_references(
+            program,
+            self.instances,
+            scope.body,
+            capture,
+        );
         // ERR-7, TIME-9a.1: a single compilation is shared by the
         // initial and restart hosts. Pass concrete fields in the input slots.
         let mut carried = false;
@@ -1079,7 +1083,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        routes: &hgl_lower::references::CaptureReferences,
+        routes: &hgl_hgraph_plan::references::CaptureReferences,
         index: usize,
         input: &wire::CaptureInput,
         name: &str,

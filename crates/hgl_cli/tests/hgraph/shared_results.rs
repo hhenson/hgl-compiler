@@ -190,7 +190,7 @@ test other_limit_case { assert eval other_limit([5]) == [5] }
 
 # FN-3, IDX-8: two equal reads of a property are one connection, so the calls
 # given them are one. Another property, and a branch's own graph, have their own.
-fn seen(part: i64) { when { debug_print("seen {}", part) } }
+fn seen(number: i64) { when { debug_print("seen {}", number) } }
 fn month_twice(day: date) -> date {
     seen(day.month)
     seen(day.month)
@@ -219,7 +219,7 @@ test month_in_branch_case { assert eval month_in_branch([@2024-02-28], [true]) =
 
 # FN-3, ERR-3, ERR-4: a tag test and a part of an error cannot fail either.
 fn flagged(flag: bool) { when { debug_print("flag {}", flag) } }
-fn noted(part: str) { when { debug_print("note {}", part) } }
+fn noted(text: str) { when { debug_print("note {}", text) } }
 fn problem(x: i64) -> error { when { return error(message: "low") } }
 fn tag_twice(x: i64) -> i64 {
     let r = quote(x)

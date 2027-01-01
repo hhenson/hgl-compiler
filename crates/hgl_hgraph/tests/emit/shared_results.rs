@@ -249,8 +249,8 @@ fn equal_reads_that_cannot_fail_have_one_key() {
     ] {
         let unit = keyed_unit(
             &format!(
-                "module m\nfn seen(part: {taken}) {{ when {{ debug_print(\"seen\") }} }}\n\
-                 fn told(part: {given}) {{ when {{ debug_print(\"told\") }} }}\n\
+                "module m\nfn seen(taken: {taken}) {{ when {{ debug_print(\"seen\") }} }}\n\
+                 fn told(taken: {given}) {{ when {{ debug_print(\"told\") }} }}\n\
                  export fn twice(x: {ty}) {{\n    seen({first})\n    seen({first})\n    told({other})\n}}\n"
             ),
             first,
@@ -270,7 +270,7 @@ fn equal_reads_that_cannot_fail_have_one_key() {
 #[test]
 fn reads_that_can_fail_have_no_key() {
     let unit = keyed_unit(
-        "module m\nfn seen(part: str) { when { debug_print(\"seen\") } }\n\
+        "module m\nfn seen(taken: str) { when { debug_print(\"seen\") } }\n\
          export fn twice(x: error) {\n    seen(x.context.phase)\n    seen(x.context.phase)\n}\n",
         "context",
     );
