@@ -11,7 +11,10 @@ use super::*;
 
 mod arithmetic;
 mod branches;
+mod capabilities;
+mod captures;
 mod composites;
+mod hooks;
 mod keyed;
 mod lines;
 mod maps;
@@ -143,6 +146,16 @@ fn quiet(path: &str) -> String {
 /// Writes `files`, each a path and its text, runs `hgl test` on them, and gives its
 /// status and the record. The workspace is then in `w`.
 fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
+    ran_selected(directory, files, &Selection::default())
+}
+
+/// The same for the tests that `selection` takes. An integration test runs only where it is
+/// named (TST-17).
+fn ran_selected(
+    directory: &Path,
+    files: &[(&str, &str)],
+    selection: &Selection,
+) -> (ExitCode, String) {
     let root = directory.join("hgl");
     fs::create_dir(&root).unwrap();
     for (path, text) in files {
@@ -152,7 +165,7 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
     shared_runtime::write_to(&directory.join("w"));
     let status = test(
         &arguments(&root, &directory.join("w")),
-        &Selection::default(),
+        selection,
         None,
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
@@ -161,9 +174,17 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
 
 /// The record of `files`, whose tests all pass: see [`ran`].
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
-    let (status, record) = ran(directory, files);
+    passed(ran(directory, files))
+}
+
+/// The record of a run whose tests all passed.
+fn passed((status, record): (ExitCode, String)) -> String {
     // An `ExitCode` has no `==`.
-    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::SUCCESS),
+        "{record}"
+    );
     record
 }
 
@@ -174,6 +195,29 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
+}
+
+/// ERR-17. Holds the program `source` of the file `name`, with the test `uncaught` after
+/// it, to `expected`, hgraph's record of both. Of its `count` tests the last one alone
+/// fails, and says `fault`, with the line that failed.
+fn ends_uncaught(
+    (name, source): (&str, &str),
+    uncaught: &str,
+    (count, fault): (usize, &str),
+    expected: &str,
+) {
+    let directory = scratch();
+    let file = directory.path().join(name);
+    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), count);
+    let (last, others) = outcomes.split_last().unwrap();
+    for outcome in others {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(said(last).contains(fault), "{last:?}");
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(record, expected);
 }
 
 /// Builds the seven record fixtures in one workspace, with one crate per
@@ -248,6 +292,15 @@ fn record_fixtures_match_hgraph() {
             "demo.ordinary_values",
             include_str!("../../tests/goldens/ordinary.hgl"),
             include_str!("../../tests/goldens/ordinary.txt"),
+        ),
+        // FN-15, LIST-1, LIST-2, COLL-4, TYPE-16c, END-3: a call that changes a place inside
+        // a local, and what the change of an entry with parts has. The test
+        // `places_and_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "places.hgl",
+            "demo.places_and_changes",
+            include_str!("../../tests/goldens/places.hgl"),
+            include_str!("../../tests/goldens/places.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
@@ -669,30 +722,12 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
-    let source = include_str!("../../tests/goldens/desk.hgl");
-    let directory = scratch();
-    let file = directory.path().join("desk.hgl");
-    fs::write(
-        &file,
-        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
-    )
-    .unwrap();
-    let (outcomes, record) = recorded(&file, directory.path());
-    assert_eq!(outcomes.len(), 5);
-    for outcome in &outcomes[..4] {
-        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
-    }
-    assert!(
-        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
-        "{:?}",
-        outcomes[4]
+    ends_uncaught(
+        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        "test uncaught { eval count([0]) }",
+        (5, "desk.hgl:27: numeric.division_by_zero"),
+        include_str!("../../tests/goldens/desk.txt"),
     );
-    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
-        "target hgraph",
-        "target hgl-rust",
-        1,
-    );
-    assert_eq!(record, expected);
 }
 
 /// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,
@@ -889,7 +924,8 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
-/// FN-20. A lifted value function reports the condition at its declaration.
+/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
+/// condition and its line. So does the conversion of a part of a text (FMT-5).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_lifted_expect_reports_the_condition() {
@@ -899,17 +935,37 @@ const fn positive(x: i64) -> i64
 { return x }
 fn g(x: i64) -> i64 => positive(x)
 test bad { eval g([0]) }
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str
+    expect value.size > 0 raises "numeric.out_of_range"
+{ return "lot" }
+const fn listed(x: Lot) -> str =>
+    convert<str>([x])
+fn h(x: Lot) -> str => listed(x)
+test bad_part { eval h([Lot(size: 0)]) }
 "#;
     let directory = scratch();
     let file = directory.path().join("m.hgl");
     fs::write(&file, source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
-    let failure = said(&outcomes[0]);
-    assert!(
-        failure.contains("m.hgl:3: numeric.out_of_range"),
-        "{failure}"
-    );
-    assert!(failure.contains("expect x > 0"), "{failure}");
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, [call, written, declared]) in outcomes.iter().zip([
+        [
+            "m.hgl:5: numeric.out_of_range",
+            "expect x > 0",
+            ", at m.hgl:3",
+        ],
+        [
+            "m.hgl:12: numeric.out_of_range",
+            "expect value.size > 0",
+            ", at m.hgl:9",
+        ],
+    ]) {
+        let failure = said(outcome);
+        for part in [call, written, declared] {
+            assert!(failure.contains(part), "{part}\n{failure}");
+        }
+    }
 }
 
 /// FN-3, RUN-4. Exercise owned local snapshots and cumulative stack growth

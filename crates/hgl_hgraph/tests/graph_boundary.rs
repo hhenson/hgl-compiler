@@ -28,11 +28,12 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
-    ("nodes.rs", 17, 10),
-    ("scheduling.rs", 6, 3),
+    ("nodes.rs", 17, 11),
+    ("scheduling.rs", 6, 1),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
     ("statements.rs", 24, 9),
-    ("statements/hooks.rs", 0, 0),
+    // A proved nullable local is read as its narrowed leaf.
+    ("statements/hooks.rs", 0, 1),
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
@@ -65,7 +66,7 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // CTRL-10, TST-4, TST-16: a trace choice uses the storage type of its sources.
     // TYPE-25: the struct of a key with parts is one of the types it names.
-    ("types.rs", 42, 39),
+    ("types.rs", 42, 42),
     // TYPE-16a: recognize a delta of a template parameter in a delta property.
     ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader. TIME-1: so
@@ -75,7 +76,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
     // TYPE-25: a pack can stand in the struct of a key with parts.
-    ("composites/layouts.rs", 113, 67),
+    ("composites/layouts.rs", 113, 75),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 27),
 ];

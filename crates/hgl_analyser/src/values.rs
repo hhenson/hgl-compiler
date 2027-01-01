@@ -32,7 +32,6 @@
 //! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
-use crate::values::reports::EqualityRecords;
 use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -109,6 +108,8 @@ mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
 mod constants;
+#[cfg(test)]
+pub(crate) use constants::SCOPES;
 // Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
 mod defaults;
 pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
@@ -134,6 +135,8 @@ mod traces;
 mod expressions;
 // The central reader: each form handed to its module, and `capture` (EXPR-5, ERR-7).
 mod expression_reader;
+#[cfg(test)]
+pub(crate) use expression_reader::READS;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
 mod format_calls;
@@ -148,6 +151,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+mod held_entries;
 pub(crate) use held::{
     check_omission_limits, connection_in_ordinary, struct_with_a_window,
     written_struct_with_a_window,
@@ -535,6 +539,7 @@ pub(crate) fn check(
 ) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
+    program.comparisons.settle();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
     }
@@ -708,6 +713,18 @@ fn read_constants(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The declarations and tests whose bodies were read on this test thread,
+    /// each by its module and name.
+    pub(crate) static BODY_READS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn count_body(module: &Module, name: &str) {
+    BODY_READS.with_borrow_mut(|read| read.push(format!("{}::{name}", module.path)));
+}
+
 /// The readers of one module share its lexical tables and report to
 /// the same diagnostics sink in the order in which they are called.
 struct ModuleRead<'a> {
@@ -848,6 +865,11 @@ impl ModuleRead<'_> {
     ) -> Option<crate::program_tables::GraphReturnCheck> {
         let module = self.module;
         let program = self.program;
+        if program.left_out.contains(&declaration.typing_owner()) {
+            return None;
+        }
+        #[cfg(test)]
+        count_body(module, &declaration.name);
         let index = self.index;
         let found = self.found;
         let reports = self.reports;
@@ -1051,6 +1073,12 @@ impl ModuleRead<'_> {
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
+            if program.left_out.contains(&test.owner) {
+                test_bodies.push(None);
+                continue;
+            }
+            #[cfg(test)]
+            count_body(module, &test.name);
             let mut stand_in = stand_in(tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
@@ -1696,10 +1724,12 @@ fn read_instance_body<'e>(
             ReadSources::default(),
         )
     };
-    if let Some((scope, reports)) = comparison
-        && let Some(equalities) = &mut program.instance_set.borrow_mut().test_equalities
-    {
-        equalities.record(scope, reports);
+    if let Some((scope, reports)) = comparison {
+        // The table is free again before it is written.
+        let wanted = program.instances().test_equalities.is_some();
+        if wanted {
+            program.observe_equalities(reports::direct_equalities(scope, reports));
+        }
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();

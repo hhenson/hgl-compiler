@@ -1,6 +1,7 @@
 //! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
 //! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
-//! part of `out` (TIME-7) and an `invalidate` of `out` or of a part of it (END-11).
+//! part of `out` (TIME-7) and an `invalidate` of `out`, of any type, or of a part of it
+//! (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
@@ -12,7 +13,8 @@ use crate::nodes::is_out;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
-/// What a typed value of a set, a dictionary or a change of one is.
+/// What a typed value of a set, a dictionary or a change of one is, and an `invalidate` of
+/// an `out` that is one of these or a scalar.
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two
@@ -31,10 +33,10 @@ pub enum Collection {
     Invalidate(Option<Box<Value>>),
 }
 
-/// A property of the change of a set or a dictionary (TYPE-16c).
+/// A property of a change (TYPE-16c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changes {
-    /// `added` of a set, or `updated` of a dictionary.
+    /// `added` of a set, or `updated` of a dictionary, a list or a tuple.
     Given,
     /// `removed`.
     Removed,
@@ -87,7 +89,8 @@ impl Values<'_> {
                 },
                 _,
             ) => match inputs.as_slice() {
-                [out] if is_out(self.locals, *out) && keyed(&self.locals[*out].ty) => {
+                // What has fixed parts is a `Part` instead (`invalidation`).
+                [out] if is_out(self.locals, *out) && !self.output_parts(*out) => {
                     Collection::Invalidate(None)
                 }
                 _ => return None,

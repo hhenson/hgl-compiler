@@ -3,9 +3,11 @@
 //! of them with Cargo.
 
 mod branches;
+mod captures;
 mod collections;
 mod composites;
 mod format;
+mod hooks;
 mod maps;
 mod ordinary;
 mod reductions;
@@ -193,6 +195,8 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "crates/bench_common/src/lib.rs",
             "crates/bench_scalar/src/lib.rs",
+            // UNIT-11: what the programs reach of core.
+            "crates/core_/src/lib.rs",
             "program/src/main.rs"
         ]
     );
@@ -202,8 +206,170 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     }
 }
 
-/// TIME-6: a scalar cell is a field of the piece, made at each start from the settings
-/// and the cells before it. One of another type is named where it stands.
+/// TIME-6, TYPE-7, TYPE-14: a cell holds any ordinary value in the form of a local, and a
+/// node takes, keeps and gives a member of an enum in the form that a connection has.
+#[test]
+fn cells_and_members_have_the_form_of_their_type() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell }
+fn turned(side: Side) -> Side {
+    state last: Side = Side.buy
+    cache seen: list<i64> = []
+    cache maybe: i64? = null
+    when {
+        let before = last
+        last = side
+        seen = [len(seen)]
+        if maybe == null { maybe = seen[0] }
+        seen[0] += 1
+        switch side {
+            case .buy: { return before }
+            case .sell: { return Side.buy }
+        }
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "side: Wire<::hgl_engine::types::Member>",
+        "last: ::hgl_engine::types::Member, seen: ::std::vec::Vec<i64>, maybe: ::std::option::Option<i64>, } }",
+        "let last: ::hgl_engine::types::Member = ::hgl_engine::types::Member::new(0, \"Side.buy\");",
+        "self.seen = ",
+        "&self.seen",
+        // The cell itself is borrowed for the write, and not a copy of it.
+        "let temp3 = &mut self.seen;",
+        "::hgl_engine::collections::element_mut(temp3, temp10)",
+        // The arms write the output, whose name the selector does not take.
+        "temp1 if temp1 == ::hgl_engine::types::Member::new(0, \"Side.buy\") => {",
+        "type Out = ::hgl_engine::types::Member;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// CAP-8, OPS-4, TYPE-7: the level of a log is a member of core's enum, and the number of a
+/// member comes of its place.
+#[test]
+fn a_level_and_a_number_are_of_a_member() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell = 7 }
+fn told(x: i64) -> i64 {
+    inject logger
+    when {
+        log_message(logger, logger.level, \"at the level\")
+        return x + convert<i64>(logger.level)
+    }
+}
+fn numbered(side: Side) -> i64 { when { return convert<i64>(side) } }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "::hgl_engine::types::Member::new(3, \"LogLevel.error\")][",
+        ".level() as usize]",
+        "i64::from(([",
+        "([4, 7] as [i64; 2])[(",
+        ").index() as usize]",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-7, CTRL-5, CTRL-6: a hook runs a call for its effect, in a branch and in a block
+/// too, and a block that stands as a statement keeps its own scope.
+#[test]
+fn a_hook_runs_calls_and_blocks_as_statements() {
+    let (text, said) = module(
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"first\")
+        { let y = x + 1
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
+        switch x {
+            case 1: { write(\"fourth\") }
+            default: { return 0 }
+        }
+        return x
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// ERR-2, ERR-5, ERR-15, CAP-6: a `get` of the store is a `result` where one is held, gives
+/// its failure as that of a function which gives a `result`, and ends a node otherwise.
+#[test]
+fn a_get_of_the_store_is_a_result() {
+    let (text, said) = module(
+        "module m
+const fn found(store: GlobalState) -> result<i64, error> {
+    let n: i64 = get<i64>(store, \"a\")
+    return ok(n + 1)
+}
+fn held(x: i64) -> bool {
+    inject global_state
+    when {
+        let seen = get<i64>(global_state, \"a\")
+        return is_ok(seen)
+    }
+}
+fn taken(x: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, \"a\") }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        ".get::<i64>(\"a\", crate::at(3)) }) { Ok(temp3) => temp3, \
+         Err(temp3) => return Ok(::hgl_engine::Outcome::Err(temp3.into())) })",
+        "::hgl_engine::Outcome::from({ ",
+        ".get::<i64>(\"a\", crate::at(15)) })?",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
+/// says what woke the node. That is named where it stands, and no Rust is written for it.
+#[test]
+fn a_first_value_does_not_ask_what_woke_the_node() {
+    let (text, said) = module(
+        "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+fn doubled(x: i64) -> i64 { when { return x + x } }
+",
+    );
+    // The analyser leaves the selector unread outside a hook.
+    assert_eq!(said, ["4: an unresolved call (Unread)"]);
+    assert!(text.contains("fn doubled("), "{text}");
+    assert!(!text.contains("_timer_woke"), "{text}");
+}
+
+/// TIME-6: a cell is a field of the piece, made at each start from the settings and the
+/// cells before it. One of a type with no form is named where it stands.
 #[test]
 fn a_cell_is_a_field_of_the_piece() {
     let (text, said) = module(
@@ -215,7 +381,7 @@ fn seeded(x: i64, const seed: i64) -> i64 {
         return total }
 }
 fn listed(x: i64) -> i64 {
-    state seen: list<i64> = []
+    state seen: any = 1
     when { return x }
 }
 ",
@@ -393,9 +559,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64\n    \
-            expect n > 0 raises \"numeric.out_of_range\"\n\
-        { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64 {\n    \
+            inject clock\n    \
+            { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -417,10 +583,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: an `expect` check"), None, None, None, None,]
+        [Some("3: the capability `clock`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: an `expect` check"]);
+    assert_eq!(said, ["3: the capability `clock`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -500,7 +666,7 @@ fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
 fn absent(x: i64, const opt: i64? = null) -> i64 => x
 fn comprehend(x: i64) -> i64 {
-    let xs = [for k in 0..<3: x + k]
+    let xs = [for k in [1, 2]: x + k]
     return x
 }
 fn wait(x: i64, const again: bool) -> i64 {
@@ -518,7 +684,7 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             "3: the pack parameter `items` of `collect`",
             "5: a `null` value",
             "5: the type `i64?`",
-            "7: a list comprehension in a graph",
+            "7: a list comprehension over a collection in a graph",
             "11: a `while` loop in a graph",
             "14: an omitted nullable argument supplied as `null`",
             "15: the type `i64?`",
@@ -751,7 +917,7 @@ fn instance(value: i64) -> i64 => generic(value)
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
-            "21: the type `list<i64>`",
+            "21: a part of a connection",
         ]
     );
     assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));
@@ -925,10 +1091,6 @@ fn a_trace_of_another_form_is_named() {
             "a trace that is not written out",
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        (
-            "eval{length: 1us + 1us} passed(x: [1])",
-            "a nonliteral `length` bound",
-        ),
         ("let seen = eval passed([1])", "a `let` of a trace"),
         (
             "assert eval passed([1]) == [N]",
@@ -953,6 +1115,93 @@ fn a_trace_of_another_form_is_named() {
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
     assert_eq!(said, expected.iter().collect::<Vec<_>>());
+}
+
+/// CAP-6, ERR-15. A read of the store can start a block, where Rust takes a bare block for a
+/// statement: a `?` or a method after it needs the parentheses.
+#[test]
+fn a_store_read_can_start_a_block() {
+    let (text, said) = module(
+        "module m
+fn saved(probe: i64) -> i64 {
+    inject global_state
+    when {
+        let last: i64? = get<i64>(global_state, \"last\")
+        return if has(global_state, \"a\") { get<i64>(global_state, \"a\") } else { -1 }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for read in [
+        r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
+        r#"({ _run.global_state().get::<i64>("a", crate::at(6)) })?"#,
+    ] {
+        assert!(text.contains(read), "{read}\n{text}");
+    }
+}
+
+/// TIME-8, TIME-3, END-9. The engine lends a node's timer once at a time. An exit of a window
+/// that the node keeps itself asks which inputs are active now.
+#[test]
+fn a_timer_is_lent_once_and_an_exit_asks_the_activity() {
+    let (_, said) = module(
+        "module m
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+",
+    );
+    assert_eq!(said, ["6: a timer given twice in one call"]);
+    let (text, said) = module(
+        "module m
+fn recent(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { passivate(x)
+        out = x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let left = "if !(self._activity.input_woke()) { return Ok(()); }";
+    assert!(text.contains(left), "{text}");
+}
+
+/// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
+/// is counted from a start that is written out.
+#[test]
+fn a_bound_of_a_run_is_worked_out_in_the_test() {
+    let (tests, said) = evals(
+        "module m
+fn passed(x: i64) -> i64 => x
+test computed { eval{length: 1us + 1us} passed(x: [1]) }
+test named {
+    let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [1])
+}
+test instant { let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [@2026-01-05T09:30:00Z: 1]) }
+",
+    );
+    assert_eq!(
+        said,
+        ["9: an instant in a trace of a run with a computed start"]
+    );
+    assert!(tests[0].starts_with("test.reach(1);\n"), "{}", tests[0]);
+    assert!(
+        tests[0].contains("length: (Some(") && tests[0].contains(")).map(|time| time.micros())"),
+        "{}",
+        tests[0]
+    );
+    assert!(
+        tests[1].contains("start: (Some(begins)).map("),
+        "{}",
+        tests[1]
+    );
 }
 
 /// TIME-3, TIME-4. Only the common requirements are tested before the
@@ -1033,11 +1282,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> bool {
-    when { return x > 0 }
-    stop { }
+fn with_math(x: i64) -> i64 {
+    inject out
+    when valid(x, out) { out += x }
 }
-fn calls_math(x: i64) -> bool => with_math(x)
+fn calls_math(x: i64) -> i64 => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_sum(x: i64) -> i64 {
     inject out
@@ -1049,12 +1298,15 @@ fn with_sum(x: i64) -> i64 {
         said,
         [
             "5: a `ref` result",
-            "13: a `stop` hook",
+            "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
+    assert_eq!(
+        report.unsupported_form.as_deref(),
+        Some("a `Typed` statement")
+    );
     // TYPE-14, TST-14. The supported node remains in the module.
     assert!(
         output

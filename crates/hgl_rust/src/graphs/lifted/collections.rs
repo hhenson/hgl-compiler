@@ -75,7 +75,7 @@ impl Writer<'_> {
             ports.publish = Some("replace_wholes");
             return entries.endpoint();
         }
-        self.scalar(ty, at).to_owned()
+        self.lifted_type(ty, at)
     }
 
     /// COLL-1 to COLL-3, COLL-5. A lifted `len` or `has` of a set or a dictionary that a

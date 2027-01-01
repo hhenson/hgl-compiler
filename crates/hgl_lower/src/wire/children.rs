@@ -82,8 +82,8 @@ pub enum Follow {
     /// A growing list's end can move. Keep the ordinary index's type for
     /// the connection that supplies the offset.
     Offset(Type),
-    /// A dictionary entry can change even for a constant key. The type is
-    /// that of the key as given, which an atomic of it can be (GEN-21a).
+    /// A dictionary entry can change even for a constant key. GEN-21a.2: the
+    /// type of the connection that supplies the key, K or `atomic<K>`.
     Key(Type),
 }
 
@@ -136,8 +136,9 @@ pub enum Position {
     Indexed {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
-        /// Type of the key as given, which an atomic of it can be (GEN-21a).
-        ty: Box<Type>,
+        /// GEN-21a.2: the type of the connection that supplies the key of a
+        /// dictionary of K, K or `atomic<K>`. That of the index for a list.
+        key_ty: Box<Type>,
         /// Location of the selector, also used for the intermediate read.
         at: Location,
         /// Which entries can receive the right hand side.
@@ -390,7 +391,32 @@ fn index_source(
     }
 }
 
+/// GEN-21a.2: the type of the connection that `index` is given as to a
+/// dictionary with keys of the type `key`: an atomic of it where `index` is an
+/// atomic, which may hold a struct that inherits it, and `key` otherwise. A key
+/// that goes by parts is given as its plain value (TYPE-25.7).
+fn key_form(key: &Type, index: &Expr) -> Type {
+    let plain = key.without_key_parts();
+    if matches!(index.ty.omission_removed(), Type::Atomic(_)) {
+        Type::atomic(plain)
+    } else {
+        plain
+    }
+}
+
 impl Builder<'_, '_> {
+    /// GEN-21a.2: the connection that supplies `index`, a key given in the form
+    /// `form` ([`key_form`]). An atomic of a struct that inherits the key's is
+    /// converted to it.
+    fn key_connection(&mut self, index: &Expr, form: &Type) -> Result<Operand, Unwritten> {
+        let ty = if matches!(form, Type::Atomic(_)) {
+            form
+        } else {
+            &index.ty
+        };
+        self.connection(index, ty)
+    }
+
     /// EXPR-2: lower the parent before the index, including any bindings
     /// that the index can capture from it.
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
@@ -434,7 +460,7 @@ impl Builder<'_, '_> {
             }
             let source = index_source(self.site.program, &base.ty, index, &mut self.positions);
             let follow = match base.ty.omission_removed() {
-                Type::Dict { .. } => Some(Follow::Key(index.ty.clone())),
+                Type::Dict { key, .. } => Some(Follow::Key(key_form(key, index))),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
                 Type::List { .. } if source != IndexSource::Fixed => {
                     Some(Follow::Offset(index.ty.clone()))
@@ -455,12 +481,18 @@ impl Builder<'_, '_> {
             }
             order.include(self.site, index);
             let by = match follow {
-                Some(by) => Selector::Followed {
-                    source,
-                    by,
-                    key: self.connection(index, &index.ty),
-                    at: index.at,
-                },
+                Some(by) => {
+                    let key = match &by {
+                        Follow::Key(form) => self.key_connection(index, form),
+                        _ => self.connection(index, &index.ty),
+                    };
+                    Selector::Followed {
+                        source,
+                        by,
+                        key,
+                        at: index.at,
+                    }
+                }
                 None => Selector::At {
                     save_parent: self.save_parents.pop_if(|at| *at == value.at).is_some(),
                     index: Box::new(statement::ordinary(&self.here(), index)),
@@ -711,8 +743,12 @@ impl Builder<'_, '_> {
                     Level::Indexed(index) => {
                         let source =
                             index_source(self.site.program, &parent.ty, index, &mut self.positions);
+                        let key_ty = match &parent.ty {
+                            Type::Dict { key, .. } => key_form(key, index),
+                            _ => index.ty.clone(),
+                        };
                         let key = if index.is_connection() {
-                            self.port(index)
+                            self.key_connection(index, &key_ty)
                         } else {
                             Ok(self.ordinary(index))
                         };
@@ -725,7 +761,7 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
-                            ty: Box::new(index.ty.clone()),
+                            key_ty: Box::new(key_ty),
                             at: index.at,
                             source,
                         }

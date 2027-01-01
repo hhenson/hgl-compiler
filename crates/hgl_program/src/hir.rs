@@ -477,7 +477,7 @@ pub struct Local {
 
 /// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
 /// that reads an operand of a call again finds it here (GEN-7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// The whole temporal input declared here, `let x = a`. A use of the name
     /// is a use of that input, so no statement declares the local and no
@@ -486,6 +486,22 @@ pub enum Held {
     /// A child of an input, `let x = a[0]`. The local's type is the endpoint
     /// of the child, and an [`ExprKind::BoundChild`] reads it.
     Child,
+    /// A whole entry of a pack of temporal inputs, `let x = d[0]` (FN-19). The
+    /// local's type is the one the entry is declared with, and a use of the
+    /// name reads that entry, as a plain input is read.
+    Entry(HeldEntry),
+}
+
+/// The pack entry that a `let` holds ([`Held::Entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEntry {
+    /// Where the pack is declared.
+    pub pack: Location,
+    /// The entry's key. `None` until an instance fits the pack: no statement
+    /// declares the local from then on.
+    pub key: Option<PackKey>,
+    /// Where the entry is selected, the initializer of the `let`.
+    pub at: Location,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -1378,7 +1394,7 @@ pub enum ExprKind {
         /// Which of the struct's generic arguments, by position, the
         /// construction left to the parameters' own defaults (GEN-2d).
         defaulted: Vec<usize>,
-        /// What a type pack that settles with the graph leaves to do.
+        /// What generic arguments that settle with the graph leave to do.
         pending: PendingFields,
     },
     /// A member of an enum: `Side.buy`, or `.buy` where a `Side` is
@@ -1798,13 +1814,26 @@ pub struct DeferredOperator {
 }
 
 /// What a construction leaves to its graph instance where its fields have
-/// yet to decide the struct's type pack (GEN-2b, GEN-7). Empty elsewhere.
+/// yet to decide the struct's generic arguments (GEN-2b, GEN-2e, GEN-7).
+/// Empty elsewhere.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingFields {
     /// The fields to read again once their types are known.
     pub contextual: Vec<ContextualArgument>,
     /// True while the bounds of the pack are still to be judged (GEN-10c).
     pub width: bool,
+    /// True while a field that is a block or an `if` can have tails to read
+    /// again in its settled type (GEN-2e, CTRL-10). `contextual` does not hold
+    /// a block with statements, for those are not read again.
+    pub tails: bool,
+}
+
+impl PendingFields {
+    /// Whether a field, or a tail of one, is still to be read again.
+    #[must_use]
+    pub fn rereads(&self) -> bool {
+        self.tails || !self.contextual.is_empty()
+    }
 }
 
 /// An argument or a field waiting for a type its graph instance can infer.
@@ -1829,7 +1858,8 @@ pub struct ContextualArgument {
     pub last: bool,
     /// True where a block with state is among the arguments of the same call:
     /// each argument is then read in its place alone, in written order, and
-    /// keeps no reading made before that (CTRL-10).
+    /// keeps no reading made before that (CTRL-10). So is one that took its
+    /// type from a struct that a later field can still widen (GEN-2e).
     pub ordered: bool,
 }
 

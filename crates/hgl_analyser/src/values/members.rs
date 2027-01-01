@@ -1210,6 +1210,9 @@ impl<'a> Typer<'a> {
                 && input
                 && !child
                 && self.modes.naming() != Some(root.at())
+                // ERR-14: an inferred `let` holds the entry's endpoint and reads
+                // nothing. Each use of its name is judged ([`Typer::hold_entry`]).
+                && self.modes.binding_child() != Some(at)
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,

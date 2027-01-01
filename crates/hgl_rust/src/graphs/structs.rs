@@ -36,11 +36,14 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed};
-use crate::composites::{self, PATH, Shape, together};
+use crate::collections::{Entries, Keyed, nested};
+use crate::composites::{self, PATH, Shape, nullable_scalar, together};
 use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
+
+/// What is said of a connection made of an ordinary value that is not written out.
+const ORDINARY: &str = "an ordinary value as a connection";
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
@@ -51,6 +54,22 @@ struct PartCell<'a> {
     at: Location,
     leaves: Leaves<'a>,
     delta: bool,
+}
+
+/// A node with one input that gives something of each value of it.
+pub(super) struct Projection<'a> {
+    /// What the name of its Rust type begins with.
+    pub(super) name: &'a str,
+    /// The Rust type of what the input carries.
+    pub(super) from: &'a str,
+    /// That of what it gives.
+    pub(super) to: &'a str,
+    /// The Rust of what it gives of `whole`, a reference to the input's value.
+    pub(super) value: &'a str,
+    /// The Rust of what it does where the input has no value.
+    pub(super) lost: &'a str,
+    /// What two equal ones have in common.
+    pub(super) key: &'a str,
 }
 
 /// The Rust type of a struct's connection.
@@ -241,14 +260,9 @@ impl Writer<'_> {
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
-            // TYPE-14: a scalar that is never null.
-            Wired::View {
-                of,
-                ty: Type::Nullable(payload),
-                ..
-            } if scalar_type(payload).is_some() => {
-                let of = self.taken(of, at);
-                return Ok(format!("wiring.nullable({of})"));
+            // TYPE-14: the publications of a T as those of a `T?`, which are never null.
+            Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
+                return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Read { .. } => return Err("a read of a connection"),
@@ -319,7 +333,7 @@ impl Writer<'_> {
                 ty,
                 silent_null: true,
                 ..
-            } if value.fitted_literal().or_else(|| value.simple()) == Some(Simple::Null) => {
+            } if is_null(value) => {
                 return Ok(self.silent(ty, at));
             }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
@@ -375,8 +389,14 @@ impl Writer<'_> {
                 let Shape::List(_, length) = shape else {
                     return Err(PART);
                 };
-                let Some(Simple::Int(index)) = index.simple() else {
-                    return Err("a part of a connection at an index that is no literal");
+                let index = match index.simple() {
+                    Some(Simple::Int(index)) => index,
+                    // FN-3, CTRL-15: a value of the graph, such as the name of a loop.
+                    Some(Simple::Local(local)) => {
+                        let of = base();
+                        return Ok(self.part_at(&of, length, local, at));
+                    }
+                    _ => return Err("a part of a connection at an index that is no literal"),
                 };
                 let length = i64::try_from(length).map_err(|_| PART)?;
                 let place = if index < 0 { index + length } else { index };
@@ -389,6 +409,18 @@ impl Writer<'_> {
         }
     }
 
+    /// EXPR-3, EXPR-7: the element of `of`, a list of `length` connections, at the index
+    /// that `local` holds as the graph is built. One outside the list fails that.
+    fn part_at(&mut self, of: &str, length: usize, local: usize, at: Location) -> String {
+        self.piece.engine.insert("Place");
+        let (index, at) = (self.locals[local].clone(), place_of(self, at));
+        format!(
+            "{of}[match {PATH}::place_of({length}, {index}) {{ Some(place) => place, None => {{ \
+             wiring.fail(::hgl_engine::Fault::new(\"value.index_out_of_range\", {at})); {} }} }}]",
+            self.abort
+        )
+    }
+
     /// TYPE-9: the node that publishes a part of the connection `of` at each
     /// publication of the whole. Two reads of one part are one node (FN-3).
     fn part_node(
@@ -398,32 +430,55 @@ impl Writer<'_> {
         (place, leaf): (&str, &str),
         at: Location,
     ) -> String {
+        self.projection(
+            of,
+            &Projection {
+                name: "Part",
+                from: whole,
+                to: leaf,
+                value: &format!("whole{place}.clone()"),
+                lost: "out.invalidate()",
+                key: &format!("part{place}"),
+            },
+            at,
+        )
+    }
+
+    /// The node at `at` that publishes what `made` says of each publication of the
+    /// connection `of`. Two of one key over one connection are one node (FN-3).
+    pub(super) fn projection(&mut self, of: &str, made: &Projection<'_>, at: Location) -> String {
+        let Projection {
+            name,
+            from,
+            to,
+            value,
+            lost,
+            key,
+        } = made;
         self.piece.engine.extend(natives::ENGINE);
         let at = place_of(self, at);
         let n = self.node_count;
         self.node_count += 1;
+        let said = name.to_lowercase();
         let _ = writeln!(
             self.nodes,
-            "    stored! {{ struct Part{n} {{}} }}
-    impl Piece for Part{n} {{
-        const DESC: &'static NodeDesc = &NodeDesc {{ name: \"part\", at: {at} }};
+            "    stored! {{ struct {name}{n} {{}} }}
+    impl Piece for {name}{n} {{
+        const DESC: &'static NodeDesc = &NodeDesc {{ name: {said:?}, at: {at} }};
         type Consts = ();
-        type In = ({whole},);
-        type Out = {leaf};
+        type In = ({from},);
+        type Out = {to};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {whole}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
             match whole.value() {{
-                Some(whole) => out.write(whole{place}.clone()),
-                None => out.invalidate(),
+                Some(whole) => out.write({value}),
+                None => {lost},
             }}
             Ok(())
         }}
     }}"
         );
-        format!(
-            "wiring.value_call::<Part{n}, _, _>({:?}, (), ({of},), [{of}.node()], ())",
-            format!("part{place}")
-        )
+        format!("wiring.value_call::<{name}{n}, _, _>({key:?}, (), ({of},), [{of}.node()], ())")
     }
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
@@ -539,6 +594,7 @@ impl Writer<'_> {
             None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
                 entries_replay(&entries, "")
             }
+            None if let Some(nested) = nested(ty) => format!("wiring.silent::<{nested}>()"),
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
     }
@@ -550,7 +606,13 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
     ) -> Result<String, &'static str> {
-        const ORDINARY: &str = "an ordinary value as a connection";
+        // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
+        // connection is one of the `V`.
+        if !matches!(ty, Type::Nullable(_))
+            && let Some(plain) = value.payload()
+        {
+            return self.constant(&plain, ty, at);
+        }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
@@ -567,16 +629,24 @@ impl Writer<'_> {
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
+        // EXPR-9: a set or a dictionary that is written out.
+        if let Operand::Value { value, .. } = value
+            && let Some(made) = self.keyed_constant(&value.value, ty)
+        {
+            return Ok(made);
+        }
         let given = value.fitted_literal().or_else(|| value.simple());
         // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
         if let Type::Nullable(payload) = ty
-            && let Some(scalar) = scalar_type(payload)
+            && nullable_scalar(ty).is_some()
+            && let Some(scalar) = super::single_type(payload)
         {
-            if given == Some(Simple::Null) {
+            if is_null(value) {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
-            let made = self.constant(value, payload, at)?;
+            let plain = value.payload();
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {
@@ -1165,6 +1235,15 @@ impl Writer<'_> {
                 format!("{WIRE}::new({struct_type}, [{fields}])")
             }
         }
+    }
+}
+
+/// Whether `value` is a null that is written out, also as the value of a block (TYPE-14).
+fn is_null(value: &Operand) -> bool {
+    match value {
+        Operand::Value { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        Operand::Default { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        _ => false,
     }
 }
 

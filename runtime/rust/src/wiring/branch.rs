@@ -101,16 +101,16 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
         let mut child = self.around.child(None);
         // CTRL-5. A later arm can still fail before the pending failure.
         // Stop only where it reaches another copy of the failed work.
-        let pending = self.late.map_or(u32::MAX, |(_, around)| around);
+        let pending = self.late.as_ref().map_or(u32::MAX, |(_, around)| *around);
         child.skip_from = pending.min(self.around.skip_from).saturating_add(1);
         let result = wire(&mut child);
         self.around.finish_child(&mut child);
         // CTRL-5. The work of a later branch comes before what follows.
-        if let Some(fault) = child.fault
+        if let Some(fault) = &child.fault
             && let Some(around) = child.late.checked_sub(1)
-            && self.late.is_none_or(|(_, first)| around < first)
+            && self.late.as_ref().is_none_or(|(_, first)| around < *first)
         {
-            self.late = Some((fault, around));
+            self.late = Some((fault.clone(), around));
         }
         child.branch_result(result);
         self.taken.extend(child.taken());
@@ -137,8 +137,8 @@ impl Wiring {
 
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
     /// The selector is an integer, a boolean, a text or a member of an enum. Each
-    /// branch gives a wire of a scalar, a set or a dictionary of some, or those of
-    /// the parts of a composite. Any of them may be one brought in with
+    /// branch gives a wire of a scalar, a nullable, an `atomic` composite, a set or a
+    /// dictionary, or those of the parts of a composite. Several results are such parts. Any of them may be one brought in with
     /// [`outer`](Self::outer).
     pub fn switch<K, W>(
         &mut self,

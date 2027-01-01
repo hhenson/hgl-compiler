@@ -87,16 +87,18 @@ pub(crate) const MESH: &NodeDesc = &NodeDesc {
     at: Place { file: "", line: 0 },
 };
 
+/// What a path says of a member of the mesh.
+fn member_step<K: Key>(key: &K) -> Step {
+    let key = caught(|| key.text()).unwrap_or_else(|_| "<unprintable>".into());
+    Step {
+        node: MESH,
+        key: key.into(),
+    }
+}
+
 // ERR-17. Preserve the inner path when prepending the mesh member.
 fn member_error<K: Key>(mut failure: Failure, key: &K) -> Failure {
-    let key = caught(|| key.text()).unwrap_or_else(|_| "<unprintable>".into());
-    failure.path.steps.insert(
-        0,
-        Step {
-            node: MESH,
-            key: key.into(),
-        },
-    );
+    failure.path.steps.insert(0, member_step(key));
     failure
 }
 
@@ -877,6 +879,7 @@ impl<K: Key> Joined<K> {
             self.keys.leave(s);
             return Err(failure);
         }
+        let failed_stops = around.given.failed_stops();
         let started = caught(|| {
             let up = around.up(self.now, &[], false);
             let mut frame = slab.one(local).0.inside(&up);
@@ -919,6 +922,8 @@ impl<K: Key> Joined<K> {
             Ok(unseen) => unseen,
             Err(Failures { first, stop }) => {
                 let key = &self.keys.key(s).1;
+                let given = around.given;
+                given.stops_inside(failed_stops, || member_step(key));
                 let failure = member_error(first, key);
                 // ERR-17. The start failure takes precedence over cleanup.
                 if let Some(stop) = stop {
@@ -1356,6 +1361,7 @@ impl<K: Key> Joined<K> {
         if around.report.is_some() {
             cx.publications = self.publications.as_deref_mut();
         }
+        let failed_stops = around.given.failed_stops();
         let walked = graph::walk(plan, &mut frame, &mut cx);
         let (news, _) = (of.news)(&frame.read(), self.now, cx.report());
         let (stamp, result) = (of.result)(plan, frame.read());
@@ -1365,7 +1371,10 @@ impl<K: Key> Joined<K> {
             self.work.retained += 1;
             self.previous.insert(s, old);
         }
-        let walked = walked.map_err(|f| member_error(*f, &self.keys.key(s).1))?;
+        let key = &self.keys.key(s).1;
+        let given = around.given;
+        given.stops_inside(failed_stops, || member_step(key));
+        let walked = walked.map_err(|f| member_error(*f, key))?;
         self.apply(around, s, asks)?;
         if walked == Walked::Waits {
             self.work.pauses += 1;
@@ -1508,6 +1517,7 @@ impl<K: Key> Joined<K> {
         let frame = kind.slab.one(m.local).0;
         let started = around.started(frame.read().started(), m.begun, self.now);
         let up = around.up(started, &m.unseen, true);
+        let failed_stops = around.given.failed_stops();
         let ended = graph::end(
             &kind.of.plan,
             &mut frame.inside(&up),
@@ -1516,7 +1526,10 @@ impl<K: Key> Joined<K> {
             u32::MAX,
             around.given,
         );
-        let ended = ended.map_err(|failure| member_error(failure, &self.keys.key(s).1));
+        let key = &self.keys.key(s).1;
+        let given = around.given;
+        given.stops_inside(failed_stops, || member_step(key));
+        let ended = ended.map_err(|failure| member_error(failure, key));
         let cleared = self.release_frame(s, m.kind, m.local);
         let dropped = caught(|| drop(m.circle)).map_err(|said| {
             member_error(
@@ -1524,6 +1537,13 @@ impl<K: Key> Joined<K> {
                 &self.keys.key(s).1,
             )
         });
+        // ERR-17.6. These follow the failures of the nodes, which are noted already.
+        for failure in [&cleared, &dropped]
+            .into_iter()
+            .filter_map(|r| r.as_ref().err())
+        {
+            given.stop_failed(failure);
+        }
         self.work.stops += 1;
         ended.and(cleared).and(dropped)
     }

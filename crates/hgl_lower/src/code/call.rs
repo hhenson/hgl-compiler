@@ -21,7 +21,8 @@ use crate::types::unwidened;
 use crate::wire::{anonymous_arguments, anonymous_signature};
 use hgl_analyser::StoreKeys;
 use hgl_analyser::hir::{
-    AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Value as Literal,
+    AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Raise,
+    Value as Literal,
 };
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Program, Signature, TestCandidateScope,
@@ -182,6 +183,47 @@ pub struct Scoped {
     /// Whose default it is, so that a target can end a default that calls
     /// its own function ([`Pending::expanding`]).
     pub of: Expanding,
+    /// ERR-5, ERR-12. Its first read that can raise.
+    pub raises: Option<DefaultRead>,
+}
+
+/// ERR-5, ERR-12. A read in a default that raises a failure or a null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultRead {
+    /// Where the value read is.
+    pub at: Location,
+    /// The function that declares the default gives a `result`, so that the analyser
+    /// has the failure as that function's own.
+    pub returns: bool,
+}
+
+impl DefaultRead {
+    /// The first such read in the default `value`. One that is recorded as the declaring
+    /// function's own comes before any other.
+    pub fn of(value: &Expr) -> Option<Self> {
+        let mut first: Option<Self> = None;
+        value.walk(&mut |part| {
+            let (ExprKind::Raised { raise, .. } | ExprKind::NullRead { raise, .. }) = part.kind
+            else {
+                return;
+            };
+            let returns = raise == Raise::Return;
+            if first.is_none_or(|first| returns && !first.returns) {
+                first = Some(Self {
+                    at: part.at,
+                    returns,
+                });
+            }
+        });
+        first
+    }
+
+    /// Whether it is not settled where the failure goes. The caller evaluates the
+    /// default, and the analyser has the function that declares it. Where either of the
+    /// two gives a `result`, `caller` for the first, these can disagree (ERR-5).
+    pub fn unsettled(self, caller: bool) -> bool {
+        caller || self.returns
+    }
 }
 
 impl Scoped {
@@ -786,7 +828,9 @@ impl Values<'_> {
                 && (self.calls.copies.places(program, locals, expr).iter())
                     .any(|place| given.contains(place))
             {
-                held = parameter.ty.clone();
+                // A generic native has no instance: its own signature says
+                // `V`, and what the call fits says the type of this call.
+                held = (binding.fits(slot)).unwrap_or_else(|| parameter.ty.clone());
                 Pass::Copy
             } else if parameter.constant && constant_argument(program, expr) {
                 Pass::Constant
@@ -806,6 +850,9 @@ impl Values<'_> {
             };
             // ERR-14: a capture passes the selector and reads no payload.
             value.fails &= !captured;
+            if matches!(pass, Pass::Place { .. }) && self.reads.plans_parts() {
+                value.part = self.place_inside(expr).map(Box::new);
+            }
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
@@ -892,7 +939,8 @@ impl Values<'_> {
                     } else {
                         Pass::Value
                     };
-                    let source = Source::Default(Box::new(Scoped { body, of }));
+                    let raises = DefaultRead::of(&default);
+                    let source = Source::Default(Box::new(Scoped { body, of, raises }));
                     argument(
                         value,
                         crate::simple::fitted_literal(&default),
@@ -919,6 +967,7 @@ impl Values<'_> {
                         make: None,
                         collection: None,
                         result_op: None,
+                        waking: None,
                     };
                     let held = parameter.ty.clone();
                     argument(

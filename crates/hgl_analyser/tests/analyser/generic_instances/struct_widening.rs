@@ -3,7 +3,7 @@
 //! instance (GEN-1c, GEN-2e, GEN-7, #2384).
 
 use super::{NONE, body, called, instance_called_by, module, walk_statements};
-use hgl_analyser::hir::ExprKind;
+use hgl_analyser::hir::{ExprKind, Stmt};
 
 /// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
 /// earlier one decided, also where that one settles in the graph instance.
@@ -408,11 +408,62 @@ fn a_field_takes_the_struct_that_a_late_field_can_widen() {
         "{ let n = 3\n if flag { no_box() } else { Box(count: n, value: null) } }",
         "{ let n = 3\n Box(count: { let m = n\n m }, value: null) }",
     ] {
-        let given = format!("(a: no_box(), b: {block}, c: chosen)");
-        let inferred = found("as_base()", &format!("Three{given}"));
-        let written = found("as_base()", &format!("Three<Base>{given}"));
-        assert!(written.starts_with("type/"), "{block}: {written}");
-        assert_eq!(inferred, written, "{block}");
+        // Also where the first field is a block, so that none is kept (#5256).
+        for first in ["no_box()", "{ let k = 1\n no_box() }"] {
+            let given = format!("(a: {first}, b: {block}, c: chosen)");
+            let inferred = found("as_base()", &format!("Three{given}"));
+            let written = found("as_base()", &format!("Three<Base>{given}"));
+            assert!(written.starts_with("type/"), "{given}: {written}");
+            assert_eq!(inferred, written, "{given}");
+        }
+    }
+}
+
+/// The type of each `Box` constructed in the instance of
+/// [`late_field_program`], and of its `value`.
+fn constructed_boxes(chosen: &str, made: &str) -> Vec<String> {
+    let checked = module(&late_field_program(chosen, made));
+    assert_eq!(checked.summary(), NONE, "{made}: {}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "widened"));
+    // The statements of a block are read once.
+    let inner = instance.locals.iter().filter(|local| local.name == "m");
+    assert!(inner.count() <= 1, "{made}");
+    let mut found = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Construct { arguments, .. } = &value.kind
+            && value.ty.to_string().starts_with("Box<")
+        {
+            // A value placed as a `T?` can keep the type `T`.
+            let given = arguments[1].value.ty.to_string();
+            found.push(format!("{} {}", value.ty, given.trim_end_matches('?')));
+        }
+    });
+    found
+}
+
+/// GEN-2e, EXPR-5, CTRL-10: a block tail is read again in the widened field
+/// also where each settled field is a block with statements, so that the
+/// construction keeps no whole field to read again (#5256).
+#[test]
+fn a_block_tail_is_read_again_where_each_settled_field_is_a_block() {
+    let first = "{ let k = 1\n as_box() }";
+    for tail in [
+        "Box(count: n, value: 1)",
+        "{ let m = n\n Box(count: m, value: 1) }",
+        "if flag { as_box() } else { Box(count: n, value: 1) }",
+        "Box(count: { let m = n\n m }, value: 1)",
+    ] {
+        let block = format!("{{ let n = 3\n {tail} }}");
+        for made in [
+            format!("Three(a: {first}, b: {block}, c: chosen)"),
+            format!("Three(c: chosen, b: {block}, a: {first})"),
+            format!("Three(a: {first}, b: chosen, c: {block})"),
+            // The control: this first field is kept whole.
+            format!("Three(a: as_box(), b: {block}, c: chosen)"),
+        ] {
+            assert_eq!(constructed_boxes("as_base()", &made), ["Box<i64> i64"]);
+            assert_eq!(constructed_boxes("as_box()", &made), ["Box<f64> f64"]);
+        }
     }
 }
 
@@ -422,26 +473,8 @@ fn a_field_takes_the_struct_that_a_late_field_can_widen() {
 /// its branch proves still holds there (ERR-12).
 #[test]
 fn a_block_tail_takes_its_arguments_from_the_widened_field() {
-    // The type of each `Box` constructed in the instance, and of its `value`.
     let boxes = |first: &str, chosen: &str, field: &str| {
-        let made = format!("Three(a: {first}, b: {field}, c: chosen)");
-        let checked = module(&late_field_program(chosen, &made));
-        assert_eq!(checked.summary(), NONE, "{field}: {}", checked.report);
-        let instance = instance_called_by(&checked, body(&checked, "widened"));
-        // The statements of a block are read once.
-        let inner = instance.locals.iter().filter(|local| local.name == "m");
-        assert!(inner.count() <= 1, "{field}");
-        let mut found = Vec::new();
-        walk_statements(&instance.statements, &mut |value| {
-            if let ExprKind::Construct { arguments, .. } = &value.kind
-                && value.ty.to_string().starts_with("Box<")
-            {
-                // A value placed as a `T?` can keep the type `T`.
-                let given = arguments[1].value.ty.to_string();
-                found.push(format!("{} {}", value.ty, given.trim_end_matches('?')));
-            }
-        });
-        found
+        constructed_boxes(chosen, &format!("Three(a: {first}, b: {field}, c: chosen)"))
     };
     for (first, direct, block, widened, kept) in [
         (
@@ -472,15 +505,116 @@ fn a_block_tail_takes_its_arguments_from_the_widened_field() {
             &["Box<i64> i64", "Box<i64> i64"][..],
             &["Box<i64?> i64", "Box<i64?> i64"][..],
         ),
+        // The statements in an operand stay, and only the tail is read again
+        // (#5229).
+        (
+            "as_box()",
+            "Box(count: 1, value: 1)",
+            "{ let n = 3\n Box(count: { let m = n\n m }, value: 1) }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "Box(count: 1, value: 1)",
+            "{ let n = 3\n Box(count: { var m = n\n m = m + 1\n m }, value: 1) }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
     ] {
         for field in [direct, block] {
             assert_eq!(boxes(first, "as_base()", field), widened, "{field}");
             assert_eq!(boxes(first, first, field), kept, "{field}");
         }
     }
-    // CTRL-10: one that holds statements is not read again (#5229).
+}
+
+/// CTRL-10, GEN-7: a tail read again in the widened field reads the binding
+/// that its checked statements declare, and no other.
+#[test]
+fn a_replayed_block_tail_reads_its_checked_binding() {
     let field = "{ let n = 3\n Box(count: { let m = n\n m }, value: 1) }";
-    assert_eq!(boxes("as_box()", "as_base()", field), ["Box<f64> f64"]);
+    let made = format!("Three(a: as_box(), b: {field}, c: chosen)");
+    let checked = module(&late_field_program("as_base()", &made));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "widened"));
+    let mut read = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Construct { arguments, .. } = &value.kind
+            && value.ty.to_string().starts_with("Box<")
+            && let ExprKind::Block {
+                statements,
+                value: Some(tail),
+                ..
+            } = &arguments[0].value.kind
+            && let [Stmt::Declare { local, .. }] = statements.as_slice()
+        {
+            assert_eq!(tail.named_local(), Some(*local));
+            read.push(instance.locals[*local].name.clone());
+        }
+    });
+    assert_eq!(read, ["m"]);
+}
+
+/// GEN-2e, CTRL-10: branches that are different structs are read again in the
+/// settled field, with statements before the `if` or without (#5230). A
+/// constructor takes the arguments of its own struct alone from there, so a
+/// `Box<i64>` is no `Base<f64>`.
+#[test]
+fn branches_of_two_structs_are_read_in_the_settled_field() {
+    let found = |chosen: &str, field: &str| {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+abstract struct Base<V> {{ value: V }}
+struct Box<V> : Base<V> {{}}
+struct Other<V> : Base<V> {{}}
+struct Three<U> {{
+    a: U
+    b: U
+    c: U
+}}
+const fn as_box() -> Box<f64> => Box<f64>(value: 1.5)
+const fn as_base() -> Base<f64> => as_box()
+
+fn wide<T>(const input: T, const flag: bool) -> i64 {{
+    let chosen = if predicate(input) {{ {chosen} }}
+    let made = Three(a: as_box(), b: {field}, c: chosen)
+    return 0
+}}
+
+fn widened(const flag: bool) -> i64 => wide(1, flag)"#
+        ));
+        let mut found: Vec<String> = (checked.findings.iter())
+            .map(|finding| finding.code.clone())
+            .collect();
+        if found.is_empty() {
+            let instance = instance_called_by(&checked, body(&checked, "widened"));
+            walk_statements(&instance.statements, &mut |value| {
+                let ty = value.ty.to_string();
+                if matches!(value.kind, ExprKind::Construct { .. }) && !ty.starts_with("Three<") {
+                    found.push(ty);
+                }
+            });
+        }
+        found
+    };
+    // `Other` fits a `Base<f64>` in each row, so that only `Box` can reject there.
+    for (chosen, value, expected) in [
+        ("as_base()", "1.5", &["Box<f64>", "Other<f64>"][..]),
+        ("as_base()", "1", &["type/type.mismatch"][..]),
+        ("as_box()", "1.5", &["type/type.mismatch"][..]),
+    ] {
+        let branches = |other: &str| {
+            format!("if flag {{ Box(value: {value}) }} else {{ Other(value: {other}) }}")
+        };
+        let direct = branches("1.5");
+        let block = format!("{{ let n = 1.5\n {} }}", branches("n"));
+        for field in [direct, block] {
+            assert_eq!(found(chosen, &field), expected, "{chosen}: {field}");
+        }
+    }
 }
 
 /// GEN-2b, GEN-2e: a constructor, or a call, given to a parameter an

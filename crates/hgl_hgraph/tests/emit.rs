@@ -127,6 +127,8 @@ mod parent_order;
 mod part_equality;
 #[path = "emit/part_evaluations.rs"]
 mod part_evaluations;
+#[path = "emit/passed_on.rs"]
+mod passed_on;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 #[path = "emit/providers.rs"]

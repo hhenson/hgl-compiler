@@ -1094,9 +1094,10 @@ fn settle_captures(program: &Program, locals: &[Local], value: &mut Expr) {
     record(program, &mut function.body, true);
 }
 
-/// True for a construction with fields still to read again (GEN-2b).
+/// True for a construction with fields, or tails of them, still to read
+/// again (GEN-2b, GEN-2e).
 fn pending_fields(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
+    matches!(kind, ExprKind::Construct { pending, .. } if pending.rereads())
 }
 
 /// GEN-8, EXPR-9: an unread dictionary entry kept for its column
@@ -1121,6 +1122,65 @@ fn pending_entries(dict: &Expr) -> bool {
         .any(|(k, v)| needs(k, &key) || needs(v, value))
 }
 
+/// CTRL-10, CTRL-13: whether `value` is an `if`, in a block or not, that takes
+/// its type from two branches of which one has no whole type yet.
+pub(super) fn branch_is_open(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail),
+            returns: false,
+            ..
+        } => branch_is_open(tail),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } => [then, otherwise]
+            .into_iter()
+            .any(|branch| !whole(&branch.ty) || branch_is_open(branch)),
+        _ => false,
+    }
+}
+
+/// CTRL-10, CTRL-13 (#2152): an `if` that had a type while a branch still
+/// waited, `if c { [1.5] } else { [chosen] }`, took it from the other branch.
+/// Each such `if`, at a location in `open`, has its branches held to one type
+/// now that both have settled. A call that read it again in its place has
+/// judged it there.
+fn judge_late_branches(typer: &mut Typer<'_>, statements: &mut [Stmt], open: &HashSet<Location>) {
+    let from = typer.results.diagnostics.len();
+    walk_statements_mut(statements, &mut |value| {
+        if !open.contains(&value.at) {
+            return;
+        }
+        let ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } = &mut value.kind
+        else {
+            return;
+        };
+        let told = |report: &Diagnostic| report.primary == otherwise.at;
+        if !whole(&then.ty)
+            || !whole(&otherwise.ty)
+            || typer.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(told)
+        {
+            return;
+        }
+        let (mut first, mut second) = (then.clone(), otherwise.clone());
+        // Keep the branches as they are where the type that the `if` already
+        // gave its users would change.
+        if typer.one_type(&mut first, &mut second) == value.ty {
+            (*then, *otherwise) = (first, second);
+        }
+    });
+}
+
 /// Settle a concrete graph with source branch and field inference available.
 pub(super) fn record_with(
     program: &Program,
@@ -1133,10 +1193,20 @@ pub(super) fn record_with(
     let Body { locals, statements } = body;
     let mut first = first_values(locals, statements);
     let mut capture_types = HashMap::new();
+    let mut open_branches = HashSet::new();
     let mut settling = true;
     while settling {
         settling = false;
         walk_statement_nodes_mut(statements, &mut |node| {
+            if composition
+                && typer.is_some()
+                && let NodeMut::Expression(value) = &node
+                && matches!(value.kind, ExprKind::If { .. })
+                && whole(&value.ty)
+                && branch_is_open(value)
+            {
+                open_branches.insert(value.at);
+            }
             let (local, value, at, declares) = match node {
                 NodeMut::Statement(Stmt::Declare {
                     local,
@@ -1235,7 +1305,8 @@ pub(super) fn record_with(
                 NodeMut::Expression(value)
                     if composition
                         && (pending_function_inference(&value.kind)
-                            // TYPE-5: so for the fields kept with a type pack.
+                            // TYPE-5, CTRL-10: so for the fields, and the tails of
+                            // fields, kept with a construction.
                             || pending_fields(&value.kind)
                             // EXPR-9: and for the keys and values kept with a dictionary.
                             || typer.as_deref().is_some_and(|typer| {
@@ -1384,6 +1455,11 @@ pub(super) fn record_with(
         if first.len() != locals.len() {
             first = first_values(locals, statements);
         }
+    }
+    if let Some(typer) = typer
+        && !open_branches.is_empty()
+    {
+        judge_late_branches(typer, statements, &open_branches);
     }
     walk_statements_mut(statements, &mut |value| {
         if composition {
@@ -1614,6 +1690,20 @@ pub(super) fn settle_type(value: &mut Expr, inferred: Type) -> bool {
         return true;
     }
     changed
+}
+
+/// Visits `value` and the parts whose types it can still wait for (GEN-7).
+/// ERR-7: a whole capture is a value of no type, and so is the `let` that
+/// binds one. Neither ever settles, so once `.value` or `.error` has its type
+/// the capture that it is read of is passed over.
+pub(super) fn walk_settling(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+        let Node::Expression(part) = node else {
+            return Ok(true);
+        };
+        visit(part);
+        Ok(!(matches!(part.kind, ExprKind::Captured { .. }) && whole(&part.ty)))
+    });
 }
 
 /// True when a contextual operand's children have more type information

@@ -10,7 +10,8 @@ use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type}
 use hgl_diagnostics::Location;
 
 use super::{Stages, Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
+use crate::capabilities::Uses;
+use crate::code::{self, Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
@@ -52,8 +53,13 @@ pub struct Node {
     pub injected: Vec<Injected>,
     /// Which capability can wake the node, and its local (TIME-9).
     pub timer: Option<(Timer, LocalId)>,
+    /// What its hooks may ask of these, themselves or through a value function.
+    pub uses: Uses,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
+    /// What [`Check::holds`] reads by index: the parameters, in the places that they have
+    /// in `locals`, then the bindings of the conditions. Each is an ordinary value (FN-20).
+    pub checked: Vec<Local>,
     /// The hook after initialisation, if written (TIME-5).
     pub start: Option<HookBody>,
     /// What an evaluation runs.
@@ -178,6 +184,9 @@ pub struct Check {
     pub line: Expectation,
     /// Empty for a start check, otherwise the inputs of an evaluation check.
     pub reads: Vec<LocalId>,
+    /// The condition as value code, whose locals are [`Node::checked`]. The hgraph target
+    /// writes the typed one of `line`.
+    pub holds: Value,
 }
 
 /// The work of a written node.
@@ -420,7 +429,12 @@ impl Nodes {
                     let copies = Copies::of(program, concrete.body);
                     let mut calls = Calls::of(instances, operations, &copies, &pending);
                     calls.recorder = crate::store::recorder(program, module, index);
-                    let lower = Lower::of(program, &concrete, Returns::Publishes, calls);
+                    // UNIT-12. A `switch` of a hook asks where its bindings are used.
+                    let plans = crate::optimise::Optimisations::of(concrete.body);
+                    let lower = Lower {
+                        optimisations: Some(&plans),
+                        ..Lower::of(program, &concrete, Returns::Publishes, calls)
+                    };
                     let mut add_variant = |number, reads: &[Reading]| {
                         let of = NodeId {
                             reads: number,
@@ -574,14 +588,19 @@ impl Node {
             }
         }
         // FN-20. Start checks do not take part in evaluation admission.
-        let checks: Vec<_> = expectations
-            .into_iter()
-            .flat_map(|lines| &lines.lines)
-            .map(|line| Check {
-                reads: guard_inputs(&inputs, &line.condition),
-                line: line.clone(),
+        let (checks, checked): (Vec<_>, _) = expectations
+            .filter(|lines| !lines.lines.is_empty())
+            .map(|lines| {
+                code::within_checks(lower, lines, |guard| {
+                    let checks = lines.lines.iter().map(|line| Check {
+                        reads: guard_inputs(&inputs, &line.condition),
+                        line: line.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                    (checks.collect(), code::locals(guard.body))
+                })
             })
-            .collect();
+            .unwrap_or_default();
         let switched = changed_inputs(&inputs, body, EndpointOperation::Activate);
         let paused = changed_inputs(&inputs, body, EndpointOperation::Passivate);
         // TIME-4. Only executable handlers contribute to either aggregate.
@@ -620,6 +639,11 @@ impl Node {
                 }
             })
             .collect();
+        let uses = if injected.is_empty() {
+            Uses::default()
+        } else {
+            Uses::of(lower.program, lower.calls.instances, body)
+        };
         Self {
             of,
             at,
@@ -630,7 +654,9 @@ impl Node {
             cells,
             injected,
             timer,
+            uses,
             checks,
+            checked,
             start,
             work: if source {
                 Work::Source(Stages::of(lower))
@@ -744,8 +770,8 @@ fn changed_inputs(inputs: &[usize], body: &Body, operation: EndpointOperation) -
     found
 }
 
-/// Whether `statements`, or an anonymous function in them, hold `operation`,
-/// `activate` or `passivate` (END-5, FN-14).
+/// Whether `statements`, or an anonymous function in them, hold `operation`:
+/// `activate`, `passivate` (END-5, FN-14) or `invalidate` (END-4).
 pub fn changes_activity(statements: &[Stmt], operation: EndpointOperation) -> bool {
     let mut found = false;
     walk_statements(statements, &mut |value| {

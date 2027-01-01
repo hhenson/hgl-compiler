@@ -1,28 +1,40 @@
-//! Rust for lowered value functions, ordinary assertions and node hooks.
+//! Rust for the expressions of lowered value functions, ordinary assertions and node
+//! hooks. The statements they stand in are in `statements`.
 //! Each translated expression evaluates its operands where the IR puts them,
 //! including reads inside short-circuiting conditions and branch blocks.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
-    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Call, Constant, Flow, Function, Hold, Pass, Raises, Source, Taken, Target, Tested, Value,
+    ValueKind,
 };
 use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
-use crate::composites::Shape;
+use crate::composites::{OUTCOME, failure_type};
+use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
-use super::repr::{MEMBER, Repr};
+use super::capabilities::Capability;
+use super::repr::Repr;
 use super::{Writer, indent};
 
-impl Writer<'_> {
+/// Why [`Writer::selected`] gives no call.
+pub(super) enum Uncalled {
+    /// The function is not lowered. The caller declines.
+    Unlowered,
+    /// It does not take what the call gives it. The caller declines.
+    Unfit,
+    /// `may_call` has declined the call already.
+    Declined,
+}
+
+impl<'a> Writer<'a> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -31,8 +43,8 @@ impl Writer<'_> {
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
-            // ERR-14. The error arm is an engine fault, never an ordinary local.
-            || matches!(repr, Repr::Checked(_))
+            // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
+            || matches!(repr, Repr::Checked(_) | Repr::Error)
             || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
         {
             return Some(repr);
@@ -67,330 +79,6 @@ impl Writer<'_> {
         Some((None, self.entries(ty)?.value()))
     }
 
-    /// EXPR-18. Decide the representation at declaration time. Expression
-    /// blocks start a separate scan, so an append there cannot change the
-    /// representation of a variable already declared outside it.
-    pub(super) fn block(&mut self, block: &Block, depth: usize) -> String {
-        let mut appended = HashSet::new();
-        // TST-3. Nested assertions use a separate writer. Both writers
-        // must agree on the shared locals' ordinary Str representation.
-        if !self.testing {
-            append_targets(block, &mut appended);
-        }
-        self.statements(block, depth, &appended)
-    }
-
-    /// CTRL-5. Preserve statement order, including Publish followed by Leave.
-    fn statements(&mut self, block: &Block, depth: usize, appended: &HashSet<LocalId>) -> String {
-        let mut text = String::new();
-        let tab = indent(depth);
-        for statement in &block.statements {
-            // A `var` and a loop of a hook are typed, with what they do beside them.
-            match statement.plan.as_deref().unwrap_or(&statement.kind) {
-                StatementKind::Let { local, value, .. } => {
-                    // EXPR-3, FN-13. Bind an owned snapshot.
-                    let ty = &self.bindings[*local].ty;
-                    if let Some((repr, ty)) = self.local_form(ty) {
-                        let from = self.fitted(value, repr.as_ref(), depth);
-                        let name = &self.locals[*local];
-                        let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
-                    } else if value.format().is_some() {
-                        self.decline(value.at, "a formatter with `Call.text`");
-                    } else {
-                        self.decline(statement.at, format_args!("the local type `{ty}`"));
-                    }
-                }
-                StatementKind::If(choice) => {
-                    // CTRL-10. Branches keep their own scopes.
-                    let cond = self.value(&choice.cond, depth);
-                    let then = self.statements(&choice.then, depth + 1, appended);
-                    let _ = write!(text, "{tab}if {cond} {{\n{then}{tab}}}");
-                    if let Some(otherwise) = &choice.otherwise {
-                        let other = self.statements(otherwise, depth + 1, appended);
-                        let _ = write!(text, " else {{\n{other}{tab}}}");
-                    }
-                    text.push('\n');
-                }
-                StatementKind::Publish {
-                    to,
-                    change: Change::Whole(value),
-                } if let Some(keyed) = self.publishes_keyed() => {
-                    let written = self.publish_keyed(keyed, (to, value), statement.at, depth);
-                    text.push_str(&written);
-                }
-                StatementKind::Publish {
-                    to,
-                    change: Change::Whole(value),
-                } if let Some(entries) = self.publishes_entries() => {
-                    let written = self.publish_entries(&entries, (to, value), statement.at, depth);
-                    text.push_str(&written);
-                }
-                StatementKind::Publish {
-                    to,
-                    change: Change::Whole(value),
-                } if let Some(shape) = self.edited() => {
-                    let edit = self.edit(&shape, &to.path, Some(value), statement.at, depth);
-                    let _ = writeln!(text, "{tab}{edit}");
-                }
-                StatementKind::Publish { to, .. } if !to.path.is_empty() => {
-                    self.decline(statement.at, "a write of this part of the result");
-                }
-                StatementKind::Publish {
-                    to: _,
-                    change: Change::Whole(value),
-                } => {
-                    // TIME-7. The whole value is evaluated before it is written.
-                    let expected = if self.publishes_parts() {
-                        Some(Repr::Composite)
-                    } else {
-                        match self
-                            .node
-                            .and_then(|node| node.output.as_ref())
-                            .map(|out| &out.ty)
-                        {
-                            Some(Type::RollingWindow { value, .. }) => self.repr(value),
-                            // TYPE-14. Fit both a present value and a bare null.
-                            Some(ty @ Type::Nullable(_)) => self.repr(ty),
-                            _ => None,
-                        }
-                    };
-                    let written = self.fitted(value, expected.as_ref(), depth);
-                    let value = self.written(value, written);
-                    // TYPE-11, END-5. A value given to a window of a tick count
-                    // arrives there.
-                    let publish = if self.inline_time {
-                        "update_window(Some(temp2), &mut self.temp6)"
-                    } else if self.arrives {
-                        "arrive(temp2)"
-                    } else {
-                        "write(temp2)"
-                    };
-                    // Finish the expression before borrowing the output for
-                    // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
-                }
-                StatementKind::Leave => {
-                    // FN-7. A bare return and a publishing return both leave.
-                    let _ = writeln!(text, "{tab}return {};", self.leaves);
-                }
-                StatementKind::Give(value) => {
-                    let result = self.result.and_then(|ty| self.repr(ty));
-                    let value = value.as_ref().map_or_else(
-                        || "()".into(),
-                        |value| self.fitted(value, result.as_ref(), depth),
-                    );
-                    let _ = writeln!(text, "{tab}return Ok({value});");
-                }
-                StatementKind::Var { local, value } => {
-                    let ty = &self.bindings[*local].ty;
-                    let Some((repr, ty)) = self.local_form(ty) else {
-                        self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
-                        continue;
-                    };
-                    // EXPR-18. Keep mutable text in one allocation across appends.
-                    if ty == crate::graphs::STR && appended.contains(local) {
-                        self.buffers.insert(*local);
-                        let init = value.as_ref().map_or_else(String::new, |value| {
-                            format!(
-                                " = ({}).to_string()",
-                                self.fitted(value, repr.as_ref(), depth)
-                            )
-                        });
-                        let _ = writeln!(
-                            text,
-                            "{tab}let mut {}: ::std::string::String{init};",
-                            self.locals[*local]
-                        );
-                        continue;
-                    }
-                    let init = match value {
-                        Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
-                        None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
-                        // The analyser finds a read before the first assignment. Rust
-                        // refuses that assignment in the closure of a `raises`.
-                        None if self.testing && !matches!(repr, Some(Repr::Delta(_))) => {
-                            " = ::std::default::Default::default()".to_owned()
-                        }
-                        None => String::new(),
-                    };
-                    let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
-                }
-                StatementKind::Set { local, value }
-                | StatementKind::Do {
-                    value,
-                    effect: Effect::Store(local),
-                } => {
-                    let form = self.local_form(&self.bindings[*local].ty);
-                    let repr = form.and_then(|(repr, _)| repr);
-                    let mut from = self.fitted(value, repr.as_ref(), depth);
-                    if self.buffers.contains(local) {
-                        from = format!("({from}).to_string()");
-                    }
-                    let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
-                }
-                StatementKind::SetPart {
-                    local,
-                    path,
-                    value,
-                    updates,
-                } => {
-                    let to = (*local, path.as_slice(), *updates);
-                    let set = self.set_part(to, value, statement.at, depth);
-                    text.push_str(&set);
-                }
-                StatementKind::Do { value, .. } => {
-                    let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
-                }
-                StatementKind::Append {
-                    local,
-                    kind: Append::Text,
-                    parts,
-                } => {
-                    let _ = writeln!(
-                        text,
-                        "{tab}{{ let mut temp0 = ::std::string::String::new();"
-                    );
-                    for part in parts {
-                        let _ =
-                            writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
-                    }
-                    let name = self.name(*local);
-                    if self.buffers.contains(local) {
-                        let _ = writeln!(text, "{tab}{name}.push_str(&temp0); }}");
-                        continue;
-                    }
-                    let _ = writeln!(
-                        text,
-                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
-                    );
-                }
-                StatementKind::Append {
-                    local,
-                    kind: Append::Bytes(nullable),
-                    parts,
-                } => {
-                    // EXPR-18. The receiver check follows evaluation of the operand.
-                    let more = self.value(&parts[0], depth);
-                    let mut destination = self.name(*local);
-                    if let Some(site) = nullable {
-                        destination =
-                            self.take(format!("{destination}.as_mut()"), "value.null", *site);
-                    }
-                    let _ = writeln!(
-                        text,
-                        "{tab}{{ let temp0 = {more}; {destination}.extend(temp0); }}"
-                    );
-                }
-                StatementKind::While { cond, body, .. } => {
-                    let cond = self.value(cond, depth);
-                    let pass = self.statements(body, depth + 1, appended);
-                    let _ = writeln!(text, "{tab}while ({cond}) {{\n{pass}{tab}}}");
-                }
-                StatementKind::For {
-                    binds,
-                    over: Over::Range { from, to },
-                    body,
-                } if binds.len() == 1 => {
-                    let lo = self.value(from, depth);
-                    let hi = self.value(to, depth);
-                    let pass = self.statements(body, depth + 1, appended);
-                    let _ = writeln!(
-                        text,
-                        "{tab}for {} in ({lo})..({hi}) {{\n{pass}{tab}}}",
-                        self.locals[binds[0].0]
-                    );
-                }
-                StatementKind::For {
-                    binds,
-                    over: Over::Values { value, .. },
-                    body,
-                } => {
-                    // CTRL-17. No statement changes an input, so its parts are read
-                    // one by one.
-                    if let [(local, _)] = binds.as_slice() {
-                        let name = self.locals[*local].clone();
-                        if let Some(head) = self.each_part(value, &name, &tab) {
-                            let pass = self.statements(body, depth + 1, appended);
-                            let _ = writeln!(text, "{head}{pass}{tab}}}");
-                            continue;
-                        }
-                    }
-                    // CTRL-17. Read one snapshot even if the body changes the source.
-                    let sequence = match self.looped(value) {
-                        Some(entries) => entries,
-                        None => self.value(value, depth),
-                    };
-                    // A list of scalars has another form in an entry than in a local.
-                    let mut first = String::new();
-                    let entries = self.entries(&value.ty);
-                    let pattern = match (self.repr(&value.ty), binds.as_slice()) {
-                        (None, [(key, _), (held, _)]) if let Some(entries) = &entries => {
-                            let held_name = &self.locals[*held];
-                            if matches!(entries.shape, Shape::List(..))
-                                && self.repr(&self.bindings[*held].ty).is_some()
-                            {
-                                first =
-                                    format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
-                            }
-                            format!("({}, {held_name})", self.locals[*key])
-                        }
-                        (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
-                        (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
-                            format!("({}, {})", self.locals[*key], self.locals[*value])
-                        }
-                        _ => {
-                            self.decline(statement.at, "an unsupported collection loop binding");
-                            continue;
-                        }
-                    };
-                    let pass = self.statements(body, depth + 1, appended);
-                    let _ = writeln!(
-                        text,
-                        "{tab}for {pattern} in ({sequence}) {{\n{first}{pass}{tab}}}"
-                    );
-                }
-                StatementKind::For { .. } => {
-                    self.decline(statement.at, "a range without one binding")
-                }
-                StatementKind::Switch {
-                    reserve,
-                    on,
-                    cases,
-                    otherwise,
-                } => {
-                    text.push_str(&self.statements(reserve, depth, appended));
-                    let selector = self.value(on, depth);
-                    let _ = writeln!(text, "{tab}match {selector} {{");
-                    for (label, arm) in cases {
-                        let label = self.value(label, depth);
-                        let arm = self.statements(arm, depth + 2, appended);
-                        let _ = writeln!(
-                            text,
-                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
-                        );
-                    }
-                    let other = match otherwise {
-                        Otherwise::Default(arm) => self.statements(arm, depth + 2, appended),
-                        Otherwise::Covered => "unreachable!()".into(),
-                        Otherwise::Unmatched => {
-                            let at = place(self.lowered, self.module, statement.at);
-                            let into = if self.testing { ".into()" } else { "" };
-                            format!(
-                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}){into});"
-                            )
-                        }
-                    };
-                    let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
-                }
-                StatementKind::Typed(source) => match self.nested.as_mut() {
-                    Some(nested) => text.push_str(&(**nested)(source, depth)),
-                    None => self.decline(statement.at, "a `Typed` statement"),
-                },
-            }
-        }
-        text
-    }
-
     /// A value using Rust's evaluation order and short-circuiting forms.
     pub(super) fn value(&mut self, value: &Value, depth: usize) -> String {
         self.fitted(value, None, depth)
@@ -419,6 +107,7 @@ impl Writer<'_> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            _ if let Some(made) = self.of_run(value, depth) => made,
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
@@ -437,7 +126,10 @@ impl Writer<'_> {
             {
                 crate::graphs::comparison_member(*index)
             }
-            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let of = (*module, *declaration);
+                crate::graphs::enum_member(self.lowered.program, of, *member)
+            }
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
                     None => self.constant((*module, *declaration), at, false),
@@ -486,7 +178,7 @@ impl Writer<'_> {
             K::Take(Taken::Nullable, of) => {
                 // ERR-12. The operand carries the optional type, even if it folded to null.
                 let read = self.value(of, depth);
-                self.take(read, "value.null", at)
+                self.take_present(read, at)
             }
             K::TestNull(of, equal, tested) => self.test_null(of, *equal, *tested, depth),
             K::Not(of) => format!("!({})", self.value(of, depth)),
@@ -527,60 +219,14 @@ impl Writer<'_> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Format(Ok(plan)) => self.format(plan, at, depth),
-            // END-3, END-9, ERR-14. Only the plain form propagates a
-            // missing change. A result place keeps it for the caller.
-            K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
-                // ERR-3. Inspect the tag without raising a stored failure.
-                ResultOp::Test(success, of) => {
-                    let method = if *success { "is_ok" } else { "is_err" };
-                    format!("({}).{method}()", self.value(of, depth))
-                }
-                ResultOp::Arrival(local) | ResultOp::Departure(local) => {
-                    let method = if matches!(op, ResultOp::Arrival(_)) {
-                        "delta_value"
-                    } else {
-                        "removed_value"
-                    };
-                    let checked = matches!(value.ty, Type::Result { .. });
-                    let at = place(self.lowered, self.module, at);
-                    let read = format!("{}.{method}({at}).cloned()", self.view(*local));
-                    if checked { read } else { format!("{read}?") }
-                }
-                // ERR-2, ERR-4. The payload of a result that is made here.
-                ResultOp::Success(_) | ResultOp::Failure { .. } => {
-                    let Some(&Repr::Checked(ty)) = intrinsic else {
-                        return self.missing(at, "a result of this type");
-                    };
-                    match op {
-                        ResultOp::Success(of) => {
-                            let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
-                            format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
-                        }
-                        ResultOp::Failure { code, message } => {
-                            let at = place(self.lowered, self.module, at);
-                            format!(
-                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
-                            )
-                        }
-                        _ => unreachable!("the two that are matched"),
-                    }
-                }
-            },
-            K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({})?", self.value(of, depth))
+            K::Typed(_) if let Some(op) = value.result_op.as_ref() => {
+                self.result_op(op, value, depth)
             }
-            // ERR-3, ERR-5. Another function than one that gives a result itself fails
-            // where the result is read.
-            K::Take(Taken::Result, of)
-                if matches!(self.repr(&of.ty), Some(Repr::Checked(_)))
-                    && !matches!(self.result, Some(Type::Result { .. })) =>
-            {
-                let read = self.value(of, depth);
-                let at = place(self.lowered, self.module, at);
-                format!("({read}).map_err(|fault| ::hgl_engine::Fault {{ at: {at}, ..fault }})?")
+            K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
+                self.take_result(*taken, of, at, depth)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({}).ok()", self.value(of, depth))
+                format!("({}).or_null()", self.value(of, depth))
             }
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
@@ -783,6 +429,15 @@ impl Writer<'_> {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
             nested.testing = self.testing;
+            nested.gives_result = self.gives_result;
+            // ERR-5. hgraph has no catch in the caller for such a failure, so the two
+            // targets would disagree.
+            if let Some(read) = scope
+                .raises
+                .filter(|read| read.unsettled(self.gives_result))
+            {
+                return self.missing(read.at, crate::graphs::RAISING_DEFAULT);
+            }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -811,6 +466,38 @@ impl Writer<'_> {
             self.piece.unimported.push((module, at));
         }
         true
+    }
+
+    /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
+    /// call of it at `at`: its path, and the function as lowered. `instance` is its position in the instances, and
+    /// `fits` says whether the function takes what the call gives it. The use is noted
+    /// only where there is a call.
+    pub(super) fn selected(
+        &mut self,
+        id: (usize, usize),
+        instance: Option<usize>,
+        at: Location,
+        fits: impl FnOnce(&Self, &Function) -> bool,
+    ) -> Result<(String, &'a Function), Uncalled> {
+        let lowered = self.lowered;
+        let instance = instance.and_then(|made| lowered.instances.at(made));
+        let suffix = instance.map(|made| made.suffix.as_str());
+        let Some(function) = lowered.functions.get(id, suffix) else {
+            return Err(Uncalled::Unlowered);
+        };
+        if !self.may_call(id.0, at) {
+            return Err(Uncalled::Declined);
+        }
+        if !fits(self, function) {
+            return Err(Uncalled::Unfit);
+        }
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
+        let path = self.names.path(self.module, id, instance);
+        Ok((path, function))
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
@@ -846,10 +533,21 @@ impl Writer<'_> {
             return self.missing(call.site, "an incomplete value call");
         }
         let mut before = String::new();
+        let mut lent = Vec::new();
+        let mut lends_timer = false;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
             };
+            // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
+            if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
+                // A node has one timer, and Rust lends it once at a time.
+                if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
+                    return self.missing(argument.value.at, "a timer given twice in one call");
+                }
+                lent.push((index, self.lent(kind, &argument.value)));
+                continue;
+            }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
@@ -860,7 +558,10 @@ impl Writer<'_> {
         let args = call
             .order
             .iter()
-            .map(|index| format!("temp{}", index + 3))
+            .map(|index| {
+                let lent = lent.iter().find(|(place, _)| place == index);
+                lent.map_or_else(|| format!("temp{}", index + 3), |(_, text)| text.clone())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         if natives::boolean_equality(
@@ -882,7 +583,14 @@ impl Writer<'_> {
             call.site,
             self.names.core,
         );
-        format!("{{ {before}{path}({args})? }}")
+        let placed = self.placed_call(function, call.site);
+        format!("{{ {before}{path}({args}){placed}? }}")
+    }
+
+    /// ERR-17.3. What follows a call at `at` of `function`, for the place of an `expect`
+    /// of it that is false.
+    pub(super) fn placed_call(&self, function: &Function, at: Location) -> String {
+        called_at(function, &place(self.lowered, self.module, at))
     }
 
     /// EXPR-2, EXPR-13. Lowering chooses when to hold operands.
@@ -985,6 +693,9 @@ impl Writer<'_> {
             "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
             _ => {}
         }
+        if native.gives_result() {
+            result = format!("{OUTCOME}::from({result})");
+        }
         format!("{{ {before}{result} }}")
     }
 
@@ -1037,11 +748,9 @@ impl Writer<'_> {
                     return read;
                 }
                 let view = self.view(local);
-                let how = if crate::graphs::text_payload(&binding.ty) {
-                    "cloned"
-                } else {
-                    "copied"
-                };
+                let owns =
+                    crate::graphs::text_payload(&binding.ty) || failure_type(&binding.ty).is_some();
+                let how = if owns { "cloned" } else { "copied" };
                 self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
             Role::Setting | Role::Plain | Role::Cell => {
@@ -1113,6 +822,15 @@ impl Writer<'_> {
     }
 }
 
+/// ERR-17.3. What follows a call at the place `at` of `function`: a false `expect` of it
+/// fails at the call, and the report names its own line too.
+pub(crate) fn called_at(function: &Function, at: &str) -> String {
+    if function.checks.is_empty() || function.raises != Raises::Fails {
+        return String::new();
+    }
+    format!(".map_err(|fault| fault.called_at({at}))")
+}
+
 /// EXPR-5, NUM-1. Whether a value of the form `from` is an i64 where an f64 is expected.
 fn widens(from: &Repr, to: &Repr) -> bool {
     matches!((from, to), (Repr::Scalar("i64"), Repr::Scalar("f64")))
@@ -1124,44 +842,4 @@ pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower
     args.clone()
         .filter(|(_, a)| !a.last)
         .chain(args.filter(|(_, a)| a.last))
-}
-
-/// EXPR-18. A loop or conditional may append to a variable of its enclosing
-/// block. Visit each lowered statement once, including planned hook actions.
-fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
-    for statement in &block.statements {
-        match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Append {
-                local,
-                kind: Append::Text,
-                ..
-            } => {
-                targets.insert(*local);
-            }
-            StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                append_targets(body, targets);
-            }
-            StatementKind::If(choice) => {
-                append_targets(&choice.then, targets);
-                if let Some(other) = &choice.otherwise {
-                    append_targets(other, targets);
-                }
-            }
-            StatementKind::Switch {
-                reserve,
-                cases,
-                otherwise,
-                ..
-            } => {
-                append_targets(reserve, targets);
-                for (_, arm) in cases {
-                    append_targets(arm, targets);
-                }
-                if let Otherwise::Default(arm) = otherwise {
-                    append_targets(arm, targets);
-                }
-            }
-            _ => {}
-        }
-    }
 }

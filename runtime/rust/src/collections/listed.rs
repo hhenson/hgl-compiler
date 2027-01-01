@@ -1,0 +1,214 @@
+//! What a trace gives of a list that grows and what a test records of it (TST-5,
+//! TYPE-16). The list itself is the dictionary of its positions (MAP-6), as
+//! `table::endpoint::positions` has it.
+
+use std::fmt::Write as _;
+
+use super::{changed, dict_literal, holding, same_entries, same_members, set_literal};
+use crate::memory::Stored;
+use crate::piece::{Fault, Place};
+use crate::replay::Publishes;
+use crate::stored::registered;
+use crate::table::endpoint::Dict;
+use crate::types::Value;
+use crate::views::{In, Out};
+
+/// `delta<list<V>>`, for a V that publishes whole (TYPE-16e).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListDelta<V> {
+    /// The positions that were published, each with its value.
+    pub updated: Vec<(i64, V)>,
+    /// The positions that lost their value, and those that a smaller size drops.
+    pub removed: Vec<i64>,
+    /// The new size where that changed. As written, one below zero is a count to reduce
+    /// the list by.
+    pub size_modified: Option<i64>,
+}
+
+registered! {
+    [V: 'static + Send + Sync] ListDelta<V> { Self { updated, removed, size_modified } }
+}
+
+impl<V> Default for ListDelta<V> {
+    fn default() -> Self {
+        Self {
+            updated: Vec::new(),
+            removed: Vec::new(),
+            size_modified: None,
+        }
+    }
+}
+
+/// What one cell of the trace of such a list publishes, or expects of a result (TST-5).
+#[derive(Clone, Debug)]
+pub enum ListEdit<V> {
+    /// The list of these elements.
+    Whole(Vec<V>),
+    /// A change.
+    Delta(ListDelta<V>),
+}
+
+registered! {
+    [V: 'static + Send + Sync] ListEdit<V> { Self::Whole(elements), Self::Delta(delta) }
+}
+
+impl<V: Stored + Clone> Publishes<Dict<i64, V>> for ListEdit<V> {
+    fn publish(&self, out: &mut Out<'_, Dict<i64, V>>, at: Place) -> Result<(), Fault> {
+        match self {
+            Self::Whole(elements) => out.replace((0..).zip(elements.iter().cloned()).collect(), at),
+            Self::Delta(delta) => out.apply_positions(delta.clone(), at),
+        }
+    }
+}
+
+/// What a list published in one cycle: its change, and its elements after it, where a
+/// test asks for them and each has a value.
+#[derive(Clone, Debug)]
+pub struct ListRecord<V> {
+    change: ListDelta<V>,
+    held: Option<Vec<V>>,
+}
+
+registered! {
+    [V: 'static + Send + Sync] ListRecord<V> { Self { change, held } }
+}
+
+impl<V> Default for ListRecord<V> {
+    fn default() -> Self {
+        Self {
+            change: ListDelta::default(),
+            held: None,
+        }
+    }
+}
+
+impl<V: Stored + Clone> ListRecord<V> {
+    /// The record of what `input` published in this cycle, if it did.
+    pub(crate) fn observe(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
+        let delta = input.delta()?;
+        let (mut updated, mut removed) = (delta.updated, delta.removed);
+        updated.sort_unstable_by_key(|(position, _)| *position);
+        removed.sort_unstable();
+        let (before, size) = input.sizes();
+        // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
+        let lost = removed.partition_point(|position| *position < size);
+        if size < before {
+            removed.truncate(lost);
+            removed.extend(size..before);
+        }
+        Some(Self {
+            change: ListDelta {
+                updated,
+                removed,
+                size_modified: (before != size).then_some(size),
+            },
+            held: held.then(|| input.elements()).flatten(),
+        })
+    }
+}
+
+impl<V: Value + PartialEq> ListRecord<V> {
+    /// Whether it is what `cell` expects: a whole value is held to what the list holds,
+    /// and a change to its change (TST-5).
+    pub fn meets(&self, cell: &ListEdit<V>) -> bool {
+        match cell {
+            ListEdit::Whole(elements) => self.held.as_ref() == Some(elements),
+            ListEdit::Delta(delta) => {
+                same_entries(&self.change.updated, &delta.updated)
+                    && same_members(&self.change.removed, &delta.removed)
+                    && self.change.size_modified == delta.size_modified
+            }
+        }
+    }
+
+    /// The text of a record (`docs/architecture/runner.md`).
+    pub fn to_text(&self) -> String {
+        let held = self.held.as_ref().map(Value::text);
+        holding(self.change.to_text(), held)
+    }
+}
+
+impl<V: Value> ListEdit<V> {
+    /// Whether it is held to what the list holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
+    /// Its text in the message of a comparison that fails.
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::Whole(elements) => elements.text(),
+            Self::Delta(delta) => delta.to_text(),
+        }
+    }
+}
+
+impl<V: Value> ListDelta<V> {
+    fn to_text(&self) -> String {
+        // By position, not by text: a list has an order.
+        let updated: Vec<_> = self
+            .updated
+            .iter()
+            .map(|(position, value)| {
+                let mut text = format!("{position}: ");
+                value.write_text(&mut text, true);
+                text
+            })
+            .collect();
+        let removed: Vec<_> = self.removed.iter().map(ToString::to_string).collect();
+        let updated = (!updated.is_empty()).then(|| dict_literal(&updated));
+        let removed = (!removed.is_empty()).then(|| set_literal(&removed));
+        let mut text = changed([("updated", updated), ("removed", removed)]);
+        if let Some(size) = self.size_modified {
+            let comma = if text.is_empty() { "" } else { ", " };
+            let _ = write!(text, "{comma}size_modified: {size}");
+        }
+        format!("delta<list<{}>>({text})", V::NAME)
+    }
+}
+
+/// What a list records of a change of its size.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Stamped;
+    use crate::views::{Evaluation, Time};
+
+    const AT: Place = Place {
+        file: "m.hgl",
+        line: 1,
+    };
+
+    fn cycle(list: &mut Stamped<Dict<i64, i64>>, now: Time, edit: &ListEdit<i64>) -> String {
+        edit.publish(&mut Evaluation::new(list, now), AT).unwrap();
+        let record = ListRecord::observe(In::new(list, now), true);
+        record.map_or_else(String::new, |record| record.to_text())
+    }
+
+    /// TYPE-16e, item 6: a shrink names each position that it drops, once, whether that
+    /// had a value or not. A list with a position that has none is not read whole.
+    #[test]
+    fn a_shrink_names_the_tail_that_it_drops() {
+        let mut list = Stamped::never(Dict::default());
+        let sized = |updated, size| {
+            ListEdit::Delta(ListDelta {
+                updated,
+                removed: vec![],
+                size_modified: Some(size),
+            })
+        };
+        cycle(&mut list, 1, &ListEdit::Whole(vec![5]));
+        assert_eq!(
+            cycle(&mut list, 2, &sized(vec![], 3)),
+            "delta<list<i64>>(size_modified: 3)"
+        );
+        assert_eq!(
+            cycle(&mut list, 3, &sized(vec![(3, 8)], 4)),
+            "delta<list<i64>>(updated: {3: 8}, size_modified: 4)"
+        );
+        assert_eq!(
+            cycle(&mut list, 4, &sized(vec![], 1)),
+            "delta<list<i64>>(removed: {1, 2, 3}, size_modified: 1), holding [5]"
+        );
+    }
+}

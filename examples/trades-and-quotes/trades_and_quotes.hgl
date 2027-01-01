@@ -57,6 +57,21 @@ test keys_check_the_concrete_quote {
     }
 }
 
+/** The symbol of a quote of any kind, which can be null. */
+fn quoted_symbol(quote: MarketQuote?) -> str {
+    when valid(quote.symbol) { return quote.symbol }
+}
+
+/** The symbol of a priced quote, which does not wait for its price. */
+fn early_symbol(quote: PricedQuote) -> str => quoted_symbol(quote)
+
+# TYPE-9, TIME-9a: a node sees the symbol alone, so the price wakes nothing.
+test a_symbol_arrives_before_its_price {
+    let named = delta<PricedQuote>(symbol: "GBP")
+    let priced = delta<PricedQuote>(price: 1.27)
+    assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
+}
+
 /** The two prices of one venue. */
 struct VenueQuote {
     bid: f64
@@ -83,6 +98,19 @@ test a_venue_stops_quoting {
     let stopped: list<VenueQuote?, 2> = [null, far]
     assert eval venues_quoting(venues: [quotes, stopped, quotes]) == [2, 1, 2]
     assert eval first_venue_ask(venues: [quotes, stopped, quotes]) == [100.5, _, 100.5]
+}
+
+/** The bid of a quote that can be null. */
+fn offered_bid(quote: VenueQuote?) -> f64 => quote.bid
+
+/** The bid of a venue that always quotes. Its quote is taken as an optional one. */
+fn steady_bid(quote: VenueQuote) -> f64 => offered_bid(quote)
+
+# TYPE-14, TYPE-9: an ask that moves alone gives no bid.
+test a_steady_quote_is_taken_as_an_optional_one {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    let moved = delta<VenueQuote>(ask: 100.75)
+    assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
 }
 
 # GEN-19: a constant member name selects the program's candidate.

@@ -1,13 +1,16 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
+use super::capabilities::{Capability, Within};
+use super::repr::Repr;
 use super::{Cycle, Nested, Writer};
 use crate::{
+    composites::OUTCOME,
     graphs::Piece,
     names::{self, ProgramNames},
     program::place,
 };
 use hgl_lower::{
     Lowered,
-    code::{Block, Function, Value},
+    code::{Block, Function, Raises, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -29,13 +32,18 @@ impl<'a> Writer<'a> {
             dictionaries: Default::default(),
             indexed: Default::default(),
             result: None,
+            propagates: Default::default(),
+            gives_result: false,
             node: None,
             arrives: false,
             inline_time: false,
+            clears: false,
             testing: false,
             nested: None,
             updated: None,
             starting: false,
+            within: Within::Handler,
+            wiring: false,
             cycle: Cycle::None,
             leaves: "Ok(())",
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
@@ -93,6 +101,15 @@ pub(crate) fn function(
         );
     }
     for (local, binding) in function.locals.iter().take(function.parameters).enumerate() {
+        // TIME-8. A capability is lent for the call.
+        if let Some(kind) = Capability::of(lowered.program, &binding.ty) {
+            params.push(format!(
+                "mut {}: {}",
+                writer.locals[local],
+                kind.parameter()
+            ));
+            continue;
+        }
         let Some(ty) = writer.repr(&binding.ty) else {
             return Piece::left_out(
                 function.at,
@@ -107,6 +124,8 @@ pub(crate) fn function(
                 return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
             };
             writer.result = Some(ty);
+            writer.propagates = function.propagates;
+            writer.gives_result = function.raises == Raises::GivesErr;
             repr.text()
         }
         None => "()".into(),
@@ -123,11 +142,16 @@ pub(crate) fn function(
             let holds = writer.value(&check.holds, 1);
             let at = place(lowered, id.0, check.at);
             let message = format!("expect {}", check.written);
-            let _ = writeln!(
-                text,
-                "    if !({holds}) {{ return Err(::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})); }}",
+            let fault = format!(
+                "::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})",
                 check.code
             );
+            // ERR-5. A function that gives a `result` gives this as its failure.
+            let raised = match function.raises {
+                Raises::Fails => format!("Err({fault})"),
+                Raises::GivesErr => format!("Ok({OUTCOME}::Err({fault}.into()))"),
+            };
+            let _ = writeln!(text, "    if !({holds}) {{ return {raised}; }}");
         }
         writer.bindings = &function.locals;
         writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));
@@ -218,6 +242,37 @@ pub(crate) fn expression(
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.cycle = cycle;
     writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// The same, as a value of the type `ty` (TYPE-14, EXPR-5).
+pub(crate) fn fitted(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, locals): (usize, &[Local]),
+    value: &Value,
+    ty: &hgl_analyser::Type,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    let Some(repr) = Repr::of(lowered.program, ty) else {
+        return Piece::left_out(value.at, format!("a value of the type `{ty}`"));
+    };
+    writer.piece.text = writer.fitted(value, Some(&repr), 2);
+    writer.finish()
+}
+
+/// FN-9. An ordinary value that a graph works out as it is built, which can use the store
+/// that its wiring has.
+pub(crate) fn in_graph(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, locals): (usize, &[Local]),
+    value: &Value,
+    depth: usize,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.wiring = true;
+    writer.piece.text = writer.value(value, depth);
     writer.finish()
 }
 

@@ -11,10 +11,11 @@ use hgl_lower::runs::{
 };
 use hgl_lower::simple;
 use hgl_lower::statement::statement_at;
+use hgl_lower::wire::Operand;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
-use crate::collections::{Entries, Keyed};
+use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, nullable_scalar};
 use crate::names;
 use crate::nodes::Code;
@@ -33,6 +34,11 @@ pub(super) enum TraceUse {
     Replay,
     /// An expectation must also distinguish omitted children.
     Expected,
+}
+
+/// Whether the test works out one of these bounds, which can then fail in it (ERR-1).
+fn computed(given: &[(Field, Operand)]) -> bool {
+    given.iter().any(|(_, of)| simple::bound(of).is_none())
 }
 
 /// The test that is written.
@@ -127,6 +133,19 @@ impl Writer<'_> {
                 let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
                 return;
             }
+            TestStatement::Configure { local, given } => {
+                let pad = indent(depth);
+                if computed(given) {
+                    let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+                }
+                let fields = self.bound_fields(given, at);
+                let name = &self.locals[*local];
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}let {name} = ::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }};"
+                );
+                return;
+            }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
             TestStatement::Assert { holds } => {
                 let code = Code::Condition(holds);
@@ -218,9 +237,6 @@ impl Writer<'_> {
         {
             self.decline(plan.at, "a run that reaches a service");
         }
-        if plan.mode == Mode::RealTime {
-            self.decline(plan.at, "`run`");
-        }
         let (config, start) = self.config(plan);
         self.inputs.clear();
         let mut wired = String::new();
@@ -272,7 +288,8 @@ impl Writer<'_> {
             }
             Err(unwritten) => self.refuse(unwritten),
         }
-        let call = if expected.is_none() && !plan.bounds.configured() {
+        let real_time = plan.mode == Mode::RealTime;
+        let call = if expected.is_none() && !plan.bounds.configured() && !real_time {
             format!("test.eval::<{result}>({statement}")
         } else {
             let expected = match expected {
@@ -281,6 +298,7 @@ impl Writer<'_> {
                         Some(ty) if let Some(keyed) = Keyed::of(ty) => {
                             self.keyed_cells(cells, (ty, keyed), start)
                         }
+                        Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
                         Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                             self.expected_entries(cells, ty, start)
                         }
@@ -295,9 +313,14 @@ impl Writer<'_> {
                 }
                 None => "None".to_string(),
             };
-            format!("test.evaluate::<{result}>({statement}, {config}, {expected}")
+            let run = if real_time { "run" } else { "evaluate" };
+            format!("test.{run}::<{result}>({statement}, {config}, {expected}")
         };
         let pad = indent(depth);
+        if computed(&plan.bounds.given) {
+            // ERR-1. A bound that fails is of this statement.
+            let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+        }
         let _ = writeln!(
             self.piece.text,
             "{pad}{call}, |wiring| {{\n{wired}{pad}}})?;"
@@ -308,35 +331,68 @@ impl Writer<'_> {
     fn config(&mut self, plan: &RunPlan) -> (String, i64) {
         // CRUN-3: earliest_start is one microsecond after the epoch.
         let mut start = 1;
+        self.unknown_start = plan.mode == Mode::RealTime;
         if !plan.bounds.configured() {
             return ("None".to_owned(), start);
         }
-        if plan.bounds.inherited.is_some() {
-            self.decline(plan.at, "an inherited run configuration");
-        }
-        let mut fields = String::new();
         for (field, operand) in &plan.bounds.given {
-            match simple::bound(operand) {
-                Some(value) => {
-                    if *field == Field::Start
-                        && let Some(time) = value
-                    {
-                        start = time;
-                    }
-                    let _ = write!(fields, "{}: {value:?}, ", field.name());
+            if *field == Field::Start {
+                match simple::bound(operand) {
+                    Some(time) => start = time.unwrap_or(start),
+                    None => self.unknown_start = true,
                 }
-                None => self.decline(plan.at, format!("a nonliteral `{}` bound", field.name())),
             }
         }
+        // RUN-6. A field that the run does not name is that of the configuration.
+        let rest = match plan.bounds.inherited {
+            Some(local) => {
+                let mut given = plan.bounds.given.iter();
+                self.unknown_start |= !given.any(|(field, _)| *field == Field::Start);
+                self.locals[local].clone()
+            }
+            None => "::std::default::Default::default()".to_owned(),
+        };
+        let fields = self.bound_fields(&plan.bounds.given, plan.at);
         // ERR-17.5: bounds are checked before there is a node to report.
         self.piece.engine.insert("Place");
         let at = place(self.lowered, self.module, plan.at);
         (
-            format!(
-                "Some((::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }}, {at}))"
-            ),
+            format!("Some((::hgl_engine::RunConfig {{ {fields}..{rest} }}, {at}))"),
             start,
         )
+    }
+
+    /// RUN-6. The fields of a `RunConfig` that are given, in the order written (EXPR-2).
+    fn bound_fields(&mut self, given: &[(Field, Operand)], at: Location) -> String {
+        let mut fields = String::new();
+        for (field, operand) in given {
+            let value = match simple::bound(operand) {
+                Some(value) => format!("{value:?}"),
+                None => self.computed_bound(operand, at),
+            };
+            let _ = write!(fields, "{}: {value}, ", field.name());
+        }
+        fields
+    }
+
+    /// RUN-6, UNIT-13. A bound that the test works out, in microseconds or null.
+    fn computed_bound(&mut self, operand: &Operand, at: Location) -> String {
+        let bound = match operand {
+            Operand::Value { value, .. } => value.lowered(self.lowered, &self.bindings),
+            _ => None,
+        };
+        let Some((locals, value)) = bound else {
+            self.decline(at, "a bound of a run that is no value of the test");
+            return String::new();
+        };
+        let ty = match &value.ty {
+            ty @ Type::Nullable(_) => ty.clone(),
+            ty => Type::Nullable(Box::new(ty.clone())),
+        };
+        let scope = (self.module, locals.as_slice());
+        let piece = crate::nodes::fitted(self.lowered, self.names, scope, &value, &ty);
+        let value = self.piece.expression(piece);
+        format!("({value}).map(|time| time.micros())")
     }
 
     /// One input of an `eval` at `at` (EXPR-2). A trace is wired in `wired`, and
@@ -412,6 +468,9 @@ impl Writer<'_> {
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
         }
+        if let Some(element) = listed(&replayed.ty) {
+            return self.list_replay(replayed, element, start);
+        }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
                 self.decline(replayed.at, "a trace that is not written out");
@@ -461,11 +520,7 @@ impl Writer<'_> {
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
-            // TYPE-7. A local of a program's enum has another Rust form than what a
-            // connection of one carries, so it is none that is written here.
-            let ty = &published.ty;
-            let named = simple::local(published)
-                .filter(|_| super::single_type(ty) == super::scalar_type(ty));
+            let named = simple::local(published);
             let value = match simple::literal(published).or(named) {
                 None if let Some(member) = self.member_literal(published) => member,
                 Some(value) => self.value(Some(value), published.at),
@@ -507,6 +562,22 @@ impl Writer<'_> {
         start: i64,
         edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
     ) -> Vec<(i64, String)> {
+        self.each_cell(
+            cells,
+            start,
+            |published| simple::entries(ty, published),
+            edit,
+        )
+    }
+
+    /// The same for a trace of any collection, by what `read` makes of a cell's value.
+    pub(super) fn each_cell<'c, C>(
+        &mut self,
+        cells: &'c [Cell],
+        start: i64,
+        read: impl Fn(&'c Expr) -> Option<C>,
+        edit: impl Fn(&mut Self, C, bool) -> String,
+    ) -> Vec<(i64, String)> {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
@@ -515,7 +586,7 @@ impl Writer<'_> {
             let Some(time) = self.cell_time(cell, place, start) else {
                 continue;
             };
-            let Some(entries) = simple::entries(ty, published) else {
+            let Some(entries) = read(published) else {
                 self.decline(published.at, "a cell of a trace that is no literal");
                 continue;
             };
@@ -542,18 +613,36 @@ impl Writer<'_> {
                     None => key,
                 }
             });
-            let given = format!("vec![{}]", given.collect::<Vec<_>>().join(", "));
+            let given = given.collect::<Vec<_>>();
             if whole {
-                return format!("{}({given})", keyed.made("Edit::Whole"));
+                return whole_edit(keyed, &given);
             }
+            let given = format!("vec![{}]", given.join(", "));
             let removed = writer.removed_keys(entries.removed);
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         });
-        let written = written
-            .iter()
-            .map(|(time, edit)| format!("({time}, {edit})"));
-        written.collect::<Vec<_>>().join(", ")
+        timed(&written)
+    }
+
+    /// FN-3, EXPR-9. The source that publishes once, at the start, the set or the
+    /// dictionary `value` of the type `ty`. `None` where that is not written out.
+    pub(super) fn keyed_constant(&mut self, value: &Expr, ty: &Type) -> Option<String> {
+        let keyed = Keyed::of(ty)?;
+        let entries = simple::entries(ty, value)?;
+        let mut given = Vec::with_capacity(entries.changed.len());
+        for (key, value) in entries.changed {
+            let key = self.written_literal(key)?;
+            given.push(match value {
+                Some(value) => format!("({key}, {})", self.written_literal(value)?),
+                None => key,
+            });
+        }
+        let edit = whole_edit(keyed, &given);
+        Some(format!(
+            "wiring.replay_edits::<{}>(vec![(0, {edit})])",
+            keyed.endpoint()
+        ))
     }
 
     /// TST-5. The cells that a result of the dictionary `ty` is held to, whose entries
@@ -568,14 +657,21 @@ impl Writer<'_> {
 
     /// A member, a key or a value in a cell, fitted to its type (EXPR-5), or a local.
     pub(super) fn held_literal(&mut self, held: &Expr) -> String {
-        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
-            return self.value(Some(value), held.at);
-        }
-        let text = simple::scalar_literal(held).and_then(super::scalar_literal);
-        text.unwrap_or_else(|| {
+        self.written_literal(held).unwrap_or_else(|| {
             self.decline(held.at, "a cell of a trace that is no literal");
             String::new()
         })
+    }
+
+    /// The same, or `None` for any other value.
+    fn written_literal(&mut self, held: &Expr) -> Option<String> {
+        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
+            return Some(self.value(Some(value), held.at));
+        }
+        if let Some(member) = self.member_literal(held) {
+            return Some(member);
+        }
+        simple::scalar_literal(held).and_then(super::scalar_literal)
     }
 
     /// The time of `cell`, at `place` in its trace, in microseconds from the start.
@@ -583,6 +679,14 @@ impl Writer<'_> {
         let Some(time) = &cell.time else {
             return Some(place);
         };
+        // TST-7. An instant in the trace counts from the start of the run.
+        if self.unknown_start && simple::micros(time, 0) != simple::micros(time, 1) {
+            self.decline(
+                time.at,
+                "an instant in a trace of a run with a computed start",
+            );
+            return None;
+        }
         let what = match simple::micros(time, start) {
             // TST-7, ERR-19: given() emits the construction failure.
             // Keep negative offsets here so every cell value is checked.
@@ -607,6 +711,9 @@ impl Writer<'_> {
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
         }
+        if let Some(element) = listed(ty) {
+            return super::list_traces::record(element);
+        }
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);
         }
@@ -615,10 +722,21 @@ impl Writer<'_> {
         {
             return scalar.to_owned();
         }
-        let scalar = super::scalar_type(ty).unwrap_or_else(|| {
+        let scalar = super::single_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));
             "()"
         });
         scalar.to_owned()
     }
+}
+
+/// The edit that publishes a whole set or dictionary of these members or entries.
+fn whole_edit(keyed: Keyed, given: &[String]) -> String {
+    format!("{}(vec![{}])", keyed.made("Edit::Whole"), given.join(", "))
+}
+
+/// The cells of a trace, each with its time.
+pub(super) fn timed(cells: &[(i64, String)]) -> String {
+    let cells = cells.iter().map(|(time, edit)| format!("({time}, {edit})"));
+    cells.collect::<Vec<_>>().join(", ")
 }

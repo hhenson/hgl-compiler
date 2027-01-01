@@ -27,7 +27,7 @@ use super::fit::{PackFacts, accepts_float, is_integer_literal, not_null, nullabl
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
-use super::lifting::{contextual_type_is_pending, fill_type};
+use super::lifting::{contextual_type_is_pending, fill_type, walk_settling};
 use super::operands::{constant_text, has_ordered_block, takes_its_type};
 use super::slots::{Assigned, Slot, Takes};
 use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
@@ -4584,6 +4584,19 @@ impl Typer<'_> {
             self.category(value) == ValueCategory::Unsettled,
         )
     }
+
+    /// GEN-2b, GEN-8: a call with no pending input needs its place
+    /// to decide its open result. It cannot itself supply that place.
+    pub(super) fn call_needs_result(&self, entry: &Expr) -> bool {
+        let ExprKind::Call { arguments, .. } = &entry.kind else {
+            return false;
+        };
+        !whole(&entry.ty)
+            && super::lifting::pending_function_inference(&entry.kind)
+            && !arguments
+                .iter()
+                .any(|argument| waiting_for_input(self, &argument.value))
+    }
 }
 
 /// GEN-7: graph traversal is preorder. Wait for a pending aggregate
@@ -4607,7 +4620,7 @@ pub(super) fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
 
 fn waiting(typer: &Typer<'_>, value: &Expr, (aggregates, read_again): (bool, bool)) -> bool {
     let mut waiting = false;
-    value.walk(&mut |part| {
+    walk_settling(value, &mut |part| {
         if waiting || whole(&part.ty) {
             return;
         }

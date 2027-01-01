@@ -134,7 +134,9 @@ candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
 The [design](../design/checked-once.md) for sharing typed bodies and
-instances too waits for sign-off (#4678).
+instances too waits for sign-off (#4678). So does the
+[design](../design/compiled-modules.md) for writing an analysed module to a
+file and reading it back (#132).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -805,7 +807,8 @@ native value function's parameter (TYPE-12, `endpoint.position`). An
 argument given to such a parameter is an endpoint and no value (TIME-9):
 `Typer::expression` reads a place that expects an endpoint as
 `ExprKind::EndpointOf`, the input named, with no read of its payload. It
-is a temporal input of the node by its name, or `out`, in a hook;
+is a temporal input of the node by its name, or `out`, in a hook, or a
+child of either (`ExprKind::ChildEndpointOf`);
 anything else is `endpoint.argument`, and so is any argument in a graph
 or a value function, which have no input of their own to give. A
 generic `T` under the endpoint is inferred from what the input holds.
@@ -1513,7 +1516,9 @@ that fits. Both targets allow 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it
-resumes for service adaptors.
+resumes for service adaptors. The target of an eval is asked for as any
+other call is: what its run is wired with (`run_wiring`, CEVAL-1) reads
+the types of its signature and makes no instance.
 
 What an instance reads again is what its declaration recorded
 (`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each

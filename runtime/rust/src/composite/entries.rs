@@ -35,6 +35,28 @@ pub enum Moved<T> {
     Lost,
 }
 
+impl<T: Clone> Moved<T> {
+    /// What a struct's change has for the field: the value given, or null (TYPE-16c).
+    pub fn update(&self) -> Option<T> {
+        match self {
+            Moved::Given(value) => Some(value.clone()),
+            Moved::Kept | Moved::Lost => None,
+        }
+    }
+}
+
+/// The places of the leaves that `change` takes the value of, in their order (TYPE-16i).
+/// `P` is what the entry is made of.
+pub fn lost<P: EntryParts>(change: &P::Change) -> Vec<usize> {
+    let mut places = Vec::new();
+    P::visit(change, 0, &mut |place, given| {
+        if !given {
+            places.push(place);
+        }
+    });
+    places
+}
+
 impl<T> From<Option<T>> for Moved<T> {
     /// A property of a struct's change, which is null where the field has none
     /// (TYPE-16c).
@@ -112,6 +134,45 @@ impl Edits<'_> {
     }
 }
 
+/// CTRL-13. Which leaves of an entry a copy of it takes, asked of each in order.
+#[doc(hidden)]
+pub struct Taken<'a> {
+    whole: bool,
+    now: Time,
+    /// On a later walk of one cycle the stamp does not say in which walk a leaf changed.
+    /// Each that this walk edited has its stamp from before here.
+    edited: Option<std::slice::Iter<'a, Option<Stamp>>>,
+}
+
+impl<'a> Taken<'a> {
+    /// Each leaf.
+    pub(crate) fn whole(now: Time) -> Self {
+        Taken {
+            whole: true,
+            now,
+            edited: None,
+        }
+    }
+
+    /// Those that were published or lost at `now`, and where the entry was `edited` by a
+    /// later walk, in that walk.
+    pub(crate) fn changed(now: Time, edited: Option<&'a [Option<Stamp>]>) -> Self {
+        Taken {
+            whole: false,
+            now,
+            edited: edited.map(<[_]>::iter),
+        }
+    }
+
+    /// Whether it takes the next leaf, which has the stamp `time`.
+    fn leaf(&mut self, time: Time) -> bool {
+        let edited = self.edited.as_mut().map(|leaves| leaves.next());
+        // A node can report each leaf where it changed one. The others have older stamps.
+        let edited = edited.is_none_or(|before| before.is_some_and(Option::is_some));
+        self.whole || (edited && (time == self.now || time == -self.now))
+    }
+}
+
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
 pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
@@ -138,6 +199,9 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
             Self::Change::default()
         }
     }
+    /// CTRL-13. What a copy of these parts is given of them: those that `taken` takes.
+    #[doc(hidden)]
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change;
     /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
     #[doc(hidden)]
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
@@ -170,6 +234,9 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
         on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
         nth: &mut u32,
     );
+    /// The same for the entry that a member of a `map` has of its own.
+    #[doc(hidden)]
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32);
 
     /// The text of a value.
     #[doc(hidden)]
@@ -226,6 +293,16 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             Some(value) if view.modified() => Moved::Given(value.clone()),
             None if view.held_before() => Moved::Lost,
             _ => Moved::Kept,
+        }
+    }
+
+    fn passed(&self, taken: &mut Taken<'_>) -> Moved<T> {
+        if !taken.leaf(self.stamp()) {
+            Moved::Kept
+        } else if self.stamp() > NEVER {
+            Moved::Given(self.inside().clone())
+        } else {
+            Moved::Lost
         }
     }
 
@@ -330,6 +407,11 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        wiring.own_leaf::<W, T>(entry, *nth);
+        *nth += 1;
+    }
+
     fn text(value: &T, _: &Names) -> String {
         let mut out = String::new();
         value.write_text(&mut out, true);
@@ -356,6 +438,8 @@ impl EntryParts for () {
     fn given((): ()) -> Self::Change {}
 
     fn moved((): &()) -> Self::Change {}
+
+    fn passed(&self, _: &mut Taken<'_>) -> Self::Change {}
 
     fn validity((): &(), _: &mut Vec<bool>) {}
 
@@ -385,6 +469,8 @@ impl EntryParts for () {
         _: &mut u32,
     ) {
     }
+
+    fn follow<W: EntryParts>(_: &mut Wiring, _: Wire<InPlace<W>>, _: &mut u32) {}
 
     fn text((): &(), _: &Names) -> String {
         String::new()
@@ -421,6 +507,13 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         Both {
             first: A::moved(&views.first),
             rest: B::moved(&views.rest),
+        }
+    }
+
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change {
+        Both {
+            first: self.first.passed(taken),
+            rest: self.rest.passed(taken),
         }
     }
 
@@ -475,6 +568,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     ) {
         A::select(wiring, on, nth);
         B::select(wiring, on, nth);
+    }
+
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        A::follow(wiring, entry, nth);
+        B::follow(wiring, entry, nth);
     }
 
     fn text(value: &Self::Value, names: &Names) -> String {
@@ -579,6 +677,10 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
     }
 
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change {
+        Row(self.0.each_ref().map(|part| part.passed(taken)))
+    }
+
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>) {
         for view in views {
             P::validity(view, bits);
@@ -627,6 +729,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     ) {
         for _ in 0..N {
             P::select(wiring, on, nth);
+        }
+    }
+
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        for _ in 0..N {
+            P::follow(wiring, entry, nth);
         }
     }
 

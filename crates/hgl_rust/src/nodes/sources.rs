@@ -32,8 +32,9 @@ use hgl_lower::code::{Block, Over, StatementKind, Value};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
-use super::repr::{BYTES, MEMBER, Repr};
-use super::{Cells, KEYED_SETTINGS, Writer, indent};
+use super::cells::Cells;
+use super::repr::{BYTES, Repr};
+use super::{KEYED_SETTINGS, Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
@@ -153,6 +154,11 @@ pub(super) fn source(
         parameters.push(format!("{}: {ty}", writer.locals[local]));
         settings.push((local, ty));
     }
+    // FN-20, ERR-17.3. The place of the call, for a check that is false.
+    let placed = super::takes_its_call(node);
+    if placed {
+        parameters.push(format!("{}: Place", super::checks::CALLED));
+    }
     let Some(output) = &node.output else {
         return Piece::left_out(node.at, "a source with no result");
     };
@@ -161,6 +167,7 @@ pub(super) fn source(
     }
     let wired = writer.publishes(output, node.at);
     writer.refuse_interface();
+    writer.refuse_injected(node);
     if let Some(refusal) = source.refusal {
         let what = match refusal.why {
             Why::Within => "a `yield` in this statement",
@@ -182,8 +189,8 @@ pub(super) fn source(
     for &(local, ty) in &settings {
         let name = &writer.locals[local];
         let from = match (settings.len(), ty) {
-            (1, STR) => "temp1".to_owned(),
-            (1, _) => "*temp1".to_owned(),
+            (1, STR) if !placed => "temp1".to_owned(),
+            (1, _) if !placed => "*temp1".to_owned(),
             (_, STR) => format!("&temp1.{name}"),
             _ => format!("temp1.{name}"),
         };
@@ -192,7 +199,7 @@ pub(super) fn source(
     let cells = writer.cells();
     let hooks = writer.hooks(&given);
     let mut text = String::new();
-    let (const_type, const_values) = writer.settings(&mut text, &settings);
+    let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let key = writer.shared(&settings);
     let loops = loops(source);
     let fields = writer.keep(source, &loops);
@@ -400,7 +407,12 @@ impl Writer<'_> {
             let hook = hook.as_ref()?;
             Some(self.block(&hook.code, 3))
         });
-        let start = start.map_or_else(String::new, |body| format!("{given}{body}"));
+        // FN-20. The checks come before the hook's own statements.
+        let checks = self.start_checks(3);
+        let start = match start {
+            None if checks.is_empty() => String::new(),
+            start => format!("{given}{checks}{}", start.unwrap_or_default()),
+        };
         let mut text = format!(
             "        fn start(&mut self, temp1: &Self::Consts, temp4: &mut Cx<'_>) -> Result<(), Fault> {{
             self.{SOURCE}.start(temp4);
@@ -755,7 +767,7 @@ fn loop_fields(nth: usize) -> [String; 2] {
 /// `Vec` there but behind a pointer.
 fn in_frame(repr: Option<&Repr>) -> bool {
     match repr {
-        Some(Repr::Scalar(ty)) => !matches!(*ty, BYTES | MEMBER),
+        Some(Repr::Scalar(ty)) => *ty != BYTES,
         Some(Repr::Optional(of)) => matches!(**of, Repr::Scalar(_)) && in_frame(Some(of)),
         Some(Repr::Composite) => true,
         _ => false,

@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! struct, tuple    a wire a part     Both<f64, Both<f64, ()>>, once every part is valid
-//! an enum          Wire<Member>      the place of the member
+//! an enum          Wire<Member>      the member
 //! ```
 
 use hgl_analyser::{NamedKind, Scalar, Type};
@@ -58,7 +58,7 @@ impl Writer<'_> {
         let ordinary = nodes::ordinary_type(self.lowered.program, ty)?;
         let guard = |read: String| format!("let Some(p{slot}) = {read}");
         if matches!(ty, Type::Named { kind, .. } if *kind == NamedKind::Enum) {
-            let read = format!("p{slot}.value().map(|held| held.index() as usize)");
+            let read = format!("p{slot}.value().copied()");
             return Some(Whole {
                 ty: MEMBER.to_owned(),
                 guard: guard(read),

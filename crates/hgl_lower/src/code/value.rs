@@ -8,8 +8,8 @@ use super::{
 use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
-    UnaryOperator, Value as Literal,
+    BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
+    Stmt, UnaryOperator, Value as Literal,
 };
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -52,28 +52,46 @@ pub struct Value {
     pub make: Option<Box<Make>>,
     /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
     pub collection: Option<Box<Collection>>,
-    /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
+    /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
+    /// read of this cycle's window change.
     pub result_op: Option<ResultOp>,
+    /// TIME-9, END-5. What a typed value asks or changes of what wakes its node.
+    pub waking: Option<Waking>,
 }
 
-/// ERR-2, ERR-3, END-9. A result made or tested, or what a window published or lost.
+/// TIME-9, END-5. What a hook asks or changes of what wakes its node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waking {
+    /// `scheduled()`: whether the node's timer woke the evaluation, as it was entered
+    /// (TIME-11).
+    Scheduled,
+    /// `activate` where the flag holds, and `passivate`: for these inputs.
+    Switch(bool, Vec<LocalId>),
+}
+
+/// ERR-2 to ERR-4, END-9. An operation on a result or an error, or what a window
+/// published or lost.
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
     Test(bool, Box<Value>),
+    /// ERR-2. `ok` of its payload when true, `err` otherwise.
+    Made(bool, Box<Value>),
+    /// ERR-4. An `error` of its message and, where one is written, its code.
+    Error {
+        /// The message, a `str`.
+        message: Box<Value>,
+        /// The code, a `str?`.
+        code: Option<Box<Value>>,
+        /// EXPR-2. The code is written first, and so is evaluated first.
+        code_first: bool,
+    },
+    /// ERR-4. A part of an error or of its context.
+    Part(ErrorPart, Box<Value>),
     /// END-3. The value arriving in the input window.
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
-    /// ERR-2. `ok(value)`.
-    Success(Box<Value>),
-    /// ERR-2, ERR-4. `err(error(..))` of a message and a code that are literals.
-    Failure {
-        /// Its code.
-        code: String,
-        /// Its message.
-        message: String,
-    },
 }
 
 impl Value {
@@ -392,6 +410,7 @@ impl Values<'_> {
         self.lower(expr).unwrap_or_else(|| {
             let mut value = Value {
                 result_op: self.result_op(expr),
+                waking: self.waking(expr),
                 ..self.typed(expr)
             };
             if self.reads.plans_parts() {
@@ -405,6 +424,26 @@ impl Values<'_> {
         })
     }
 
+    /// What `expr` asks or changes of what wakes its node. `None` for any other
+    /// expression, and for a part of an input.
+    pub(super) fn waking(&self, expr: &Expr) -> Option<Waking> {
+        let ExprKind::Endpoint { operation, inputs } = &expr.kind else {
+            return None;
+        };
+        let inputs = || {
+            inputs.clone().unwrap_or_else(|| {
+                let locals = 0..self.locals.len();
+                locals.filter(|&local| self.reads.input(local)).collect()
+            })
+        };
+        match operation {
+            EndpointOperation::Scheduled => Some(Waking::Scheduled),
+            EndpointOperation::Activate => Some(Waking::Switch(true, inputs())),
+            EndpointOperation::Passivate => Some(Waking::Switch(false, inputs())),
+            _ => None,
+        }
+    }
+
     /// ERR-14. Keep the distinction between a checked delta and a bare
     /// read in the type of the enclosing value.
     fn result_op(&self, expr: &Expr) -> Option<ResultOp> {
@@ -413,11 +452,18 @@ impl Values<'_> {
                 return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
             }
             ExprKind::Tagged { success, payload } => {
-                return if *success {
-                    Some(ResultOp::Success(Box::new(self.apart(payload))))
-                } else {
-                    literal_error(payload)
-                };
+                return Some(ResultOp::Made(*success, Box::new(self.apart(payload))));
+            }
+            ExprKind::Error { message, code } => {
+                let code = code.as_deref();
+                return Some(ResultOp::Error {
+                    message: Box::new(self.apart(message)),
+                    code: code.map(|code| Box::new(self.apart(code))),
+                    code_first: code.is_some_and(|code| code.at.span.start < message.at.span.start),
+                });
+            }
+            ExprKind::ErrorPart { base, part } => {
+                return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
@@ -498,6 +544,7 @@ impl Values<'_> {
             make: None,
             collection: None,
             result_op: None,
+            waking: None,
         }
     }
 
@@ -648,25 +695,6 @@ impl Values<'_> {
             _ => return None,
         };
         Some(self.finish(expr, kind))
-    }
-}
-
-/// ERR-4. A failure with the error `error(message: .., code: ..)`, where both are
-/// literals: then evaluating it does nothing else.
-fn literal_error(error: &Expr) -> Option<ResultOp> {
-    let ExprKind::Error {
-        message,
-        code: Some(code),
-    } = &error.kind
-    else {
-        return None;
-    };
-    match (message.kind.placed_literal()?, code.kind.placed_literal()?) {
-        (Literal::Str(message), Literal::Str(code)) => Some(ResultOp::Failure {
-            code: code.clone(),
-            message: message.clone(),
-        }),
-        _ => None,
     }
 }
 

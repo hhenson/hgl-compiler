@@ -1798,7 +1798,7 @@ run @0:1696..1742 sequenced simulation
           }
   record i64 core.record`i64`
 --- m test 5 `inherited` @0:1847..1856 line 59
-  @0:1870..1880 other value statement
+  @0:1870..1880 configure run_config#0
   @0:1902..1905 let own#1 = run @0:1908..1947
 run @0:1908..1947 simulation
   bounds length=value [0] inherited run_config#0

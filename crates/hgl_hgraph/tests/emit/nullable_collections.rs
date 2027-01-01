@@ -47,10 +47,10 @@ fn a_nullable_collection_is_a_mark_beside_the_collection() {
 }
 
 /// TIME-9, TYPE-14: a refined connection is the collection itself, and a
-/// connection of the collection is widened with a mark that nothing sets.
-/// Neither takes a node.
+/// connection of the collection is widened with a mark that is never valid.
+/// Neither copies the collection.
 #[test]
-fn a_nullable_collection_is_refined_and_widened_with_no_node() {
+fn a_nullable_collection_is_refined_and_widened_in_place() {
     for (ty, schema) in FORMS {
         let text = written(&format!(
             concat!(
@@ -62,7 +62,7 @@ fn a_nullable_collection_is_refined_and_widened_with_no_node() {
             ty = ty
         ));
         assert!(
-            text.contains(&format!("::hglrt::as_nullable<{schema}>(")),
+            text.contains(&format!("::hglrt::as_nullable<{schema}>(wiring_, ")),
             "{text}"
         );
         assert!(text.contains("::hglrt::held_port("), "{text}");

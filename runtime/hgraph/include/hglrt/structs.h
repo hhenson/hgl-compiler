@@ -663,6 +663,51 @@ bool bundle_names_change(const E& view) {
         return (changed(child<I>(view), I) || ...);
     }(std::make_index_sequence<field_count<schema_of<E>>>{});
 }
+
+/// Adds `name`, the field or the position `I`, to what `change` removes.
+template <std::size_t I, class D>
+void part_removed(D& change) {
+    if constexpr (is_tuple_delta<D>::value) {
+        change.removed.insert(static_cast<i64>(I));
+    } else {
+        change.removed_.emplace(field_name<I, D>);
+    }
+}
+
+/// The delta of a struct or a tuple in a list that the reader was given in this cycle
+/// (`mode` is not `kept`, TIME-10): each part that holds a value has an update,
+/// quiet or shared with the list left as it may be (CTRL-13.1), and one that the
+/// reader held in that list and that has no value here is removed (CTRL-13.2). A
+/// reader that held no list lost nothing (CTRL-13.6).
+template <class D, class E>
+D bundle_delta_taken(const E& view, taking mode) {
+    using S = schema_of<E>;
+    D change{};
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                const auto part = child<I>(view);
+                if (auto update = update_taken<typename field_of<I, S>::schema>(part, mode)) {
+                    part_of<I>(change) = std::move(*update);
+                } else if (mode == taking::switched && lost(view, part, I)) {
+                    part_removed<I>(change);
+                }
+            }(),
+            ...);
+    }(std::make_index_sequence<field_count<S>>{});
+    return change;
+}
+
+/// Whether `change`, made by `bundle_delta_taken` of the form `S`, names a change, or
+/// a window in it was sampled (TYPE-16c).
+template <class S, class D>
+bool bundle_taken_names_change(const D& change) {
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return ((is_window<typename field_of<I, S>::schema>::value || part_of<I>(change).has_value() ||
+                 removes_part<I>(change)) ||
+                ...);
+    }(std::make_index_sequence<field_count<S>>{});
+}
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
@@ -771,6 +816,15 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
         return change;
     }
 
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
+    }
+
     /// TIME-7: the struct ticks for what left a window in it alone.
     template <class E>
     static bool only_departures(const E& view) {
@@ -857,6 +911,15 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
             }(std::index_sequence_for<F...>{});
         }
         return change;
+    }
+
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
     }
 
     /// TIME-7: the tuple ticks for what left a window in it alone.
@@ -1029,23 +1092,34 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
-/// TIME-7: forward the endpoint's delta from this cycle, if it has one.
-/// For an abstract struct this is the delta of its declared fields (TIME-9a.3).
-template <class O, class E>
-void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current(),
-             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+/// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
+/// this cycle, and does nothing where it received none. No value is read. For an
+/// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is
+/// the reader's standing to the list that the endpoint is, or is a position of.
+template <class E, class F>
+void passed_on(const E& endpoint, detail::taking mode, F&& write) {
     using S = schema_of<E>;
     // TIME-10: a new designation is sampled even if its producer is quiet.
     const bool changed = mode == detail::taking::kept ? detail::has_update(endpoint)
                                                       : detail::has_delta_taking<S>(endpoint, mode);
     if (changed) {
         const auto& delta = detail::delta_taken<S>(endpoint, mode);
+        write(delta);
+    }
+}
+
+/// The same to `out`, the node's result or what an evaluation holds of it, whose
+/// type is that of `endpoint` or the nullable of it.
+template <class O, class E>
+void pass_on(O&& out, const E& endpoint, std::source_location where = std::source_location::current(),
+             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+    passed_on(endpoint, mode, [&](const auto& delta) {
         // TIME-7, END-4, END-11: only the parts supplied by this delta are writes.
         if (invalidated) {
             invalidated->admit(out, delta, where);
         }
-        publisher<schema_of<O>>::change(out, delta, where);
-    }
+        hglrt::publish(out, delta, where);
+    });
 }
 
 /// A struct or a tuple read whole as a part of another form, a list's
@@ -1161,10 +1235,10 @@ namespace detail {
 template <class T>
 concept native_struct = requires { hgraph::native_bundle<T>::members; };
 
-/// Whether `T` is a struct the compiler writes or a tuple, whose delta names
-/// its parts (TYPE-16).
+/// Whether `T` is a struct the compiler writes, an abstract one among them, or a
+/// tuple, whose delta names its parts (TYPE-16).
 template <class T>
-concept value_with_parts = native_struct<T> || is_tuple<T>::value;
+concept value_with_parts = native_struct<T> || abstract_value<T> || is_tuple<T>::value;
 
 /// The `I`-th part of `value`, a struct's field or a tuple's position.
 template <std::size_t I, class T>
@@ -1177,11 +1251,24 @@ auto& held_part(T& value) {
     }
 }
 
+/// The type of the `I`-th part of a `T`. An abstract struct gives its fields
+/// through functions, and lists their types.
+template <std::size_t I, class T>
+struct part_type {
+    using type = std::remove_cvref_t<decltype(held_part<I>(std::declval<T&>()))>;
+};
+template <std::size_t I, abstract_value T>
+struct part_type<I, T> {
+    using type = std::tuple_element_t<I, typename abstract_fields<T>::types>;
+};
+
 /// How many fields or positions the struct or tuple `T` has.
 template <class T>
 inline constexpr std::size_t part_count = [] {
     if constexpr (is_tuple<T>::value) {
         return std::tuple_size_v<T>;
+    } else if constexpr (abstract_value<T>) {
+        return std::tuple_size_v<typename abstract_fields<T>::types>;
     } else {
         return std::tuple_size_v<std::remove_cvref_t<decltype(members_of<T>)>>;
     }
@@ -1196,7 +1283,7 @@ bool removes_part_within(const P& property) {
     } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
                 return given.has_value() && removes_part_within<Part>(*given);
             }() || ...);
@@ -1216,7 +1303,7 @@ bool sets_part(const P& property) {
     } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
                 return given.has_value() && sets_part<Part>(*given);
             }() || ...);
@@ -1275,6 +1362,22 @@ struct endpoint_read<null_or<S>> {
             return delta_type{};
         }
         return delta_type{endpoint_read<S>::delta(held_view(view))};
+    }
+
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        if (is_null(view)) {
+            return delta_type{};
+        }
+        return delta_type{detail::delta_taken<S>(held_view(view), mode)};
+    }
+    static bool taken_names_change(const delta_type& change) {
+        if constexpr (requires { endpoint_read<S>::taken_names_change(*change.value); }) {
+            return !change.value.has_value() || endpoint_read<S>::taken_names_change(*change.value);
+        } else {
+            return true;
+        }
     }
 
     /// TIME-7: it ticks for what left a window in V alone.

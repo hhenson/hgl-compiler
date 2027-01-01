@@ -129,8 +129,6 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                // TIME-9a: that of an abstract struct is one endpoint held
-                // whole, `TS`, which no list position is written as yet.
                 let mark = format!("::{}::null_or<", runtime::NAMESPACE);
                 emitter
                     .temporal_schema_of(ty)

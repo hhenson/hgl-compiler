@@ -11,31 +11,31 @@
 //! only what the branch published or lost is copied.
 
 use super::*;
-use crate::composite::{Both, InPlace, Placed, Row};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::types::{Member, Str};
 use crate::whole::Gave;
 use crate::wiring::{Connection, Sources};
-use crate::{Dict, In};
+use crate::{CapturedError, Dict, In, Outcome};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as TimeOfDay};
 
 /// What one walk changed in the host's output. It is `pub` only because
 /// [`BranchResult`] names it.
 pub struct Told {
-    pub(super) news: News,
+    pub(crate) news: News,
     /// Where the parts lie that changed, for a graph that is walked again at this time
     /// (TIME-3). Without `lists` nobody asks.
-    pub(super) parts: Vec<u32>,
+    pub(crate) parts: Vec<u32>,
     lists: bool,
     /// Whether a part was published, and not only lost.
     ticked: bool,
 }
 
 impl Told {
-    pub(super) fn new(lists: bool) -> Self {
+    pub(crate) fn new(lists: bool) -> Self {
         Told {
             news: News::None,
             parts: Vec::new(),
@@ -53,9 +53,9 @@ impl Told {
     }
 }
 
-/// The output by which a selection gives its branch's result: a scalar, a set or a
-/// dictionary of some, or a composite with its parts in place. The engine alone
-/// implements it.
+/// The output by which a selection gives its branch's result: a scalar or a nullable
+/// one, an `atomic` composite, a set or a dictionary, or a composite with its parts in
+/// place. The engine alone implements it.
 pub trait BranchResult: Stored + Default {
     /// Where the result lies in the branch.
     #[doc(hidden)]
@@ -69,6 +69,10 @@ pub trait BranchResult: Stored + Default {
 
     #[doc(hidden)]
     fn link(from: &mut Sources<'_>) -> Self::Links;
+    /// Whether anything happened to the result on this walk, and whether it has a value.
+    /// A `capture` asks before it lets go of what it holds (ERR-8.5).
+    #[doc(hidden)]
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
     /// Copies what the branch did in the walk that ended. `at` is where `out` lies.
     #[doc(hidden)]
     fn retain(
@@ -119,6 +123,11 @@ impl<V: Single> BranchResult for V {
         from.next()
     }
 
+    fn told(link: &Link<Self>, gave: &Gave<'_>) -> (bool, bool) {
+        let (input, news) = gave.of(*link);
+        (news != News::None, input.valid())
+    }
+
     fn retain(
         link: &Link<Self>,
         gave: &Gave<'_>,
@@ -140,9 +149,10 @@ impl<V: Single> BranchResult for V {
     }
 }
 
-macro_rules! scalars {
-    ($($ty:ty),*) => {$(
-        impl Single for $ty {
+/// Implements [`Single`] for types that are published whole.
+macro_rules! wholes {
+    ($([$($of:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($of)*> Single for $ty {
             fn copy(input: In<'_, Self>, _: bool, _: bool, out: &mut Out<'_, Self>) -> bool {
                 match input.value() {
                     Some(value) => out.write(value.clone()),
@@ -153,32 +163,61 @@ macro_rules! scalars {
         }
     )*};
 }
+macro_rules! scalars {
+    ($($ty:ty),*) => {
+        wholes!($([] $ty),*);
+        // TYPE-14, TYPE-15. A null is a value: a branch that publishes one gives it, and
+        // one that has published nothing gives nothing.
+        wholes!($([] Option<$ty>),*);
+    };
+}
 scalars!(
-    (),
     i64,
     bool,
     f64,
     Str,
     Member,
-    CmpResult,
     Date,
     TimeOfDay,
     DateTime,
     CivilDateTime,
     Duration
 );
+// TYPE-9. The last two are the value of an `atomic` composite.
+wholes!(
+    [] (),
+    [] CmpResult,
+    [] CapturedError,
+    [T: Stored + Clone] Outcome<T>,
+    [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,
+    [T: Stored + Default + Clone, const N: usize] Row<T, N>,
+);
 
-impl<K: Key, V: Stored + Clone> Single for Dict<K, V> {
-    const HAS_KEYS: bool = true;
+/// Implements [`Single`] for a dictionary, whose entries `$retain` copies.
+macro_rules! dictionaries {
+    ($([$($of:tt)*] $ty:ty, $retain:ident);* $(;)?) => {$(
+        impl<$($of)*> Single for $ty {
+            const HAS_KEYS: bool = true;
 
-    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
-        out.retain_dict(input, ticked, entering) == News::Keys
-    }
+            fn copy(
+                input: In<'_, Self>,
+                ticked: bool,
+                entering: bool,
+                out: &mut Out<'_, Self>,
+            ) -> bool {
+                out.$retain(input, ticked, entering) == News::Keys
+            }
 
-    fn lose(out: &mut Out<'_, Self>) -> bool {
-        out.lose_dict() == News::Keys
-    }
+            fn lose(out: &mut Out<'_, Self>) -> bool {
+                out.lose_dict() == News::Keys
+            }
+        }
+    )*};
 }
+dictionaries!(
+    [K: Key, V: Stored + Clone] Dict<K, V>, retain_dict;
+    [K: Key, P: EntryParts] Dict<K, InPlace<P>>, retain_entries;
+);
 
 impl<K: Key> Single for Set<K> {
     fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
@@ -193,6 +232,10 @@ impl<P: Retained> BranchResult for InPlace<P> {
 
     fn link(from: &mut Sources<'_>) -> P::Links {
         P::link(from)
+    }
+
+    fn told(links: &P::Links, gave: &Gave<'_>) -> (bool, bool) {
+        P::told(links, gave)
     }
 
     fn retain(
@@ -226,6 +269,9 @@ fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told) {
 /// The parts of a composite that is copied part by part (TYPE-5). Each may come from
 /// another node of the branch, or from outside it.
 pub trait Retained: crate::composite::SnapshotParts {
+    /// [`BranchResult::told`] of the parts together.
+    #[doc(hidden)]
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
     /// [`BranchResult::retain`] for the parts at `at`.
     #[doc(hidden)]
     fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told);
@@ -237,7 +283,17 @@ pub trait Retained: crate::composite::SnapshotParts {
     fn holds(&self) -> bool;
 }
 
+/// What holds of two parts together, where each says it of itself.
+fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
+    (one.0 || other.0, one.1 || other.1)
+}
+
 impl<T: Stored + Default + Clone> Retained for Stamped<T> {
+    fn told(link: &Link<T>, gave: &Gave<'_>) -> (bool, bool) {
+        let (input, news) = gave.of(*link);
+        (news != News::None, input.valid())
+    }
+
     fn retain(&mut self, link: &Link<T>, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
         let (input, news) = gave.of(*link);
         if !gave.first && news != News::Value {
@@ -266,6 +322,10 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
 
 /// The end of the parts.
 impl Retained for () {
+    fn told((): &(), _: &Gave<'_>) -> (bool, bool) {
+        (false, false)
+    }
+
     fn retain(&mut self, (): &(), _: &Gave<'_>, _: Spot<Self>, _: &mut Told) {}
 
     fn vacate(&mut self, _: Time, _: Spot<Self>, _: &mut Told) {}
@@ -276,6 +336,10 @@ impl Retained for () {
 }
 
 impl<A: Retained, B: Retained> Retained for Both<A, B> {
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
+        either(A::told(&links.first, gave), B::told(&links.rest, gave))
+    }
+
     fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
         self.first.retain(&links.first, gave, at.first(), told);
         self.rest.retain(&links.rest, gave, at.rest(), told);
@@ -292,6 +356,11 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
 }
 
 impl<P: Retained, const N: usize> Retained for Row<P, N> {
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
+        let each = links.iter().map(|links| P::told(links, gave));
+        each.fold((false, false), either)
+    }
+
     fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
         for (nth, (part, links)) in self.0.iter_mut().zip(links).enumerate() {
             part.retain(links, gave, at.nth(nth), told);

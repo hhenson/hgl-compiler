@@ -31,8 +31,8 @@ pub(in crate::emit) enum Slot {
         site: String,
         /// The parent schema for an intermediate bracket read.
         collection: Box<Type>,
-        /// The type of the key as given.
-        given: Box<Type>,
+        /// GEN-21a.2: the type of the saved key connection.
+        key_ty: Box<Type>,
         /// The selector's source location.
         at: Location,
     },
@@ -47,16 +47,13 @@ impl Slot {
             Self::Indexed {
                 args,
                 collection,
-                given,
+                key_ty,
                 at,
                 ..
             } => {
                 // GEN-21e.2: descend with the same reader as a bracket expression.
                 let (node, _) = match collection.as_ref() {
-                    Type::Dict { key, .. } => {
-                        let key = entry_key(key, given);
-                        emitter.selected_entry(*at, collection, (&key, *at))
-                    }
+                    Type::Dict { .. } => emitter.selected_entry(*at, collection, (key_ty, *at)),
                     _ => {
                         let index = Type::Scalar(Scalar::I64);
                         emitter.selected_element(*at, collection, &index, *at)
@@ -82,17 +79,6 @@ impl Slot {
                 format!("::{ns}::replaced_element({parent}, {index}, {part}{site})")
             }
         }
-    }
-}
-
-/// The type of the connection that names an entry of a dictionary with the key
-/// `named`, given as `given`: the plain value of the key (TYPE-25.7), or an
-/// atomic of it, which is one endpoint (GEN-21a).
-fn entry_key(named: &Type, given: &Type) -> Type {
-    let plain = named.without_key_parts();
-    match given.omission_removed() {
-        Type::Atomic(_) => Type::atomic(plain),
-        _ => plain,
     }
 }
 
@@ -231,7 +217,7 @@ impl Printer<'_> {
                             args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
                             site,
                             collection: Box::new(parent.clone()),
-                            given: Box::new(ty),
+                            key_ty: Box::new(ty),
                             at,
                         }
                     } else {
@@ -272,14 +258,8 @@ impl Printer<'_> {
                     };
                     (key, Some(node), "list", *key_at, *source)
                 }
-                Follow::Key(given) => {
-                    let node = match parent {
-                        Type::Dict { key: named, .. } => {
-                            emitter.selected_entry(at, parent, (&entry_key(named, given), *key_at))
-                        }
-                        _ => None,
-                    };
-                    let Some(node) = node else {
+                Follow::Key(form) => {
+                    let Some(node) = emitter.selected_entry(at, parent, (form, *key_at)) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
                     (key, Some(node), "dictionary", *key_at, *source)
@@ -399,7 +379,7 @@ impl Printer<'_> {
                         Position::Member(index) => Slot::Field(*index),
                         Position::Indexed {
                             key,
-                            ty: given,
+                            key_ty,
                             source,
                             at: key_at,
                         } => {
@@ -422,7 +402,7 @@ impl Printer<'_> {
                                 args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
                                 site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
-                                given: given.clone(),
+                                key_ty: key_ty.clone(),
                                 at: *key_at,
                             }
                         }

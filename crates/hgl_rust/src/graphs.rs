@@ -36,6 +36,7 @@ use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
+use crate::collections::nested;
 use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
@@ -44,9 +45,16 @@ use crate::program::place;
 use crate::{TARGET, codes};
 
 mod branches;
+mod captures;
+mod comprehensions;
+mod fixed_maps;
 mod lifted;
+mod list_traces;
+mod map_forms;
 mod maps;
 mod reductions;
+mod results;
+mod store;
 mod structs;
 mod test_body;
 mod texts;
@@ -135,6 +143,10 @@ pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Di
     reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
 
+/// ERR-5. What is said of a default that [`hgl_lower::code::DefaultRead`] does not settle.
+pub(crate) const RAISING_DEFAULT: &str =
+    "a default that can raise a failure, where a function that gives a `result` is called or calls";
+
 /// The engine’s shared string representation (TYPE-1).
 pub(crate) const STR: &str = "::hgl_engine::types::Str";
 
@@ -168,12 +180,30 @@ pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     }
 }
 
-/// The Rust type of a member of an enum of a program, where a connection carries one
-/// (TYPE-7). A written node has no form for one yet.
-const MEMBER: &str = "::hgl_engine::types::Member";
+/// The Rust type of a member of an enum of a program (TYPE-7), on a connection and as an
+/// ordinary value alike. No type is generated for an enum, so any crate can name one.
+pub(crate) const MEMBER: &str = "::hgl_engine::types::Member";
+
+/// The Rust of the member at `index` of the enum at `declaration`, named as a program
+/// writes it: `Side.buy`.
+pub(crate) fn enum_member(
+    program: &hgl_analyser::Program,
+    (module, declaration): (usize, usize),
+    index: usize,
+) -> String {
+    let unit = &program.modules[module];
+    let Detail::Enum(read) = &unit.details[declaration] else {
+        unreachable!("a member is of an enum");
+    };
+    let (of, member) = (
+        &unit.declarations[declaration].name,
+        &read.members[index].name,
+    );
+    format!("{MEMBER}::new({index}, {:?})", format!("{of}.{member}"))
+}
 
 /// The Rust type of what a connection of `ty` carries that is a scalar or an enum.
-fn single_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn single_type(ty: &Type) -> Option<&'static str> {
     let member = matches!(
         ty,
         Type::Named {
@@ -247,8 +277,12 @@ pub(crate) struct Writer<'a> {
     reads: BTreeSet<usize>,
     /// What the branch at hand makes of the struct that it gives.
     apart: Option<branches::Apart>,
+    /// The locals that hold a `capture`, which has no type (ERR-7).
+    captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
+    unknown_start: bool,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -281,7 +315,9 @@ impl<'a> Writer<'a> {
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
             apart: None,
+            captured: BTreeSet::new(),
             inputs: Vec::new(),
+            unknown_start: false,
             nodes: String::new(),
             node_count: 0,
             member_count: 0,
@@ -428,7 +464,9 @@ impl<'a> Writer<'a> {
 
     /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
-        port_type(self.lowered.program, ty).unwrap_or_else(|| self.single(ty, at).to_string())
+        port_type(self.lowered.program, ty)
+            .or_else(|| nested(ty))
+            .unwrap_or_else(|| self.single(ty, at).to_string())
     }
 
     /// The Rust of a connection's scalar or enum.
@@ -449,11 +487,7 @@ impl<'a> Writer<'a> {
         else {
             unreachable!("a member is of an enum");
         };
-        let Detail::Enum(read) = &self.lowered.program.modules[*module].details[*declaration]
-        else {
-            unreachable!("a member is of an enum");
-        };
-        format!("{MEMBER}::new({index}, {:?})", read.members[index].name)
+        enum_member(self.lowered.program, (*module, *declaration), index)
     }
 
     /// The member of an enum that `value` names, if it does.
@@ -531,8 +565,17 @@ impl<'a> Writer<'a> {
                 std::mem::take(&mut self.borrowed_temps),
                 block.gives.as_ref(),
             ),
+            Step::Each(each) => (
+                self.borrowed_temps.clone(),
+                each.entry.as_ref().map(|entry| &entry.gives),
+            ),
             // Maps and temporal selections can also read outer operands.
-            Step::Selection(selection) => (self.borrowed_temps.clone(), selection.gives.first()),
+            // CTRL-4. At most one of its results is the value of the expression.
+            Step::Selection(selection) => {
+                let mut gives = selection.gives.iter();
+                let value = gives.find(|output| matches!(output, Output::Value { .. }));
+                (self.borrowed_temps.clone(), value)
+            }
             _ => (self.borrowed_temps.clone(), None),
         };
         let text = self.nested_step(step, at, depth, ends);
@@ -554,7 +597,7 @@ impl<'a> Writer<'a> {
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => return self.block(block, depth, ends),
-            Step::Evaluate(_) => self.decline(at, "an ordinary statement in a graph"),
+            Step::Evaluate(evaluate) => return self.evaluated(evaluate, at, depth),
             Step::Reserve(local) => return self.reserved(*local, at, depth),
             // CTRL-14: the result of that path, where there is one, never ticks.
             Step::Leave => return format!("{}{}\n", indent(depth), self.abort),
@@ -564,6 +607,9 @@ impl<'a> Writer<'a> {
 
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
+        if let Wired::Capture { capture, .. } = &wire.what {
+            return self.capture(wire, capture, depth);
+        }
         let made = match &wire.gives {
             Some(Output::Value { name, ty }) if composite_input(ty) => {
                 let value = self.composite_temp(wire, ty);
@@ -706,7 +752,16 @@ impl<'a> Writer<'a> {
             }
             Wired::Call { call, .. } => return self.call(call, wire.at),
             Wired::Lifted { lifted, .. } => return self.lifted(lifted, wire.at),
-            Wired::Capture { .. } | Wired::Captured { .. } => "a `capture`",
+            Wired::Captured { capture, error, .. } => {
+                return self.captured_field(wire, capture, *error);
+            }
+            Wired::Read {
+                of,
+                reads,
+                other: None,
+                ..
+            } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Capture { .. } => "a `capture` in this place",
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
                 Err(what) => what,
@@ -729,6 +784,12 @@ impl<'a> Writer<'a> {
         // operator, and no other one is written here.
         if let Some(fold) = &call.fold
             && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
+        }
+        // MAP-7: nor is core's own map over lists of a fixed size called.
+        if let Some(map) = &call.positions
+            && let Some(made) = self.fixed_map(map, call, at)
         {
             return made;
         }
@@ -768,16 +829,21 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
-        self.invoked(&path, call, at, graph)
+        let suffix = instance.map(|instance| instance.suffix.as_str());
+        let written = self.lowered.nodes.declared((module, declaration), suffix);
+        let placed = written.first().is_some_and(crate::nodes::takes_its_call);
+        self.invoked(&path, call, at, graph, placed)
     }
 
-    /// The call of the Rust function `path` with the arguments of `call`.
+    /// The call of the Rust function `path` with the arguments of `call`, and its place
+    /// where the function is `placed` (FN-20, ERR-17.3).
     fn invoked(
         &mut self,
         path: &str,
         call: &Call,
         at: Location,
         graph: Option<&Signature>,
+        placed: bool,
     ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
@@ -801,6 +867,11 @@ impl<'a> Writer<'a> {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
+                // FN-9. The store is the wiring's, which the call borrows.
+                Ok(from) if let Some(value) = self.stored_argument(from) => {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
                 Ok(from) if let Some(value) = self.built_text(from) => {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
@@ -815,8 +886,21 @@ impl<'a> Writer<'a> {
             if borrow {
                 arguments[slot].insert(0, '&');
             }
+            // EXPR-5, NUM-1. A value held around a `capture` or a `map` has its own type.
+            if matches!(input.from, Ok(Operand::Input { .. }))
+                && let Some((given, _, _)) = input.configuration_source()
+                && let Some((wanted, _)) = &input.constant
+                && scalar_type(given) == Some("i64")
+                && scalar_type(wanted) == Some("f64")
+            {
+                arguments[slot] = format!("({} as f64)", arguments[slot]);
+            }
         }
         arguments.insert(0, "wiring".to_string());
+        if placed {
+            self.piece.engine.insert("Place");
+            arguments.push(place(self.lowered, self.module, at));
+        }
         // FN-3, RUN-4. Enter after the defaults. The block drops the guard
         // as soon as the graph returns, even inside a loop or a branch.
         if graph.is_some() {
@@ -1032,6 +1116,10 @@ impl<'a> Writer<'a> {
     /// takes the same numeric conversion as an ordinary argument (EXPR-5).
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
+            if let Some(read) = operand.default_read().filter(|read| read.unsettled(false)) {
+                self.decline(read.at, RAISING_DEFAULT);
+                return String::new();
+            }
             let piece = crate::nodes::expression(
                 self.lowered,
                 self.names,
@@ -1081,6 +1169,11 @@ impl<'a> Writer<'a> {
             return format!("*{name}");
         }
         match operand {
+            // ERR-7. Only its two connections are read, and each where it is named.
+            Operand::Local { local, .. } if self.captured.contains(local) => {
+                self.decline(at, "a `capture` read in a function written in place");
+                String::new()
+            }
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } => {
                 let clone = if self.structs[*local] { ".clone()" } else { "" };
@@ -1157,7 +1250,10 @@ impl<'a> Writer<'a> {
     fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let what = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
-            (_, _, Some(_)) => "a list comprehension in a graph",
+            (Over::Range { lower, upper }, [name], Some(entry)) => {
+                return self.comprehension(each, (lower, upper), *name, entry, depth);
+            }
+            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
             (Over::While(_), _, _) => "a `while` loop in a graph",
             (Over::Positions { .. } | Over::Children { .. }, _, _) => {
                 "a `for` loop over a list connection in a graph"
@@ -1172,15 +1268,8 @@ impl<'a> Writer<'a> {
         String::new()
     }
 
-    /// The single binding and body of a half-open range loop (CTRL-15).
-    fn range(
-        &mut self,
-        (lower, upper): (&Ordinary, &Ordinary),
-        name: usize,
-        pass: &[Statement],
-        depth: usize,
-        ends: bool,
-    ) -> String {
+    /// The Rust of the two ends of a range (EXPR-16).
+    fn bounds(&mut self, lower: &Ordinary, upper: &Ordinary) -> (String, String) {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
             let written = self.value(simple, bound.value.at);
@@ -1192,6 +1281,19 @@ impl<'a> Writer<'a> {
         if let Some(Simple::Int(_)) = first {
             lower.push_str("_i64");
         }
+        (lower, upper)
+    }
+
+    /// The single binding and body of a half-open range loop (CTRL-15).
+    fn range(
+        &mut self,
+        (lower, upper): (&Ordinary, &Ordinary),
+        name: usize,
+        pass: &[Statement],
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        let (lower, upper) = self.bounds(lower, upper);
         let name = self.locals[name].clone();
         let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);

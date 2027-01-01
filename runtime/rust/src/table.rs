@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::numbers::{ByNumber, NumberHasher};
 use crate::stored::registered;
-use crate::views::{News, Stamp};
+use crate::views::{Edited, News, Stamp};
 use crate::{NEVER, Stored, Time};
 use blocks::Blocks;
 use index::{Index, NONE};
@@ -182,7 +182,8 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
-    // CTRL-13. Initial stamps of leaves edited on this walk.
+    // CTRL-13. Initial stamps of leaves edited on this walk. Of the result of a
+    // `map` only which they are: its stamps lie in the members.
     parts: Vec<Option<Stamp>>,
 }
 
@@ -756,6 +757,25 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             (News::Value, true) => self.mark(at, 0, VALID | WRITTEN),
             (News::Value, false) => self.mark(at, VALID | WRITTEN, 0),
         }
+    }
+
+    /// CTRL-13. Which leaves of that entry the walk edited, once it is [noted](Self::note).
+    /// In the first walk of a cycle the stamps say so.
+    pub(crate) fn note_parts(&mut self, at: u32, edited: impl Iterator<Item = bool>) {
+        if self.again
+            && let Some(visit) = self.later.visits.get_mut(&at)
+        {
+            visit.parts.clear();
+            let edited = edited.map(|edited| edited.then(Stamp::default));
+            visit.parts.extend(edited);
+        }
+    }
+
+    /// The leaves that a later walk of this cycle edited in a slot.
+    pub(crate) fn edited(&self, at: u32) -> Edited<'_> {
+        let visit = self.again.then(|| self.later.visits.get(&at)).flatten();
+        let parts = visit.map(|visit| visit.parts.as_slice());
+        parts.filter(|parts| !parts.is_empty())
     }
 
     /// CTRL-2. A returning map can touch every slot in one turn.

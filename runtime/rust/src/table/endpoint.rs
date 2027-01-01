@@ -21,7 +21,7 @@ use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
-use crate::views::{In, News, Out, Time};
+use crate::views::{Edited, In, News, Out, Time};
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +36,9 @@ macro_rules! each {
     };
 }
 
+mod members;
 mod parts;
+mod positions;
 mod writes;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
@@ -71,6 +73,7 @@ registered! {
     }
     fn invalidate_children(out: &mut Out<'_, Self>) {
         out.edit().table.invalidate_all();
+        out.keyed = each!(out.stored(), table => table.so_far()).1;
     }
 }
 
@@ -81,7 +84,9 @@ impl<K: Key, V: Stored + SnapshotField> crate::mesh::Moving for Dict<K, V> {
         let mut copy = Self::default();
         let dict = copy.own();
         dict.begin(now);
-        source.copy_entries(dict, now, true, V::snapshot_field);
+        source.copy_entries(dict, now, true, |to, key, (_, value)| {
+            to.set(key, value.snapshot_field());
+        });
         dict.finish();
         copy
     });
@@ -99,12 +104,13 @@ impl<K: Key, V> Default for Dict<K, V> {
 impl<K: Key, V: Stored> Dict<K, V> {
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
+    // `write` gives `target` the entry of a key that has a value here, in this slot.
     fn copy_entries(
         &self,
         target: &mut dict::Dict<K, V>,
         now: Time,
         replace: bool,
-        copy_value: impl Fn(&V) -> V,
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
     ) {
         let slots = self.slots();
         if replace {
@@ -115,7 +121,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
             if !entry.held {
                 target.remove(entry.key);
             } else if let Some(value) = self.value(at) {
-                target.set(entry.key.clone(), copy_value(value));
+                write(target, entry.key.clone(), (at, value));
             } else {
                 let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
                 if target.table.valid(slot) {
@@ -202,6 +208,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.held(at))
     }
 
+    /// The leaves that a later walk of this cycle edited in a slot.
+    fn edited(&self, at: u32) -> Edited<'_> {
+        each!(self, table => table.edited(at))
+    }
+
     fn key(&self, at: u32) -> K {
         each!(self, table => table.key(at)).clone()
     }
@@ -236,6 +247,10 @@ impl<K: Key, V: Stored> Divided for Stamped<Dict<K, V>> {
 
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
         self.inside().place(at).map(|place| place as _)
+    }
+
+    fn edited(&self, at: u32) -> Edited<'_> {
+        self.inside().edited(at)
     }
 }
 
@@ -288,11 +303,24 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     where
         V: Clone,
     {
+        self.retain_by(input, ticked, replace, |to, key, (_, value)| {
+            to.set(key, value.clone());
+        })
+    }
+
+    /// The same, where `write` copies the entry of one key.
+    fn retain_by(
+        &mut self,
+        input: In<'_, Dict<K, V>>,
+        ticked: bool,
+        replace: bool,
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
+    ) -> News {
         let Some(source) = input.delta_source() else {
             return self.lose_dict();
         };
         let now = self.now();
-        source.copy_entries(self.edit(), now, replace, V::clone);
+        source.copy_entries(self.edit(), now, replace, write);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
         // when both dictionaries are empty and the delta is empty. So does
         // a source that ticks without a change, as a selection in it can.
@@ -317,10 +345,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     }
 
     /// What the readers find of a dictionary with no value.
-    fn lost_or_keyed(&self) -> News {
+    fn lost_or_keyed(&mut self) -> News {
+        self.keyed = each!(self.stored(), table => table.so_far()).1;
         if self.changed() {
             News::Value
-        } else if each!(self.stored(), table => table.so_far()).1 {
+        } else if self.keyed {
             News::Keys
         } else {
             News::None
@@ -341,6 +370,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             News::Value
         } else {
             self.take_back();
+            // MAP-10. A host that splits it hears of these from the plan.
+            self.keyed = keyed;
             if keyed { News::Keys } else { News::None }
         }
     }

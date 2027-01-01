@@ -102,10 +102,10 @@ fn kept_quote(const by: i64) -> Quote {
 fn ask_of(q: Quote) -> i64 { when valid(q.ask) { return q.ask } }
 fn asks() -> i64 => ask_of(kept_quote(7))
 fn entries() -> i64 {
-    for k, v in {1: 10} { yield 1us: k + v }
+    for k, v in ({1: 10}) { yield 1us: k + v }
 }
 fn unread() -> i64 { for k in 0..<2 { yield 1us: 9 } }
-fn never(const on: bool) -> i64 { if on { yield 1us: 1 } }
+fn silent(const on: bool) -> i64 { if on { yield 1us: 1 } }
 fn countdown() -> i64 {
     cache left: i64 = 2
     while {
@@ -155,7 +155,7 @@ test results {
     assert eval asks() == [_, 8, 8]
     assert eval entries() == [_, 11]
     assert eval unread() == [_, 9, 9]
-    assert eval never(false) == []
+    assert eval silent(false) == []
     assert eval countdown() == [_, 2, 1]
     assert eval totals() == [_, 3]
     assert eval helds() == [_, 2]

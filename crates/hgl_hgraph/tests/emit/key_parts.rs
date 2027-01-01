@@ -88,29 +88,34 @@ fn an_atomic_key_is_selected_as_one_endpoint() {
         "    var next = books\n    next[leg][\"a\"] = x\n    return next\n}\n",
         "fn fields(book: dict<Bond with key {.id}, i64>, leg: Bond) -> i64 => book[leg]\n",
     ));
-    // The line of each selection, and the form its node reads the key in.
+    // The form that the node of each selection reads the key in.
     let mut keys: Vec<_> = unit
-        .split("// The entry of a dictionary its key selects, on line ")
+        .split("::hglrt::SelectedEntry<")
         .skip(1)
-        .filter(|node| node.contains("name = \"m:entry\""))
         .map(|node| {
-            let (line, _) = node.split_once(':').expect("a line");
-            let (_, key) = node.split_once("::hgraph::In<\"key\", ").expect("a key");
-            (line, key.split('<').next().expect("a form"))
+            let key = second_argument(node);
+            key.split_once('<').expect("a form").0
         })
         .collect();
     keys.sort_unstable();
-    keys.dedup();
     let one = "::hgraph::TS";
-    assert_eq!(
-        keys,
-        [
-            ("12", one),
-            ("15", "::hgraph::NativeTSB"),
-            ("8", one),
-            ("9", one)
-        ]
-    );
+    assert_eq!(keys, ["::hgraph::NativeTSB", one, one, one], "{unit}");
+}
+
+/// The second of the template arguments that `text` starts with.
+fn second_argument(text: &str) -> &str {
+    let mut depth = 0;
+    let mut commas = text.char_indices().filter_map(|(at, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        (c == ',' && depth == 0).then_some(at)
+    });
+    let from = commas.next().expect("a second argument");
+    let to = commas.next().expect("a third argument");
+    text[from + 1..to].trim_start()
 }
 
 /// MAP-2, MAP-4, MAP-5: a split set gives its members' key to the child as a

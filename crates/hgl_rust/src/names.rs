@@ -46,11 +46,17 @@ const WRITTEN: &[&str] = &[
     "TestResult",
     "Wire",
     "Wiring",
+    "_activity",
+    "_called",
     "_graph",
+    "_input_woke",
+    "_run",
+    "_timer_woke",
     "at",
     "cases",
     "cycle_now",
     "failed",
+    "given_results",
     "settings_value",
     "settings_key",
     "stored",
@@ -97,6 +103,7 @@ fn kept(name: &str) -> bool {
         ANONYMOUS,
         "default_arg_",
         "positions_",
+        PASSES,
     ]
     .iter()
     .any(|prefix| {
@@ -116,6 +123,14 @@ const INPUT: &str = "input";
 /// The name of the connection that step `number` of a statement makes.
 pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
+}
+
+/// What the name of the parts that the passes of a comprehension give begins with.
+const PASSES: &str = "passes_";
+
+/// The name of those of comprehension `number` of a function.
+pub(crate) fn passes(number: usize) -> String {
+    format!("{PASSES}{number}")
 }
 
 /// What the name of an input of a `map` begins with.

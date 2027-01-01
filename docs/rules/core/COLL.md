@@ -48,7 +48,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- `remove` from a local (#5199). A place inside one remains unsupported.
+- `remove` from a local (#5199) and from a place inside one (#5212). One that a nullable
+  leads to remains unsupported.
 
 ## COLL-5
 

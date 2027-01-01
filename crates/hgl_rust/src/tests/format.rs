@@ -57,7 +57,8 @@ const fn moved(x: tenor) -> str => format(\"{}\", x)
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            "3: the type `tenor` in `format`",
+            // A tenor has no Rust form yet, so its function is left out before `format`.
+            "3: the parameter type `tenor` of `moved`",
         ]
     );
 }
@@ -182,7 +183,7 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
     for expected in [
         "for (temp4, temp5) in temp3.iter().enumerate() { \
          if temp4 > 0 { temp2.push_str(\", \"); } \
-         match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][*temp5]); } \
+         match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][temp5.index() as usize]); } \
          None => { temp2.push_str(\"null\"); } } } temp2.push_str(\"]\"); } ",
         "if temp3.is_empty() { temp2.push_str(\"{:}\"); } else { temp2.push_str(\"{\"); \
          for (temp4, (temp5, temp6)) in temp3.iter().enumerate() { \
@@ -192,6 +193,28 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+}
+
+/// FN-20, FMT-5, OPS-4, ERR-17.3: a false `expect` of the conversion of a part fails at
+/// the call that asks for the text.
+#[test]
+fn a_false_expect_of_the_text_of_a_part_has_the_place_of_the_call() {
+    let (text, said) = module(
+        r#"module m
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str
+    expect value.size > 0 raises "numeric.out_of_range"
+{ return "lot" }
+const fn placed(x: Lot) -> str => format("{}", x)
+const fn listed(x: list<Lot>) -> str => convert<str>(x)
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for line in [6, 7] {
+        let expected = format!(".clone()).map_err(|fault| fault.called_at(crate::at({line})))?); ");
+        assert!(text.contains(&expected), "{expected}\n{text}");
+    }
+    assert_eq!(text.matches("called_at").count(), 2, "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
@@ -208,7 +231,7 @@ const fn read(text: str) -> i64 {
     assert_eq!(said, [""; 0]);
     for expected in [
         ".map_err(|fault| crate::failed(fault, crate::at(3)))",
-        ".map_err(|fault| ::hgl_engine::Fault { at: crate::at(4), ..fault })?",
+        ".taken(crate::at(4))?",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -244,8 +267,9 @@ fn names(held: set<str>) { debug_print("{}", held) }
     );
     assert_eq!(said, [""; 0]);
     for expected in [
-        "let temp4: usize = 1_usize; let temp5: bool = false; \
-         ::hgl_value_rules::output::write(&temp3, if temp4 == 0 { ",
+        "let temp4: ::hgl_engine::types::Member = \
+         ::hgl_engine::types::Member::new(1, \"Stream.err\"); let temp5: bool = false; \
+         ::hgl_value_rules::output::write(&temp3, if temp4.index() == 0 { ",
         "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
         "Settings0 { p1: true, p2: true, ",
         "held.members().collect::<::std::vec::Vec<_>>()",
@@ -274,7 +298,7 @@ fn printed(value: i64) -> i64 {
     for expected in [
         "const STARTS: bool = true;",
         "let cycle_now = temp2.now();",
-        "with_message(&\"sample is below 1\")",
+        "::from(\"sample is below 1\")",
         "::hgl_value_rules::output::write(&p0, ",
         "wiring.value_call::<Node_",
     ] {

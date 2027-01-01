@@ -10,18 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
-}
-fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return held }
-}
-fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last_two(price))
-
-test a_window_given_whole {
-    let seen = eval relayed(price: [1, 2])
-}
-
 fn first_price(prices: list<f64>) -> f64 => prices[0]
 fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
 
