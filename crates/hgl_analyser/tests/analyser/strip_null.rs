@@ -476,3 +476,27 @@ fn keep(x: atomic<list<i64>>) -> atomic<list<i64>> => held<atomic<list<i64>>>(x)
     assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
     assert_eq!(unmet.findings[0].rule, "GEN-5");
 }
+
+/// GEN-3d, TYPE-9, TYPE-14: `atomic<strip_null(T)?>` is `i64?` for an
+/// `i64` and for an `i64?`, and a `?` after it adds nothing. The equality
+/// therefore holds, and the inequality does not (#4159).
+#[test]
+fn a_nullable_of_a_stripped_atomic_is_nullable_once() {
+    let candidates = concat!(
+        "const fn same<T>(x: T) -> i64 requires atomic<strip_null(T)?>? == i64? => 1\n",
+        "const fn differs<T>(x: T) -> i64 requires atomic<strip_null(T)?>? != i64? => 1\n",
+    );
+    let held = module(&format!(
+        "{candidates}const fn plain(x: i64) -> i64 => same(x)\n\
+         const fn nullable(x: i64?) -> i64 => same(x)\n\
+         const fn other(x: str) -> i64 => differs(x)\n"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let unmet = module(&format!(
+        "{candidates}const fn plain(x: i64) -> i64 => differs(x)\n\
+         const fn nullable(x: i64?) -> i64 => differs(x)\n\
+         const fn other(x: str) -> i64 => same(x)\n"
+    ));
+    let codes: Vec<_> = unmet.findings.iter().map(|found| &*found.code).collect();
+    assert_eq!(codes, ["constraint/requires.unmet"; 3], "{}", unmet.report);
+}

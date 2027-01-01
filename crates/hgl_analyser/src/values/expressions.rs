@@ -2105,13 +2105,18 @@ impl<'a> Typer<'a> {
                     _ => {
                         let mut holes = Vec::new();
                         let missing_null =
-                            !pending && self.inferred_tuple_holes(&item.tail, &of, &mut holes);
+                            self.inferred_tuple_holes(&item.tail, (&of, pending), &mut holes);
                         if holes.is_empty() {
                             self.read_entry(item, Some(&of))
                         } else {
+                            // GEN-7a: no instance can place a null marked in a
+                            // pending list, and its call counts on the sibling
+                            // for the type. So it is reported here, also where
+                            // what the place expects is not known.
+                            let probing = !pending && matches!(of_entry, Some(Type::Unknown));
                             let entry = self.with_position(
                                 Modes::INFERRED_LIST_HOLES,
-                                Some((holes.into(), matches!(of_entry, Some(Type::Unknown)))),
+                                Some((holes.into(), probing)),
                                 |typer| typer.read_entry(item, Some(&of)),
                             );
                             // CTRL-5: a returning entry supplies no null value.
@@ -2129,7 +2134,8 @@ impl<'a> Typer<'a> {
             .collect();
         // GEN-2b: a list with an untyped null supplies no element type
         // to inference. A later argument can still give it a place.
-        if missing_null_place {
+        // GEN-7: one that waits stays open for the instance to read again.
+        if missing_null_place && (!pending || rejected) {
             return (ExprKind::Sequence(elements), unjudged);
         }
         let element = match (pending && !rejected, has_null) {
@@ -2155,7 +2161,15 @@ impl<'a> Typer<'a> {
     /// EXPR-9, TYPE-14: marks tuple positions with an unknown type and
     /// the written null leaves that need a nullable type. Returns whether
     /// any null lacks a place. Blocks and arms pass context to their tails.
-    fn inferred_tuple_holes(&self, node: &SourceUse, ty: &Type, holes: &mut Vec<Location>) -> bool {
+    /// GEN-7: while the list is `pending`, the instance can still settle an
+    /// unknown position. Only a null is marked then, and only where its
+    /// position can no longer be nullable.
+    fn inferred_tuple_holes(
+        &self,
+        node: &SourceUse,
+        (ty, pending): (&Type, bool),
+        holes: &mut Vec<Location>,
+    ) -> bool {
         let Some(Type::Tuple(types)) = not_null(Some(ty)) else {
             return false;
         };
@@ -2167,10 +2181,15 @@ impl<'a> Typer<'a> {
             let parts = tail.entries();
             if parts.len() == types.len() {
                 for (part, ty) in parts.iter().zip(types) {
-                    if open(ty) {
+                    if open(ty) && !pending {
                         holes.push(part.at());
                     }
-                    if !(whole(ty) && self.admits_null_literal(ty)) && branch_needs_context(part) {
+                    let placed = if pending {
+                        open(ty) || self.admits_null_literal(ty)
+                    } else {
+                        whole(ty) && self.admits_null_literal(ty)
+                    };
+                    if !placed && branch_needs_context(part) {
                         branch_has_tail(part, |leaf| {
                             if written_null(leaf) {
                                 holes.push(leaf.at());
@@ -2179,7 +2198,7 @@ impl<'a> Typer<'a> {
                             false
                         });
                     }
-                    missing_null |= self.inferred_tuple_holes(part, ty, holes);
+                    missing_null |= self.inferred_tuple_holes(part, (ty, pending), holes);
                 }
             }
             false

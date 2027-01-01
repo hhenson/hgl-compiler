@@ -2,7 +2,7 @@
 
 use super::{At, Held, Operand, Output, Step, Temp, Wired, program, returned, steps, wire};
 use crate::selection::Graph;
-use crate::wire::{Join, MapSource};
+use crate::wire::{FixedSource, Join, MapOperand, MapSource, Membership};
 
 const SOURCE: &str = include_str!("../../fixtures/mapping/m.hgl");
 
@@ -615,14 +615,31 @@ fn left(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map{join: .le
 fn keyed(a: dict<str, i64>, b: i64, k: set<str>) -> dict<str, i64> => map{keys: k}(both, a, b)
 fn chosen(a: dict<str, i64>, b: dict<str, i64>, const by: Join) -> dict<str, i64> =>
     map{join: by}(both, a, b)
+fn lone(a: dict<str, i64>, b: i64) -> dict<str, i64> => map{join: .outer}(both, a, b)
 "#,
     )]);
-    for (name, join, order) in [
-        ("plain", Some(Join::Inner), [2, 0]),
-        ("outer", Some(Join::Outer), [0, 2]),
-        ("left", Some(Join::Left), [0, 2]),
-        ("keyed", None, [0, 2]),
-        ("chosen", None, [0, 2]),
+    for (name, join, order, members) in [
+        (
+            "plain",
+            Some(Join::Inner),
+            [2, 0],
+            Some(Membership::Joined(Join::Inner)),
+        ),
+        (
+            "outer",
+            Some(Join::Outer),
+            [0, 2],
+            Some(Membership::Joined(Join::Outer)),
+        ),
+        (
+            "left",
+            Some(Join::Left),
+            [0, 2],
+            Some(Membership::Joined(Join::Left)),
+        ),
+        ("keyed", None, [0, 2], Some(Membership::Given)),
+        ("chosen", None, [0, 2], None),
+        ("lone", Some(Join::Outer), [0, 2], Some(Membership::Only)),
     ] {
         let run = steps(&program, name);
         let [Step::KeyedMap(map)] = run.as_slice() else {
@@ -630,6 +647,24 @@ fn chosen(a: dict<str, i64>, b: dict<str, i64>, const by: Join) -> dict<str, i64
         };
         assert_eq!(map.known_join(), join, "{name}");
         assert_eq!(map.evaluation_order(), order, "{name}");
+        assert_eq!(map.membership(), members, "{name}");
+        // EXPR-2: the keys stand among the inputs by their own place.
+        let (mut slots, mut places) = (Vec::new(), Vec::new());
+        for operand in map.operands() {
+            places.push(match operand {
+                MapOperand::Keys(keys) => keys.position,
+                MapOperand::Input(slot) => {
+                    slots.push(slot);
+                    match &map.inputs[slot].source {
+                        MapSource::Split(from) | MapSource::Whole(from) => from.position,
+                        other => panic!("{other:?}"),
+                    }
+                }
+            });
+        }
+        assert_eq!(slots, order, "{name}");
+        assert_eq!(places.len(), 2 + usize::from(map.keys.is_some()), "{name}");
+        assert!(places.is_sorted(), "{name}: {places:?}");
     }
 }
 
@@ -695,6 +730,80 @@ fn graph(xs: dict<str, i64>, by: i64) -> i64 =>
     };
     assert!(fold.seed.is_none());
     check_child(&fold.child, &[0, 1, 2], &[]);
+}
+
+/// MAP-2, MAP-7, MAP-9, FN-14: a call of core's own map over lists of a fixed size says
+/// how each position obtains what the function takes. A growing list has a step of its own.
+#[test]
+fn a_fixed_map_names_its_inputs() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn placed(x: i64, key: i64, by: i64, const more: i64) -> i64 => key * by + x + more
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn placing(xs: list<i64, 3>, by: i64) -> list<i64, 3> => map(placed, by: by, x: xs, more: 2)
+fn above(xs: list<i64, 2>, by: i64) -> list<i64, 2> => map(fn(x: i64) => x + by, xs)
+fn checks(xs: list<i64, 2>) { map(check, xs) }
+const fn choose(n: i64) -> Join {
+    let quotient = 7 // n
+    return .left
+}
+fn same(x: i64) -> i64 => x
+fn known(xs: list<i64, 2>) -> list<i64, 2> => map{join: .outer}(same, xs)
+fn picked(xs: list<i64, 2>, const n: i64) -> list<i64, 2> => map{join: choose(n)}(same, xs)
+"#,
+    )]);
+    let map = |name: &str| {
+        let run = steps(&program, name);
+        let mut calls = run.iter().filter_map(|step| match step {
+            Step::Wire(wire) => match &wire.what {
+                Wired::Call { call, .. } => Some(call.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let call = calls.next().unwrap_or_else(|| panic!("{run:?}"));
+        let map = call.positions.clone().unwrap_or_else(|| panic!("{call:?}"));
+        // Each argument that is named is an input of the call.
+        for input in &map.inputs {
+            if let FixedSource::Split(source)
+            | FixedSource::Whole(source)
+            | FixedSource::Configured(source) = input.source
+            {
+                assert!(
+                    call.inputs
+                        .iter()
+                        .any(|input| input.written == Some(source))
+                );
+            }
+        }
+        map
+    };
+    let placing = map("placing");
+    assert_eq!(placing.count, 3);
+    let [
+        FixedSource::Split(x),
+        FixedSource::Key,
+        FixedSource::Whole(by),
+        FixedSource::Configured(more),
+    ] = placing
+        .inputs
+        .iter()
+        .map(|input| &input.source)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{placing:?}")
+    };
+    assert!(by < x && x < more);
+    check_child(&placing.child, &[0, 1, 2], &[3]);
+    let above = map("above");
+    assert!(matches!(above.inputs[1].source, FixedSource::Captured(_)));
+    assert!(above.gives.is_some());
+    assert!(map("checks").gives.is_none());
+    // EXPR-2, MAP-5: a target is told of a join that it has to evaluate.
+    assert_eq!(placing.join, Some(Join::Inner));
+    assert_eq!(map("known").join, Some(Join::Outer));
+    assert_eq!(map("picked").join, None);
 }
 
 /// RED-3, RED-5: a call of core's own fold over a list of a fixed size says what it

@@ -315,7 +315,7 @@ parser: done
 analyser: partial
 
 - EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148).
-- An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Where the callee's `requires` gives the list its type by an equality, that type is the context (GEN-3c). Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). Tested in `analyser_values`.
+- An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Where the callee's `requires` gives the list its type by an equality, that type is the context (GEN-3c). Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). A list that waits for the graph instance reports the same code, and leaves a position that the instance can still settle to it (GEN-7, #5237). Tested in `analyser_values` and `analyser_generic_instances`.
 - A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
 - In explicit, named and configured generic arguments, duplicate checks follow the selected arm, including guards that read block locals. An unconfigured `&&` or `||` skips the same operand during these checks as during evaluation (CTRL-10, GEN-8c, GEN-7l, EXPR-6, EXPR-20). Resolved byte strings retain their identity after a local dictionary key repeats. Projected defaults compare nested constructors like explicit fields (TYPE-25, `constant_identity`, `constant_values`).
@@ -500,6 +500,11 @@ hgraph: partial
 - At zero passes a constant publishes the empty temporal list once (TIME-7).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
+- Left: one over a collection or a connection, and one whose count only wiring knows.
+
 ## EXPR-18
 
 parser: planned
@@ -668,8 +673,7 @@ hgraph: partial
 - Casts keep the target even when `S?` flattens to `S` (TYPE-14). Lifted tests and casts wait for admission, then read the operand whole, including list gaps (FN-11, FN-12, `demo.lifted_admission.hgl`, #4829).
 - A test, a cast and a proof of a plain connection as the graph is built.
 - A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9): the struct's own fields, which may be valid alone (TYPE-9), and no node. In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
-- A branch can read a cast held by a `let`. A cast to a plain abstract struct can give a complete nullable value (#4724): the target holds an `S?` of such a struct whole, so the cast publishes nothing while only some fields are valid, and loses its value where the struct is no longer `all_valid` (TYPE-9, FN-11). Tests: `given.boundaries`.
-- Left: in a graph, a part of a connection of `S?` whose S is an abstract struct, and that connection where a null test has proved it, are declined. A hook reads its fields of the whole value.
+- A branch can read a cast held by a `let`. A cast to a plain abstract struct keeps the struct it was given beside the declared fields, each valid on its own (TYPE-9, TIME-9a.1). A graph selects its fields, and refines it where a null test proves it. Tests: `given.boundaries`, `given.nullables` (#5243).
 
 hgl-rust: partial
 

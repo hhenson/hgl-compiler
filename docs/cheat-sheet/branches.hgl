@@ -212,6 +212,10 @@ fn ack(x: tuple<>?) -> bool => x != null
 fn compound_null(gate: bool) -> bool {
     when { return (if gate { null } else { null }) == null }
 }
+# A graph chooses by a constant `gate`. A temporal one makes a connection with no type.
+fn configured_null(const gate: bool) -> bool => (if gate { null } else { null }) == null
+# expect-error(type, "null.context_type")
+fn connected_null(gate: bool) -> bool => (if gate { null } else { null }) == null
 
 test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
@@ -221,6 +225,7 @@ test of_a_nullable {
     assert eval high_bid([null, Quote(bid: 5, ask: 6)]) == [false, true]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
     assert eval compound_null([true, false]) == [true, true]
+    assert eval configured_null(gate: true) == [true]
 }
 
 # ERR-12, TYPE-9: on the non-null path the leg is still atomic.

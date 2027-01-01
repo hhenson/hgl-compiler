@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::values::Fact;
-use crate::values::fit::{field_value_type, lacks_place, not_null, nullable};
+use crate::values::fit::{field_value_type, not_null, nullable};
 use crate::values::inference::{
     counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
@@ -717,8 +717,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2e, EXPR-5, CTRL-10: a field's block with statements is not read
-    /// again, for they keep their scope. Each tail of `value` that took its
-    /// generic arguments from the struct the field had before it was widened is
+    /// again, for they keep their scope. Each tail of `value` that was kept
+    /// because its type can turn on its place (`Typer::retain_tails`) is
     /// read again in the settled `place`, with what its block and branches prove
     /// (ERR-3, ERR-12), as a constructor written directly is. True where one was.
     fn replay_widened_tails(&mut self, value: &mut Expr, place: &Type) -> bool {
@@ -769,39 +769,102 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// [`Typer::replay_widened_tails`] of one tail. One that holds a block with
-    /// statements keeps its reading, for another would declare or assign again
-    /// (CTRL-10, #5229): it only reports what it lacks in the settled `place`.
+    /// [`Typer::replay_widened_tails`] of one tail. Where it holds a block with
+    /// statements, the reading takes those already checked, for another would
+    /// declare or assign again (CTRL-10).
     fn replay_widened_tail(&mut self, value: &mut Expr, place: &Type) -> bool {
         let schema = not_null(Some(place)).unwrap_or(place);
         let own = not_null(Some(&value.ty)).unwrap_or(&value.ty);
-        if !self.widens(own, schema) {
+        if own == schema || !self.may_widen(own) {
             return false;
         }
         let Some(node) = contextual_tail_use(self, value).map(ungrouped) else {
             return false;
         };
         let before = self.results.diagnostics.len();
-        let read = |typer: &mut Self| typer.read_source(&node, Some(schema));
-        let Some((mark, mut read)) = self.replay_kept(value.at, place, read) else {
+        let read = |typer: &mut Self| {
+            let read = typer.read_source(&node, Some(schema));
+            // ERR-9: what a statement reports is its own reading's.
+            typer
+                .results
+                .retract_diagnostics(before, |report, _| in_statement(&node, report.primary));
+            read
+        };
+        let Some((mut mark, mut read)) = self.replay_kept(value.at, place, read) else {
             return false;
         };
         if node.stateful_block() {
-            let lacking: Vec<_> = self.results.diagnostics.as_slice()[before..]
-                .iter()
-                .filter(|report| lacks_place(report))
-                .cloned()
-                .collect();
-            self.take_back(mark, false);
-            if lacking.is_empty() {
+            let rejected =
+                matches!(read.kind, ExprKind::Unread) && self.results.diagnostics.len() != before;
+            if !rejected && !self.keep_statements(value, &mut read, mark.flow.locals()) {
+                self.take_back(mark, false);
                 return false;
             }
-            for report in lacking {
-                self.results.diagnostics.emit(report);
-            }
+            // The locals of this reading go, and what it selected stays.
+            self.restore_read(&mut mark, false);
         }
         read.at = value.at;
         *value = read;
+        true
+    }
+
+    /// CTRL-10: gives each block of `read`, another reading of `value`, the
+    /// statements that `value` has there, and each local that `read` declared
+    /// the one it had before, among those `known` then. False where the two do
+    /// not hold the same blocks and locals, and `read` is then of no use.
+    fn keep_statements(&self, value: &Expr, read: &mut Expr, known: &[hir::Local]) -> bool {
+        let declared = self.flow.locals();
+        let mut slots: Vec<hir::LocalId> = (0..known.len()).collect();
+        for (index, local) in declared.iter().enumerate().skip(known.len()) {
+            // A loop over a pack can declare one name more than once.
+            let earlier = declared[known.len()..index]
+                .iter()
+                .filter(|other| other.at == local.at)
+                .count();
+            let Some((kept, _)) = (known.iter().enumerate())
+                .filter(|(_, other)| other.at == local.at)
+                .nth(earlier)
+            else {
+                return false;
+            };
+            slots.push(kept);
+        }
+        let mut checked = Vec::new();
+        block_statements(value, &mut checked);
+        let mut blocks = Vec::new();
+        let mut waits = false;
+        read.walk_mut(&mut |part| match &mut part.kind {
+            ExprKind::Block { statements, .. } if !statements.is_empty() => {
+                statements.clear();
+                blocks.push(part.at);
+            }
+            // The remapping below leaves such a read as it is.
+            ExprKind::DeferredPresent(local) => waits |= *local >= known.len(),
+            _ => {}
+        });
+        if waits || !blocks.iter().eq(checked.iter().map(|(at, _)| at)) {
+            return false;
+        }
+        let bare = std::mem::replace(
+            read,
+            Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at),
+        );
+        let mut bare = [hir::Stmt::Expr(bare)];
+        hir::remap_locals(&mut bare, &slots);
+        let [hir::Stmt::Expr(bare)] = bare else {
+            return false;
+        };
+        *read = bare;
+        // `next_if` takes the next entry only where the test holds for it.
+        let mut checked = checked.into_iter().peekable();
+        read.walk_mut(&mut |part| {
+            let at = part.at;
+            if let ExprKind::Block { statements, .. } = &mut part.kind
+                && let Some((_, kept)) = checked.next_if(|(block, _)| *block == at)
+            {
+                *statements = kept.to_vec();
+            }
+        });
         true
     }
 
@@ -1783,6 +1846,44 @@ impl<'a> Typer<'a> {
         }
         Some(values)
     }
+}
+
+/// CTRL-10: the statements of each block in `value`, with where the block is,
+/// an outer one first. Blocks inside those statements are part of them.
+fn block_statements<'e>(value: &'e Expr, found: &mut Vec<(Location, &'e [hir::Stmt])>) {
+    // `()` as the error type: this walk never ends early.
+    let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+        let hir::Node::Expression(part) = node else {
+            return Ok(true);
+        };
+        let ExprKind::Block {
+            statements,
+            value: tail,
+            ..
+        } = &part.kind
+        else {
+            return Ok(true);
+        };
+        if statements.is_empty() {
+            return Ok(true);
+        }
+        found.push((part.at, statements.as_slice()));
+        if let Some(tail) = tail {
+            block_statements(tail, found);
+        }
+        Ok(false)
+    });
+}
+
+/// CTRL-10: whether `at` is in a statement before the value of a block that
+/// `node` holds.
+fn in_statement(node: &SourceUse, at: Location) -> bool {
+    at.file == node.at().file
+        && node.operations().filter(|part| part.block()).any(|block| {
+            block.tail().is_some_and(|tail| {
+                block.span().start <= at.span.start && at.span.end <= tail.span().start
+            })
+        })
 }
 
 /// An argument whose type has settled: its parameter, its value, and how it

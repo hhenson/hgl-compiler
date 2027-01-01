@@ -3336,6 +3336,8 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let settled = kept.is_some();
+        // Whether the value was read as the struct found so far.
+        let mut placed = !settled;
         let mut argument = match kept {
             Some(value) => hir::Argument {
                 parameter: Some(index),
@@ -3363,6 +3365,11 @@ impl<'a> Typer<'a> {
             if self.results.diagnostics.len() != reported || !self.may_widen(&argument.value.ty) {
                 self.take_back(mark, false);
                 argument = self.argument(Some(index), node, Some((slot, false)), takes);
+            } else {
+                placed = false;
+                if has_ordered_block(node) {
+                    self.retain_tails(node, &[]);
+                }
             }
         } else if !settled && self.results.diagnostics.len() == reported && has_ordered_block(node)
         {
@@ -3383,7 +3390,8 @@ impl<'a> Typer<'a> {
                 offers: (!waiting_for_part(self, &argument.value))
                     .then(|| argument.value.ty.clone()),
                 last: false,
-                ordered: false,
+                // GEN-2e: what it took from that struct is no type of its own.
+                ordered: placed && reads_by_place(self.env.program, node),
             });
         }
         argument
@@ -3476,15 +3484,7 @@ impl<'a> Typer<'a> {
         if !generic {
             return;
         }
-        let mut tails = Vec::new();
-        // The visitor stops at a tail that answers true: none does here.
-        branch_has_tail(node, |tail| {
-            if !tail.view().keyed() && !contextual_leaf(tail.view()) {
-                tails.push(tail.clone());
-            }
-            false
-        });
-        if tails.is_empty() || !self.may_reread() {
+        if placed_tails(node).is_empty() || !self.may_reread() {
             return;
         }
         let mark = self.mark();
@@ -3496,7 +3496,14 @@ impl<'a> Typer<'a> {
             .map(|report| report.primary.span)
             .collect();
         self.take_back(mark, false);
-        for tail in tails {
+        self.retain_tails(node, &lacking);
+    }
+
+    /// GEN-7, CTRL-10: keeps each tail of the block `node` whose type can turn
+    /// on its place, with what is known there. `lacking` is where one reported
+    /// that it has no type without its place.
+    fn retain_tails(&mut self, node: &SourceUse, lacking: &[hgl_source::Span]) {
+        for tail in placed_tails(node) {
             let own = tail.span();
             let lacks = lacking
                 .iter()
@@ -3512,7 +3519,7 @@ impl<'a> Typer<'a> {
 
     /// ERR-3, ERR-12, GEN-7: notes what is known where the block tail `node` of
     /// a generic graph is about to be read. Its block's scope has ended by the
-    /// time [`Self::retain_placed_tails`] keeps the tail.
+    /// time [`Self::retain_tails`] keeps the tail.
     pub(super) fn note_tail_facts(&mut self, node: &SourceUse) {
         if !self.modes.graph() || self.env.signature.generics.is_empty() {
             return;
@@ -3879,6 +3886,20 @@ pub(super) fn contextual_result(program: &Program, node: &SourceUse) -> bool {
                     generic_call(&tail)
                 })
             })
+}
+
+/// CTRL-10: the tails of `node` that can be read again in its place. A keyed
+/// literal and a leaf that only its place gives a type are settled apart.
+fn placed_tails(node: &SourceUse) -> Vec<SourceUse> {
+    let mut tails = Vec::new();
+    // The visitor stops at a tail that answers true: none does here.
+    branch_has_tail(node, |tail| {
+        if !tail.view().keyed() && !contextual_leaf(tail.view()) {
+            tails.push(tail.clone());
+        }
+        false
+    });
+    tails
 }
 
 /// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
