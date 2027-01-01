@@ -1,0 +1,133 @@
+module review.forwarded_positions
+
+# eval-run: compiler, 7 tests: the result of a selection is a fixed list that hgraph forwards part by part, with no record of its own #5344
+# TYPE-16e.1, CTRL-13, TIME-7, END-3: `removed` names the positions that lost their
+# value, behind an `if` or a `switch` as without one. No selector changes here.
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+# A text, as an equal set is no second tick.
+const fn named(gone: set<i64>) -> str {
+    let none: set<i64> = {,}
+    let first: set<i64> = {0,}
+    if gone == none { return "none" }
+    if gone == first { return "first" }
+    return "other"
+}
+
+fn pairs(cmd: i64) -> list<Pair, 2> {
+    inject out
+    when {
+        if cmd == 0 { out = [Pair(a: 1, b: 1), Pair(a: 2, b: 2)] }
+        if cmd == 1 { out = delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: {"a", "b"}), 1: delta<Pair>(b: 5)}) }
+        if cmd == 2 {
+            invalidate(out[0].a)
+            invalidate(out[0].b)
+            out[1].b = 5
+        }
+        if cmd == 3 { out = delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: {"a",})}) }
+    }
+}
+fn by_if(c: i64) -> list<Pair, 2> => if c >= 0 { pairs(c) } else { pairs(c + 1) }
+fn by_switch(c: i64) -> list<Pair, 2> {
+    switch c >= 0 {
+        case true: return pairs(c)
+        default: return pairs(c + 1)
+    }
+}
+
+fn lost(x: list<Pair, 2>) -> str { when modified(x) { return named(delta_value(x).removed) } }
+fn copy(x: list<Pair, 2>) -> list<Pair, 2> { when modified(x) { return delta_value(x) } }
+fn held(x: list<Pair, 2>) -> bool { when modified(x) { return valid(x[0]) } }
+
+fn lost_directly(c: i64) -> str => lost(pairs(c))
+fn lost_by_if(c: i64) -> str => lost(by_if(c))
+fn lost_by_switch(c: i64) -> str => lost(by_switch(c))
+fn held_by_if(c: i64) -> bool => held(copy(by_if(c)))
+fn held_by_switch(c: i64) -> bool => held(copy(by_switch(c)))
+
+test a_delta_takes_each_field {
+    assert eval lost_directly(c: [0, 1]) == ["none", "first"]
+    assert eval lost_by_if(c: [0, 1]) == ["none", "first"]
+    assert eval lost_by_switch(c: [0, 1]) == ["none", "first"]
+}
+test each_field_is_invalidated {
+    assert eval lost_directly(c: [0, 2]) == ["none", "first"]
+    assert eval lost_by_if(c: [0, 2]) == ["none", "first"]
+    assert eval lost_by_switch(c: [0, 2]) == ["none", "first"]
+}
+test a_copy_loses_the_position {
+    assert eval held_by_if(c: [0, 1]) == [true, false]
+    assert eval held_by_if(c: [0, 2]) == [true, false]
+    assert eval held_by_switch(c: [0, 1]) == [true, false]
+}
+# A position that keeps a field keeps its value.
+test one_field_is_taken {
+    assert eval lost_by_if(c: [0, 3]) == ["none", "none"]
+    assert eval held_by_if(c: [0, 3]) == [true, true]
+}
+
+fn rows(cmd: i64) -> list<list<i64, 2>, 2> {
+    when {
+        if cmd == 0 { return [[1, 1], [2, 2]] }
+        return delta<list<list<i64, 2>, 2>>(updated: {0: delta<list<i64, 2>>(removed: {0, 1}), 1: delta<list<i64, 2>>(updated: {1: 5})})
+    }
+}
+fn lost_rows(x: list<list<i64, 2>, 2>) -> str { when modified(x) { return named(delta_value(x).removed) } }
+fn rows_directly(c: i64) -> str => lost_rows(rows(c))
+fn rows_by_if(c: i64) -> str => lost_rows(if c >= 0 { rows(c) } else { rows(c + 1) })
+
+test a_row_of_a_fixed_list {
+    assert eval rows_directly(c: [0, 1]) == ["none", "first"]
+    assert eval rows_by_if(c: [0, 1]) == ["none", "first"]
+}
+
+# TIME-7: what was not held before, and one write adds and a later one takes, is
+# not in the delta. By itself it is no tick.
+fn passing(cmd: i64) -> list<list<i64>, 2> {
+    inject out
+    when {
+        if cmd == 0 { out[1] = [1] }
+        if cmd == 1 || cmd == 2 {
+            out[0] = [3]
+            invalidate(out[0])
+        }
+        if cmd == 1 { out[1] = [5] }
+        if cmd == 3 { out[0] = [4] }
+        if cmd == 4 {
+            invalidate(out[0])
+            out[1] = [6]
+        }
+    }
+}
+fn lost_lists(x: list<list<i64>, 2>) -> str { when modified(x) { return named(delta_value(x).removed) } }
+fn lists_directly(c: i64) -> str => lost_lists(passing(c))
+fn lists_by_if(c: i64) -> str => lost_lists(if c >= 0 { passing(c) } else { passing(c + 1) })
+
+test a_value_that_came_and_went {
+    assert eval lists_directly(c: [0, 1, 2, 3, 4]) == ["none", "none", _, "none", "first"]
+    assert eval lists_by_if(c: [0, 1, 2, 3, 4]) == ["none", "none", _, "none", "first"]
+}
+
+# The growing list in a position is forwarded whole. Its own positions are told too.
+fn nested(cmd: i64) -> list<list<Pair>, 2> {
+    when {
+        if cmd == 0 { return [[Pair(a: 1, b: 1), Pair(a: 2, b: 2)], [Pair(a: 3, b: 3)]] }
+        return delta<list<list<Pair>, 2>>(updated: {0: delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"a", "b"})})})
+    }
+}
+fn inner_lost(x: list<list<Pair>, 2>) -> bool {
+    when modified(x) {
+        return delta_value(x) == delta<list<list<Pair>, 2>>(updated: {0: delta<list<Pair>>(removed: {0,})})
+    }
+}
+fn nested_directly(c: i64) -> bool => inner_lost(nested(c))
+fn nested_by_if(c: i64) -> bool => inner_lost(if c >= 0 { nested(c) } else { nested(c + 1) })
+
+test a_position_of_a_growing_row {
+    assert eval nested_directly(c: [0, 1]) == [false, true]
+    assert eval nested_by_if(c: [0, 1]) == [false, true]
+}
