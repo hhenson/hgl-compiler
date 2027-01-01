@@ -377,6 +377,30 @@ fn optimisation_chooses_the_whole_profile() {
             packages.as_table().unwrap().clone()
         });
         assert_eq!(packages, expected, "{level:?}");
+
+        // A build holds Cargo to the same settings, in each package too: a
+        // package's own in the user's configuration would go before them.
+        let held = crate::manifests::settings(&output, Profile::of(level));
+        assert_eq!(held.path, "hgl-profile.toml");
+        let mut held: toml::Table = held.text.parse().unwrap();
+        let held = held["profile"][name].as_table_mut().unwrap();
+        let packages = held.remove("package").unwrap();
+        profile.remove("debug").unwrap();
+        assert_eq!(*held, profile, "{level:?}");
+        profile.remove("lto").unwrap();
+        profile.remove("panic").unwrap();
+        let mut expected = toml::Table::new();
+        for made in &output.crates {
+            expected.insert(made.name.clone(), toml::Value::Table(profile.clone()));
+        }
+        profile.insert("opt-level".to_string(), toml::Value::Integer(3));
+        for runtime in hgl_rust::runtime::CRATES {
+            expected.insert(
+                runtime.name.to_string(),
+                toml::Value::Table(profile.clone()),
+            );
+        }
+        assert_eq!(packages, toml::Value::Table(expected), "{level:?}");
     }
 }
 

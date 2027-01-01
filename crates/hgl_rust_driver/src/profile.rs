@@ -8,6 +8,16 @@ use std::fmt::Write as _;
 
 use hgl_driver::target::Optimisation;
 
+use crate::manifests::HEADER;
+
+/// The file of the workspace that holds Cargo to the profile, given to it with
+/// `--config`. Such a file goes before the environment, before the user's Cargo
+/// configuration files and before a manifest.
+pub(crate) const SETTINGS: &str = "hgl-profile.toml";
+
+/// The level of the carried crates: they are called in every cycle.
+pub(crate) const CARRIED_LEVEL: u8 = 3;
+
 /// The settings of a build, for every crate of the workspace. The carried
 /// crates have a level of their own in a build that is not a release build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,16 +94,28 @@ impl Profile {
         manifest.push_str("debug = \"line-tables-only\"\n");
     }
 
-    /// Cargo's options that choose the profile and hold it to its settings. A
-    /// Cargo configuration file or a variable such as
-    /// `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS` goes before a manifest, and
-    /// `--config` before both. A crate's own level in the manifest stays.
-    pub(crate) fn arguments(&self) -> Vec<String> {
-        let mut arguments = vec!["--profile".to_string(), self.name.to_string()];
+    /// The text of [`SETTINGS`] for a workspace of `packages`, each a name and
+    /// its level. Cargo takes a package's own settings before the profile's, so
+    /// each package has all that a package can have.
+    pub(crate) fn enforced<'a>(&self, packages: impl Iterator<Item = (&'a str, u8)>) -> String {
+        let mut text = format!("{HEADER}\n[profile.{}]\n", self.name);
         for (setting, value) in self.settings() {
-            arguments.push("--config".to_string());
-            arguments.push(format!("profile.{}.{setting}={value}", self.name));
+            // Writing to a `String` cannot fail.
+            let _ = writeln!(text, "{setting} = {value}");
         }
-        arguments
+        for (package, level) in packages {
+            let own = Self {
+                opt_level: level,
+                ..*self
+            };
+            let _ = writeln!(text, "\n[profile.{}.package.{package}]", self.name);
+            for (setting, value) in own.settings() {
+                // Cargo has these two for a whole build only.
+                if !matches!(setting, "lto" | "panic") {
+                    let _ = writeln!(text, "{setting} = {value}");
+                }
+            }
+        }
+        text
     }
 }

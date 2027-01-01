@@ -11,7 +11,7 @@ use hgl_rust::runtime::OLDEST_RUST;
 use hgl_rust::{PROGRAM, TARGET};
 use serde_json::Value;
 
-use crate::profile::Profile;
+use crate::profile::{Profile, SETTINGS};
 
 /// A successful build.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,7 +69,8 @@ pub(crate) fn build(
 /// absolute one Cargo would read a `{` as the start of a variable.
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
-/// `cargo build` of the workspace in `directory` with `profile`.
+/// `cargo build` of the workspace in `directory` with `profile`, whose file
+/// [`SETTINGS`] is there.
 pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Profile) -> Command {
     let mut command = Command::new("cargo");
     command
@@ -82,7 +83,7 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Pro
         .args(OWN_BUILD_DIRECTORY)
         // We run the executable here.
         .args(["--target", "host-tuple"])
-        .args(profile.arguments())
+        .args(["--profile", profile.name, "--config", SETTINGS])
         // Even empty, the highest-priority flags mask Cargo's build and target flags.
         .env("CARGO_ENCODED_RUSTFLAGS", "");
     if let Some(jobs) = jobs {
@@ -422,12 +423,10 @@ mod tests {
     /// number of jobs does reach Cargo.
     #[test]
     fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
-        let dev: &[&str] = &["lto=false", "debug-assertions=true"];
-        let release: &[&str] = &["lto=true", "debug-assertions=false", "codegen-units=1"];
-        for (optimisation, name, level, others) in [
-            (Optimisation::None, "dev", 0, dev),
-            (Optimisation::Normal, "dev", 2, dev),
-            (Optimisation::Full, "release", 3, release),
+        for (optimisation, name) in [
+            (Optimisation::None, "dev"),
+            (Optimisation::Normal, "dev"),
+            (Optimisation::Full, "release"),
         ] {
             let profile = Profile::of(optimisation);
             let command = command(Path::new("/w"), NonZeroUsize::new(3), profile);
@@ -439,22 +438,11 @@ mod tests {
                 OWN_BUILD_DIRECTORY,
                 ["--target", "host-tuple"],
                 ["--profile", name],
+                ["--config", "hgl-profile.toml"],
             ] {
                 assert!(
                     arguments.windows(2).any(|two| two == expected),
                     "{expected:?}"
-                );
-            }
-            // What a configuration file or a variable could change otherwise.
-            let level = format!("opt-level={level}");
-            let every = [level.as_str(), "panic=\"unwind\"", "overflow-checks=true"];
-            for setting in every.iter().chain(others) {
-                let setting = format!("profile.{name}.{setting}");
-                assert!(
-                    arguments
-                        .windows(2)
-                        .any(|two| two == ["--config", setting.as_str()]),
-                    "{setting}"
                 );
             }
             assert!(command.get_envs().any(|(key, value)| {
@@ -490,17 +478,24 @@ mod tests {
         fs::create_dir_all(directory.join("src")).unwrap();
         fs::write(
             directory.join("Cargo.toml"),
-            "[package]\nname = \"hgl_program\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            "[workspace]\n[package]\nname = \"hgl_program\"\nversion = \"0.0.0\"\n\
+             edition = \"2024\"\n[dependencies]\nhgl_engine = { path = \"engine\" }\n",
         )
         .unwrap();
+        fs::create_dir_all(directory.join("engine/src")).unwrap();
+        fs::write(
+            directory.join("engine/Cargo.toml"),
+            "[package]\nname = \"hgl_engine\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(directory.join("engine/src/lib.rs"), "").unwrap();
         fs::write(
             directory.join("src/main.rs"),
             "#[cfg(not(panic = \"unwind\"))] compile_error!(\"unwinding required\");\nfn main() {}\n",
         )
         .unwrap();
         fs::create_dir(scratch.path().join(".cargo")).unwrap();
-        fs::write(
-            scratch.path().join(".cargo/config.toml"),
+        let mut ambient = String::from(
             r#"[build]
 target = "not-a-target"
 rustflags = ["--invalid-build-flag"]
@@ -521,8 +516,17 @@ lto = "off"
 overflow-checks = false
 debug-assertions = true
 "#,
-        )
-        .unwrap();
+        );
+        // Cargo takes a package's own settings before the profile's.
+        for (name, asserts) in [("dev", false), ("release", true)] {
+            for package in ["hgl_program", "hgl_engine"] {
+                ambient.push_str(&format!(
+                    "\n[profile.{name}.package.{package}]\nopt-level = 1\ncodegen-units = 7\n\
+                     overflow-checks = false\ndebug-assertions = {asserts}\n"
+                ));
+            }
+        }
+        fs::write(scratch.path().join(".cargo/config.toml"), ambient).unwrap();
         for (by_variable, optimisation, level) in [
             (false, Optimisation::None, "0"),
             (true, Optimisation::None, "0"),
@@ -531,7 +535,14 @@ debug-assertions = true
             (false, Optimisation::Full, "3"),
             (true, Optimisation::Full, "3"),
         ] {
-            let mut command = command(&directory, None, Profile::of(optimisation));
+            let profile = Profile::of(optimisation);
+            let packages = [("hgl_program", profile.opt_level), ("hgl_engine", 3)];
+            fs::write(
+                directory.join(SETTINGS),
+                profile.enforced(packages.into_iter()),
+            )
+            .unwrap();
+            let mut command = command(&directory, None, profile);
             if by_variable {
                 command
                     .env("CARGO_BUILD_TARGET", "also-not-a-target")
@@ -553,18 +564,24 @@ debug-assertions = true
             let output = command.output().unwrap();
             let printed = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{printed}");
-            // Cargo says what it compiled the program with.
+            // Cargo says what it compiled each crate with.
             let messages = String::from_utf8(output.stdout.clone()).unwrap();
             let messages = messages.lines().map(serde_json::from_str::<Value>);
-            let made = messages
-                .map(Result::unwrap)
-                .find(|message| message["reason"] == "compiler-artifact")
-                .unwrap();
-            let used = &made["profile"];
-            assert_eq!(used["opt_level"], level, "{used}");
-            assert_eq!(used["overflow_checks"], true, "{used}");
-            let asserts = optimisation != Optimisation::Full;
-            assert_eq!(used["debug_assertions"], asserts, "{used}");
+            let messages: Vec<_> = messages.map(Result::unwrap).collect();
+            for (name, level) in [("hgl_program", level), ("hgl_engine", "3")] {
+                let made = messages
+                    .iter()
+                    .find(|message| {
+                        message["reason"] == "compiler-artifact"
+                            && message["target"]["name"] == name
+                    })
+                    .unwrap();
+                let used = &made["profile"];
+                assert_eq!(used["opt_level"], level, "{name}: {used}");
+                assert_eq!(used["overflow_checks"], true, "{name}: {used}");
+                let asserts = optimisation != Optimisation::Full;
+                assert_eq!(used["debug_assertions"], asserts, "{name}: {used}");
+            }
             let said = Said::read(&output.stdout, &output.stderr);
             assert!(
                 Command::new(said.executable.unwrap())
@@ -604,6 +621,8 @@ debug-assertions = true
                 fs::write(directory.join("Cargo.toml"), manifest).unwrap();
                 let main = format!("fn main() {{ print!(\"{{}}\", \"{name}\"); }}\n");
                 fs::write(directory.join("src/main.rs"), main).unwrap();
+                let settings = Profile::of(Optimisation::None).enforced([(PROGRAM, 0)].into_iter());
+                fs::write(directory.join(SETTINGS), settings).unwrap();
                 (name, directory)
             });
             let build = |directory: &Path| {
