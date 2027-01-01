@@ -182,6 +182,15 @@ impl<'a> Typer<'a> {
         ) else {
             return false;
         };
+        if self.report_inferred_pack_branches(
+            signature,
+            (arguments, contextual),
+            type_packs,
+            &found,
+        ) {
+            call.kind = ExprKind::Unread;
+            return true;
+        }
         if !unsupplied.is_empty() {
             for &index in &unsupplied {
                 found[index] = None;
@@ -415,6 +424,56 @@ impl<'a> Typer<'a> {
             crate::values::arguments::CheckedArguments::Settled,
         );
         true
+    }
+
+    /// CTRL-10, CTRL-13, EXPR-9: each value that supplies a pack entry
+    /// must have a type on its own. A trial read's recovery type cannot
+    /// supply context that hides a disagreement between its branches.
+    fn report_inferred_pack_branches(
+        &mut self,
+        signature: &Signature,
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        provisional: &[hir::TypePackArgument],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let before = self.results.diagnostics.len();
+        let rule = self.conditional_rule();
+        for source in contextual {
+            let Some(index) = arguments[source.position]
+                .parameter
+                .and_then(|slot| type_pack(&signature.parameters[slot], &signature.generics))
+            else {
+                continue;
+            };
+            // Settlement keeps the pack placeholder when values supply
+            // its entries. A complete tuple supplies a tuple binding.
+            if !matches!(found[index], Some(Argument::Type(Type::Unknown)))
+                || !provisional
+                    .iter()
+                    .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+            {
+                continue;
+            }
+            let Some(node) = self.contextual_source(source.at) else {
+                continue;
+            };
+            // CTRL-10: blocks pass through the type of their tail.
+            // Read the whole argument so names in the block stay in scope.
+            let mut tail = node.ungrouped();
+            while let Some(value) = tail.tail().filter(|_| tail.block()) {
+                tail = value.ungrouped();
+            }
+            if !tail.conditional() {
+                continue;
+            }
+            self.index_instance_locals();
+            let previous = self.replay_facts(source);
+            self.report_without_context(&node, before, |report| {
+                report.code.as_str() == codes::TYPE_MISMATCH && report.rule == Some(rule)
+            });
+            self.flow.replace_facts(previous);
+        }
+        self.results.diagnostics.len() != before
     }
 
     /// GEN-2, FN-17: in parameter order, let each callback decide its

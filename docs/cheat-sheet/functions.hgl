@@ -541,3 +541,15 @@ const fn unresolved_sign() -> f64 {
     # expect-error(type, "generic.unresolved")
     return reciprocal()
 }
+
+# FN-8, CTRL-10, CTRL-13, EXPR-9: each argument supplies the type of its pack entry.
+const fn keep_values<...As{1:*}>(values: ...As) -> bool => true
+operator pack_condition<T>(input: T) -> bool
+impl const fn pack_condition<T>(input: T) -> bool => true
+impl fn pack_condition(input: i64) -> bool { when { return input > 0 } }
+fn pack_from_branch<T>(const input: T) -> bool {
+    let chosen = if pack_condition(input) { 1 }
+    return keep_values(1, if true { [1.5] } else { [chosen] })
+}
+# expect-error(type, "type.mismatch")
+fn incompatible_pack_branch() -> bool => pack_from_branch(1)
