@@ -187,6 +187,9 @@ pub(super) struct TrialFacts<'a> {
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
     pub(super) used_value_type: Option<&'a Cell<bool>>,
+    /// GEN-10f: the field's type that the name of an `each` stands for, where
+    /// the part to judge is in the body of that `each`.
+    pub(super) field: Option<(&'a TokenSite, &'a Type)>,
     /// The part of the condition to judge, where not the whole of it.
     pub(super) part: Option<&'a SourceUse>,
     /// GEN-45: the part is from the independent order condition.
@@ -668,7 +671,7 @@ impl<'a> Typer<'a> {
             &Told {
                 named_types: &[],
                 reads: trial.reads,
-                field: None,
+                field: trial.field,
                 stated: trial.stated,
                 stated_entries: trial.stated_entries,
                 deferred: trial.deferred,

@@ -507,7 +507,7 @@ impl<'a> Typer<'a> {
         let report = match (outside, held) {
             (Some(None), _) => return true,
             (Some(Some(report)), _) => report,
-            (None, Some(false)) => unmet(program, callee, at, &condition),
+            (None, Some(false)) => self.unmet_with_field(callee, at, &condition, (generics, packs)),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance. A
             // call rejected already is not told of the bound too (ERR-9).

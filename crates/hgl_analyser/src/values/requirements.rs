@@ -42,6 +42,7 @@ mod pack_keys;
 mod pack_predicates;
 mod part_reads;
 mod reflected_types;
+mod refused_field;
 mod rejections;
 mod solving;
 mod stated;
@@ -795,7 +796,7 @@ impl<'a> Typer<'a> {
         }
         match held {
             Some(false) => {
-                let mut report = unmet(program, callee, at, &condition);
+                let mut report = self.unmet_with_field(callee, at, &condition, (generics, &[]));
                 // GEN-16: the test that began at this call's requirement
                 // left a candidate out as a repeat: the report names the
                 // candidate and the requirement that came back to it.
@@ -1203,7 +1204,10 @@ impl<'a> Typer<'a> {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
+            Some(false) => {
+                let report = self.unmet_with_field(callee, at, &condition, given);
+                rejected(self, report)
+            }
             None if self.passes_own_on(generics, type_packs) => {
                 return self.check_stated_requirements(
                     at,
@@ -1667,7 +1671,7 @@ impl<'a> Typer<'a> {
             return;
         }
         if refused {
-            let report = unmet(program, callee, at, &condition);
+            let report = self.unmet_with_field(callee, at, &condition, given);
             self.reject(report, callee, generics, type_packs);
             return;
         }

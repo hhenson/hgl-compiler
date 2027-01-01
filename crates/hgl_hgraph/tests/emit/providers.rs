@@ -217,7 +217,10 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
             ),
             of("5:22", "candidate `weld`"),
             of("7:11", "function `tick` (temporal)"),
-            of("8:17", "function `same` (generic)"),
+            of(
+                "8:17",
+                "function `same` (a parameter of a generic type, `value`)"
+            ),
             of("9:17", "function `change` (a `var` parameter, `value`)"),
             of("10:17", "function `change_it` (a `var` parameter, `value`)"),
             of(
@@ -256,6 +259,129 @@ namespace hgl_native::mixed_hgl::n_
 }
 "
     );
+}
+
+/// NATIVE-7: a generic function is one for every type, and takes the description
+/// of each before its own parameters. The rest of what can be generic is left out.
+#[test]
+fn a_header_gives_a_generic_function_descriptions() {
+    let (found, reported) = provided(&[(
+        "shapes.hgl",
+        "module demo.shapes\n\
+         struct Point { x: i64 }\n\
+         native const fn outline<R>() -> str requires R in struct\n\
+         native const fn both<A, B>(left: str, at: Point) -> i64\n\
+         native const fn made<R>(line: str) -> R\n\
+         native const fn each<R>(values: list<R>) -> i64\n\
+         native const fn sized<const n: i64>() -> i64\n\
+         native const fn all<...Ts>() -> i64\n",
+    )]);
+    let of = |place: &str, what: &str| {
+        format!(
+            "shapes.hgl:{place} the hgraph target does not write a provider of the native \
+             function {what} yet"
+        )
+    };
+    assert_eq!(
+        reported,
+        [
+            of("5:17", "`made` (a generic result, `R`)"),
+            of("6:17", "`each` (a parameter of a generic type, `values`)"),
+            of("7:17", "`sized` (a `const` generic parameter, `n`)"),
+            of("8:17", "`all` (a pack, `Ts`)"),
+        ]
+    );
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    let text = &provider.text;
+    assert_eq!(marked(text.as_bytes()), Some(7));
+    for line in [
+        "#include <hglrt/described.h>\n",
+        "\n::hgraph::Str outline_hgl(const ::hglrt::description& R_hgl);\n",
+        "\n::hgraph::Int both_hgl(const ::hglrt::description& A_hgl, const ::hglrt::description& \
+         B_hgl, const ::hgraph::Str& left_hgl, const ::hgl_native::demo_hgl::shapes_hgl::n_::\
+         Point_hgl& at_hgl);\n",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+}
+
+/// NATIVE-7, TYPE-6, TYPE-9: a call gives a constant of its unit. Each type is
+/// described once, and one that holds itself names its own.
+#[test]
+fn a_call_gives_the_description_of_its_type() {
+    let source = "module demo.shapes\n\
+         native const fn outline<R>() -> str requires R in struct\n\
+         enum Side { buy, sell = 5 }\n\
+         struct Node {\n    side: Side = .buy\n    price: atomic<f64>\n    next: Node?\n}\n\
+         test one { assert outline<Node>() == outline<Node>() }\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let unit = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("constinit const ::hglrt::description "))
+        .expect("a unit holds the description");
+    for (line, count) in [
+        ("extern const ::hglrt::description hgl_described_0_;\n", 1),
+        (
+            "const ::hglrt::description::field hgl_described_0_fields_[] = {\n    \
+             {\"side\", hgl_described_1_, true},\n    \
+             {\"price\", hgl_described_2_, false},\n    \
+             {\"next\", hgl_described_3_, false},\n};\n\
+             constinit const ::hglrt::description hgl_described_0_{.kind = \
+             ::hglrt::kind::structure, .text = \"Node\", .fields = hgl_described_0_fields_};\n",
+            1,
+        ),
+        ("{.kind = ::hglrt::kind::f64, .text = \"f64\"};\n", 1),
+        (
+            "hgl_described_3_{.kind = ::hglrt::kind::nullable, .text = \"Node?\", .inner = \
+             &hgl_described_0_};\n",
+            1,
+        ),
+        ("    {\"sell\", 5},\n", 1),
+        ("outline_hgl>(::hgl_described_0_)", 2),
+    ] {
+        assert_eq!(
+            unit.text.matches(line).count(),
+            count,
+            "{line} in {}",
+            unit.text
+        );
+    }
+}
+
+/// NATIVE-7: a type with no description is refused at the call, with the path
+/// of the field that has it, where the function's own `requires` admits it.
+#[test]
+fn a_type_with_no_description_is_refused_with_its_path() {
+    for (name, subject) in [
+        ("Fill", "`Fill.legs[].zone` is a `timezone`, which"),
+        ("Book", "`keys(Book.rows)[]` is a `timezone`, which"),
+        ("Pair", "`Pair.both[1]` is a `set<i64>`, which"),
+        ("timezone", "`timezone`"),
+        // TYPE-3: the abstract struct itself has no value.
+        ("Event", "`Event`"),
+    ] {
+        let source = format!(
+            "module demo.shapes\n\
+             native const fn outline<R>() -> str\n\
+             abstract struct Event {{ at: datetime }}\n\
+             struct Leg {{\n    price: f64\n    zone: timezone?\n}}\n\
+             struct Fill {{ legs: list<Leg> }}\n\
+             struct Book {{ rows: dict<timezone, i64> }}\n\
+             struct Pair {{ both: tuple<i64, set<i64>> }}\n\
+             test one {{ assert outline<{name}>() == \"\" }}\n"
+        );
+        let (said, output) = written(&source, kept());
+        let wanted = format!(
+            "the hgraph target does not write the native function `outline` for this type \
+             ({subject} has no description for a native function) yet"
+        );
+        assert_eq!(said, [wanted]);
+        assert!(output.tests[0].blocked.is_some());
+    }
 }
 
 /// SVC-30, CSVC-9: the class of an adaptor that offers and takes nothing, as
