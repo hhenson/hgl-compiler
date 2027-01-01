@@ -109,6 +109,7 @@ mod channels;
 mod const_inputs;
 mod constant;
 mod constant_terms;
+mod constant_values;
 pub mod core_base;
 mod cycles;
 mod declared;
@@ -166,7 +167,7 @@ mod written_use;
 // can only be written in its own crate.
 pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
-pub use constant::ConstantTypes;
+pub use constant_values::ConstantTypes;
 pub use core_base::CoreBase;
 pub use instance::{DefaultInputs, InstanceDefaults};
 pub use layout_queries::LayoutChecks;

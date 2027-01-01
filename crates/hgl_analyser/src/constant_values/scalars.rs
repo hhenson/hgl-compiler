@@ -1,5 +1,5 @@
-//! Scalar operations for the analyser's constant reader (layer 5).
-//! The reader supplies operands. These helpers handle unary operations,
+//! Scalar operations on constant values (layer 5).
+//! The caller supplies operands. These helpers handle unary operations,
 //! date and duration arithmetic, and comparisons of constant values.
 
 use crate::hir::{BinaryOperator, Temporal, UnaryOperator};
@@ -270,5 +270,75 @@ fn mixed(whole: i64, real: f64) -> std::cmp::Ordering {
     match whole.cmp(&floor_whole) {
         Ordering::Equal if real > floor => Ordering::Less,
         order => order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OPS-10: a duration times or divided by an `f64` is the exact
+    /// result rounded to the microsecond, a tie to the even one. The
+    /// cases are those of the runtime library
+    /// (`runtime/hgraph/tests/temporal_tests.cpp`), so that a constant
+    /// has the value its expression has when the program runs.
+    #[test]
+    fn a_duration_is_scaled_by_a_fraction_exactly() {
+        const S: i64 = 1_000_000;
+        let tiny = f64::from_bits(1);
+        for (count, factor, product) in [
+            (10 * S, 0.5, Some(5 * S)),
+            (1, 0.5, Some(0)),
+            (3, 0.5, Some(2)),
+            (5, 0.5, Some(2)),
+            (-3, 0.5, Some(-2)),
+            (3, -0.5, Some(-2)),
+            (-5, -0.5, Some(2)),
+            // No tie: the `f64` 0.1 is a little more than a tenth.
+            (5, 0.1, Some(1)),
+            (S, 1.5, Some(1_500_000)),
+            (1, tiny, Some(0)),
+            (i64::MIN, tiny, Some(0)),
+            (1, -0.0, Some(0)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 1.0, Some(i64::MAX)),
+            (1, 2f64.powi(62), Some(1 << 62)),
+            (S, f64::INFINITY, None),
+            (0, f64::NAN, None),
+            (i64::MIN, -1.0, None),
+            (1, 2f64.powi(63), None),
+            (-1, 2f64.powi(63), Some(i64::MIN)),
+            (S, 1e300, None),
+        ] {
+            assert_eq!(
+                scaled_duration(count, factor),
+                product,
+                "{count} * {factor}"
+            );
+        }
+        for (count, divisor, quotient) in [
+            (5 * S, 2.0, Some(2_500_000)),
+            (3, 2.0, Some(2)),
+            (1, 3.0, Some(0)),
+            (1, 1e300, Some(0)),
+            (-3, 0.5, Some(-6)),
+            (1, 2f64.powi(-62), Some(1 << 62)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 2f64.powi(63), Some(1)),
+            (i64::MIN, 2f64.powi(64), Some(0)),
+            (0, tiny, Some(0)),
+            (1, 2f64.powi(-63), None),
+            (S, tiny, None),
+            (S, f64::INFINITY, None),
+            (S, f64::NAN, None),
+            (5 * S, 0.0, None),
+            (5 * S, -0.0, None),
+        ] {
+            assert_eq!(
+                divided_duration(count, divisor),
+                quotient,
+                "{count} / {divisor}"
+            );
+        }
     }
 }

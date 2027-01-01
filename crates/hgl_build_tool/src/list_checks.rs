@@ -128,6 +128,7 @@ const STATIC: &[Check] = &[
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
+            "list_checks::the_constant_reader_only_shrinks",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
@@ -337,6 +338,22 @@ const PINS: &[Check] = &[
         program: Program::Test("check"),
         tests: &["each_conformance_pack_is_its_own_module"],
     },
+];
+
+/// The analyser's reader of constants from source, by file under
+/// `crates/hgl_analyser/src`, with its lines (#5554). The evaluator of typed code
+/// replaces it, so a count only falls: a change that lowers one lowers its row,
+/// and one that deletes a file deletes its row. New code goes elsewhere. Files below
+/// `constant/tests` are not counted.
+#[cfg(test)]
+const CONSTANT_READER: &[(&str, usize)] = &[
+    ("constant.rs", 4447),
+    ("constant/computed.rs", 2246),
+    ("constant/configuration.rs", 212),
+    ("constant/left_out.rs", 374),
+    ("constant/operator_calls.rs", 795),
+    ("constant/parts.rs", 2668),
+    ("constant/refusals.rs", 209),
 ];
 
 /// Which checks to run.
@@ -563,6 +580,38 @@ fn static_tests_are_those_of_the_one_program() {
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
     assert!(static_tests("rust-lib-hgl_engine").len() > 1);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
+}
+
+/// Each row of [`CONSTANT_READER`] is exactly what its file holds.
+#[test]
+fn the_constant_reader_only_shrinks() -> Result<()> {
+    let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser/src");
+    let mut files = vec![source.join("constant.rs")];
+    for entry in walkdir::WalkDir::new(source.join("constant")) {
+        let path = entry?.into_path();
+        let tests = path.strip_prefix(&source)?.starts_with("constant/tests");
+        if !tests && path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    let mut actual = BTreeMap::new();
+    for path in files {
+        let lines = std::fs::read_to_string(&path)?.lines().count();
+        // A path's parts are joined by `/` on every host.
+        let parts = path.strip_prefix(&source)?.iter();
+        let parts: Vec<_> = parts.map(|part| part.to_string_lossy()).collect();
+        actual.insert(parts.join("/"), lines);
+    }
+    let rows: BTreeMap<_, _> = CONSTANT_READER
+        .iter()
+        .map(|(file, lines)| ((*file).to_owned(), *lines))
+        .collect();
+    assert_eq!(
+        actual, rows,
+        "the lines of the constant reader (left) differ from CONSTANT_READER (right): lower a \
+         row to what its file holds, and put code that would raise one elsewhere (#5554)"
+    );
+    Ok(())
 }
 
 #[test]
