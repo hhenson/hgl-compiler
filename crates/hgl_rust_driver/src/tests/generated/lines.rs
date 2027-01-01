@@ -8,7 +8,7 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn streams_and_failures_are_those_of_hgraph() {
-    let source = include_str!("../../../tests/goldens/lines.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/lines.hgl");
     let directory = scratch();
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);

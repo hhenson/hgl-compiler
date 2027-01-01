@@ -86,7 +86,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_analyser",
         program: Program::Test("layers"),
-        tests: &["the_analyser_matches_its_layer_table"],
+        tests: &[
+            "the_analyser_matches_its_layer_table",
+            "test_crates::the_tests_of_a_stage_do_not_build_a_later_one",
+        ],
     },
     Check {
         krate: "hgl_analyser",

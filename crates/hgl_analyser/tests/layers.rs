@@ -17,6 +17,9 @@
 //! makes the counts and `table` compares everything with the table. This file runs
 //! them and tests them on small sources written in the test itself.
 //!
+//! `test_crates` is a guard of its own: it holds the crates that the tests of the
+//! analyser and its neighbours build (#5591).
+//!
 //! To write a table after a change, run
 //! `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`.
 
@@ -29,6 +32,8 @@ mod model;
 mod resolve;
 #[path = "layers/table.rs"]
 mod table;
+#[path = "layers/test_crates.rs"]
+mod test_crates;
 #[path = "layers/walk.rs"]
 mod walk;
 
