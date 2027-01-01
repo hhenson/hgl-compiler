@@ -36,7 +36,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed};
+use crate::collections::{Entries, Keyed, nested};
 use crate::composites::{self, PATH, Shape, nullable_scalar, together};
 use crate::names::ProgramNames;
 use crate::natives;
@@ -373,8 +373,14 @@ impl Writer<'_> {
                 let Shape::List(_, length) = shape else {
                     return Err(PART);
                 };
-                let Some(Simple::Int(index)) = index.simple() else {
-                    return Err("a part of a connection at an index that is no literal");
+                let index = match index.simple() {
+                    Some(Simple::Int(index)) => index,
+                    // FN-3, CTRL-15: a value of the graph, such as the name of a loop.
+                    Some(Simple::Local(local)) => {
+                        let of = base();
+                        return Ok(self.part_at(&of, length, local, at));
+                    }
+                    _ => return Err("a part of a connection at an index that is no literal"),
                 };
                 let length = i64::try_from(length).map_err(|_| PART)?;
                 let place = if index < 0 { index + length } else { index };
@@ -385,6 +391,18 @@ impl Writer<'_> {
             }
             _ => Err(PART),
         }
+    }
+
+    /// EXPR-3, EXPR-7: the element of `of`, a list of `length` connections, at the index
+    /// that `local` holds as the graph is built. One outside the list fails that.
+    fn part_at(&mut self, of: &str, length: usize, local: usize, at: Location) -> String {
+        self.piece.engine.insert("Place");
+        let (index, at) = (self.locals[local].clone(), place_of(self, at));
+        format!(
+            "{of}[match {PATH}::place_of({length}, {index}) {{ Some(place) => place, None => {{ \
+             wiring.fail(::hgl_engine::Fault::new(\"value.index_out_of_range\", {at})); {} }} }}]",
+            self.abort
+        )
     }
 
     /// TYPE-9: the node that publishes a part of the connection `of` at each
@@ -537,6 +555,7 @@ impl Writer<'_> {
             None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
                 entries_replay(&entries, "")
             }
+            None if let Some(nested) = nested(ty) => format!("wiring.silent::<{nested}>()"),
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
     }
@@ -548,6 +567,13 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
     ) -> Result<String, &'static str> {
+        // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
+        // connection is one of the `V`.
+        if !matches!(ty, Type::Nullable(_))
+            && let Some(plain) = value.payload()
+        {
+            return self.constant(&plain, ty, at);
+        }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
@@ -564,6 +590,12 @@ impl Writer<'_> {
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
+        // EXPR-9: a set or a dictionary that is written out.
+        if let Operand::Value { value, .. } = value
+            && let Some(made) = self.keyed_constant(&value.value, ty)
+        {
+            return Ok(made);
+        }
         let given = value.fitted_literal().or_else(|| value.simple());
         // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
         if let Type::Nullable(payload) = ty
@@ -574,7 +606,8 @@ impl Writer<'_> {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
-            let made = self.constant(value, payload, at)?;
+            let plain = value.payload();
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {

@@ -21,7 +21,7 @@ use crate::wiring::{Selector, Wire, Wiring};
 
 mod result;
 use result::Told;
-pub use result::{BranchResult, BranchWires};
+pub use result::{BranchResult, BranchWires, Single};
 
 /// One fully linked child, in construction order.
 pub(crate) struct Branch<V: BranchResult> {
@@ -151,15 +151,17 @@ impl<K> State<K> {
 }
 
 impl<K: Selector, V: BranchResult> Host<K, V> {
+    /// What a path says of this selection.
+    fn step(&self, key: &K) -> Step {
+        Step {
+            node: self.desc,
+            key: key.name(),
+        }
+    }
+
     /// ERR-4. Preserve the inner node and prepend this selection.
     fn inside(&self, mut failure: Box<Failure>, key: &K) -> Box<Failure> {
-        failure.path.steps.insert(
-            0,
-            Step {
-                node: self.desc,
-                key: key.name(),
-            },
-        );
+        failure.path.steps.insert(0, self.step(key));
         failure
     }
 
@@ -169,6 +171,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         };
         let branch = &self.branches[index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
+        let failed_stops = cx.given().failed_stops();
         let stopped = whole::end(
             &branch.plan,
             region,
@@ -177,6 +180,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             own.started_walk,
             &own.storage.unseen,
         );
+        cx.given().stops_inside(failed_stops, || self.step(&key));
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok()
@@ -236,7 +240,9 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
+        let failed_stops = cx.given().failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
+            cx.given().stops_inside(failed_stops, || self.step(key));
             own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -288,6 +294,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             started_walk: own.started_walk,
             walking: &mut own.walking,
         };
+        let failed_stops = cx.given().failed_stops();
         let walked = child.walk(
             plan,
             host,
@@ -301,6 +308,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
+        cx.given().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
     }
 }

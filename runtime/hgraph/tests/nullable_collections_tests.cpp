@@ -4,6 +4,7 @@
 // writer publishes what its command says, and a reader keeps what it saw at each wake.
 #include "core_nodes.h"
 
+#include <hglrt/made.h>
 #include <hglrt/nullable_collections.h>
 
 #include <doctest/doctest.h>
@@ -297,7 +298,7 @@ TEST_CASE_TEMPLATE("a collection taken as its nullable passes each publication o
     seen<Form>.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
         auto row = hgraph::wire<WriteCollection<S>>(wiring, replayed(wiring, Dense<i64>{first_, change_}));
-        hgraph::wire<Read<Form>>(wiring, hglrt::as_nullable<S>(row));
+        hgraph::wire<Read<Form>>(wiring, hglrt::as_nullable<S>(wiring, row));
     });
     CHECK(seen<Form> == std::vector<Seen<Form>>{
                             tick<S>(start, T::first(), T::given()),

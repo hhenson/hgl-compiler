@@ -226,6 +226,57 @@ pub fn entries<'a>(of: &Type, value: &'a Expr) -> Option<Entries<'a>> {
     Some(entries)
 }
 
+/// What a cell of the trace of a list that grows publishes, where that is written out.
+#[derive(Debug)]
+pub enum Positions<'a> {
+    /// The list of these elements.
+    Whole(Vec<&'a Expr>),
+    /// A change (TYPE-16e).
+    Delta {
+        /// The positions that come, each with its value.
+        updated: Vec<(&'a Expr, &'a Expr)>,
+        /// Those that lose their value.
+        removed: Vec<&'a Expr>,
+        /// The new size, or below zero a count to reduce the list by.
+        size: Option<Box<Expr>>,
+    },
+}
+
+/// The same as [`entries`] for a list whose size is not in its type: a whole value or a
+/// change. `None` where it is not written out.
+pub fn positions(value: &Expr) -> Option<Positions<'_>> {
+    let arguments = match &value.kind {
+        ExprKind::Sequence(elements) => return Some(Positions::Whole(elements.iter().collect())),
+        ExprKind::Delta { arguments } => arguments,
+        _ => return None,
+    };
+    let (mut updated, mut removed, mut size) = (Vec::new(), Vec::new(), None);
+    for argument in arguments {
+        // TYPE-16c: the properties of a list's delta, in their order.
+        match (argument.parameter?, &argument.value.kind) {
+            (0, ExprKind::Pairs(entries)) => {
+                updated = entries.iter().map(|(at, element)| (at, element)).collect();
+            }
+            (1, ExprKind::Sequence(positions)) => removed = positions.iter().collect(),
+            // A null says that the size stays. The property is an `i64?`, and the count that
+            // is written for it an `i64` (TYPE-14).
+            (2, ExprKind::Literal(Value::Null)) => {}
+            (2, _) => {
+                size = Some(Box::new(Expr {
+                    widened: false,
+                    ..argument.value.clone()
+                }));
+            }
+            _ => return None,
+        }
+    }
+    Some(Positions::Delta {
+        updated,
+        removed,
+        size,
+    })
+}
+
 /// The fields that `arguments` give, each with its name and its type.
 fn named<'a>(
     fields: Vec<(&hgl_analyser::Member, Type)>,
@@ -279,6 +330,19 @@ impl Operand {
             Operand::Default { value, .. } => literal(&value.value),
             _ => None,
         }
+    }
+
+    /// TYPE-14: the `T` itself, where this ordinary `T` is taken as a `T?`. `None` for
+    /// any other operand.
+    pub fn payload(&self) -> Option<Operand> {
+        let mut payload = self.clone();
+        let value = match &mut payload {
+            Operand::Value { value } => &mut value.value,
+            Operand::Default { value, .. } => &mut value.value,
+            _ => return None,
+        };
+        // `take` leaves `false` and gives what the flag was.
+        std::mem::take(&mut value.widened).then_some(payload)
     }
 
     /// A literal option after numeric fitting (EXPR-5).

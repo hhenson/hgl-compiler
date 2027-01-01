@@ -1,0 +1,177 @@
+module demo.nullable_widened
+
+# TYPE-14, TYPE-9, TIME-9 (#2501): a connection of a struct or a tuple given where
+# its nullable is expected keeps the validity and the delta of each part.
+
+use given.shapes::{Shape, Round}
+
+struct Fill {
+    bought: i64
+    sold: i64
+}
+
+const fn null_add(total: i64, fill: Fill?) -> i64 =>
+    if fill == null { total + 100 } else { total + fill.bought + fill.sold }
+fn widen(value: Fill) -> Fill? => value
+fn one(value: Fill) -> i64 => null_add(0, widen(value))
+
+# FN-12: the lifted call waits for both fields.
+test a_widened_struct_waits_until_whole {
+    assert eval one(value: [delta<Fill>(bought: 5), delta<Fill>(sold: 7)]) == [_, 12]
+}
+
+test a_returned_struct_keeps_its_deltas {
+    assert eval widen(value: [delta<Fill>(bought: 5), delta<Fill>(sold: 7), delta<Fill>(bought: 6)]) ==
+        [delta<Fill>(bought: 5), delta<Fill>(sold: 7), delta<Fill>(bought: 6)]
+}
+
+# A node sees which fields are valid, and no null.
+fn sides(fill: Fill?) -> i64 {
+    when {
+        if fill == null { return -1 }
+        if all_valid(fill) { return 2 }
+        return 1
+    }
+}
+fn sides_of(fill: Fill) -> i64 => sides(fill)
+
+test a_node_sees_a_partly_valid_struct {
+    assert eval sides_of(fill: [delta<Fill>(bought: 5), delta<Fill>(sold: 7)]) == [1, 2]
+}
+
+# CTRL-2: the widened connection is given to a branch, which returns it.
+fn wide(row: tuple<i64, str>) -> tuple<i64, str>? => row
+fn pick(on: bool, a: tuple<i64, str>?, b: tuple<i64, str>?) -> tuple<i64, str>? => if on { a } else { b }
+fn second(row: tuple<i64, str>?) -> str => row[1]
+fn picked(on: bool, row: tuple<i64, str>, other: tuple<i64, str>?) -> str => second(pick(on, wide(row), other))
+
+test a_branch_gives_a_widened_tuple {
+    assert eval picked(on: [true, _, _, false], row: [(1, "a"), (2, null), (null, "a")], other: [null]) ==
+        ["a", _, "a", _]
+}
+
+# CTRL-2: the branch widens it itself.
+fn inside(on: bool, fill: Fill, other: Fill?) -> Fill? => if on { widen(fill) } else { other }
+
+test a_branch_widens_a_struct {
+    assert eval inside(on: [true, false], fill: [Fill(bought: 1, sold: 2)], other: [_, null]) ==
+        [Fill(bought: 1, sold: 2), null]
+}
+
+# The control: a fixed list through the same branch.
+fn wide_list(row: list<i64, 2>) -> list<i64, 2>? => row
+fn pick_list(on: bool, a: list<i64, 2>?, b: list<i64, 2>?) -> list<i64, 2>? => if on { a } else { b }
+fn first(row: list<i64, 2>?) -> i64 => row[0]
+fn picked_list(on: bool, row: list<i64, 2>, other: list<i64, 2>?) -> i64 => first(pick_list(on, wide_list(row), other))
+
+test a_branch_gives_a_widened_list {
+    assert eval picked_list(on: [true], row: [[1, 2], delta<list<i64, 2>>(updated: {1: 3})], other: [null]) == [1, _]
+}
+
+# MAP-2: a fixed-size map gives each child the whole value, or its entry of a list.
+fn plus_sold(x: i64, fill: Fill?) -> i64 {
+    when valid(fill.sold) { return x + fill.sold }
+}
+fn mapped_fill(xs: list<i64, 2>, fill: Fill) -> list<i64, 2> => map(plus_sold, xs, fill)
+
+test a_map_gives_a_node_a_widened_struct {
+    assert eval mapped_fill(xs: [[10, 20]], fill: [delta<Fill>(bought: 5), delta<Fill>(sold: 7)]) == [_, [17, 27]]
+}
+
+# TYPE-9: the sum tells which positions ticked, 1 and 2, and adds 4 where both are valid.
+fn pair_ticks(x: i64, pair: tuple<i64, i64>?) -> i64 {
+    when modified(pair) {
+        var told = x
+        if modified(pair[0]) { told += 1 }
+        if modified(pair[1]) { told += 2 }
+        if all_valid(pair) { told += 4 }
+        return told
+    }
+}
+fn row_ticks(x: i64, row: list<i64, 2>?) -> i64 {
+    when modified(row) {
+        var told = x
+        if modified(row[0]) { told += 1 }
+        if modified(row[1]) { told += 2 }
+        if all_valid(row) { told += 4 }
+        return told
+    }
+}
+# The same through a graph, which takes the nullable too.
+fn pair_graph(x: i64, pair: tuple<i64, i64>?) -> i64 => pair_ticks(x, pair)
+fn row_graph(x: i64, row: list<i64, 2>?) -> i64 => row_ticks(x, row)
+
+fn whole_pair(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_graph, xs, pair)
+fn split_pairs(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_ticks, xs, pairs)
+fn split_pairs_graph(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_graph, xs, pairs)
+fn whole_row(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(row_graph, xs, row)
+fn split_rows(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_ticks, xs, rows)
+fn split_rows_graph(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_graph, xs, rows)
+
+# A tuple and a fixed list are given the same updates, and each callback tells the same.
+test a_map_keeps_the_ticks_of_each_position {
+    let pair_first: delta<tuple<i64, i64>> = (1, null)
+    let pair_second: delta<tuple<i64, i64>> = (null, 2)
+    let row_first = delta<list<i64, 2>>(updated: {0: 1})
+    let row_second = delta<list<i64, 2>>(updated: {1: 2})
+    assert eval whole_pair(xs: [[10, 20]], pair: [pair_first, pair_second, pair_first]) == [[11, 21], [16, 26], [15, 25]]
+    assert eval whole_row(xs: [[10, 20]], row: [row_first, row_second, row_first]) == [[11, 21], [16, 26], [15, 25]]
+
+    # Split, each child ticks for its own entry alone.
+    let pair = delta<list<tuple<i64, i64>, 2>>(updated: {0: pair_first})
+    let pairs = delta<list<tuple<i64, i64>, 2>>(updated: {0: pair_second, 1: pair_first})
+    let row = delta<list<list<i64, 2>, 2>>(updated: {0: row_first})
+    let rows = delta<list<list<i64, 2>, 2>>(updated: {0: row_second, 1: row_first})
+    let told = delta<list<i64, 2>>(updated: {0: 11})
+    let told_both = delta<list<i64, 2>>(updated: {0: 16, 1: 21})
+    let told_again = delta<list<i64, 2>>(updated: {0: 15})
+    assert eval split_pairs(xs: [[10, 20]], pairs: [pair, pairs, pair]) == [told, told_both, told_again]
+    assert eval split_pairs_graph(xs: [[10, 20]], pairs: [pair, pairs, pair]) == [told, told_both, told_again]
+    assert eval split_rows(xs: [[10, 20]], rows: [row, rows, row]) == [told, told_both, told_again]
+    assert eval split_rows_graph(xs: [[10, 20]], rows: [row, rows, row]) == [told, told_both, told_again]
+}
+
+# GEN-6, GEN-39b: a candidate gives a `Fill` where the dispatch gives a `Fill?`.
+abstract struct Order { lots: i64 }
+struct Buy : Order {}
+struct Trade : Order { buys: bool }
+dispatch filled(order: atomic<Order>) -> Fill?
+impl fn filled(order: atomic<Trade>) -> Fill {
+    when {
+        if order.buys { return delta<Fill>(bought: order.lots) }
+        return delta<Fill>(sold: order.lots)
+    }
+}
+impl fn filled(order: atomic<Buy>) -> Fill? {
+    when { return null }
+}
+fn fill_of(order: atomic<Order>) -> Fill? => filled(order)
+fn sides_filled(order: atomic<Order>) -> i64 => sides(filled(order))
+
+test a_dispatch_widens_the_struct_of_a_candidate {
+    let bought = Trade(lots: 5, buys: true)
+    let sold = Trade(lots: 7, buys: false)
+    assert eval fill_of(order: [bought, sold, Buy(lots: 1)]) == [delta<Fill>(bought: 5), delta<Fill>(sold: 7), null]
+    assert eval sides_filled(order: [bought, sold, Buy(lots: 1)]) == [1, 2, -1]
+}
+
+# TIME-9a: the nullable of an abstract struct has the fields that the struct
+# declares, each valid on its own.
+fn named(shape: Shape?) -> str {
+    when all_valid(shape) {
+        if shape == null { return "none" }
+        return shape.name
+    }
+}
+fn named_round(round: Round) -> str => named(round)
+fn relay(shape: Shape) -> str => named(shape)
+fn named_shape(round: Round) -> str => relay(round)
+
+test a_struct_is_taken_as_its_parents_nullable {
+    # The name alone is every field of a `Shape`. The radius of the `Round` given
+    # wakes no reader of one.
+    assert eval named_round(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == ["a", _]
+    assert eval named_shape(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == ["a", _]
+}
+
+# eval-run: compiler, 10 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch, a map and a dispatch too #2501

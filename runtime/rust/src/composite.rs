@@ -31,7 +31,7 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
-pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken};
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space
@@ -213,6 +213,21 @@ impl<'c, P: EntryParts> Out<'c, InPlace<P>> {
             before: [None; N],
             cleared: Touched::default(),
             touched: cx.parts.insert(Touched::default()),
+        }
+    }
+
+    /// TIME-7, END-4. Applies what a composite given on did, in one evaluation: the whole
+    /// ticks where a part is published or lost, and has a value while one of them has.
+    pub(crate) fn change_parts(&mut self, change: P::Change) {
+        let now = self.now();
+        let mut edits = Edits::default();
+        if !self.editing_parts().change(change, now, &mut edits) {
+            return;
+        }
+        if edits.valid {
+            self.publish();
+        } else {
+            self.lose_value();
         }
     }
 }
@@ -660,6 +675,13 @@ pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
 /// if it has fewer.
 pub fn row<T: Clone, const N: usize>(list: &[T]) -> Row<T, N> {
     Row(std::array::from_fn(|nth| list[nth].clone()))
+}
+
+/// EXPR-17. The connections that the passes of a loop gave, as those of a list of this
+/// length. Panics if there are not as many.
+pub fn collected<T, const N: usize>(parts: Vec<T>) -> [T; N] {
+    let parts = <[T; N]>::try_from(parts).ok();
+    parts.expect("the loop has a pass for each position")
 }
 
 /// EXPR-7. The place of `index` in a list of this length, counted in the same way.

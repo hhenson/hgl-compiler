@@ -130,7 +130,18 @@ impl Shape {
         (!members.is_empty()).then_some(Self::Members(members))
     }
 
-    fn depth(&self) -> usize {
+    /// Whether each of its parts is a scalar.
+    pub(crate) fn is_flat(&self) -> bool {
+        let leaf = |part: &Self| matches!(part, Self::Leaf(_));
+        match self {
+            Self::Leaf(_) => false,
+            Self::Members(members) => members.iter().all(leaf),
+            Self::List(element, _) => leaf(element),
+        }
+    }
+
+    /// How deep its Rust type is.
+    pub(crate) fn depth(&self) -> usize {
         match self {
             Self::Leaf(_) => 1,
             Self::Members(members) => {

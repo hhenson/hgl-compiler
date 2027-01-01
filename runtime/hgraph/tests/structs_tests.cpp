@@ -552,6 +552,25 @@ static_assert(std::is_same_v<hglrt::delta_t<AtomicQuote>, t::Quote>);
 static_assert(std::is_same_v<hglrt::schema_value_t<HeldBoxTS>, HeldBox>);
 static_assert(std::is_same_v<hglrt::endpoint_read<HeldBoxTS>::delta_type, HeldBoxDelta>);
 
+/// The type argument `rolling_window<f64, 3>`, and one with other bounds: the
+/// samples, and the arrival as its delta (TYPE-11, TYPE-16).
+using WindowOfThree = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 3>"}>;
+using WindowOfFour = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 4>"}>;
+static_assert(std::is_same_v<hglrt::held_t<WindowOfThree>, hglrt::list<double>>);
+static_assert(std::is_same_v<hglrt::delta_t<WindowOfThree>, double>);
+static_assert(!std::is_same_v<WindowOfThree, WindowOfFour>);
+
+/// A set that arrives is a value with a delta of its own. A delta's is itself.
+using WindowOfSets =
+    hglrt::windowed<hglrt::list<hglrt::set<i64>>, hglrt::set<i64>, hglrt::type_tag{"rolling_window<set<i64>, 3>"}>;
+static_assert(std::is_same_v<hglrt::delta_t<WindowOfSets>, hglrt::set<i64>>);
+static_assert(std::is_same_v<hglrt::delta_t<hglrt::delta_t<WindowOfSets>>, hglrt::set_delta<i64>>);
+static_assert(std::is_same_v<hglrt::delta_t<hglrt::delta_t<hglrt::set<i64>>>, hglrt::set_delta<i64>>);
+
+/// `Ts[0]` and `Ts[-1]` (GEN-17).
+static_assert(std::is_same_v<hglrt::member_t<0, i64, WindowOfThree>, i64>);
+static_assert(std::is_same_v<hglrt::member_t<-1, i64, WindowOfThree>, WindowOfThree>);
+
 /// `fn make_box(count: i64) -> Box<atomic<Quote>>`: the whole box, then its
 /// quote alone, then its count alone.
 struct MakeBox {

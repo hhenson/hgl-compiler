@@ -45,12 +45,54 @@ test held_before {
     );
 }
 
+/// TYPE-16c, TYPE-16i: the change of an entry names the field that it lost, and a part of
+/// a change that a node makes is as it was written.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_change_of_an_entry_names_what_it_lost() {
+    passes(
+        "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn store(p: Pair) -> dict<i64, Pair> {
+    inject out
+    when { out[0] = p }
+}
+fn lost(book: dict<i64, Pair>) -> i64 {
+    when modified(book) {
+        var count = 0
+        for id, change in delta_value(book).updated {
+            if has(change.removed, \"b\") { count += len(change.removed) }
+        }
+        return count
+    }
+}
+fn watch(a: i64, d: dict<i64, i64>) -> i64 => lost(store(Pair(a: a, b: d[0])))
+const fn bid(x: i64) -> delta<Pair> => delta<Pair>(a: x)
+test a_lost_field {
+    assert eval watch([7, _], [{0: 8}, delta<dict<i64, i64>>(removed: {0,})]) == [0, 1]
+}
+test a_change_as_a_value {
+    assert bid(3).a == 3
+    assert bid(3).b == null
+    assert bid(3) == bid(3) && bid(3) != bid(4)
+}
+test a_property_read_at_once {
+    assert delta<Pair>(a: 3).a == 3
+    assert len(delta<dict<i64, Pair>>(removed: {0,}).removed) == 1
+}
+",
+    );
+}
+
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
-/// whole (END-4, END-11), and a failure between two writes (ERR-5). The hgraph target
-/// writes no `invalidate` of an entry, so its record is left out. The analyser takes no
-/// `last_modified` of an entry of `out` (TIME-9), so the engine's own test has that law
-/// (END-6, `collections`).
+/// whole (END-4, END-11), a failure between two writes (ERR-5), and the time of an
+/// entry of `out` that is removed and written again, which stays the one from before
+/// (END-6, TIME-9). The hgraph target writes no `invalidate` of an entry, so its record
+/// is left out.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_evaluation_keeps_its_laws_in_generated_code() {
@@ -84,6 +126,21 @@ fn emptied(x: i64) -> dict<i64, i64> {
 }
 fn alive(book: dict<i64, i64>) -> bool { when valid([]) { return valid(book) } }
 fn watched(x: i64) -> bool => alive(emptied(x))
+fn dated(id: str, x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out = delta<dict<str, i64>>(removed: {id,})
+        out[id] = x
+        if last_modified(out[id]) != null { out[id] = x + 10 }
+    }
+}
+test a_restored_entry_keeps_its_time_from_before {
+    assert eval dated([\"a\", \"a\", \"b\"], [1, 2, 3]) == [
+        {\"a\": 1},
+        delta<dict<str, i64>>(updated: {\"a\": 12}),
+        delta<dict<str, i64>>(updated: {\"b\": 3}),
+    ]
+}
 test removed_and_added_again {
     assert eval restored([\"a\", \"a\", \"a\"], [1, 2, 0]) == [
         {\"a\": 1},

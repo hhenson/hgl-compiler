@@ -37,7 +37,9 @@ macro_rules! each {
     };
 }
 
+mod members;
 mod parts;
+mod positions;
 mod writes;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
@@ -73,6 +75,7 @@ registered! {
     }
     fn invalidate_children(out: &mut Out<'_, Self>) {
         out.edit().table.invalidate_all();
+        out.keyed = each!(out.stored(), table => table.so_far()).1;
     }
 }
 
@@ -335,10 +338,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     }
 
     /// What the readers find of a dictionary with no value.
-    fn lost_or_keyed(&self) -> News {
+    fn lost_or_keyed(&mut self) -> News {
+        self.keyed = each!(self.stored(), table => table.so_far()).1;
         if self.changed() {
             News::Value
-        } else if each!(self.stored(), table => table.so_far()).1 {
+        } else if self.keyed {
             News::Keys
         } else {
             News::None
@@ -359,6 +363,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             News::Value
         } else {
             self.take_back();
+            // MAP-10. A host that splits it hears of these from the plan.
+            self.keyed = keyed;
             if keyed { News::Keys } else { News::None }
         }
     }

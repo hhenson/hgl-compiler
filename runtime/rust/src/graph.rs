@@ -26,7 +26,7 @@ pub(crate) enum Walked {
 /// What the answer tells to a job that wakes nobody.
 fn answer(flow: Flow<'_>) -> Result<(), Box<Failure>> {
     match flow {
-        Flow::Idle | Flow::Ran(_) => Ok(()),
+        Flow::Idle | Flow::Ran(_) | Flow::Keyed(_) => Ok(()),
         Flow::Fail(failure) => Err(failure),
         Flow::Waits => unreachable!("only an evaluation waits"),
     }
@@ -150,6 +150,11 @@ pub(crate) fn walk(
                         }
                     });
                 }
+                Flow::Keyed(readers) => {
+                    for &reader in &readers[..plan.splitters(seq)] {
+                        plan.levels.add(frame.due(), reader);
+                    }
+                }
                 Flow::Fail(failure) => return Err(failure),
                 Flow::Waits => {
                     plan.levels.add(frame.due(), seq);
@@ -189,10 +194,17 @@ pub(crate) fn end(
     let mut first = Ok(());
     for &seq in plan.stops[..started].iter().rev() {
         cx.node = seq;
+        let failed = given.failed_stops();
         let stop = || answer(plan.records.call(seq, Job::Stop(frame.again(), &mut cx)));
         let stopped = caught(stop)
             .unwrap_or_else(|said| Err(panicked(plan, said, seq, Phase::Stop)))
             .map_err(|failure| *failure);
+        // A failure from a graph inside the node is counted there.
+        if let Err(failure) = &stopped
+            && given.failed_stops() == failed
+        {
+            given.stop_failed(failure);
+        }
         first = first.and(stopped);
     }
     first

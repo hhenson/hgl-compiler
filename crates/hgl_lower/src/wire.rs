@@ -25,7 +25,10 @@ pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, FixedFold, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{
+    Binding, FixedFold, FixedInput, FixedMap, FixedSource, Join, KeyedMap, MapInput, MapOperand,
+    MapSource, Membership, Parent, Reduction,
+};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -152,6 +155,8 @@ pub enum Wired {
     Struct {
         /// The input connection.
         of: Result<Operand, Unwritten>,
+        /// The type of the input connection, before the operation.
+        input: Type,
         /// The requested type.
         ty: Type,
         /// Whether this asks the connection or its payload.
@@ -289,6 +294,9 @@ pub struct Call {
     /// RED-3, RED-5: what the callee combines, where that is core's own fold over a list
     /// of a fixed size. A target that runs the callee's body does not need it.
     pub fold: Option<Box<FixedFold>>,
+    /// MAP-7: what the callee does at each position, where that is core's own map over
+    /// lists of a fixed size. A target that runs the callee's body does not need it.
+    pub positions: Option<Box<FixedMap>>,
 }
 
 impl Call {
@@ -498,6 +506,7 @@ pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
         at: value.at,
         what: Wired::Struct {
             of,
+            input: asked.ty.clone(),
             ty: ty.clone(),
             operation,
         },
@@ -899,11 +908,12 @@ impl<'a, 'p> Builder<'a, 'p> {
                 } else {
                     StructOp::Cast
                 };
-                let input = self.port(value);
+                let of_value = self.port(value);
                 Ok(self.push(
                     expr.at,
                     Wired::Struct {
-                        of: input,
+                        of: of_value,
+                        input: value.ty.clone(),
                         ty: of.clone(),
                         operation,
                     },
@@ -917,6 +927,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                     expr.at,
                     Wired::Struct {
                         of,
+                        input: value.ty.clone(),
                         ty: expr.ty.clone(),
                         operation: StructOp::Proved,
                     },

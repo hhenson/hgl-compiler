@@ -77,7 +77,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   forward trade, one in each branch of an `if` ([GEN-1c][generics],
   [GEN-7][generics], [CTRL-10][control]). In `marked_hedge_size` the hedge is
   a `MarkedTrade<i64>` beside an opening `MarkedTrade<f64>`, though a block
-  builds it ([GEN-2e][generics], [CTRL-10][control]).
+  builds it and another works out its quantity ([GEN-2e][generics],
+  [CTRL-10][control]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).

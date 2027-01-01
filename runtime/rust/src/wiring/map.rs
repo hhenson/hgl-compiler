@@ -14,7 +14,6 @@
 use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::refs::Leads;
@@ -24,17 +23,13 @@ use super::{
 };
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, Wanted, find_split};
-use crate::memory::{
-    Called, Layout, LayoutId, Link, Node, Off, Out, Records, Room, Stamped, Stored,
-};
+use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
 use crate::mesh::Board;
 use crate::outer::{MOST_SPLITS, Source, Tell, tell};
-use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
+use crate::piece::{NodeDesc, Place};
 use crate::plan;
 use crate::refs::Name;
-use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
-use crate::views::In;
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
@@ -271,6 +266,8 @@ struct HostOf<K, V> {
 struct Map {
     desc: &'static NodeDesc,
     join: Join,
+    /// Whether the keys are the positions of a list (MAP-6).
+    positional: bool,
     inner: Wiring,
 }
 
@@ -303,6 +300,7 @@ impl Map {
         let Map {
             desc,
             join,
+            positional,
             mut inner,
         } = self;
         let (mut splits, mut wholes, mut ports) = (Vec::new(), Vec::new(), Vec::new());
@@ -341,6 +339,7 @@ impl Map {
         let template = Template {
             desc,
             join,
+            positional,
             plan: Arc::new(plan),
             nested,
             splits: splits.into(),
@@ -369,8 +368,8 @@ impl Ports<'_> {
     }
 }
 
-/// The dictionaries that a `map` splits, as the wires of them: a tuple of one
-/// or two, with keys of one type (MAP-5). No other type can implement it.
+/// The dictionaries that a `map` splits, as the wires of them: a tuple of one to
+/// four, with keys of one type (MAP-5). No other type can implement it.
 pub trait Splits: sealed::Sealed {
     /// The type of their keys.
     type Key: Key;
@@ -387,64 +386,25 @@ mod sealed {
     pub trait Sealed {}
 }
 
-impl<K, A> sealed::Sealed for (Wire<Dict<K, A>>,) {}
-impl<K: Key, A: Stored> Splits for (Wire<Dict<K, A>>,) {
-    type Key = K;
-    type Entries = (Wire<A>,);
+/// Writes [`Splits`] for a tuple of as many dictionaries as there are names.
+macro_rules! splits {
+    ($($value:ident:$at:tt)+) => {
+        impl<K, $($value),+> sealed::Sealed for ($(Wire<Dict<K, $value>>,)+) {}
+        impl<K: Key, $($value: Stored),+> Splits for ($(Wire<Dict<K, $value>>,)+) {
+            type Key = K;
+            type Entries = ($(Wire<$value>,)+);
 
-    fn split(self, to: &mut Ports<'_>) -> Self::Entries {
-        (to.split(self.0),)
-    }
-}
-
-impl<K, A, B> sealed::Sealed for (Wire<Dict<K, A>>, Wire<Dict<K, B>>) {}
-impl<K: Key, A: Stored, B: Stored> Splits for (Wire<Dict<K, A>>, Wire<Dict<K, B>>) {
-    type Key = K;
-    type Entries = (Wire<A>, Wire<B>);
-
-    fn split(self, to: &mut Ports<'_>) -> Self::Entries {
-        (to.split(self.0), to.split(self.1))
-    }
-}
-
-/// Gives on what its input holds ([`Wiring::owned`]), and nothing while that is
-/// invalid, as an entry is whose dictionary lacks the key (MAP-8).
-struct Copied<T>(PhantomData<fn(T) -> T>);
-
-registered! {
-    [T: Stored] Copied<T> { Self(of) }
-}
-
-impl<T: Stored + Clone + Default> Piece for Copied<T> {
-    const DESC: &'static NodeDesc = &NodeDesc {
-        name: "copied",
-        at: Place {
-            file: file!(),
-            line: line!(),
-        },
-    };
-    type Consts = ();
-    type In = (T,);
-    type Out = T;
-
-    fn init((): &()) -> Result<Self, Fault> {
-        Ok(Copied(PhantomData))
-    }
-
-    fn run(
-        &mut self,
-        (): &(),
-        (input,): (In<'_, T>,),
-        out: &mut Out<'_, T>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        match input.value() {
-            Some(value) => out.write(value.clone()),
-            None => out.invalidate(),
+            // A tuple is evaluated from left to right.
+            fn split(self, to: &mut Ports<'_>) -> Self::Entries {
+                ($(to.split(self.$at),)+)
+            }
         }
-        Ok(())
-    }
+    };
 }
+splits! { A:0 }
+splits! { A:0 B:1 }
+splits! { A:0 B:1 C:2 }
+splits! { A:0 B:1 C:2 D:3 }
 
 /// How the used nodes of a graph read each of its nodes.
 #[derive(Clone, Copy, Default)]
@@ -463,7 +423,8 @@ impl Wiring {
     /// own (MAP-5). Its result has the result of each member as an entry.
     ///
     /// `splits` are the dictionaries whose keys these are. `join` says which of
-    /// the keys count where there are two. `inner` wires the graph of a member
+    /// the keys count where there are several. A set is given as the dictionary of its
+    /// [`members`](Self::members). `inner` wires the graph of a member
     /// once, for all of them: it is given the wires of the member's own
     /// entries, and gives that of the member's result. It takes other values of
     /// this graph with [`outer`](Self::outer), and the member's key with
@@ -475,6 +436,29 @@ impl Wiring {
         &mut self,
         desc: &'static NodeDesc,
         join: Join,
+        splits: S,
+        inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
+    ) -> Wire<Dict<S::Key, V>> {
+        self.hosted(desc, (join, false), splits, inner)
+    }
+
+    /// The same over lists that grow, each the dictionary of its positions, which gives
+    /// one (MAP-6). A member that starts or stops changes the size of the result, and that
+    /// alone is a tick of a list which has a value (TYPE-16).
+    pub fn map_positions<S: Splits<Key = i64>, V: Stored>(
+        &mut self,
+        desc: &'static NodeDesc,
+        join: Join,
+        splits: S,
+        inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
+    ) -> Wire<Dict<i64, V>> {
+        self.hosted(desc, (join, true), splits, inner)
+    }
+
+    fn hosted<S: Splits, V: Stored>(
+        &mut self,
+        desc: &'static NodeDesc,
+        (join, positional): (Join, bool),
         splits: S,
         inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
     ) -> Wire<Dict<S::Key, V>> {
@@ -500,6 +484,7 @@ impl Wiring {
             map: Cell::new(Some(Map {
                 desc,
                 join,
+                positional,
                 inner: member,
             })),
             place: HostPlace::new(uses.stops),
@@ -507,17 +492,6 @@ impl Wiring {
         let host = self.host(kind, of_kind, edges, uses);
         self.graph.nodes[host.node.index as usize].rank = rank;
         host
-    }
-
-    /// What a member gives, as a node of its own graph, which [`map`](Self::map) asks
-    /// for: `wire` itself, or a copy of an input that the member gives on as it is.
-    /// The copy loses its value where the input does (MAP-10).
-    pub fn owned<T: Stored + Clone + Default>(&mut self, wire: Wire<T>) -> Wire<T> {
-        let ports = self.ports();
-        match ports.binary_search_by_key(&wire.node.index, |port| port.node) {
-            Ok(_) => self.node::<Copied<T>>((), (wire,)),
-            Err(_) => wire,
-        }
     }
 
     /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference

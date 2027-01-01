@@ -76,7 +76,7 @@ hgraph: partial
   continue into later handlers after a conjunct fails. A `return` ends its path, so two handlers that each only
   return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
   parameter is `var` (FN-15).
-- A node with fewer than two publishes at the write.
+- A node with fewer than two publishes at the write, but for one that asks `last_modified` of a part of `out` (TIME-9, #4602).
 - An entry that is a struct, a tuple or a fixed list holds the writes of each part. Removed
   and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in
   `removed` (TYPE-16i, #5198). The target writes no dictionary of nullable structs, tuples or lists yet (TYPE-9).
@@ -122,7 +122,7 @@ hgl-rust: partial
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A generated node writes one entry of a dictionary, a whole set or dictionary of
   scalars, or a change of one, and invalidates it or an entry. A write after that
-  fails (#4599).
+  fails (#4599). So it does with a result that is a scalar or a nullable one (#5224).
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
