@@ -710,6 +710,25 @@ channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<
     );
 }
 
+/// GEN-17, SVC-41, TYPE-12: a struct can put a type of its own, or one given
+/// for a parameter, before the pack it forwards. No key finds an ordinary
+/// member where that type is none either.
+#[test]
+fn a_symbolic_key_sees_what_stands_before_a_forwarded_pack() {
+    channels(
+        r#"struct Recent { prices: rolling_window<i64, 2> }
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+struct RecentPrefix<const k: i64, ...Us> { inner: Pick<k, Recent, ...Us> }
+channel bad_head<const k: i64, ...Ts>(send: HeadPrefix<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_recent<const k: i64, ...Ts>(send: RecentPrefix<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_head<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_tail<const k: i64>(send: HeadPrefix<k, atomic<Pair>, i64>?)
+channel good_recent<const k: i64>(send: RecentPrefix<k, i64>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {

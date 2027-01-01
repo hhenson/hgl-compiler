@@ -1,0 +1,9 @@
+module demo.parent_nodes
+# TYPE-3, TYPE-9, TYPE-14: nothing here names the parent of the null field
+use demo.parent_outer::{Outer}
+fn empty_outer(x: i64) -> atomic<Outer> {
+    when { return Outer() }
+}
+test null_parent_behind_two_modules {
+    assert eval empty_outer(x: [1]) == [Outer()]
+}

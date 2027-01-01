@@ -327,6 +327,66 @@ impl fn many(x: atomic<C>, xs: ...i64{1}) {} #! operator/impl.parameter GEN-39b
     assert_eq!(names, ["b", "b", "k", "k", "xs"]);
 }
 
+/// GEN-39b.7–8: a candidate asks for more where it drops a `?` inside a type,
+/// or takes two inputs of different types as one.
+#[test]
+fn a_candidates_own_parameters_cannot_narrow_the_other_inputs() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: i64 }
+struct C : S {}
+dispatch nested<T>(x: atomic<S>, a: T, b: list<T?>)
+impl fn nested<U>(x: atomic<C>, a: U, b: list<U>) {} #! operator/impl.parameter GEN-39b
+dispatch kept<T>(x: atomic<S>, a: T, b: list<T?>)
+impl fn kept<U>(x: atomic<C>, a: U, b: list<U?>) {}
+dispatch diff(x: atomic<S>, a: i64, b: str)
+impl fn diff<W>(x: atomic<C>, a: W, b: W) {} #! operator/impl.parameter GEN-39b
+dispatch apart(x: atomic<S>, a: i64, b: str)
+impl fn apart<V, W>(x: atomic<C>, a: V, b: W) {}
+"#,
+    )]);
+}
+
+/// GEN-39b.2: parentheses around the selector's type change nothing.
+#[test]
+fn a_grouped_selector_type_is_bounded() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: i64 }
+struct C : S {}
+struct D : S {}
+dispatch label(x: atomic<S>) -> str
+impl fn label<T>(x: atomic<T>) -> str requires (T) is C => "c"
+impl fn label<T>(x: atomic<T>) -> str requires (T) in {D} => "d"
+"#,
+    )]);
+}
+
+/// FN-15, FN-16: a mode that a temporal candidate or a graph cannot mark has
+/// its own code, at the mark. GEN-39b.4 is of the selector's type.
+#[test]
+fn a_mode_on_a_candidates_selector_has_the_code_of_the_mode() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: i64 }
+struct C : S {}
+struct D : S {}
+dispatch touch(x: atomic<S>) -> i64
+impl fn touch(var x: atomic<C>) -> i64 => 1 #! function-kind/parameter.var FN-15
+impl fn touch(ref x: atomic<D>) -> i64 => 2 #! function-kind/ref.position FN-16
+"#,
+    )]);
+    let marks: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(marks, ["var", "ref"]);
+}
+
 /// GEN-10c, GEN-17b, GEN-39b.7: compare effective reflected widths and
 /// read the key of a sibling input in the candidate's own pack.
 #[test]
