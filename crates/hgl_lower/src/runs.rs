@@ -481,6 +481,14 @@ pub enum TestStatement {
         /// The block's statements in order, as in [`TestPlan::statements`].
         body: Vec<Location>,
     },
+    /// RUN-6, TST-17: an integration test's `inject run_config{...}`.
+    Configure {
+        /// The local that the configuration is read from, by the test and by each run
+        /// that leaves a bound out ([`Bounds::inherited`]).
+        local: LocalId,
+        /// Its entries, in the order written. Any other field is null.
+        given: Vec<(Field, Operand)>,
+    },
     /// TST-3: an ordinary statement of the test's own block or of a `raises` one,
     /// in the form of a value function's. A statement inside it that is an action
     /// of the test stays [typed](StatementKind::Typed): [`TestPlan::step_for`]
@@ -563,6 +571,15 @@ impl TestStatement {
         let locals = values.locals;
         match statement {
             Stmt::Expr(value) => Self::expression(value),
+            Stmt::Inject { local, config, .. }
+                if locals[*local].kind == LocalKind::Inject(Injectable::RunConfig)
+                    && let Ok(given) = entries(config) =>
+            {
+                Self::Configure {
+                    local: *local,
+                    given,
+                }
+            }
             Stmt::Declare {
                 local,
                 value: Some(value),
@@ -1384,27 +1401,27 @@ fn bounds(
     config: &[ConfigEntry],
     inherited: Option<LocalId>,
 ) -> Result<Bounds, Unwritten> {
-    let entries = || config.iter().map(|entry| &entry.value);
-    let sequenced = entries().filter(|value| may_fail(value)).count() > 1
-        || entries().any(|value| changes_in_scope(site.program, site.locals, value));
-    let mut given = Vec::new();
-    for entry in config {
+    let values = || config.iter().map(|entry| &entry.value);
+    let sequenced = values().filter(|value| may_fail(value)).count() > 1
+        || values().any(|value| changes_in_scope(site.program, site.locals, value));
+    Ok(Bounds {
+        given: entries(config)?,
+        inherited,
+        sequenced,
+    })
+}
+
+/// The entries of a configuration in braces, each as an ordinary value (RUN-6).
+fn entries(config: &[ConfigEntry]) -> Result<Vec<(Field, Operand)>, Unwritten> {
+    let entry = |entry: &ConfigEntry| {
         // The analyser reports a field `RunConfig` does not have.
         let Some(field) = Field::named(&entry.field) else {
             return Err(Unwritten::ruled_out(entry.value.at, "RUN-6"));
         };
-        given.push((
-            field,
-            Operand::Value {
-                value: held(&entry.value),
-            },
-        ));
-    }
-    Ok(Bounds {
-        given,
-        inherited,
-        sequenced,
-    })
+        let value = held(&entry.value);
+        Ok((field, Operand::Value { value }))
+    };
+    config.iter().map(entry).collect()
 }
 
 /// The instance of core's temporal function `name` for `ty` (CEVAL-1).

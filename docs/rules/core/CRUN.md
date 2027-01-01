@@ -28,9 +28,9 @@ runner: planned
 
 hgl-rust: partial
 
-- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
+- Checks simulation bounds, literal or computed, before wiring. A length gives an exclusive end and conflicts with a supplied end.
   The engine and test host share the exclusive ceiling even with no end (#3797).
-  Inheritance, computed bounds and real time remain unsupported.
+  A bare `run` of an integration test keeps its bounds by the clock. A bound that a run leaves out is that of the `run_config` its integration test injects (RUN-6).
 
 ## CRUN-3
 
@@ -49,7 +49,7 @@ runner: planned
 hgl-rust: partial
 
 - A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
-- Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
+- Checks the range of bounds and stops before the latest end even without a stated end. A trace with an instant needs a start that is written out (TST-7).
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
 
@@ -77,7 +77,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). The test host makes a generated `run` in real time and sleeps until each wake.
 
 ## CRUN-6
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hgl_engine::composite::{self, InPlace, Moved};
 use hgl_engine::{
-    Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, NodeId, Out, Parts, Piece, Wire,
+    Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, NodeId, Out, Parts, Piece, Time, Wire,
     Wiring, stored,
 };
 
@@ -505,67 +505,14 @@ fn quotes(graph: &mut Wiring, by: By, xs: &[i64]) -> (NodeId, Wire<Dict<i64, InP
     (d.node(), quotes)
 }
 
-/// Each way to give the quotes, for a reader of the bid and for one of the ask.
-fn readers() -> impl Iterator<Item = (By, bool)> {
+/// The time, what is given, and what the readers of the bid and of the ask are told.
+type Quoted = (Time, i64, Option<&'static str>, Option<&'static str>);
+
+/// Plays the steps, each a walk, for each way to give the quotes and a reader of each part.
+/// The reader is in a member that starts at the step `enters`.
+fn check_part_readers<const N: usize>(enters: usize, steps: [Quoted; N]) {
     let ways = [By::Node, By::Map, By::Copy];
-    ways.into_iter().flat_map(|by| [(by, false), (by, true)])
-}
-
-/// TIME-3, TIME-7, TIME-10, CTRL-13. A member that follows one part of its entry hears of it
-/// on the walks that edit it, and not where another walk at the time edits its sibling. An
-/// equal write, a loss and the first value after it count.
-#[test]
-fn a_part_of_an_entry_is_told_once_for_each_edit() {
-    // The time, what is given, and what the readers of the bid and the ask are told.
-    let steps = [
-        (10, 2, "2", Some("3")),
-        (10, 3, "3", None),
-        (10, 2, "2", Some("3")),
-        (10, 2, "2", Some("3")),
-        (10, -1, "-1", Some("-")),
-        (10, 5, "5", None),
-        (10, 4, "4", Some("5")),
-        (11, 7, "7", None),
-        (11, 9, "9", None),
-        (11, 6, "6", Some("7")),
-        (11, 9, "9", None),
-    ];
-    for (by, ask) in readers() {
-        let mut graph = Wiring::new();
-        let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
-        let result = graph.map(MAP, Join::Inner, (quotes,), |inner, (entry,)| {
-            let parts = inner.entry_parts(entry);
-            let part = if ask { parts.rest.first } else { parts.first };
-            inner.node::<Price>((), (part,))
-        });
-        graph.result(result);
-        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
-        said();
-        for (nth, (now, _, bid, asked)) in steps.into_iter().enumerate() {
-            run.wake(source);
-            run.cycle(now).unwrap();
-            let told = if ask { asked } else { Some(bid) };
-            let told: Vec<_> = told.into_iter().collect();
-            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
-        }
-        run.stop().unwrap();
-    }
-}
-
-/// CTRL-2, TIME-3. A member that starts on a later walk takes the part that an earlier cycle
-/// gave, once, though that walk edits only its sibling.
-#[test]
-fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
-    // The time, what is given, whether the reader starts, and what it is told of each part.
-    let steps = [
-        (10, 2, false, None, None),
-        (11, 5, false, None, None),
-        (11, 7, true, Some("7"), Some("3")),
-        (11, 9, false, Some("9"), None),
-        (11, 4, false, Some("4"), Some("5")),
-        (12, 7, false, Some("7"), None),
-    ];
-    for (by, ask) in readers() {
+    for (by, ask) in ways.into_iter().flat_map(|by| [(by, false), (by, true)]) {
         let mut graph = Wiring::new();
         let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
         // Its own time is after all of the steps: only the wake below plays it.
@@ -578,9 +525,9 @@ fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
         graph.result(result);
         let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
         said();
-        for (nth, (now, _, starts, bid, asked)) in steps.into_iter().enumerate() {
+        for (nth, (now, _, bid, asked)) in steps.into_iter().enumerate() {
             run.wake(source);
-            if starts {
+            if nth == enters {
                 run.wake(who.node());
             }
             run.cycle(now).unwrap();
@@ -590,4 +537,40 @@ fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
         }
         run.stop().unwrap();
     }
+}
+
+/// TIME-3, TIME-7, TIME-10, CTRL-13. A member that follows one part of its entry hears of it
+/// on the walks that edit it, and not where another walk at the time edits its sibling. An
+/// equal write, a loss and the first value after it count.
+#[test]
+fn a_part_of_an_entry_is_told_once_for_each_edit() {
+    let steps = [
+        (10, 2, Some("2"), Some("3")),
+        (10, 3, Some("3"), None),
+        (10, 2, Some("2"), Some("3")),
+        (10, 2, Some("2"), Some("3")),
+        (10, -1, Some("-1"), Some("-")),
+        (10, 5, Some("5"), None),
+        (10, 4, Some("4"), Some("5")),
+        (11, 7, Some("7"), None),
+        (11, 9, Some("9"), None),
+        (11, 6, Some("6"), Some("7")),
+        (11, 9, Some("9"), None),
+    ];
+    check_part_readers(0, steps);
+}
+
+/// CTRL-2, TIME-3. A member that starts on a later walk takes the part that an earlier cycle
+/// gave, once, though that walk edits only its sibling.
+#[test]
+fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
+    let steps = [
+        (10, 2, None, None),
+        (11, 5, None, None),
+        (11, 7, Some("7"), Some("3")),
+        (11, 9, Some("9"), None),
+        (11, 4, Some("4"), Some("5")),
+        (12, 7, Some("7"), None),
+    ];
+    check_part_readers(2, steps);
 }
