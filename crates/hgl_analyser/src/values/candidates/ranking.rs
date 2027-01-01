@@ -99,15 +99,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-7, ERR-15: whether `chosen` takes an argument as a success that
-    /// only the instances that make it a connection give.
-    fn waits_for_success(&self, chosen: &Chosen<'a>, given: &[Given]) -> bool {
-        given.iter().zip(&chosen.bound).any(|(given, &place)| {
-            parameter_type(&chosen.taken, &chosen.type_packs, place)
-                .is_some_and(|ty| self.success_waits(ty, given.ty(), &given.value))
-        })
-    }
-
     /// ERR-15 ranks result reads before GEN-5's specificity and phase rules.
     pub(super) fn rank_admitted(
         &mut self,
@@ -127,11 +118,6 @@ impl<'a> Typer<'a> {
         let generic_operand = !admitted.possible.is_empty() && self.gives_generic(given);
         if let Some(rejects) = self.required_default(&mut admitted, generic_operand) {
             return (vec![rejects], false);
-        }
-        // GEN-7e: an instance may drop one of these candidates, so each
-        // selects again with its own connections.
-        if (admitted.known.iter()).any(|(_, chosen)| self.waits_for_success(chosen, given)) {
-            self.results.defer_type_fit();
         }
         let exact =
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
@@ -204,11 +190,6 @@ impl<'a> Typer<'a> {
                 position += 1;
                 !outranked[position - 1]
             });
-        }
-        // GEN-7e: a tie that an instance may settle is judged there, and the
-        // first candidate checks the body.
-        if (selected.iter()).any(|chosen| self.waits_for_success(chosen, given)) {
-            selected.truncate(1);
         }
         if let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);

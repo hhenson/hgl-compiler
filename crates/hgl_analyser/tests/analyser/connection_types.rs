@@ -366,6 +366,30 @@ fn an_operator_given_what_may_be_a_connection_selects_in_each_instance() {
         ("i64", "return cost(picked)"),
         ["", ""],
     );
+    // GEN-5c, GEN-5e: the place admits the first candidate for the connection
+    // alone, and there the two cross.
+    in_either_instance(
+        "operator price<A, B, O>(a: A, b: B) -> O\n\
+         impl const fn price(a: i64, b: i64?) -> i64 => a\n\
+         impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)",
+        ("i64", "1"),
+        ("result<i64, error>", "return price(picked, picked)"),
+        ["", "operator/operator.ambiguous GEN-5"],
+    );
+}
+
+/// GEN-7e, GEN-7g: where the instances select candidates of different results,
+/// a local that takes the call's type has the one its instance gives.
+#[test]
+fn a_local_has_the_type_that_its_instance_selects() {
+    let cost = "operator cost<A, O>(r: A) -> O\n\
+                impl const fn cost(r: i64) -> i64 => r\n\
+                impl const fn cost(r: result<i64?, error>) -> str => \"none\"";
+    let body = "let y = cost(picked)\n    return y";
+    let mismatch = "type/type.mismatch EXPR-5";
+    for (result, told) in [("i64", ["", mismatch]), ("str", [mismatch, ""])] {
+        in_either_instance(cost, ("i64?", "1"), (result, body), told);
+    }
 }
 
 /// GEN-7, ERR-15: a `T?` takes an ordinary `result<T?, error>` as its T, and a

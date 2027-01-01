@@ -933,8 +933,12 @@ pub(in crate::values) fn rejected_instance(
     diagnostics: &Diagnostics,
 ) -> bool {
     // EXPR-7: a `requires` with an index outside its tuple rejects as
-    // `tuple.index`.
-    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
+    // `tuple.index`, at the application or, where the index names no
+    // parameter, in the `requires` itself (ERR-9).
+    if !unmet_reported(diagnostics, at)
+        && !reported_at(diagnostics, codes::TUPLE_INDEX, at)
+        && !rejections::rejected_in_callee(program, callee, at)
+    {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);

@@ -151,31 +151,6 @@ impl<'a> Typer<'a> {
             && self.category_waits(value)
     }
 
-    /// What a candidate's parameter of type `expected` takes of `value`, seen
-    /// as a `ty` (GEN-5d). GEN-7: where only an instance says if `value` is a
-    /// connection, a success made of one counts too; the instance selects
-    /// again ([`Typer::success_waits`]).
-    pub(super) fn candidate_taken(
-        &self,
-        expected: &Type,
-        ty: &Type,
-        value: &Expr,
-    ) -> Option<Taken> {
-        self.taken_as(expected, ty, self.composes(value))
-            .or_else(|| {
-                self.success_waits(expected, ty, value)
-                    .then_some(Taken::Success)
-            })
-    }
-
-    /// GEN-7, ERR-15: whether a place that expects `expected` makes a success
-    /// of `value`, a `ty`, in those instances alone that make it a connection.
-    pub(super) fn success_waits(&self, expected: &Type, ty: &Type, value: &Expr) -> bool {
-        !self.omission_waits(ty)
-            && self.connection_taken(expected, ty) == Some(Taken::Success)
-            && self.category_waits(value)
-    }
-
     /// GEN-7: whether only an instance says if `value` is a connection.
     pub(super) fn category_waits(&self, value: &Expr) -> bool {
         self.in_composition()

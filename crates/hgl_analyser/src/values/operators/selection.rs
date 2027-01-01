@@ -308,6 +308,16 @@ impl<'a> Typer<'a> {
         };
         let past_requiring = self.solver.past_requiring();
         let at = Location::new(self.env.file, name.span);
+        if let Some(ty) = self.instances_select(
+            (operator, &candidates),
+            &given,
+            (&wanted, requested, &output.generics),
+            (&output.result_sets, &output.type_packs),
+            (Form::Named, list.at(), at),
+            output.pending_default.as_ref(),
+        ) {
+            return self.unselected_waiting(given, ty);
+        }
         let cycles_before = self.solver.cycles();
         let ((((mut selected, untold), function_errors), excluded), unjudged) = self
             .with_call_requirements(operator, &given, &wanted, at, |typer, frame| {

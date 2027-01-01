@@ -1946,7 +1946,19 @@ impl<'a> Typer<'a> {
         if tied || selected || deferred {
             return Some((kind, ty));
         }
+        // GEN-7e: a call left to the instances is compared again in each.
+        let waits = self.results.diagnostics.len() == reported
+            && matches!(
+                &kind,
+                ExprKind::Call {
+                    callee: Callee::Unread,
+                    ..
+                }
+            );
         self.take_back(mark, false);
+        if waits {
+            self.results.defer_type_fit();
+        }
         None
     }
 
@@ -2684,6 +2696,27 @@ impl<'a> Typer<'a> {
             lifted: lifted.map(|lifted| lifted.asking(requested.as_ref())),
             callback: None,
         };
+        // The symbol's expression is the one its first operand is part of.
+        let written = given
+            .iter()
+            .find(|given| matches!(given.key, Key::Position(0)))
+            .and_then(|given| given.source().parent())
+            .map_or(symbol.at, |node| node.at());
+        if let Some(ty) = self.instances_select(
+            (operator, &candidates),
+            &given,
+            (&wanted, None, &operator_generics),
+            (&result_sets, &[]),
+            (symbol.form, written, symbol.at),
+            None,
+        ) {
+            let ty = if ty == Type::Hole {
+                symbol.unjudged
+            } else {
+                ty
+            };
+            return (self.unselected(given, symbol.form), ty);
+        }
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let ((((mut selected, untold), _), excluded), unjudged) =
@@ -2708,19 +2741,13 @@ impl<'a> Typer<'a> {
         // requirements". Where which candidates admit the symbol cannot be
         // told for a generic parameter of the declaration being read,
         // what its `requires` states settles it
-        // ([`Typer::select_per_instance`]). The symbol's expression is the
-        // one its first operand is part of.
+        // ([`Typer::select_per_instance`]).
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
         let mut declaration_rejection = false;
         let mut untold = untold;
         {
-            let written = given
-                .iter()
-                .find(|given| matches!(given.key, Key::Position(0)))
-                .and_then(|given| given.source().parent())
-                .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
             let settled = self.select_per_instance(
                 operator,

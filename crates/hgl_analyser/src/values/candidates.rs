@@ -2524,6 +2524,14 @@ impl Chosen<'_> {
         self.taken.result.as_ref()
     }
 
+    /// The type its call gives: the success made of its result where the
+    /// place takes one (GEN-6d).
+    pub(super) fn gives(&self) -> Type {
+        (self.success.as_ref().or(self.result()))
+            .cloned()
+            .unwrap_or(Type::Unknown)
+    }
+
     /// The resolved signature of this operator candidate.
     pub(super) fn signature(&self) -> &Signature {
         &self.taken

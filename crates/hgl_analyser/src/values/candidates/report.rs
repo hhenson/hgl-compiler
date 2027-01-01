@@ -346,7 +346,7 @@ impl<'a> Typer<'a> {
         };
         // ERR-12, ERR-15: GEN-5d compares the payload after reads with
         // the destination. A child can still widen to its parent there.
-        let taken = self.candidate_taken(expected, ty, value);
+        let taken = self.taken_as(expected, ty, self.composes(value));
         let (reads, payload) = match (taken, ty) {
             (Some(Taken::Value), Type::Result { value, .. }) => {
                 (vec![out::Read::ResultValue], value.as_ref())

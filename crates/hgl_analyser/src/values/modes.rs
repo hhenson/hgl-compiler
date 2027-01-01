@@ -5,7 +5,7 @@ use hgl_diagnostics::Location;
 use std::rc::Rc;
 
 use super::place::Place;
-use crate::hir::Hook;
+use crate::hir::{Hook, ValueCategory};
 use crate::types::Type;
 
 /// The declaration whose initializer is being read.
@@ -101,6 +101,9 @@ pub(super) struct Modes {
     probing_logic: bool,
     /// Reads a parameter or local as a member of its stated membership (GEN-3, GEN-7).
     trying_member: bool,
+    /// What the values at these places are taken to be while a call selects as
+    /// an instance would (GEN-7e).
+    supposed: Option<Rc<[(Location, ValueCategory)]>>,
     /// Reads dependencies from both arms of a parameter default (UNIT-8).
     lexical_default_dependencies: bool,
     /// Reads the defaults of a declaration's parameters, which are no part
@@ -226,6 +229,9 @@ impl Modes {
     pub(super) const PROBING_LOGIC: Position<bool> = Position(|modes| &mut modes.probing_logic);
     /// A trial of a stated membership's member (GEN-3, GEN-7).
     pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
+    /// The categories an instance may give (GEN-7e).
+    pub(super) const SUPPOSED: Position<Option<Rc<[(Location, ValueCategory)]>>> =
+        Position(|modes| &mut modes.supposed);
     /// A callback whose part check waits (OPS-2).
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
     /// A call that only the functions given to the instance settle (GEN-7).
@@ -398,6 +404,14 @@ impl Modes {
     /// In a trial of a stated membership's member (GEN-3, GEN-7).
     pub(super) fn trying_member(&self) -> bool {
         self.trying_member
+    }
+
+    /// What the value at `at` is taken to be in a trial of an instance's
+    /// selection (GEN-7e).
+    pub(super) fn supposed(&self, at: Location) -> Option<ValueCategory> {
+        (self.supposed.as_deref()?.iter())
+            .find(|(place, _)| *place == at)
+            .map(|(_, category)| *category)
     }
 
     /// Whether a default's dependencies are read from both arms (UNIT-8).

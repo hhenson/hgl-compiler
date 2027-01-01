@@ -338,6 +338,9 @@ impl<'a> Typer<'a> {
     /// What a value read in a graph is (FN-3), as [`category`] says,
     /// with the locals read so far.
     pub(super) fn category(&self, value: &Expr) -> ValueCategory {
+        if let Some(supposed) = self.modes.supposed(value.at) {
+            return supposed;
+        }
         let known = self
             .anonymous_flow
             .as_ref()
