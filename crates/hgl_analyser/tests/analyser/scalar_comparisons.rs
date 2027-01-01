@@ -440,8 +440,8 @@ fn a_number_at_a_position_compares_as_its_tuple_does() {
 #[test]
 fn an_instance_compares_positions_by_the_declared_candidate() {
     let checked = case(&format!(
-        "{SAME_TEXT}const fn part<const N: str>(x: Truth<((N, Marker.ready) == (\"b\", Marker.ready))>) -> i64 => 1
-const fn given_part(x: Truth<true>) -> i64 => part<\"a\">(x)
+        "{SAME_TEXT}const fn piece<const N: str>(x: Truth<((N, Marker.ready) == (\"b\", Marker.ready))>) -> i64 => 1
+const fn given_piece(x: Truth<true>) -> i64 => piece<\"a\">(x)
 const fn told<const B: bool>() -> bool => B
 const fn whole<const P: tuple<str, Marker>>() -> bool => told<(P == (\"b\", Marker.ready))>()
 const fn given_whole() -> bool => whole<(\"a\", Marker.ready)>()

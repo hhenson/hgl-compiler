@@ -1,0 +1,15 @@
+module sheet.scoped_comparisons
+
+enum Marker { ready }
+const fn flag<const enabled: bool>() -> bool => enabled
+
+# OPS-12, TST-1: a comparison of constants uses the test's own candidate.
+# Core's `==` of two numbers is more specific than one that reads `compare_`.
+test scoped_constant_comparison {
+    impl const fn compare_(a: i64, b: i64) -> CmpResult => .greater
+    impl const fn compare_(a: str, b: str) -> CmpResult => .equivalent
+    assert !flag<(1 < 2)>()
+    assert flag<(1 == 1)>()
+    # OPS-2: each position has its own equality.
+    assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
+}

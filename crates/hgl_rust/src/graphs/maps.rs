@@ -29,7 +29,7 @@ use hgl_lower::wire::{Call, KeyedMap, MapOperand, MapSource, Parent};
 
 use super::map_forms::{Form, Passed};
 use super::structs::struct_of;
-use super::{STR, Writer, composite_input, indent, refused, scalar_type};
+use super::{Writer, composite_input, indent, refused};
 use crate::names;
 use crate::program::place;
 
@@ -98,7 +98,7 @@ impl Writer<'_> {
             let name = names::member(first + slot);
             match from {
                 Ok(from) => {
-                    let from = self.operand(from, input.at);
+                    let from = self.bound(from, &input.ty, input.at);
                     let _ = writeln!(text, "{tab}let {name} = {from};");
                     if input.source.split_set().is_some() {
                         let _ = writeln!(text, "{tab}let {name} = wiring.members({name});");
@@ -139,9 +139,9 @@ impl Writer<'_> {
         for (slot, input) in map.inputs.iter().enumerate() {
             let name = names::member(first + slot);
             if map.child.captures.configured.contains(&slot) {
-                // A text is no `Copy`, and the callback can take it more than once.
-                let text = scalar_type(&input.ty) == Some(STR);
-                inputs.push(if text { name + ".clone()" } else { name });
+                // A text and a list are no `Copy`, and the callback can take one twice.
+                let moved = self.owned(&input.ty);
+                inputs.push(if moved { name + ".clone()" } else { name });
                 continue;
             }
             match input.source {
