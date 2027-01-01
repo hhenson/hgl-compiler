@@ -3,7 +3,7 @@
 use crate::common::branch_parts::{self, tell, two};
 use crate::common::branches::{IF, SWITCH};
 use crate::common::members::Act::{Remove, Set};
-use crate::common::members::{Hooked, INNER, MAP, Silent, desc, dict, drive, said};
+use crate::common::members::{Both, Hooked, INNER, MAP, Silent, desc, dict, drive, gives, said};
 use crate::nodes::{
     Act::{Lose, Write},
     Pass, Play, Run,
@@ -128,6 +128,26 @@ fn further_walks_tell_of_one_part() {
         ["init 4", "start 4 at 10", "run 6 - lost"]
     );
     run.0.stop().unwrap();
+}
+
+/// CTRL-2, CTRL-13, END-4, MAP-5. The left split loses its value before the
+/// map starts. A right-only wake must stay quiet until the left returns.
+#[test]
+fn a_later_gather_ignores_loss_before_entry() {
+    let mut w = Wiring::new();
+    let present = w.replay(vec![(0, true), (1, false), (4, true)]);
+    let source = dict(&mut w, vec![(0, vec![Set(1, 5)])]);
+    let left = w.if_then(IF, present, |b| b.outer(source));
+    let right = dict(&mut w, vec![(3, vec![Set(1, 3)])]);
+    let on = w.replay(vec![(0, false), (2, true)]);
+    let result = w.if_then(IF, on, |b| {
+        let inputs = (b.outer(left), b.outer(right));
+        b.map(MAP, Join::Left, inputs, |m, (x, y)| {
+            m.node::<Both>((), (x, y))
+        })
+    });
+    w.result(result);
+    gives::<hgl_engine::Dict<i64, i64>>(w, &["4 {1: 10503}"]);
 }
 
 /// MAP-10, CTRL-3, CTRL-13. A key with no value is a key for a `map` over the result: its

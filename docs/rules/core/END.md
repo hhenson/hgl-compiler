@@ -86,7 +86,9 @@ hgl-rust: partial
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - A map starting during or after invalidation sees no value or key from the
-  lost dictionary (`demo.map_after_loss`, CTRL-13, #5361).
+  lost dictionary. A right-only wake leaves a left join invalid until the left
+  input returns (`demo.map_after_loss`, `a_later_gather_ignores_loss_before_entry`,
+  CTRL-13, MAP-5, #5361).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
 - A generated node with a scalar result notes its `invalidate(out)` and fails at a later write of the evaluation (#5224).
 - Hand-wired windows start afresh after withdrawal, cancelling pending
