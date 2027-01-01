@@ -178,6 +178,8 @@ const TB: tuple<M, i64>? = (M(amount: 1, note: "b"), 1)
 const KA: dict<str, M> = {"k": M(amount: 1, note: "a")}
 const KB: dict<str, M> = {"k": M(amount: 1, note: "b")}
 const Q: M? = M(amount: 1, note: "a")
+const LM: list<M> = [M(amount: 1, note: "a")]
+const LN: list<M> = [M(amount: 1, note: "b")]
 "#,
         &[
             "A == B",
@@ -186,6 +188,8 @@ const Q: M? = M(amount: 1, note: "a")
             "LA == LB",
             "TA == TB",
             "KA == KB",
+            "LM == LN",
+            "LM == LM",
             "Q != null",
         ],
         &["A != B", "A == D", "A == N", "Q == null"],

@@ -2544,7 +2544,7 @@ fn constant_expression(
             // Two fields sharing a prior constant must not double its tree.
             // This also preserves its declared parent or nullable type.
             // A box or collection can hide the same shared struct.
-            Ok(value) if contains_record(&value) => {
+            Ok(value) if contains_record(&value) || awaits_fields(&value, ty.as_ref()) => {
                 // LEX-12, EXPR-6: a folded field knows which operands ran.
                 // Scan the source only if evaluation was incomplete.
                 let mut read = named(ty, worked_out(&value).then_some(needs_offset));
@@ -2606,6 +2606,13 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// TYPE-3, TYPE-5: whether a constant of the type `ty` holds a struct whose
+/// inherited fields are not laid out yet. Its parts are then read from what its
+/// declaration writes, as those of any other struct it holds are.
+fn awaits_fields(value: &ConstantValue, ty: Option<&Type>) -> bool {
+    has_deferred_type_query(value) && ty.is_some_and(|ty| ty.any_part(&struct_place, &|_| false))
 }
 
 /// TYPE-25: a record in a folded default still needs field projection.

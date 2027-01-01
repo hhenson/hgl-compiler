@@ -37,17 +37,21 @@ test children_of_an_abstract_struct {
 }
 
 # OPS-2: a nullable part has its payload's own comparison.
-struct Marked {
+struct Noted {
     amount: i64
     note: str
 }
-impl const fn compare_(a: Marked, b: Marked) -> CmpResult =>
+impl const fn compare_(a: Noted, b: Noted) -> CmpResult =>
     if a.amount == b.amount { .equivalent } else if a.amount < b.amount { .less } else { .greater }
-struct Held { m: Marked? }
-const A: Held = Held(m: Marked(amount: 1, note: "a"))
-const B: Held = Held(m: Marked(amount: 1, note: "b"))
+struct Held { m: Noted? }
+const A: Held = Held(m: Noted(amount: 1, note: "a"))
+const B: Held = Held(m: Noted(amount: 1, note: "b"))
 const N: Held = Held(m: null)
-const Q: Marked? = Marked(amount: 1, note: "a")
+const Q: Noted? = Noted(amount: 1, note: "a")
+const TA: tuple<Noted, i64>? = (Noted(amount: 1, note: "a"), 1)
+const TB: tuple<Noted, i64>? = (Noted(amount: 1, note: "b"), 1)
+const LN: list<Noted> = [Noted(amount: 1, note: "a")]
+const LM: list<Noted> = [Noted(amount: 1, note: "b")]
 
 test nullable_parts {
     assert A == B && A != N && N == N && Q != null
@@ -55,6 +59,9 @@ test nullable_parts {
     assert flag<(A != N)>()
     assert flag<(N == N)>()
     assert flag<(Q != null)>()
+    assert TA == TB && LN == LM
+    assert flag<(TA == TB)>()
+    assert flag<(LN == LM)>()
 }
 
 # OPS-3: a comparison written with `<=>` of two scalars.
