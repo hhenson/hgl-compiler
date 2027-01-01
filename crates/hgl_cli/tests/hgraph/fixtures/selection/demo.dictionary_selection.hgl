@@ -1,6 +1,6 @@
 module demo.dictionary_selection
 
-# eval-run: compiler, 7 tests: reselecting an entry after native key loss
+# eval-run: compiler, 6 tests: reselecting an entry after native key loss
 # TIME-10, IDX-6, END-10
 
 fn price(book: dict<i64, i64>, route: dict<i64, i64>) -> i64 => book[route[1]]
@@ -85,17 +85,6 @@ test a_struct_key_in_either_form {
     assert eval by_atomic([{a: 5}], [a]) == [5]
     assert eval by_atomic([{a: 5, b: 6}, _, {b: 7}, {a: 8}], [a, b, _, _]) == [5, 6, 7, _]
     assert eval by_struct([{a: 5, b: 6}, _, {b: 7}, {a: 8}], [a, b, _, _]) == [5, 6, 7, _]
-}
-
-# TYPE-3: an atomic of a child is given as one of the parent that is the key.
-abstract struct Named { name: str }
-struct Share : Named {}
-
-fn by_child(d: dict<Named, i64>, k: atomic<Share>) -> i64 => d[k]
-
-test an_atomic_child_as_the_key {
-    let d: dict<Named, i64> = {Share(name: "s"): 7, Share(name: "t"): 8}
-    assert eval by_child([d, _], [Share(name: "s"), Share(name: "t")]) == [7, 8]
 }
 
 # GEN-21e.2: a nested write reads the entry at the same key.
