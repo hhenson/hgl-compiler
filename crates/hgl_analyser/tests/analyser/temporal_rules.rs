@@ -229,10 +229,16 @@ fn a_test_of_modified_guards_the_read_of_its_input() {
 
 /// TIME-4, TIME-1: each path must admit the same read. A parent's
 /// all_valid and a guard of the child can admit that child together.
+/// TIME-7: forwarding needs ordinary admission on each path. Copying
+/// the quote needs all_valid on each path.
 #[test]
 fn guards_on_every_path_admit_the_read() {
     let read = |before: &str, given: &str| {
-        let result = if given == "quote" { "Quote" } else { "i64" };
+        let result = if matches!(given, "quote" | "copy") {
+            "Quote"
+        } else {
+            "i64"
+        };
         module(&format!(
             "struct Quote {{\nbid: i64\nask: i64\n}}\n\
              enum Side {{ buy, sell, hold }}\n\
@@ -249,7 +255,8 @@ fn guards_on_every_path_admit_the_read() {
         (both("valid(parts[1])", "all_valid(parts)"), "parts[1]"),
         (both("all_valid(parts)", "modified(parts[1])"), "parts[1]"),
         (both("valid(quote.bid)", "valid(quote.bid)"), "quote.bid"),
-        (both("all_valid(quote)", "all_valid(quote)"), "quote"),
+        (both("all_valid(quote)", "valid(quote)"), "quote"),
+        (both("all_valid(quote)", "all_valid(quote)") + "\nvar copy = quote", "copy"),
         ("{ if !valid(value) { return } }".to_string(), "value"),
         ("while !valid(value) { return }".to_string(), "value"),
         (
@@ -270,7 +277,7 @@ fn guards_on_every_path_admit_the_read() {
         (both("valid(value)", "modified(value, xs)"), "value", "TIME-4"),
         (both("valid(parts[1])", "valid(parts[0])"), "parts[1]", "TIME-1"),
         (both("valid(parts[1])", "valid(parts)"), "parts[1]", "TIME-1"),
-        (both("all_valid(quote)", "valid(quote)"), "quote", "TIME-1"),
+        (both("all_valid(quote)", "valid(quote)") + "\nvar copy = quote", "copy", "TIME-1"),
         (
             "for x in xs { if !valid(value) { return } }".to_string(),
             "value",
@@ -299,16 +306,9 @@ fn guards_on_every_path_admit_the_read() {
     }
 }
 
-/// TIME-4: "A child's guard is a test of `all_valid` of its input, or of
-/// `valid` or `modified` of the child as the read names it,
-/// `valid(parts[1])` for `parts[1]` (TIME-1). The guard of a whole read
-/// of a struct, a tuple or a fixed list, a child among them, is a test of
-/// `all_valid` of what it reads ...; of a dictionary or an unsized list,
-/// `valid` or `modified` of it, as of any input." `modified(parts[1])`
-/// admits that child and no other; `modified` of a struct admits no
-/// whole read of it. Whether `modified` of a collection admits a child,
-/// as `valid` of it does not, the rule does not say: such a read is left
-/// rejected, as under `valid` of it.
+/// TIME-1, TIME-4, TIME-7: modified admits the named child and no
+/// sibling. A modified input can pass on its delta, but that guard
+/// alone admits neither a whole copy nor a read of a particular field.
 #[test]
 fn a_test_of_modified_guards_a_child_as_the_read_names_it() {
     let checked = module(concat!(
@@ -333,6 +333,11 @@ fn a_test_of_modified_guards_a_child_as_the_read_names_it() {
         "}\n",
         "fn whole(quote: Quote, probe: bool) -> Quote {\n",
         "    when valid([]) {\n",
+        "        if modified(quote) { var held = quote\n return held }\n",
+        "    }\n",
+        "}\n",
+        "fn relay(quote: Quote, probe: bool) -> Quote {\n",
+        "    when valid([]) {\n",
         "        if modified(quote) { return quote }\n",
         "    }\n",
         "}\n",
@@ -353,7 +358,7 @@ fn a_test_of_modified_guards_a_child_as_the_read_names_it() {
             "m.hgl:9:40 phase/payload.unguarded TIME-1",
             "m.hgl:10:37 phase/payload.unguarded TIME-1",
             "m.hgl:17:37 phase/payload.unguarded TIME-1",
-            "m.hgl:23:37 phase/payload.unguarded TIME-1",
+            "m.hgl:23:41 phase/payload.unguarded TIME-1",
         ]
     );
 }

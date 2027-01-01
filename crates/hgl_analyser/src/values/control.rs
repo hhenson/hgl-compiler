@@ -316,7 +316,9 @@ impl<'a> Typer<'a> {
             // CTRL-5: what follows a `return` is not reached. It is read
             // for what it reports itself, and is not the block's value.
             Some(last) if self.flow.returned() => {
-                let (value, _) = self.flow(&last, Some(&Type::Unknown), ValueUse::Discarded);
+                let (value, _) = self.with_position(Modes::INFERRED_LIST_HOLES, None, |typer| {
+                    typer.flow(&last, Some(&Type::Unknown), ValueUse::Discarded)
+                });
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {

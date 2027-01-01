@@ -312,6 +312,7 @@ analyser: partial
 analyser: partial
 
 - GEN-7a, EXPR-9. A dictionary entry can supply a fixed tuple position while another position waits for a graph instance (`pack_replay`).
+- GEN-7q, EXPR-19. Checking hook admission preserves a presence test on a `V?` input when the instance uses `?` for omission (TYPE-14). Tested in `hgl_lower` by `a_generic_null_test_distinguishes_omission_from_a_nullable_value`.
 - GEN-7q. Instances check whole reads of nullable composite children (TIME-1, TIME-9) and delta reads of duration-window children (TYPE-11, ERR-14). Tests in `children` and `window_reads` (#4744).
 - GEN-7d, FN-17. Specialized operator references and structural checks use every admitted callback type (`value_code`).
 - GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. A nested pattern can read that same equality inside `list<V>` when direct matching fails. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
@@ -422,6 +423,7 @@ analyser: partial
 - With an omitted positional pack or a retained pack slot, the fixed arguments still determine required defaults of matching candidates (GEN-2d). A mixed suffix keeps its known entries and length for matching (GEN-8b). A request checks operators even in skipped operands of the default taken. A concrete implementation also checks the operator’s defaults it takes. A candidate can override a public default unless the requested output needs it directly, through another default or through a binding equality. The supplied arguments determine which conditional arm supplies the value before an equality binds the result size (GEN-3c, GEN-6g, GEN-8d, GEN-13, EXPR-6, CTRL-10).
 - GEN-7 condition 4, UNIT-8, GEN-8d, EXPR-6. In a generic default, `probe(nothing<T>())` needs a candidate for `T?` at the call that omits the default, even in a skipped operand. A later type pack entry or a list extent can decide the match. A list extent may come from a written type or a value argument. One substitution must fit repeated parameters, fixed inputs and the requested result. A fixed list can meet both a sized and an unsized nullable input in either order (TYPE-10). All candidates compete for each substitution. An impossible match or unavoidable tie rejects at declaration (GEN-5e, #4730). Tests in `generic_defaults`.
 - GEN-8d lets an omitted default wait for a result parameter it reads, including through equalities. Tested in `declaration_calls`.
+- A call in a generic graph that waits for nothing and leaves a parameter unresolved is reported once, where the body is declared, and not again for each instance (GEN-7, ERR-9, #5188). A call around it that waits still reports its own open parameters in the instance. Tests: `late_arguments`.
 
 - The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a fixed slot or positional pack entry for function and operator admission (GEN-8a.3, GEN-8b). A retained `_` or an unresolved omitted argument leaves the request unjudged, even for a collection key that depends only on supplied arguments (#5012). A request containing `any` cannot supply a standalone instance.
@@ -1046,7 +1048,7 @@ analyser: partial
 
 analyser: partial
 
-- A repeated ordering candidate that passed its guard reaches the order test again so a nested comparison guard can trigger replay (GEN-16f, `requirements`).
+- A plain ordering requirement that repeats through a comparison guard records the guard for replay before ordinary candidate exclusion (GEN-16f, `requirements::a_nested_guard_repeat_can_remove_the_outer_order`).
 - Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. A positive repeat through plain Core ordering requirements is counted before ordinary requirement-cycle candidate exclusion. The pinned `examples.no_order` covers recursion through a tree.
 
 ## GEN-48
