@@ -195,7 +195,6 @@ analyser: partial
 - Left: a part whose type is not told by the written types on the way to it, such as a list of structs taken whole, is no constant in place
 - A part behind an `atomic<...>` field, entry or position is the value written for it (TYPE-9, #5324, `constant_parts`)
 - `==` of two struct constants in a type is worked out from their fields, and by the program's `compare_` where it declares one: `F<(A == B)>`. It is so wherever the type is written: a declaration, a body, or a generic argument of a call, an `instantiate`, a `bind` or a `serves` (OPS-2, GEN-3, GEN-8, #5324, #5642, `constant_identity`)
-- A type that a call or an `instantiate` writes for an operator's type parameter which no parameter or result names is that of the candidate's parameter of the same name, as a value is. The candidate's `requires` is held to it, and does not replace it (GEN-8, GEN-3c, #5642, `constant_identity`)
 - Left: an `if` of another type than `bool` whose guard compares two struct constants, with no generic parameter in it, is no compile-time constant (`generic.argument_constant`). Where a generic parameter is compared, `XS[(if t == C { 0 } else { 1 })]`, the instance has the value
 - Left: a collection of atomics read whole from a constant's field is no constant in place
 - Left: in a declared type, an equality of constants that may hold an abstract struct, an `any` or a `T?` of a struct is kept as written, and is known beside no other

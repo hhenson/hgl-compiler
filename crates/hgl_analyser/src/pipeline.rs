@@ -927,8 +927,8 @@ fn core_ties_follow_witnesses_and_requirements() {
         impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
         impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
         export operator pick<T>(x: i64) -> i64 requires T in enum\n\
-        impl const fn pick(x: i64) -> i64 => 0\n\
-        impl const fn pick(x: i64) -> i64 => 1\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\

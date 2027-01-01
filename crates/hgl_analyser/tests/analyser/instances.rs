@@ -307,7 +307,7 @@ fn a_concrete_request_requires_an_admissible_target() {
 fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
     let checked = module(concat!(
         "operator inspect_any<R>(value: any) -> i64\n",
-        "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+        "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
         "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
         "impl const fn nested<U>(values: list<list<U, 3>>) -> i64 => 0\n",
         "operator nullable<T, R>(value: T) -> R\n",

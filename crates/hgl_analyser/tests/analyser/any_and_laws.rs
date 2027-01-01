@@ -770,7 +770,7 @@ fn a_selected_zero_operand_operator_declares_neither_law() {
         format!(
             "module m\n\
              operator g<T>() -> i64 requires T == i64\n\
-             impl const fn g() -> i64 => 1\n\
+             impl const fn g<T>() -> i64 => 1\n\
              const fn query(f: const fn() -> i64) -> i64 requires {negation}{law}(f) => f()\n\
              const fn use_law() -> i64 => query(g<i64>)\n"
         )

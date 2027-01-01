@@ -382,7 +382,8 @@ pub(super) fn candidate_bindings(
             .details
             .get(operator.declaration)
     {
-        listed::bind_written_types(signature, public, said, &mut found);
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        listed::bind_written_types(program, signature, (declared, public), said, &mut found);
     }
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).

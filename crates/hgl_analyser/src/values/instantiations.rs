@@ -1590,10 +1590,10 @@ fn candidate_pairs<'a>(
 }
 
 /// GEN-6, GEN-8: start with the generic arguments shared with the operator.
-fn shared_value_arguments(
-    kind: DeclarationKind,
+fn shared_arguments(
+    program: &Program,
     cand_sig: &Signature,
-    public: &Signature,
+    (operator, public): (&Declaration, &Signature),
     request: &Requested<'_>,
 ) -> Vec<Option<Argument>> {
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
@@ -1603,7 +1603,7 @@ fn shared_value_arguments(
             // GEN-40: the key and result bind their own sizes, even
             // when the implementation swaps two public names. Only
             // independent options are shared by name (GEN-39b).
-            if kind == DeclarationKind::Mesh
+            if operator.kind == DeclarationKind::Mesh
                 && cand_sig
                     .parameters
                     .iter()
@@ -1619,7 +1619,13 @@ fn shared_value_arguments(
             *slot = theirs.and_then(|(_, given)| given.clone());
         }
     }
-    bind_written_types(cand_sig, public, &request.found, &mut found);
+    bind_written_types(
+        program,
+        cand_sig,
+        (operator, public),
+        &request.found,
+        &mut found,
+    );
     found
 }
 
@@ -1697,7 +1703,7 @@ fn bind_candidate_generics(
 ) -> Option<CandidateBinding> {
     let ((_, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found = shared_value_arguments(operator.kind, cand_sig, public, request);
+    let mut found = shared_arguments(typer.env.program, cand_sig, (operator, public), request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that

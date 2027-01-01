@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::declaration_has_error;
-use crate::declared::{mentions, names_parameter, same_type, substitute_within};
+use crate::declared::{mentions, names_parameter, same_type, substitute_within, symbolic_argument};
 use crate::hir::{Expr, ExprKind, Local, TypePackArgument, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, ImportKind, LocalKind, OperatorRef, Program, Role,
@@ -26,7 +26,7 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 use crate::values::call_terms::Wanted;
-use crate::values::candidates::{Chosen, Given, Key};
+use crate::values::candidates::{Chosen, Given, Key, taken_by_name};
 use crate::values::fit::{open, whole};
 use crate::values::operands::written_null;
 use crate::values::operands::{default_at, generic_default};
@@ -2139,9 +2139,16 @@ fn judge_witness<'t>(
         typer.take_back(mark, false);
         return CachedOutcome::PublicUnfit;
     }
+    // GEN-6, GEN-8d: only what a call writes says a type parameter that the
+    // candidates take by its name. The witness writes the operator's own, so
+    // that no candidate's `requires` says it in the place of a call.
+    let mut said = vec![None; public.generics.len()];
+    for (index, generic) in taken_by_name(typer.env.program, declaration, public) {
+        said[index] = Some(symbolic_argument(generic));
+    }
     let wanted = Wanted {
         named_spread: None,
-        said: None,
+        said: said.iter().any(Option::is_some).then_some(&said[..]),
         place: request.place.as_ref().or(witness.output),
         among: intersect_results(request.result_sets.into_iter()),
         explicit_result: false,

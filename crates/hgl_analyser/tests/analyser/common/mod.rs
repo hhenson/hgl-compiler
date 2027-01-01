@@ -752,7 +752,26 @@ pub fn visit_selected(
     function: &str,
     mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
 ) {
-    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+    visit_selected_of(&checked.program, body(checked, function), &mut visit);
+}
+
+/// The same for the body of each instance of `function` of module `m`.
+pub fn visit_selected_in_instances(
+    checked: &Checked,
+    function: &str,
+    mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    each_instance_body(checked, function, &mut |program, body| {
+        visit_selected_of(program, body, &mut visit);
+    });
+}
+
+fn visit_selected_of(
+    program: &Program,
+    body: &Body,
+    visit: &mut dyn FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    walk_statement_nodes(&body.statements, &mut |node| {
         let Node::Expression(Expr {
             kind:
                 ExprKind::Call {
@@ -770,7 +789,7 @@ pub fn visit_selected(
         else {
             return;
         };
-        let unit = &checked.program.modules[*module];
+        let unit = &program.modules[*module];
         let Detail::Callable(signature) = &unit.details[*declaration] else {
             return;
         };

@@ -9,7 +9,7 @@
 
 use crate::common;
 
-use common::{Checked, check};
+use common::{Checked, check, visit_selected, visit_selected_in_instances};
 use hgl_analyser::{Argument, Detail, Type};
 
 /// Checks one file, `m.hgl`, of module `m`. The `module` line is added,
@@ -1519,18 +1519,27 @@ const COMPARED: &str = concat!(
     "adaptor every<T> serves sent<T> requires T == F<true> { }\n",
 );
 
+/// An operator whose type parameter only the call says, with a candidate for
+/// each side, declared on lines 12 and 13 after [`COMPARED`].
+const PICKED: &str = concat!(
+    "operator pick<U>(x: i64) -> i64\n",
+    "impl const fn pick<U>(x: i64) -> i64 requires !(U == F<true>) => x\n",
+    "impl const fn pick<U>(x: i64) -> i64 requires U == F<true> => x + 1\n",
+);
+
+/// The source line on which `candidate` is declared.
+fn line_of(checked: &Checked, candidate: &hgl_analyser::Declaration) -> usize {
+    let file = checked.sources.file(candidate.at.file);
+    file.line_number(candidate.at.span.start)
+}
+
 /// OPS-2, GEN-3, GEN-5 (#5642): the candidate of a call is chosen by the
 /// result of a comparison in its type argument.
 #[test]
 fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
-    use hgl_analyser::hir::{Callee, ExprKind, Stmt};
-
     let checked = module(&format!(
-        "{COMPARED}{}",
+        "{COMPARED}{PICKED}{}",
         concat!(
-            "operator pick<U>(x: i64) -> i64\n",
-            "impl const fn pick<U>(x: i64) -> i64 requires !(U == F<true>) => x\n",
-            "impl const fn pick<U>(x: i64) -> i64 requires U == F<true> => x + 1\n",
             "const fn on_true() -> i64 => pick<F<true>>(1)\n",
             "const fn on_false() -> i64 => pick<F<false>>(1)\n",
             "const fn on_equal() -> i64 => pick<F<(A == B)>>(1)\n",
@@ -1538,33 +1547,18 @@ fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
         )
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
-    let module = checked.program.module("m").expect("the module exists");
-    let chosen = |name: &str| {
-        let index = (module.declarations.iter())
-            .position(|declaration| declaration.name == name)
-            .expect("the function exists");
-        let body = module.bodies[index].as_ref().expect("the body is read");
-        let Some(Stmt::Return {
-            value: Some(value), ..
-        }) = body.statements.last()
-        else {
-            panic!("{name} returns no value");
-        };
-        let ExprKind::Call {
-            callee: Callee::Candidate { declaration, .. },
-            ..
-        } = &value.kind
-        else {
-            panic!("{name} calls no candidate: {:?}", value.kind);
-        };
-        (*declaration, format!("{:?}", value.kind))
-    };
-    let found = ["on_true", "on_false", "on_equal", "on_other"].map(chosen);
-    let [on_true, on_false, on_equal, on_other] = [0, 1, 2, 3].map(|index| found[index].0);
-    assert!(
-        on_true != on_false && on_equal == on_true && on_other == on_false,
-        "{found:#?}"
-    );
+    for (function, line) in [
+        ("on_true", 13),
+        ("on_false", 12),
+        ("on_equal", 13),
+        ("on_other", 12),
+    ] {
+        let mut chosen = Vec::new();
+        visit_selected(&checked, function, |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{function}");
+    }
 }
 
 /// GEN-8, GEN-3 (#5642): a type that only the call gives is held to the
@@ -1683,5 +1677,112 @@ fn an_equality_in_a_type_argument_sees_the_candidates_of_its_place() {
             "}\n",
         ),
         &[],
+    );
+}
+
+/// GEN-7, GEN-8d (#5642): a generic body that passes its own type on says
+/// nothing of the candidate. Each instance chooses its own.
+#[test]
+fn a_type_that_a_generic_body_passes_on_chooses_in_each_instance() {
+    for (given, line) in [
+        ("F<true>", 13),
+        ("F<false>", 12),
+        ("F<(A == B)>", 13),
+        ("F<(A == C)>", 12),
+    ] {
+        let checked = module(&format!(
+            "{COMPARED}{PICKED}\
+             const fn via<U>() -> i64 requires U in {{F<true>, F<false>}} => pick<U>(1)\n\
+             const fn go() -> i64 => via<{given}>()\n"
+        ));
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let mut chosen = Vec::new();
+        visit_selected_in_instances(&checked, "via", |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{given}");
+    }
+}
+
+/// GEN-6, GEN-8d, GEN-23 (#5642, hgl_spec#754): a type parameter that stands
+/// in no parameter and not in the result goes to a candidate by its name. A
+/// candidate that declares no type parameter of that name is refused where it
+/// is written, for a call and for an `instantiate` alike.
+#[test]
+fn a_candidate_declares_a_type_parameter_that_only_the_call_says() {
+    for (candidate, refused) in [
+        ("pick<U>(x: i64) -> i64 requires U == F<true>", false),
+        ("pick<U>(x: i64) -> i64", false),
+        // Another order, and another type parameter of its own beside it.
+        ("pick<K, U>(x: i64) -> i64 requires K == U", false),
+        ("pick<V>(x: i64) -> i64 requires V == F<true>", true),
+        ("pick(x: i64) -> i64", true),
+        ("pick<const U: i64>(x: i64) -> i64", true),
+    ] {
+        let declared =
+            format!("{COMPARED}operator pick<U>(x: i64) -> i64\nimpl const fn {candidate} => x\n");
+        let checked = module(&declared);
+        let expected: &[&str] = if refused { &["12 impl.parameter"] } else { &[] };
+        assert_eq!(found(&checked), expected, "{candidate}\n{}", checked.report);
+        if refused {
+            assert!(
+                checked.report.contains("type parameter `U`"),
+                "{}",
+                checked.report
+            );
+            continue;
+        }
+        for used in [
+            "const fn go() -> i64 => pick<F<(A == B)>>(1)\n",
+            "instantiate pick<F<(A == B)>>\n",
+        ] {
+            expect(&format!("{declared}{used}"), &[]);
+        }
+    }
+}
+
+/// GEN-6, GEN-5c (#5642, hgl_spec#754): the name of a type parameter that the
+/// match binds is free in a candidate. It stands in a parameter or in the
+/// result, or the operator's `requires` ties it to one that does, as the `T`
+/// of core's `convert<T, V, O>`.
+#[test]
+fn a_candidate_names_a_matched_type_parameter_as_it_likes() {
+    expect(
+        concat!(
+            "operator same<T>(x: T) -> i64\n",
+            "impl const fn same<Other>(x: Other) -> i64 => 1\n",
+            "operator made<R>(x: i64) -> list<R>\n",
+            "impl const fn made<Other>(x: i64) -> list<Other> => []\n",
+            "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+            "impl const fn turned<V>(value: V) -> V => value\n",
+            "impl const fn turned(value: str) -> i64 => 3\n",
+            "operator leading<L, T>(x: L) -> i64 requires L == list<T>\n",
+            "impl const fn leading(x: list<i64>) -> i64 => 1\n",
+            "const fn go() -> i64 => same<i64>(1) + turned<i64>(2) + leading([1])\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-6h, GEN-8d (#5642): two candidates that ask for different types of a
+/// parameter that only the call says do not tie. Two that take every type do.
+#[test]
+fn candidates_for_different_written_types_do_not_tie() {
+    let declared = |first: &str, second: &str| {
+        module(&format!(
+            "{COMPARED}operator pick<U>(x: i64) -> i64\n\
+             impl const fn pick<U>(x: i64) -> i64{first} => x\n\
+             impl const fn pick<U>(x: i64) -> i64{second} => x + 1\n"
+        ))
+    };
+    let apart = declared(" requires U == F<true>", " requires U == F<false>");
+    assert!(apart.summary().is_empty(), "{}", apart.report);
+    let tied = declared("", "");
+    assert!(!tied.rejected, "{}", tied.report);
+    assert_eq!(
+        found(&tied),
+        ["12 operator.candidates_tie", "13 operator.candidates_tie"],
+        "{}",
+        tied.report
     );
 }

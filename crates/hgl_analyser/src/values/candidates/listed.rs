@@ -3,8 +3,9 @@
 //! asked for (GEN-5c, GEN-1a). Part of [`super`].
 
 use super::*;
+use crate::body::terms::Predicate;
 use crate::values::requests::{ordinary_arguments, written_packs};
-use crate::values::requirements::trial_arguments;
+use crate::values::requirements::{conjoined_terms, trial_arguments};
 use crate::values::shared_packs::with_written_packs;
 use crate::values::unification::{incomplete, key_mentions};
 
@@ -330,41 +331,124 @@ pub(in crate::values) fn written_bindings(
     found
 }
 
-/// Whether `generic` may be a type that no parameter, result or value
-/// parameter of `signature` names, so that only a call that writes it, or a
-/// `requires`, says what it is.
-pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericParameter) -> bool {
+/// Whether a parameter, the result or the type of a value parameter of
+/// `signature` names its generic parameter `generic`.
+fn stands_in_signature(signature: &Signature, generic: &GenericParameter) -> bool {
     let values = signature.generics.iter().filter_map(|one| match &one.kind {
         GenericKind::Value(ty) => Some(ty),
         _ => None,
     });
-    matches!(generic.kind, GenericKind::Type | GenericKind::Plain)
-        && (signature.parameters.iter().map(|one| &one.ty))
-            .chain(&signature.result)
-            .chain(values)
-            .all(|ty| !mentions(ty, &[generic.at]))
+    (signature.parameters.iter().map(|one| &one.ty))
+        .chain(&signature.result)
+        .chain(values)
+        .any(|ty| mentions(ty, &[generic.at]))
 }
 
-/// GEN-8.1, GEN-2: the type a call writes for a parameter of the operator
-/// that is [`named_alone`] is that of the candidate's of the same name, as a
-/// value is (GEN-8c). It stands before what the candidate's `requires` binds
-/// (GEN-3c), which the type then has to meet.
-pub(in crate::values) fn bind_written_types(
+/// Whether `generic` may be a type that no parameter, result or value
+/// parameter of `signature` names, so that only a call that writes it, or a
+/// `requires`, says what it is.
+pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericParameter) -> bool {
+    matches!(generic.kind, GenericKind::Type | GenericKind::Plain)
+        && !stands_in_signature(signature, generic)
+}
+
+/// GEN-6, GEN-8d (hgl_spec#754): the type parameters of the operator
+/// `declared` that a candidate takes by their name, each with its position:
+/// those that are [`named_alone`]. The match with a candidate says nothing of
+/// them, so only the name does.
+///
+/// One that the operator's `requires` ties to a parameter or to the result is
+/// none of them: `O in {T, result<T, error>}` holds the written `T` to what
+/// the candidate gives (GEN-5c), as core's `convert<T, V, O>` does, whose
+/// candidates declare no `T`.
+pub(in crate::values) fn taken_by_name<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
+) -> Vec<(usize, &'s GenericParameter)> {
+    let mut alone: Vec<_> = (public.generics.iter().enumerate())
+        .filter(|(_, generic)| named_alone(public, generic))
+        .collect();
+    let condition = if alone.is_empty() {
+        None
+    } else {
+        declared.written_condition(program)
+    };
+    let Some(condition) = condition else {
+        return alone;
+    };
+    let mut terms = Vec::new();
+    let ties = |term: &SourceUse| {
+        matches!(
+            term.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        )
+    };
+    conjoined_terms(&condition, &ties, &mut terms);
+    let reads: Vec<Vec<_>> = (terms.iter())
+        .map(|term| term.generic_reads(program).collect())
+        .collect();
+    let mut matched: Vec<_> = (public.generics.iter())
+        .filter(|generic| stands_in_signature(public, generic))
+        .map(|generic| generic.at)
+        .collect();
+    // A term can tie one parameter to another that a later round ties.
+    loop {
+        let before = matched.len();
+        for read in &reads {
+            if read.iter().any(|at| matched.contains(at)) {
+                let tied: Vec<_> = (read.iter().copied())
+                    .filter(|at| !matched.contains(at))
+                    .collect();
+                matched.extend(tied);
+            }
+        }
+        if matched.len() == before {
+            break;
+        }
+    }
+    alone.retain(|(_, generic)| !matched.contains(&generic.at));
+    alone
+}
+
+/// The position of the type parameter of `signature` with the `name`.
+fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
+    signature.generics.iter().position(|own| {
+        own.name == name && matches!(own.kind, GenericKind::Type | GenericKind::Plain)
+    })
+}
+
+/// GEN-6 (hgl_spec#754): the first type parameter of the operator `declared`
+/// that a candidate takes by its name and that `signature` does not declare.
+pub(in crate::values) fn missing_type_parameter<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
     signature: &Signature,
-    public: &Signature,
+) -> Option<&'s GenericParameter> {
+    (taken_by_name(program, declared, public).into_iter())
+        .map(|(_, generic)| generic)
+        .find(|generic| type_parameter(signature, &generic.name).is_none())
+}
+
+/// GEN-8.1, GEN-8d (hgl_spec#754): a type that a call writes for a parameter
+/// of the operator `declared` that is [`taken_by_name`] is that of the
+/// candidate's type parameter of the same name. What the call writes stands
+/// before what the candidate's own signature and `requires` bind (GEN-3c),
+/// which the type then has to meet.
+pub(in crate::values) fn bind_written_types(
+    program: &Program,
+    signature: &Signature,
+    (declared, public): (&Declaration, &Signature),
     said: &[Option<Argument>],
     found: &mut [Option<Argument>],
 ) {
-    for (slot, own) in found.iter_mut().zip(&signature.generics) {
-        if slot.is_some() || !named_alone(signature, own) {
-            continue;
-        }
-        let written = (public.generics.iter().zip(said))
-            .find(|(theirs, _)| theirs.name == own.name && named_alone(public, theirs));
-        if let Some((_, Some(Argument::Type(ty)))) = written
+    for (index, generic) in taken_by_name(program, declared, public) {
+        if let Some(Some(Argument::Type(ty))) = said.get(index)
             && !incomplete(ty)
+            && let Some(own) = type_parameter(signature, &generic.name)
         {
-            *slot = Some(Argument::Type(ty.clone()));
+            found[own] = Some(Argument::Type(ty.clone()));
         }
     }
 }
