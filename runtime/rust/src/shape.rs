@@ -107,9 +107,10 @@ impl StructWire {
     }
 
     /// TYPE-9. The wire that has a value while this holds a null. That of a connection
-    /// which never does never ticks.
+    /// which never does never ticks. It is the same one each time, so that two equal calls of
+    /// a node that takes the nullable are one (FN-3).
     pub fn null_or_silent(&self, wiring: &mut Wiring) -> Wire<bool> {
-        self.null.unwrap_or_else(|| wiring.replay(vec![]))
+        self.null.unwrap_or_else(|| wiring.shared_silent())
     }
 
     /// EXPR-34.9: whether there is a struct, asked once as the graph is built.
@@ -429,6 +430,20 @@ mod tests {
         let silent = wiring.replay::<f64>(vec![]);
         let read = null.or_silent(|| StructWire::new(&ROUND, [("radius", silent.into())]));
         assert!(read.field::<f64>("radius").node() == silent.node());
+    }
+
+    /// TYPE-9, FN-3: each use of a struct as its nullable has one and the same wire for the
+    /// null, and one that can hold a null has its own.
+    #[test]
+    fn a_struct_given_for_its_nullable_has_one_silent_null() {
+        let mut wiring = Wiring::new();
+        let radius = wiring.replay::<f64>(vec![(0, 2.0)]);
+        let round = StructWire::new(&ROUND, [("radius", radius.into())]);
+        let first = round.null_or_silent(&mut wiring).node();
+        assert!(round.clone().null_or_silent(&mut wiring).node() == first);
+        let null = wiring.replay::<bool>(vec![(0, true)]);
+        let held = round.with_null(null);
+        assert!(held.null_or_silent(&mut wiring).node() == null.node());
     }
 
     /// TIME-9a.2: the first open answer is the graph's failure.

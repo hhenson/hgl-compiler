@@ -132,7 +132,10 @@ impl Values<'_> {
         // An entry, or a position of a list that grows, has a stamp of its own.
         let stamped = match path.as_slice() {
             [Step::Key(_)] => true,
-            [Step::Position(_)] => grows(&self.locals[root].ty),
+            [Step::Position(_)] => match &self.locals[root].ty {
+                Type::Nullable(held) if nullable => grows(held),
+                ty => grows(ty),
+            },
             _ => false,
         };
         if asks == Some(EndpointOperation::LastModified) && !stamped {

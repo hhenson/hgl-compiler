@@ -12,13 +12,11 @@
 //! after a null a part that is not given has none. The leaf can come from another node
 //! than the parts, as any part can: a connection of a `Quote` has one that never ticks.
 
-use std::marker::PhantomData;
-
 use super::entries::{Described, EntryParts, Moved};
-use super::{Both, Leaf, PartsRecord, Placed, Seen};
+use super::{Both, Leaf, Observed, PartsRecord, Placed, Seen};
 use crate::collections::nullable_text;
 use crate::stored::registered;
-use crate::views::{In, Out};
+use crate::views::In;
 
 /// The parts of a nullable whose V has the parts `P`.
 pub type OrNull<P> = Both<Leaf<bool>, P>;
@@ -54,6 +52,19 @@ pub fn present_forwarded<P: EntryParts>(views: &P::Views<'_>) -> NullChange<P> {
         present::<P>(P::moved(views))
     } else {
         Both::default()
+    }
+}
+
+/// TIME-7. The same for an input of the nullable. The output can hold another value than this
+/// input did, so what it is given goes by what the input holds now: the whole null, or the
+/// change of a V, and not by what became of the input's own null.
+pub fn forwarded_or_null<P: EntryParts>(views: &Both<In<'_, bool>, P::Views<'_>>) -> NullChange<P> {
+    if !super::modified(views) {
+        Both::default()
+    } else if In::valid(views.first) {
+        null::<P>()
+    } else {
+        present::<P>(P::moved(&views.rest))
     }
 }
 
@@ -141,48 +152,19 @@ impl<P: EntryParts, D: Described> PartsOrNull<P, D> {
 
     /// CEVAL-4. Observe the null and the parts together at recorder rank.
     pub fn record(wiring: &mut crate::Wiring, wires: <OrNull<P> as Placed>::Wires) {
-        let result = wiring.node::<RecordOrNull<P, D>>((), (wires,));
-        wiring.result(result);
+        super::record::<Self>(wiring, wires);
     }
 }
 
-struct RecordOrNull<P, D>(PhantomData<crate::replay::Of<P, D>>);
+impl<P: EntryParts, D: Described> Observed for PartsOrNull<P, D> {
+    type Parts = OrNull<P>;
 
-registered! {
-    [P: EntryParts, D: Described] RecordOrNull<P, D> { Self(marker) }
-}
-
-impl<P: EntryParts, D: Described> crate::Piece for RecordOrNull<P, D> {
-    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
-        name: "record",
-        at: crate::Place {
-            file: file!(),
-            line: line!(),
-        },
-    };
-    type Consts = ();
-    type In = (super::Group<OrNull<P>>,);
-    type Out = PartsOrNull<P, D>;
-
-    fn init((): &()) -> Result<Self, crate::Fault> {
-        Ok(Self(PhantomData))
-    }
-
-    fn run(
-        &mut self,
-        (): &(),
-        (views,): (<OrNull<P> as Placed>::Views<'_>,),
-        out: &mut Out<'_, Self::Out>,
-        _: &mut crate::Cx<'_>,
-    ) -> Result<(), crate::Fault> {
-        if views.modified() {
-            out.write(if In::valid(views.first) {
-                PartsOrNull::null()
-            } else {
-                PartsOrNull::of(PartsRecord::observed(&views.rest))
-            });
+    fn observed(views: &<OrNull<P> as Placed>::Views<'_>) -> Self {
+        if In::valid(views.first) {
+            Self::null()
+        } else {
+            Self::of(PartsRecord::observed(&views.rest))
         }
-        Ok(())
     }
 }
 
@@ -193,7 +175,7 @@ mod tests {
     use crate::common::composites::{Quote, quote};
     use crate::composite::InPlace;
     use crate::memory::Stamped;
-    use crate::views::Time;
+    use crate::views::{Out, Time};
 
     /// What a reader finds after `change` at `now`: whether it is modified, holds a null,
     /// is all valid, and has a bid.
@@ -234,5 +216,58 @@ mod tests {
         seen(place, 5, none());
         let nothing = present::<Quote>(Both::default());
         assert_eq!(seen(place, 6, nothing), (false, None, false, false));
+    }
+    /// What the output holds: nothing, a null, or its bid and its ask.
+    type Held = (Option<bool>, Option<i64>, Option<i64>);
+
+    /// What `output` holds after it is given on, at `now`, what `input` received then.
+    fn given_on(
+        output: &mut Stamped<InPlace<OrNull<Quote>>>,
+        input: &Stamped<InPlace<OrNull<Quote>>>,
+        now: Time,
+    ) -> Held {
+        let whole = In::new(input, now);
+        let views = OrNull::<Quote>::views(Some(&input.inside().0), whole);
+        Out::new(output, now).change_parts(forwarded_or_null::<Quote>(&views));
+        let whole = In::new(output, now);
+        let views = OrNull::<Quote>::views(Some(&output.inside().0), whole);
+        let [bid, ask] = [views.rest.first, views.rest.rest.first];
+        (is_null(&views), bid.value().copied(), ask.value().copied())
+    }
+
+    /// TIME-7, TYPE-9, TYPE-15: an output that held another value than the input takes the
+    /// null or the change of a Quote that the input received, whatever the input held before.
+    #[test]
+    fn what_is_given_on_goes_by_what_the_input_holds() {
+        let bid = |bid| {
+            present::<Quote>(Both {
+                first: Moved::Given(bid),
+                rest: Both::default(),
+            })
+        };
+        // The input held a quote all along, and the output a null of its own.
+        let (mut input, mut output) = (
+            Stamped::never(InPlace::default()),
+            Stamped::never(InPlace::default()),
+        );
+        seen(&mut input, 1, given_or_null::<Quote>(Some(quote(1, 2))));
+        seen(&mut output, 1, null::<Quote>());
+        seen(&mut input, 2, bid(5));
+        let held = given_on(&mut output, &input, 2);
+        assert_eq!(held, (Some(false), Some(5), None));
+        // The input had a bid alone, and the output a whole quote of its own.
+        let (mut input, mut output) = (
+            Stamped::never(InPlace::default()),
+            Stamped::never(InPlace::default()),
+        );
+        seen(&mut input, 1, bid(5));
+        seen(&mut output, 1, given_or_null::<Quote>(Some(quote(1, 2))));
+        seen(&mut input, 2, null::<Quote>());
+        let held = given_on(&mut output, &input, 2);
+        assert_eq!(held, (Some(true), None, None));
+        // A cycle in which the input received nothing changes nothing.
+        seen(&mut output, 3, given_or_null::<Quote>(Some(quote(3, 4))));
+        let held = given_on(&mut output, &input, 3);
+        assert_eq!(held, (Some(false), Some(3), Some(4)));
     }
 }

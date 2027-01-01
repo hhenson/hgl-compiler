@@ -52,7 +52,9 @@ impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
     fn settle(&mut self) {
         let was = self.was_valid();
         let table = &self.inside().table;
-        let (valid, changed) = (!table.invalidated, table.so_far().1);
+        let (valid, changed, null) = (!table.invalidated, table.so_far().1, table.null);
+        // TYPE-9. An empty set in place of a null is a change, and has no new member.
+        let changed = changed || self.null_changed(null);
         if valid && (changed || !was) {
             self.publish();
         } else if !valid && was {

@@ -160,7 +160,11 @@ hgl-rust: partial
 
 - A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
 - A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
-- Left: removal literals, growing lists, nullable parts and nullable composites.
+- A cell of a growing list of scalars, whole or a change with what it removes and its size
+  (#5192), and one of a nullable struct, set, dictionary or growing list of scalars, a null among
+  them (#5215), is published and expected.
+- Left: removal literals of a struct, a tuple or a fixed list, nullable parts, and the nullable of
+  a tuple or a fixed list.
 
 ## TST-6
 

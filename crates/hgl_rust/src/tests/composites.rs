@@ -436,7 +436,7 @@ test records { eval same([Quote(bid: 1.0, ask: 2.0), null, delta<Quote?>(value: 
         "first: whole.null_or_silent(wiring), rest: ".into(),
         "[quote.first.node(), quote.rest.first.node(), quote.rest.rest.first.node()]".into(),
         "temp0.edit_parts::<3>(temp2)".into(),
-        "::EntryParts>::forwarded(&quote)".into(),
+        "::hgl_engine::composite::forwarded_or_null::<".into(),
         "::hgl_engine::composite::present_forwarded::<".into(),
         "::hgl_engine::composite::given_or_null::<".into(),
         "::hgl_engine::composite::present::<".into(),
@@ -452,4 +452,22 @@ test records { eval same([Quote(bid: 1.0, ask: 2.0), null, delta<Quote?>(value: 
     for part in parts {
         assert!(text.contains(&part), "no `{part}` in\n{text}");
     }
+}
+
+/// TYPE-9: the null of a nullable counts as a leaf of its own, so a struct with as many as
+/// the engine takes has a connection, and its nullable has none.
+#[test]
+fn a_nullable_struct_has_room_for_its_null() {
+    let mut source = "module m\nstruct S0 {\n    a: i64\n    b: i64\n}\n".to_owned();
+    for level in 1..10 {
+        let below = level - 1;
+        source.push_str(&format!(
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}\n"
+        ));
+    }
+    source.push_str("fn whole(s: S9) -> bool { when { return valid(s) } }\n");
+    source.push_str("fn half(s: S8?) -> bool { when all_valid(s) { return s == null } }\n");
+    source.push_str("fn full(s: S9?) -> bool { when all_valid(s) { return s == null } }\n");
+    let (_, said) = module(&source);
+    assert_eq!(said, ["44: the type `S9?` of the input `s`"]);
 }

@@ -15,6 +15,57 @@ fn nullables_have_one_record_on_both_targets() {
     );
 }
 
+/// TYPE-9, TYPE-15, TIME-7, END-6: a nullable that is given on to a result which held another
+/// value, and when a position of a nullable list was last published, or of a null.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_nullable_is_given_on_over_another_value() {
+    let source = "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn late(quote: Quote?, on: bool) -> Quote? {
+    when {
+        if !on { return null }
+        return quote
+    }
+}
+fn own(quote: Quote?, on: bool) -> Quote? {
+    when valid(on) {
+        if !on { return Quote(bid: 1.0, ask: 2.0) }
+        return quote
+    }
+}
+# The read fails where the null stands beside a bid.
+fn bid_of(quote: Quote?) -> f64 { when valid(quote.bid) { return quote.bid } }
+fn late_bid(quote: Quote?, on: bool) -> f64 => bid_of(late(quote, on))
+fn own_bid(quote: Quote?, on: bool) -> f64 => bid_of(own(quote, on))
+fn published(row: list<i64>?) -> bool { when { return last_modified(row[0]) != null } }
+test given_on {
+    assert eval late(
+        quote: [Quote(bid: 1.0, ask: 2.0), delta<Quote?>(value: delta<Quote>(bid: 5.0))],
+        on: [false, true],
+    ) == [null, delta<Quote?>(value: delta<Quote>(bid: 5.0))]
+    assert eval late_bid(
+        quote: [Quote(bid: 1.0, ask: 2.0), delta<Quote?>(value: delta<Quote>(bid: 5.0))],
+        on: [false, true],
+    ) == [_, 5.0]
+    assert eval own(
+        quote: [delta<Quote?>(value: delta<Quote>(bid: 5.0)), null],
+        on: [false, true],
+    ) == [Quote(bid: 1.0, ask: 2.0), null]
+    assert eval own_bid(
+        quote: [delta<Quote?>(value: delta<Quote>(bid: 5.0)), null],
+        on: [false, true],
+    ) == [1.0, _]
+}
+test a_position { assert eval published([[1], null, [2]]) == [true, false, true] }
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in

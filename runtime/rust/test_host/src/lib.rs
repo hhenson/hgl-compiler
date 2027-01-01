@@ -172,51 +172,35 @@ recorded!(
     Option<Duration>
 );
 
-impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
-    type Cell = Self;
+/// TST-5. The record of a result with parts is its own cell.
+macro_rules! recorded_parts {
+    ($($record:ident),*) => {$(
+        impl<P: EntryParts, D: Described> Recorded for $record<P, D> {
+            type Cell = Self;
 
-    fn text(&self) -> String {
-        self.to_text()
-    }
+            fn text(&self) -> String {
+                self.to_text()
+            }
 
-    // The group of wires already feeds a single recorder (CEVAL-4).
-    fn observe(_: &mut Wiring, _: Held) {}
+            // The group of wires already feeds a single recorder (CEVAL-4).
+            fn observe(_: &mut Wiring, _: Held) {}
+        }
+
+        impl<P: EntryParts, D: Described> Cell for $record<P, D> {
+            type Of = Self;
+
+            fn met_by(&self, seen: &Self) -> bool {
+                seen.meets(self)
+            }
+
+            fn cell_text(&self) -> String {
+                self.to_text()
+            }
+        }
+    )*};
 }
-
-impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
-    type Of = Self;
-
-    fn met_by(&self, seen: &Self) -> bool {
-        seen.meets(self)
-    }
-
-    fn cell_text(&self) -> String {
-        self.to_text()
-    }
-}
-
-// TYPE-9. The same of a nullable struct.
-impl<P: EntryParts, D: Described> Recorded for PartsOrNull<P, D> {
-    type Cell = Self;
-
-    fn text(&self) -> String {
-        self.to_text()
-    }
-
-    fn observe(_: &mut Wiring, _: Held) {}
-}
-
-impl<P: EntryParts, D: Described> Cell for PartsOrNull<P, D> {
-    type Of = Self;
-
-    fn met_by(&self, seen: &Self) -> bool {
-        seen.meets(self)
-    }
-
-    fn cell_text(&self) -> String {
-        self.to_text()
-    }
-}
+// TYPE-9. The second is that of a nullable struct.
+recorded_parts!(PartsRecord, PartsOrNull);
 
 /// TYPE-9. A nullable set, dictionary or list: a cell is a null, or one of its V.
 impl<R: Recorded + RecordOf> Recorded for NullRecord<R>

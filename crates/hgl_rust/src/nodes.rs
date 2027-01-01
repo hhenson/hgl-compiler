@@ -34,6 +34,7 @@ mod outcomes;
 mod parts;
 mod repr;
 mod sources;
+mod statements;
 mod texts;
 mod values;
 pub(crate) use format::{CYCLE, Cycle};
@@ -575,7 +576,7 @@ impl Writer<'_> {
             && self.gives_null_keyed().is_none()
             && self.gives_null_shape().is_none();
         let mut bodies = handlers.iter().map(|handler| &handler.body.code);
-        whole && bodies.any(values::clears_whole)
+        whole && bodies.any(statements::clears_whole)
     }
 
     /// TIME-4. Only elide checks that the node already made, in the

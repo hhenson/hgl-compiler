@@ -246,7 +246,8 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
-/// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
+/// a source that counts (SOURCE-1), a division that `capture` takes (ERR-7) and the change of a
+/// list that grows (TYPE-16e).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_pricing_example_runs_what_its_readme_says() {
@@ -260,6 +261,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
         "an_instrument_without_a_skew_keeps_its_mid",
         "each_request_has_the_next_number",
         "a_zero_price_gives_no_count",
+        "the_displayed_depth_is_given_as_it_changes",
     ] {
         let test = format!("test examples.pricing::{name}\n");
         let (_, ours) = record.split_once(&test).unwrap();

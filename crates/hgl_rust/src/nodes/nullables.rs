@@ -193,9 +193,10 @@ impl Writer<'_> {
         let change = if let Some(local) = given
             && self.null_shape(local).as_ref() == Some(shape)
         {
-            let whole = format!("{PATH}::OrNull<{places}>");
-            let view = self.view(local);
-            format!("<{whole} as {PATH}::EntryParts>::forwarded(&{view})")
+            format!(
+                "{PATH}::forwarded_or_null::<{places}>(&{})",
+                self.view(local)
+            )
         } else if let Some(local) = given
             && self.composite(local).as_ref() == Some(shape)
         {

@@ -34,8 +34,8 @@ mod entries;
 mod nullable;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use nullable::{
-    NullChange, OrNull, PartsOrNull, all_valid_or_null, given_or_null, is_null, null, present,
-    present_forwarded, read_or_null,
+    NullChange, OrNull, PartsOrNull, all_valid_or_null, forwarded_or_null, given_or_null, is_null,
+    null, present, present_forwarded, read_or_null,
 };
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -796,17 +796,40 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// CEVAL-4. Observe all the result wires together at recorder rank.
     pub fn record(wiring: &mut crate::Wiring, wires: P::Wires) {
-        let result = wiring.node::<RecordParts<P, D>>((), (wires,));
-        wiring.result(result);
+        record::<Self>(wiring, wires);
     }
 }
 
-struct RecordParts<P, D>(PhantomData<crate::replay::Of<P, D>>);
-registered! {
-    [P: EntryParts, D: Described] RecordParts<P, D> { Self(marker) }
+/// The record of a result that has parts, made of the views of these.
+trait Observed: Stored + Default {
+    /// The parts of the result.
+    type Parts: Placed;
+
+    /// What they published in this cycle (TST-16).
+    fn observed(views: &<Self::Parts as Placed>::Views<'_>) -> Self;
 }
 
-impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
+impl<P: EntryParts, D: Described> Observed for PartsRecord<P, D> {
+    type Parts = P;
+
+    fn observed(views: &P::Views<'_>) -> Self {
+        Self::observed(views)
+    }
+}
+
+/// Adds the node that records the parts `wires` as an `R`, and gives that as the result.
+fn record<R: Observed>(wiring: &mut crate::Wiring, wires: <R::Parts as Placed>::Wires) {
+    let result = wiring.node::<RecordParts<R>>((), (wires,));
+    wiring.result(result);
+}
+
+struct RecordParts<R>(PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] RecordParts<R> { Self(marker) }
+}
+
+impl<R: Observed> crate::Piece for RecordParts<R> {
     const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
         name: "record",
         at: crate::Place {
@@ -815,8 +838,8 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
         },
     };
     type Consts = ();
-    type In = (Group<P>,);
-    type Out = PartsRecord<P, D>;
+    type In = (Group<R::Parts>,);
+    type Out = R;
 
     fn init(_: &()) -> Result<Self, crate::Fault> {
         Ok(Self(PhantomData))
@@ -825,12 +848,12 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
     fn run(
         &mut self,
         _: &(),
-        (parts,): (P::Views<'_>,),
-        out: &mut Out<'_, Self::Out>,
+        (parts,): (<R::Parts as Placed>::Views<'_>,),
+        out: &mut Out<'_, R>,
         _: &mut crate::Cx<'_>,
     ) -> Result<(), crate::Fault> {
         if parts.modified() {
-            out.write(PartsRecord::<P, D>::observed(&parts));
+            out.write(R::observed(&parts));
         }
         Ok(())
     }

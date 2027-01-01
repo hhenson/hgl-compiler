@@ -648,13 +648,13 @@ hgraph: partial
 hgl-rust: partial
 
 - A list of scalars that grows is the engine's dictionary of its positions, with its size and a
-  stamp for each (`table::endpoint::positions`). It is an input and a result of a node and of a
+  stamp for each (`table::endpoint::positions`). It is an input and a result of a node, a result of a
   source, an argument and a result of a lifted call, and the result of a branch or a `capture`
   (`lists.hgl`, #5215).
 - A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
   past the end extends the list (IDX-7).
 - Left: one of anything but scalars, one as an entry of a dictionary, a position of one in a
-  graph, and one among several results.
+  graph, one among several results, and one as a setting.
 
 hgl-rust: partial
 

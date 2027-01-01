@@ -327,6 +327,27 @@ test a_field_of_the_result_is_asked {
     assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
 }
 
+/** The two prices first chosen. A part of a `ref` result has the time of the reference, null while there is none. */
+fn first_choice(second: bool, near: Sides, far: Sides) -> ref Sides {
+    inject out
+    when modified(second) && valid(second) {
+        if last_modified(out.bid) == null {
+            if second { out = far } else { out = near }
+        }
+    }
+}
+
+fn first_choice_bid(second: bool, near: Sides, far: Sides) -> f64 => first_choice(second, near, far).bid
+
+# TIME-9, TIME-10: once the result holds a reference, its time is not null, so a later choice is ignored.
+test a_part_of_a_ref_result_is_asked {
+    assert eval first_choice_bid(
+        second: [false, true, _],
+        near: [Sides(bid: 1.0, ask: 3.0), _, delta<Sides>(bid: 2.0)],
+        far: [Sides(bid: 5.0, ask: 6.0)],
+    ) == [1.0, _, 2.0]
+}
+
 /** Each name's last price, and the newest name's first: an entry's own write does not move its time. */
 fn with_opening(name: str, price: f64) -> dict<str, f64> {
     inject out
@@ -463,6 +484,22 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         # expect-error(phase, "out.write_after_invalidate")
         out[0] = price
     }
+}
+
+# TIME-7, END-11: a position of a list that grows is written and cleared alone.
+fn placed(slot: i64, price: f64) -> list<f64> {
+    inject out
+    when {
+        if price < 0.0 { invalidate(out[slot]) } else { out[slot] = price }
+    }
+}
+test a_position_of_a_growing_list_is_written_and_cleared {
+    assert eval placed(slot: [0, 1, 0, 0], price: [1.0, 2.0, 3.0, -1.0]) == [
+        [1.0],
+        delta<list<f64>>(updated: {1: 2.0}, size_modified: 2),
+        delta<list<f64>>(updated: {0: 3.0}),
+        delta<list<f64>>(removed: {0,}),
+    ]
 }
 
 # END-4, END-11. A repeated clear wakes no reader.

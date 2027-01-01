@@ -57,8 +57,8 @@ impl Shape {
         (shape.depth() <= DEPTH).then_some(shape)
     }
 
-    /// Whether the engine can have all of `parts`, the results of one selection, as the
-    /// members of one composite: it is held to the size of any other.
+    /// Whether the engine can have all of `parts`, the results of one selection or the null and
+    /// the V of a nullable, as the members of one composite: it is held to the size of any other.
     pub(crate) fn fits(parts: impl Iterator<Item = Self>) -> bool {
         let whole = Self::Members(parts.collect());
         whole.depth() <= DEPTH && whole.size() <= LEAVES
@@ -264,11 +264,13 @@ pub(crate) fn nullable_keyed(ty: &Type) -> Option<Keyed> {
 }
 
 /// TYPE-9. The shape of the struct that `ty` is the nullable of. Its connection has a wire
-/// for a null beside those of the fields ([`or_null`]).
+/// for a null beside those of the fields ([`or_null`]), which counts as any other leaf.
 pub(crate) fn nullable_shape(program: &Program, ty: &Type) -> Option<Shape> {
     match ty {
         Type::Nullable(held) if matches!(**held, Type::Named { .. }) => {
-            Shape::of(program, held).filter(Shape::is_kept)
+            let shape = Shape::of(program, held).filter(Shape::is_kept)?;
+            let whole = [Shape::Leaf("bool"), shape.clone()];
+            Shape::fits(whole.into_iter()).then_some(shape)
         }
         _ => None,
     }

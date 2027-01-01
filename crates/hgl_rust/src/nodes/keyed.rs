@@ -154,35 +154,18 @@ impl Writer<'_> {
         at: Location,
         depth: usize,
     ) -> String {
-        let result = self.bindings[of.root].role == Role::Out;
         let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
-        let (entry, valid, value) = if result {
-            (format!("temp0.entry(&({key}))"), "is_some", "cloned")
+        let (entry, last) = if self.bindings[of.root].role == Role::Out {
+            (
+                format!("temp0.entry(&({key}))"),
+                format!("temp0.entry_modified(&({key}))"),
+            )
         } else {
-            let view = self.view(of.root);
-            (format!("{view}.child({key})"), "valid", "value().cloned")
+            let entry = format!("{}.child({key})", self.view(of.root));
+            let last = format!("{entry}.last_modified()");
+            (entry, last)
         };
-        match of.asks {
-            // ERR-14. An entry without a value fails the read.
-            None => self.take(format!("{entry}.{value}()"), "value.unset_read", at),
-            Some(EndpointOperation::Valid | EndpointOperation::AllValid) => {
-                format!("{entry}.{valid}()")
-            }
-            Some(EndpointOperation::Modified) if !result => format!("{entry}.modified()"),
-            // END-6. Of the node's own result it is that of the evaluation before.
-            Some(EndpointOperation::LastModified) => {
-                let time = if result {
-                    format!("temp0.entry_modified(&({key}))")
-                } else {
-                    format!("{entry}.last_modified()")
-                };
-                format!("({time}).and_then(::hgl_value_rules::temporal::DateTime::from_micros)")
-            }
-            Some(asked) => {
-                let what = format!("the `{}` endpoint question of an entry", asked.name());
-                self.missing(at, what)
-            }
-        }
+        self.child(of, (&entry, &last), at)
     }
 
     /// END-8, EXPR-7. A position of the growing list that the endpoint `of.root` is, read or
@@ -194,39 +177,45 @@ impl Writer<'_> {
         at: Location,
         depth: usize,
     ) -> String {
-        let result = self.bindings[of.root].role == Role::Out;
         // EXPR-2. An index can write the output that is then borrowed.
-        let index = format!("let temp4: i64 = {};", self.value(index, depth));
+        let index = self.value(index, depth);
         let view = self.view(of.root);
         let position = format!("{view}.at_position(temp4)");
-        let last = if result {
+        let last = if self.bindings[of.root].role == Role::Out {
             format!("{view}.position_modified(temp4)")
         } else {
             format!("{position}.last_modified()")
         };
-        let asked = match of.asks {
-            None if result => self.take(format!("{position}.cloned()"), "value.unset_read", at),
-            None => self.take(
-                format!("{position}.value().cloned()"),
-                "value.unset_read",
-                at,
-            ),
-            Some(EndpointOperation::Valid | EndpointOperation::AllValid) if result => {
-                format!("{position}.is_some()")
-            }
+        let child = self.child(of, (&position, &last), at);
+        format!("{{ let temp4: i64 = {index}; {child} }}")
+    }
+
+    /// END-8. What `of` reads or asks of the child `child`: an `Option` of a reference for one
+    /// of the node's own result, and a view for one of an input. `last` is the Rust of when it
+    /// was last published.
+    fn child(&mut self, of: &Part, (child, last): (&str, &str), at: Location) -> String {
+        let result = self.bindings[of.root].role == Role::Out;
+        let (valid, value) = if result {
+            ("is_some", "cloned")
+        } else {
+            ("valid", "value().cloned")
+        };
+        match of.asks {
+            // ERR-14. A child without a value fails the read.
+            None => self.take(format!("{child}.{value}()"), "value.unset_read", at),
             Some(EndpointOperation::Valid | EndpointOperation::AllValid) => {
-                format!("{position}.valid()")
+                format!("{child}.{valid}()")
             }
-            Some(EndpointOperation::Modified) if !result => format!("{position}.modified()"),
+            Some(EndpointOperation::Modified) if !result => format!("{child}.modified()"),
+            // END-6. Of the node's own result it is that of the evaluation before.
             Some(EndpointOperation::LastModified) => {
                 format!("({last}).and_then(::hgl_value_rules::temporal::DateTime::from_micros)")
             }
             Some(asked) => {
-                let what = format!("the `{}` endpoint question of a position", asked.name());
-                return self.missing(at, what);
+                let what = format!("the `{}` endpoint question of an entry", asked.name());
+                self.missing(at, what)
             }
-        };
-        format!("{{ {index} {asked} }}")
+        }
     }
 
     /// EXPR-9, TYPE-16, END-3, END-11. A set, a dictionary or a change that is

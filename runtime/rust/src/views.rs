@@ -355,6 +355,9 @@ pub struct Out<'c, T> {
     /// Whether the evaluation changed only keys that have no value (MAP-10), where
     /// `changed` says no.
     pub(crate) keyed: bool,
+    /// TYPE-9, END-5. Whether a nullable collection held a null as the evaluation began, once
+    /// this one wrote to it. Each write settles against that.
+    pub(crate) was_null: Option<bool>,
     /// What ends the evaluation of a dictionary, once this one has begun to edit
     /// it.
     pub(crate) finish: Option<fn(&mut T)>,
@@ -410,6 +413,7 @@ impl<'c, T> Out<'c, T> {
             last: entry.time(),
             changed: false,
             keyed: false,
+            was_null: None,
             finish: None,
             named: None,
         }

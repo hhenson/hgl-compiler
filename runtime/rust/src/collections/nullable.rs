@@ -35,6 +35,7 @@ impl<T: Nullable> Out<'_, T> {
     /// Publishes a null, also where it holds one (TYPE-15, TIME-7). Each child loses its
     /// value.
     pub fn publish_null(&mut self, at: Place) -> Result<(), Fault> {
+        self.note_null();
         T::empty(self, at)?;
         T::mark(self, true);
         self.publish();
@@ -42,20 +43,23 @@ impl<T: Nullable> Out<'_, T> {
     }
 
     /// Does the write of a V or of its change. After a null that is one of a V with no
-    /// value, so an empty V is a tick then.
+    /// value. An empty V is a tick where the evaluation began with a null, however often it
+    /// is written, and is none where it began with an empty V (END-5).
     pub fn publish_present(
         &mut self,
         write: impl FnOnce(&mut Self) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
-        let null = self.stored().is_null();
-        if null {
+        self.note_null();
+        if self.stored().is_null() {
             T::mark(self, false);
         }
-        write(self)?;
-        if null && self.valid() {
-            self.publish();
-        }
-        Ok(())
+        write(self)
+    }
+
+    /// Keeps what it held as the evaluation began.
+    fn note_null(&mut self) {
+        let null = self.stored().is_null();
+        self.was_null.get_or_insert(null);
     }
 
     /// CTRL-13. Takes the mark of `input`, whose content this has a copy of already.
@@ -64,6 +68,14 @@ impl<T: Nullable> Out<'_, T> {
         if self.stored().is_null() != null {
             T::mark(self, null);
         }
+    }
+}
+
+impl<T> Out<'_, T> {
+    /// END-5. Whether the writes so far made a value of a null, or a null of a value, where
+    /// it holds a null now if `null` says so.
+    pub(crate) fn null_changed(&self, null: bool) -> bool {
+        self.was_null.is_some_and(|before| before != null)
     }
 }
 
@@ -225,7 +237,7 @@ pub(crate) fn nullable_text(ty: &str, of: Option<(String, Option<String>)>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::{ListDelta, ListEdit, SetDelta, SetEdit};
+    use crate::collections::{DictEdit, ListDelta, ListEdit, SetDelta, SetEdit};
     use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
@@ -284,5 +296,45 @@ mod tests {
             "delta<set<i64>?>(value: delta<set<i64>>()), holding {,}"
         );
         assert_eq!(at(3, nothing()), "");
+    }
+    /// Two empty values written in one evaluation at `now`, and whether that was a tick.
+    fn twice<T: Nullable, E: Publishes<T>>(
+        place: &mut Stamped<T>,
+        now: Time,
+        edits: [NullEdit<E>; 2],
+    ) -> (bool, Option<bool>) {
+        let mut out = Evaluation::new(place, now);
+        for edit in edits {
+            edit.publish(&mut out, AT).unwrap();
+        }
+        drop(out);
+        let view = In::new(place, now);
+        (view.modified(), view.null())
+    }
+
+    /// END-5: the change of an evaluation is against what it began with, and not against its
+    /// own write before. From a null, two empty values are one tick. From an empty value, a
+    /// null and an empty value are none.
+    #[test]
+    fn an_evaluation_settles_against_the_null_it_began_with() {
+        fn holds<T: Nullable + Default, E: Publishes<T>>(empty: impl Fn() -> E) {
+            let mut place = Stamped::never(T::default());
+            let held = || NullEdit::Held(empty());
+            let place = &mut place;
+            twice(place, 1, [NullEdit::<E>::Null, NullEdit::Null]);
+            assert_eq!(twice(place, 2, [held(), held()]), (true, Some(false)));
+            assert_eq!(twice(place, 3, [held(), held()]), (false, Some(false)));
+            assert_eq!(
+                twice(place, 4, [NullEdit::Null, held()]),
+                (false, Some(false))
+            );
+            assert_eq!(
+                twice(place, 5, [held(), NullEdit::Null]),
+                (true, Some(true))
+            );
+        }
+        holds::<Set<i64>, _>(|| SetEdit::Whole(Vec::<i64>::new()));
+        holds::<Dict<i64, i64>, _>(|| DictEdit::Whole(Vec::<(i64, i64)>::new()));
+        holds::<Dict<i64, i64>, _>(|| ListEdit::Whole(Vec::<i64>::new()));
     }
 }

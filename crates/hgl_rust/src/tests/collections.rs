@@ -984,3 +984,31 @@ fn either(on: bool, row: set<i64>?) -> set<i64>? => if on { row }
         ],
     );
 }
+
+/// END-6, TYPE-9: when a position was last published, of a list that grows, of its nullable
+/// and of the node's own result.
+#[test]
+fn a_position_has_a_time_of_its_own() {
+    let (text, said) = module(
+        "module m
+fn plain(xs: list<i64>, i: i64) -> datetime? { when valid(i) { return last_modified(xs[i]) } }
+fn held(row: list<i64>?) -> datetime? { when { return last_modified(row[0]) } }
+fn own(x: i64) -> list<i64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "xs.at_position(temp4).last_modified()",
+            "row.at_position(temp4).last_modified()",
+            "temp0.position_modified(temp4)",
+        ],
+    );
+}
