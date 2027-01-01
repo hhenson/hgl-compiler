@@ -113,3 +113,5 @@ test a_list_member_runs_whole_before_a_later_rank {
 test a_dictionary_member_runs_whole_before_a_later_rank {
     assert eval book_trade([{"X": 2}, {"X": 3}], [7, 8]) == [20, 37]
 }
+
+# eval-run: compiler, 7 tests: an Hgraph capture, branch or map member runs whole at the rank of its host #5347
