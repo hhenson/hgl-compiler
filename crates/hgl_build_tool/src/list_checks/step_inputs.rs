@@ -810,9 +810,13 @@ fn a_fixture_that_cannot_be_told_is_refused() {
 #[test]
 fn all_that_a_macro_named_fixture_is_given_is_read() {
     let library = r#"
-        macro_rules! fixture { ($name:literal, $text:expr) => { $text }; }
+        macro_rules! fixture {
+            ($name:literal, $text:expr) => { $text };
+            ($name:literal; $text:expr) => { $text };
+        }
         const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
         const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+        const C: &str = fixture!("Cargo.toml"; include_str!("last.txt"));
     "#;
     let (_root, tree) = crate_with(library, "fn main() {}");
     for found in [
@@ -821,7 +825,18 @@ fn all_that_a_macro_named_fixture_is_given_is_read() {
     ] {
         assert!(found.contains("a/src/data.txt"), "{found:?}");
         assert!(found.contains("a/src/more.txt"), "{found:?}");
+        assert!(found.contains("a/src/last.txt"), "{found:?}");
     }
+}
+
+/// The name of a fixture is a path, also where it looks like a command.
+#[test]
+fn the_name_of_a_fixture_is_no_command() {
+    let library = r#"const A: &str = fixture!("cat extra/in.txt");"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("cat extra/in.txt"), "{found:?}");
+    assert!(!found.contains("extra/in.txt"), "{found:?}");
 }
 
 #[test]
@@ -834,6 +849,8 @@ fn a_fixture_inside_a_path_is_found() {
         format!("fs::read({base}.join({fixture}));"),
         format!("fs::read({base}.join({fixture}).join(\"in.txt\"));"),
         format!("fs::read(&{base}.join({fixture}));"),
+        format!("let p = Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture}));"),
+        format!("fs::read(Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture})).join(\"in.txt\"));"),
     ] {
         let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
         for found in [
