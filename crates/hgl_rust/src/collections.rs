@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! type              a connection          a plain value       a change
-//! set<str>          Wire<Set<Str>>        Vec<Str>            SetDelta<Str>
-//! dict<str, f64>    Wire<Dict<Str, f64>>  Vec<(Str, f64)>     DictDelta<Str, f64>
+//! set<str>          Wire<Set<Str>>        Members<Str>        SetDelta<Str>
+//! dict<str, f64>    Wire<Dict<Str, f64>>  Entries<Str, f64>   DictDelta<Str, f64>
 //! ```
 //!
 //! A dictionary is one output, whose entries are read and written by key. One whose
@@ -15,7 +15,7 @@
 //!
 //! ```text
 //! dict<str, Quote>  Wire<Dict<Str, InPlace<P>>>, where P is the `places` of the shape
-//! a plain value     Vec<(Str, Both<f64, Both<f64, ()>>)>
+//! a plain value     Entries<Str, Both<f64, Both<f64, ()>>>
 //! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
 //! ```
 //!
@@ -24,7 +24,7 @@
 //! one yet, nor is there one for a set of anything but scalars. A list of scalars that
 //! grows ([`listed`]) is a connection of a graph too, with a trace, and no node has one.
 
-use hgl_analyser::{Program, Type};
+use hgl_analyser::{Program, Scalar, Type};
 
 use crate::composites::{self, Shape};
 use crate::graphs::{CMP, scalar_type};
@@ -92,6 +92,15 @@ impl Keyed {
     }
 }
 
+/// COLL-7. Whether the engine can find two equal members or keys of a set or a dictionary of
+/// the type `ty` that is written out. It has no hash of an `f64`.
+pub(crate) fn hashed(ty: &Type) -> bool {
+    match ty {
+        Type::Set(key) | Type::Dict { key, .. } => **key != Type::Scalar(Scalar::F64),
+        _ => false,
+    }
+}
+
 /// TYPE-10. The Rust type of an element of `ty`, where that is a list of scalars that
 /// grows. The engine has the list as the dictionary of its positions (MAP-6).
 pub(crate) fn listed(ty: &Type) -> Option<&'static str> {
@@ -156,6 +165,11 @@ impl Entries {
 
     /// The Rust type of a plain value of it.
     pub(crate) fn value(&self) -> String {
+        format!("{PATH}::Entries<{}, {}>", self.key, self.shape.value())
+    }
+
+    /// The sequence read from or published to the endpoint, without a position index.
+    pub(crate) fn wholes(&self) -> String {
         format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 

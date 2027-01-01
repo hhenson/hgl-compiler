@@ -3,6 +3,29 @@
 
 use super::*;
 
+/// END-4, CTRL-13, MAP-5, MAP-10. Run the SDK fixtures with the Rust target too.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn maps_wait_for_a_dictionary_on_both_targets() {
+    record(
+        scratch().path(),
+        &[
+            (
+                "demo.map_after_loss.hgl",
+                include_str!(
+                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
+                ),
+            ),
+            (
+                "demo.map_before_publication.hgl",
+                include_str!(
+                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
+                ),
+            ),
+        ],
+    );
+}
+
 /// The generated file of `module m`.
 const MODULE: &str = "crates/m/src/lib.rs";
 
@@ -231,6 +254,17 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
         &mut output,
         include_str!("../../../tests/goldens/maps_probe.rs"),
     );
+}
+
+/// FN-14, CTRL-7: a branch in a function given to `map` or `reduce` takes a `let` of the
+/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_branch_takes_a_captured_let() {
+    let source =
+        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    let directory = scratch();
+    record(directory.path(), &[("review.branch_lets.hgl", source)]);
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,

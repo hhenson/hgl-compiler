@@ -137,7 +137,10 @@ impl<'a> Typer<'a> {
             super::PACK_INSPECTIONS.set(super::PACK_INSPECTIONS.get() + types.len());
             forwards_caller_pack(types, &self.env.signature.generics)
         };
+        let faulty_entry = self.faulty_entry(given);
+        given.rejected_dependent |= faulty_entry;
         let placing = Placing {
+            faulty_entry,
             written_forwards: places
                 .written_pack
                 .is_some_and(|(_, types)| forwards(types)),
@@ -229,6 +232,23 @@ impl<'a> Typer<'a> {
         placed
     }
 
+    /// FN-17c.6, ERR-9: whether an error in the body of an anonymous entry
+    /// of the pack declared for the callback leaves its type open. That error
+    /// is the call's report, and what only the body could have given is none.
+    fn faulty_entry(&self, given: &GivenArguments) -> bool {
+        given.dependent_pack.is_some()
+            && given
+                .assigned
+                .iter()
+                .zip(&given.values)
+                .any(|(entry, value)| {
+                    entry.slot == given.dependent_pack
+                        && entry.value.ungrouped().lambda()
+                        && value.as_ref().is_some_and(|value| !whole(&value.ty))
+                        && self.reported_within(&entry.value)
+                })
+    }
+
     /// The argument at `position`, in its place `index`: `value`, where a
     /// reading of it was kept, or what it is read as there.
     fn place_argument(
@@ -314,7 +334,7 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == reported {
             self.report_resized_list(placing, pattern, slot, &argument.value);
         }
-        if placing.settled && forwarded.is_none() {
+        if placing.settled && forwarded.is_none() && !placing.faulty_entry {
             let decided = (
                 &placing.pack_types,
                 placing.map.as_slice(),
@@ -333,6 +353,7 @@ impl<'a> Typer<'a> {
                     .any(|at| mentions(pattern, &[*at]) && mentions(result, &[*at]))
             });
         if decided
+            && !placing.faulty_entry
             && !depends_on_instance
             && !mentions(pattern, &placing.awaited)
             && !placing

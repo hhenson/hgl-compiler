@@ -93,6 +93,9 @@ impl Writer<'_> {
             let result_text = self.piece.expression(body);
             return self.adapt(ports, name, &key, at, result, &result_text);
         }
+        if !self.may_call(id.0, at) {
+            return String::new();
+        }
         self.piece.uses(
             (id.0, id.1, function.of.instance.clone()),
             at,
@@ -332,8 +335,10 @@ impl Writer<'_> {
                 ordered.push((slot, input, from, "()".to_owned(), Some(endpoint)));
                 continue;
             }
-            if any
-                && let Some(admit) = admission
+            // FN-12. A value function is given one with parts once it can be read whole. A call
+            // that needs only its length or its entries can be made before that.
+            if let Some(admit) = admission
+                && (any || !(in_place || stream || admit.structure_only))
                 && let Some(whole) = self.whole_input(types[slot], admit, (slot, at))
                 && input.reads.is_empty()
             {
@@ -482,7 +487,7 @@ impl Writer<'_> {
             ..
         } = ports;
         let publish = match publish {
-            Some(method) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            Some(method) => format!("out.{method}(({body}).into_vec(), Self::DESC.at)?;"),
             None => format!("out.write({body});"),
         };
         let valid = if guards.is_empty() {

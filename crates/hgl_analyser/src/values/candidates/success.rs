@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::declared::{names_one_of, result_types_differ, same_type, substitute_with_packs};
-use crate::substitution::{PackPlace, infer_type_occurrences, pack_place};
+use crate::substitution::{PackPlace, expanded_pack, infer_type_occurrences, pack_place};
 use crate::types::Parameter;
 use crate::values::dependent_packs::{
     covers_widths, reflect, reflected_argument, reflected_bounds,
@@ -31,13 +31,7 @@ fn result_in_candidate(
             .and_then(|pack| reflected_member(public, candidate, pack, key));
         parameters.member((public, candidate), at, key, symbolic)
     };
-    let sequence = |at| {
-        if let Some(pack) = parameters.tuple_pack.as_ref().filter(|pack| pack.at == at) {
-            return Some(vec![pack.element.clone(); pack.count]);
-        }
-        captured_types(public, &parameters.captured, at)
-            .or_else(|| parameters.reflected_sequence(public, at))
-    };
+    let sequence = |at| parameters.sequence(public, at);
     // Bound the expansion before allocating it. A pack the result does
     // not refer to cannot affect the weight of the result.
     let pack_weight = parameters
@@ -108,11 +102,44 @@ fn reflected_member(
     })
 }
 
-/// An operator's parameter beside the one a candidate has in its place.
+/// What a comparison reads of a parameter or of a generic value.
+#[derive(Clone, Copy)]
+pub(in crate::values) struct Typed<'a> {
+    pub(in crate::values) name: &'a str,
+    pub(in crate::values) at: Location,
+    pub(in crate::values) ty: &'a Type,
+}
+
+impl<'a> Typed<'a> {
+    fn parameter(parameter: &'a Parameter) -> Self {
+        Self {
+            name: &parameter.name,
+            at: parameter.at,
+            ty: &parameter.ty,
+        }
+    }
+
+    /// `None` for a generic parameter that is no value.
+    fn generic_value(generic: &'a GenericParameter) -> Option<Self> {
+        let GenericKind::Value(ty) = &generic.kind else {
+            return None;
+        };
+        Some(Self {
+            name: &generic.name,
+            at: generic.at,
+            ty,
+        })
+    }
+}
+
+/// An operator's parameter, or its generic value, beside the one a candidate
+/// has in its place.
 #[derive(Clone, Copy)]
 pub(in crate::values) struct Input<'a> {
-    pub(in crate::values) parameter: &'a Parameter,
-    pub(in crate::values) given: &'a Parameter,
+    pub(in crate::values) parameter: Typed<'a>,
+    pub(in crate::values) given: Typed<'a>,
+    /// Whether the operator's is a value pack of a type pack, `xs: ...Ts`.
+    pub(in crate::values) type_pack: bool,
 }
 
 /// Why a candidate's parameters do not stand beside its operator's.
@@ -120,7 +147,10 @@ pub(in crate::values) enum Unpaired<'a> {
     /// The candidate has no parameter in this one's place.
     Missing(&'a Parameter),
     /// One of the two is a pack that the other is not (GEN-6a).
-    Pack(Input<'a>),
+    Pack {
+        parameter: &'a Parameter,
+        given: &'a Parameter,
+    },
     /// GEN-17: the candidate reflects one pack of its operator as two.
     Reflected(&'a Parameter),
 }
@@ -130,7 +160,7 @@ impl Unpaired<'_> {
     fn at(&self) -> Location {
         match self {
             Self::Missing(parameter) | Self::Reflected(parameter) => parameter.at,
-            Self::Pack(input) => input.given.at,
+            Self::Pack { given, .. } => given.at,
         }
     }
 }
@@ -157,9 +187,8 @@ fn paired_inputs<'a>(
         .zip(public.candidate_parameters(candidate))
     {
         let given = &candidate.parameters[slot.ok_or(Unpaired::Missing(parameter))?];
-        let input = Input { parameter, given };
         if parameter.pack != given.pack {
-            return Err(Unpaired::Pack(input));
+            return Err(Unpaired::Pack { parameter, given });
         }
         if parameter.pack == Some(Pack::Positional) {
             tuple_pack = homogeneous_candidate_pack(public, candidate, parameter, given);
@@ -178,7 +207,11 @@ fn paired_inputs<'a>(
         {
             return Err(Unpaired::Reflected(given));
         }
-        inputs.push(input);
+        inputs.push(Input {
+            parameter: Typed::parameter(parameter),
+            given: Typed::parameter(given),
+            type_pack: type_pack(parameter, &public.generics).is_some(),
+        });
     }
     Ok(PairedInputs {
         inputs,
@@ -187,8 +220,30 @@ fn paired_inputs<'a>(
     })
 }
 
+/// GEN-2b, GEN-6b.1: each generic value of `public` whose type names a type
+/// parameter, beside the candidate's of that name. With
+/// `operator only<const v: T, T>(x: T)`, the `v` of a candidate says what `T`
+/// is as its `x` does.
+fn paired_values<'a>(
+    public: &'a Signature,
+    candidate: &'a Signature,
+) -> impl Iterator<Item = Input<'a>> {
+    let declared = public.generics.iter().filter_map(Typed::generic_value);
+    declared
+        .filter(|value| names_parameter(value.ty))
+        .filter_map(|parameter| {
+            let mut own = candidate.generics.iter().filter_map(Typed::generic_value);
+            Some(Input {
+                parameter,
+                given: own.find(|given| given.name == parameter.name)?,
+                type_pack: false,
+            })
+        })
+}
+
 /// GEN-6b: what the inputs of a candidate of an ordinary operator bind, all of
-/// them together, with the inputs themselves. The declaration check compares
+/// them together, with the inputs themselves. Its generic values come after
+/// its parameters, and are compared as they are. The declaration check compares
 /// each input with these bindings (`compared_inputs`), and the result and the
 /// requirements are read with the same ones. A dispatch or a mesh has another
 /// comparison: see [`parameter_types`].
@@ -198,10 +253,11 @@ pub(in crate::values) fn operator_types<'a>(
     role: Role,
 ) -> Result<(ParameterTypes<'a>, Vec<Input<'a>>), Unpaired<'a>> {
     let PairedInputs {
-        inputs,
+        mut inputs,
         packs,
         tuple_pack,
     } = paired_inputs(public, candidate, role)?;
+    inputs.extend(paired_values(public, candidate));
     let mut arguments = operator_bindings(public, &inputs);
     normalized_binding(public, candidate, &mut arguments);
     let mut captured = crate::values::unification::tuple_pack_bindings(
@@ -225,18 +281,18 @@ fn operator_bindings(public: &Signature, inputs: &[Input<'_>]) -> Vec<Option<Arg
     let mut arguments = vec![None; public.generics.len()];
     let (boxed, typed): (Vec<&Input<'_>>, Vec<&Input<'_>>) = inputs.iter().partition(|input| {
         matches!(
-            not_null(Some(&input.given.ty)),
+            not_null(Some(input.given.ty)),
             Some(Type::Scalar(Scalar::Any))
         )
     });
     // Each type that stands where a type parameter does, with its pattern.
     let mut readings: Vec<(Location, &Type, Type)> = Vec::new();
     for input in &typed {
-        let pattern = &input.parameter.ty;
+        let pattern = input.parameter.ty;
         let mut scratch = vec![None; public.generics.len()];
         infer_type_occurrences(
             pattern,
-            &input.given.ty,
+            input.given.ty,
             &public.generics,
             &mut scratch,
             &mut |at, ty| readings.push((at, pattern, ty.clone())),
@@ -245,8 +301,8 @@ fn operator_bindings(public: &Signature, inputs: &[Input<'_>]) -> Vec<Option<Arg
     for input in typed.into_iter().chain(boxed) {
         let mut reading = vec![None; public.generics.len()];
         infer(
-            &input.parameter.ty,
-            &input.given.ty,
+            input.parameter.ty,
+            input.given.ty,
             &public.generics,
             &mut reading,
         );
@@ -310,22 +366,25 @@ pub(in crate::values) fn parameter_types<'a>(
     let mut inputs = Vec::new();
     let mut parents = Vec::new();
     let paired = paired_inputs(public, candidate, role).map_err(|unpaired| unpaired.at())?;
-    for Input { parameter, given } in paired.inputs {
+    for Input {
+        parameter, given, ..
+    } in paired.inputs
+    {
         let alternatives = selector_parents
             .filter(|(at, _)| *at == given.at)
             .map_or_else(
-                || std::slice::from_ref(&given.ty),
+                || std::slice::from_ref(given.ty),
                 |(_, parents)| parents.as_slice(),
             );
         if let [actual] = alternatives {
-            infer(&parameter.ty, actual, &public.generics, &mut from_parameter);
-            inputs.push((&parameter.ty, actual, given.at));
+            infer(parameter.ty, actual, &public.generics, &mut from_parameter);
+            inputs.push((parameter.ty, actual, given.at));
         } else {
             // GEN-39b.2: only common bindings constrain the other inputs.
             // Keep each parent's own reading for the GEN-6b check below.
             for (index, actual) in alternatives.iter().enumerate() {
                 let mut reading = vec![None; public.generics.len()];
-                infer(&parameter.ty, actual, &public.generics, &mut reading);
+                infer(parameter.ty, actual, &public.generics, &mut reading);
                 if index == 0 {
                     from_parameter.clone_from(&reading);
                 } else {
@@ -336,7 +395,7 @@ pub(in crate::values) fn parameter_types<'a>(
                         }
                     }
                 }
-                parents.push(((&parameter.ty, actual, given.at), reading));
+                parents.push(((parameter.ty, actual, given.at), reading));
             }
         }
         for (known, next) in arguments.iter_mut().zip(&mut from_parameter) {
@@ -599,7 +658,7 @@ fn written_packs(public: &Signature, inputs: &[Input<'_>]) -> Vec<hir::TypePackA
         .iter()
         .filter_map(|input| {
             let (Type::Function(template), Type::Function(given)) =
-                (&input.parameter.ty, &input.given.ty)
+                (input.parameter.ty, input.given.ty)
             else {
                 return None;
             };
@@ -608,8 +667,8 @@ fn written_packs(public: &Signature, inputs: &[Input<'_>]) -> Vec<hir::TypePackA
                 .generics
                 .iter()
                 .position(|generic| generic.at == at)?;
-            let entries = reflect(template, &input.given.ty);
-            let mut pack = reflected_argument(index, template, &input.given.ty, entries);
+            let entries = reflect(template, input.given.ty);
+            let mut pack = reflected_argument(index, template, input.given.ty, entries);
             pack.forwarded_from = given.named_pack.as_ref().map(|pack| pack.at);
             Some(pack)
         })
@@ -728,6 +787,48 @@ impl ParameterTypes<'_> {
             .collect()
     }
 
+    /// The types that the inputs give the operator's pack `at`, where its
+    /// result expands it (GEN-10, GEN-10d, GEN-17).
+    fn sequence(&self, public: &Signature, at: Location) -> Option<Vec<Type>> {
+        if let Some(pack) = self.tuple_pack.as_ref().filter(|pack| pack.at == at) {
+            return Some(vec![pack.element.clone(); pack.count]);
+        }
+        captured_types(public, &self.captured, at).or_else(|| self.reflected_sequence(public, at))
+    }
+
+    /// GEN-6d, GEN-31.2: what a match of the candidate's `result` starts from.
+    /// Each pack that the inputs resolve counts as the types it holds, so a
+    /// pack beside it takes the rest. Every other parameter is open.
+    pub(in crate::values) fn resolved_packs(
+        &self,
+        public: &Signature,
+        candidate: &Signature,
+        result: &Type,
+    ) -> Vec<Option<Argument>> {
+        // A pack with more types than the whole result has no place in it,
+        // and its width can be too large to write out.
+        let most = weight(result);
+        let too_wide =
+            |at| (self.tuple_pack.as_ref()).is_some_and(|pack| pack.at == at && pack.count > most);
+        // A value pack of the candidate, `...Zs`, is one expansion there.
+        let forwarded = |argument: &Argument| match argument {
+            Argument::Type(ty) if expanded_pack(ty, &candidate.generics).is_some() => {
+                Some(vec![ty.clone()])
+            }
+            _ => None,
+        };
+        (public.generics.iter().zip(&self.arguments))
+            .map(|(generic, argument)| {
+                if !matches!(generic.kind, GenericKind::Pack { .. }) || too_wide(generic.at) {
+                    return None;
+                }
+                self.sequence(public, generic.at)
+                    .or_else(|| forwarded(argument))
+                    .map(|types| Argument::Type(Type::Tuple(types)))
+            })
+            .collect()
+    }
+
     /// GEN-6d: project the promised result, including absence and pack expansion.
     pub(in crate::values) fn projected_result(
         &self,
@@ -770,12 +871,12 @@ impl ParameterTypes<'_> {
                 &|at, key, symbolic| self.member((public, candidate), at, key, symbolic),
                 captured_weight(&self.reflected),
             ),
-            &input.parameter.ty,
+            input.parameter.ty,
             None,
         )
         .unwrap_or(Type::Unknown);
         if let (Type::Function(bound), Type::Function(template), Type::Function(given)) =
-            (&mut bound, &input.parameter.ty, &input.given.ty)
+            (&mut bound, input.parameter.ty, input.given.ty)
             && let Some(pack) = &template.named_pack
         {
             self.share_reflected((public, candidate), pack.at, bound, given, fixed);

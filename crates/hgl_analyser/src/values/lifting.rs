@@ -623,6 +623,53 @@ fn check_const_arguments(
     let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
         return;
     };
+    // MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no
+    // body that calls its callback. Its arguments are held here to what the
+    // callback's `const` parameters take.
+    if let Some((map, callback, _)) =
+        crate::call_inputs::native_collection_callback(program, callee, arguments, "map")
+        && let Type::Function(function) = &callback.ty
+        && let Some(bindings) =
+            super::position_selection::map_bindings(map, &function.parameters, arguments)
+    {
+        for binding in bindings {
+            let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
+                continue;
+            };
+            let Some((_, argument)) = binding.given else {
+                continue;
+            };
+            let name = &parameter.name;
+            let given = &argument.value;
+            let message = if category(given) == ValueCategory::Connection {
+                format!(
+                    "the `map` gives this to `{name}`, a `const` parameter, and it is a \
+                     connection: it has no value while the graph is built"
+                )
+            } else if crate::call_inputs::splits(&parameter.ty, &given.ty) {
+                // An entry is a connection, whatever the collection is.
+                format!(
+                    "the `map` splits this for `{name}`, a `const` parameter: each child \
+                     has its entry when it starts, after the graph is built"
+                )
+            } else {
+                continue;
+            };
+            diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::CONNECTION_AS_CONSTANT,
+                    given.at,
+                    message,
+                    "FN-3",
+                )
+                .with_related(
+                    parameter.at,
+                    "this `const` parameter needs a fixed value (FN-1)",
+                ),
+            );
+        }
+    }
     for argument in arguments {
         let parameter = argument
             .parameter
@@ -1387,34 +1434,29 @@ pub(super) fn record_with(
                         }
                         return;
                     }
-                    if let ExprKind::DeferredMember {
-                        base,
-                        name,
-                        at,
-                        variant_proven,
-                        instance_name: None,
-                        expected,
-                        lifted_call,
-                        writing,
-                    } = &value.kind
+                    let brackets = matches!(value.kind, ExprKind::Index { .. });
+                    if (brackets
+                        || matches!(
+                            value.kind,
+                            ExprKind::DeferredMember {
+                                instance_name: None,
+                                ..
+                            }
+                        ))
                         && let Some(typer) = typer.as_deref_mut()
                     {
-                        let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(
-                                base,
-                                name,
-                                *at,
-                                *variant_proven,
-                                (expected.as_deref(), *writing),
-                                *lifted_call,
-                            )
-                        });
-                        if let Some((kind, ty)) = member {
+                        let read =
+                            typer.with_graph_locals(locals, |typer| typer.settle_projection(value));
+                        let settled = read.is_some();
+                        if let Some((kind, ty)) = read {
                             value.kind = kind;
                             value.ty = ty;
                             settling = true;
                         }
-                        return;
+                        // The language's own brackets settle by type below.
+                        if settled || !brackets {
+                            return;
+                        }
                     }
                     if let Some(ty) =
                         settled_type(program, locals, &capture_types, value, typer.as_deref_mut())

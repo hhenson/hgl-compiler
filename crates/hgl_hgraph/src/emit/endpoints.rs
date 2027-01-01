@@ -368,29 +368,31 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(view)
             }
-            // TIME-1, TIME-7: an entry of a dictionary `out`, at any depth, is
-            // a child endpoint, checked where it is read. As `out` itself, it
-            // holds what the hook has written so far. What an atomic entry
-            // holds is a part of the value read.
-            ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
+            // TIME-1, TIME-7: follow the path through the entry to the child
+            // the guard admits. Only that child needs a value, including
+            // what the hook has written so far.
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if collection_out_child(emitter, locals, value) =>
+            {
                 match declared(emitter, scope, value) {
+                    // TYPE-9: a field of an atomic entry belongs to its value.
                     Some(Declared::Payload) => None,
-                    Some(Declared::Endpoint(_)) if keyed::out_entry(emitter, value) => {
+                    // IDX-8, IDX-9, CAP-1: a property of the value, such as
+                    // a date's year, has no endpoint of its own.
+                    None if matches!(value.kind, ExprKind::Field { .. }) => None,
+                    Some(Declared::Endpoint(_)) if keyed::holds_out_writes(emitter) => {
                         let view = emitter.read_endpoint_view(scope, value)?;
                         let at = emitter.source_location(value.at);
                         scope.read = true;
                         scope.acted = true;
-                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                        let native = checked_reader(emitter, scope, value, true, false);
+                        Some(format!("::{lib}::{native}({view}, {at})"))
                     }
-                    // Left: an element of a list, and an entry whose own parts
-                    // are endpoints (#2026).
+                    // Left: an element of a list result.
                     _ => Some(emitter.missing(value.at, "a read of `out`")),
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
-                if let Some(reported) = emitter.own_part_left(*operation, child) {
-                    return Some(reported);
-                }
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();
@@ -657,14 +659,16 @@ impl Family for Endpoints {
     }
 }
 
-/// Whether `value` is an entry or an element, at any depth, of `out` of
-/// a dictionary or a list result, as `out["a"]` or `out[0]`.
+/// Whether `value` selects an entry or a child of one in a dictionary
+/// result, or indexes a list result.
 fn collection_out_child(emitter: &Emitter<'_>, locals: &[Local], value: &Expr) -> bool {
     matches!(
         value.place_root().local_read(),
         Some(local)
             if emitter.role(local) == Role::Out
-                && matches!(locals[local].ty, Type::Dict { .. } | Type::List { .. })
+                && (matches!(locals[local].ty, Type::Dict { .. })
+                    || matches!(locals[local].ty, Type::List { .. })
+                        && matches!(value.kind, ExprKind::Index { .. }))
     )
 }
 

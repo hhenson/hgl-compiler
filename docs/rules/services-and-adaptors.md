@@ -198,7 +198,8 @@ hgraph: partial
 
 - Composes each bound adaptor with the run, called or not, for a test's runs and for an application's, in simulation and in real time. Its options are evaluated before the run's graph is built.
 - A test or an application with a run that fails admission is not written: `hgl test` and `hgl run` give the report at its place, and the program's other tests run.
-- Left: item 4 for a generic binding. Its options are evaluated once for each instantiation, and not at all where nothing uses it.
+- Item 4 for a generic binding: its options are evaluated once for all its instantiations, and where nothing uses it. Where nothing uses it, an option whose type or default names a generic parameter has no value, as there is no instantiation to give one (item 10), and is left out. The bounds of a native adaptor's queues are evaluated once too. Tests: `demo.unused_binding.hgl`, `emit/services.rs`.
+- Left: item 4 for an option of a generic binding whose type, or whose default, names a generic parameter, `seed: T?` or `own: i64 = size<T>()`. It is evaluated once for each type or value that the instantiations in use give it (#5338).
 
 ## SVC-12
 
@@ -338,7 +339,7 @@ hgraph: partial
 lowering: done
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
-- Timing uses `Children::Whole` (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
+- A temporal child is one step (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
 - A selection with a return keeps its continuation inside the child. Assignments in continuing arms export no bindings, so a value overwritten before the continuation reads it adds no input (CTRL-5).
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
@@ -374,7 +375,7 @@ lowering: done
 hgraph: done
 
 - Gives what serves the channel each value in the cycle it is sent, and takes each arrival in a later one.
-- A call is a node that takes and one that sends, with no edge between. What is made outside a temporal child is sent beside it (`services::beside`), ranked after the child, and only while the call is live.
+- A call is a node that takes and one that sends, with no edge between. In a temporal child both are the child's (SVC-40 item 6).
 
 ## SVC-27
 
@@ -498,13 +499,13 @@ analyser: done
 
 ## SVC-39
 
-lowering: partial
+lowering: done
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`. Joined meshes count as one adaptor that serves a `subscribe` to outside callers (MESH-8).
 - An ordinary choice inside a temporal child leaves a read confined to one arm conditional, including on return paths (CTRL-1). Construction decides a cycle that depends on that read.
 - A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
-- Left: an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
+- Item 6: a temporal child is one node, in the one graph that SVC-23 is judged on too. The report of a cycle that a child closes names its `if`, or the `return` that what follows is a child of, and says what is accepted instead. Tests: `service_timing`, `flow`.
 
 hgraph: partial
 
@@ -522,12 +523,12 @@ analyser: done
 lowering: done
 
 - Item 1: a site in a temporal child is one call, listed with the child it stands in (`ChannelCall::child`).
-- Item 6: the argument of a channel call in a child counts for service timing even when the send is wired beside the child. Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`.
+- Item 6: a channel call in a child sends there, wherever its argument is made, so the argument is an input of the child for timing and for cycles (SVC-23, SVC-39). Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`, `service_bodies`.
 
 hgraph: done
 
 - Items 1 to 5: a call in a child is live while the child is, sends its argument at each start, takes what waited (CSVC-19), and is the same call when the child starts again.
-- Item 6: when wiring decides timing, `services::holds` links the child to the send of the composed site for the SVC-23 walk alone. Every branch is wired before the run, so each chooses its own calls first (CTRL-1, FN-3). Tests: `demo.service_timing`.
+- Item 6: the child takes the argument of the call it composes, and sends it. When wiring decides timing, the SVC-23 walk follows it as any input of the child. Every branch is wired before the run, so each chooses its own calls first (CTRL-1, FN-3). Tests: `demo.service_timing`.
 
 ## SVC-41
 
@@ -656,7 +657,7 @@ lowering: done
 hgraph: done
 
 - Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`). A key with no value crosses at any depth, also where the dictionaries around it have no value (SET-1).
-- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. A value that only left by its age crosses as nothing, and leaves the far window of itself.
+- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. One that crosses to a window with no value brings what the near one held, and what left it in that cycle (END-9, #4240). A value that only left by its age crosses as nothing, and leaves the far window of itself.
 
 ## SVC-54
 

@@ -18,9 +18,10 @@ pub(in crate::values) struct Condition<'c> {
     /// The value an option has at the call: what the call gives it, or
     /// its default. `None` when it is no constant this pass reads.
     pub(in crate::values) value_of: &'c dyn Fn(&str) -> Option<ConstantValue>,
-    /// GEN-7b: the parts of the condition that the declaration around the
-    /// call states too, which hold for every generic argument it admits.
-    pub(in crate::values) stated: &'c [crate::body::Site],
+    /// GEN-7b: the parts of the condition that the `requires` of the
+    /// declaration around the call settles for every generic argument it
+    /// admits.
+    pub(in crate::values) stated: &'c [StatedPart],
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
@@ -141,8 +142,8 @@ pub(in crate::values) type CandidateOption = (String, Type, ConstantValue);
 pub(in crate::values) struct GuardFacts {
     /// GEN-18 answers from the static callbacks.
     pub(in crate::values) laws: Vec<(crate::body::Site, Option<bool>)>,
-    /// GEN-7c parts supplied by the caller's requirements.
-    pub(in crate::values) stated: Vec<crate::body::Site>,
+    /// GEN-7c parts settled by the caller's requirements.
+    pub(in crate::values) stated: Vec<StatedPart>,
     /// GEN-6 option values, including defaults.
     pub(in crate::values) options: Vec<CandidateOption>,
 }
@@ -176,8 +177,8 @@ pub(super) struct Told<'t> {
     pub(super) reads: Option<&'t PredicateReads>,
     /// GEN-10h: try a selected field against its universal predicate.
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
-    /// GEN-7c: the parts of the condition the caller states too.
-    pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c: the parts of the condition the caller's `requires` settles.
+    pub(super) stated: &'t [StatedPart],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -217,6 +218,71 @@ pub(super) struct Told<'t> {
         Option<&'t std::cell::RefCell<Option<super::super::dependent_packs::MemberFault>>>,
     /// A nested admission fault whose answer the current subtree still needs.
     pub(super) nested_member: Option<&'t Cell<Option<Unjudged>>>,
+}
+
+/// GEN-13b: the generic parameters that the queries `type(e)` in `node` read.
+pub(in crate::values) fn queried_values(program: &Program, node: &SourceUse) -> Vec<Location> {
+    (node.operations())
+        .filter(SourceUse::type_query_operand)
+        .flat_map(|query| query.generic_reads(program).collect::<Vec<_>>())
+        .collect()
+}
+
+/// GEN-13b: `generics` with no value in the slots to which `value_types` gives
+/// an unknown type.
+pub(super) fn with_open_values<'g>(
+    generics: &'g [Argument],
+    value_types: &[(usize, Type)],
+) -> Cow<'g, [Argument]> {
+    let mut opened = Cow::Borrowed(generics);
+    for (slot, _) in (value_types.iter()).filter(|(_, ty)| *ty == Type::Unknown) {
+        if *slot < generics.len() {
+            opened.to_mut()[*slot] = Argument::Constant(unsaid());
+        }
+    }
+    opened
+}
+
+/// GEN-3, GEN-13b: the generic arguments as each part of a condition reads them.
+/// A value whose type is not known stays for what compares it. A part that asks
+/// for that type, `Held<type(n)>`, would take it from the value, and reads none.
+pub(super) struct AskedArguments<'a> {
+    program: &'a Program,
+    given: Vec<(Location, &'a Argument)>,
+    opened: Vec<(Location, &'a Argument)>,
+}
+
+impl<'a> AskedArguments<'a> {
+    /// `opened` is what [`with_open_values`] makes of `generics`, the arguments
+    /// of the parameters declared at `own`.
+    pub(super) fn new(
+        program: &'a Program,
+        own: &[Location],
+        (generics, opened): (&'a [Argument], &'a [Argument]),
+    ) -> Self {
+        let by_place = |arguments: &'a [Argument]| own.iter().copied().zip(arguments).collect();
+        Self {
+            program,
+            given: by_place(generics),
+            opened: by_place(opened),
+        }
+    }
+
+    /// The arguments for a reading of `nodes` together.
+    pub(super) fn of(&self, nodes: &[&SourceUse]) -> &[(Location, &'a Argument)] {
+        let open: Vec<_> = (self.given.iter().zip(&self.opened))
+            .filter(|((_, given), (_, opened))| !std::ptr::eq(*given, *opened) && given != opened)
+            .map(|((at, _), _)| *at)
+            .collect();
+        let asks = |node: &&SourceUse| {
+            (queried_values(self.program, node).iter()).any(|at| open.contains(at))
+        };
+        if !open.is_empty() && nodes.iter().any(asks) {
+            &self.opened
+        } else {
+            &self.given
+        }
+    }
 }
 
 /// Whether `condition`, the `requires` of `declaration` of `module`,
@@ -264,6 +330,8 @@ pub(super) fn requires_holds(
     };
     let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+    let opened = with_open_values(generics, place.value_types);
+    let asked = AskedArguments::new(program, &own, (generics, &opened));
     let value_type = |query: &SourceUse| {
         let parameter = queried_parameter(program, query)?;
         let index = parameters
@@ -388,7 +456,7 @@ pub(super) fn requires_holds(
         {
             return None;
         }
-        let mut map = map.clone();
+        let mut map = asked.of(&[node]).to_vec();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
@@ -447,7 +515,7 @@ pub(super) fn requires_holds(
         (place.constant)(node, Some(&ty))
     };
     let equal = |left: &SourceUse, right: &SourceUse, keys: &[(Location, &Argument)]| {
-        (place.equal)(left, right, &[map.as_slice(), keys].concat())
+        (place.equal)(left, right, &[asked.of(&[left, right]), keys].concat())
     };
     let caller_type = |node: &SourceUse| {
         (node.named_type())
@@ -465,7 +533,7 @@ pub(super) fn requires_holds(
             })
             .or_else(|| {
                 let read = program.written_of(node.owner, node.used)?;
-                pack_types.project(&read.ty, &map).ok()
+                pack_types.project(&read.ty, asked.of(&[node])).ok()
             })
     };
     // GEN-7c: a few forms are read by every instance. Any other condition is
@@ -697,7 +765,7 @@ pub(super) struct PackScope<'a> {
     /// A written type that names a generic parameter of the caller.
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
-    pub(super) stated: &'a [crate::body::Site],
+    pub(super) stated: &'a [StatedPart],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.
@@ -718,7 +786,7 @@ pub(super) struct PackScope<'a> {
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
-pub(super) fn declared_value_type(
+pub(in crate::values) fn declared_value_type(
     program: &Program,
     parameter: &GenericParameter,
     given: &[(Location, &Argument)],
@@ -802,6 +870,46 @@ fn category_membership(
     category_holds(of.program, &raw, category).or_else(|| (of.field_category)(&raw, category))
 }
 
+/// GEN-3, GEN-7c: `node`, which asks whether `left` is in any of `categories`,
+/// with what the caller's `requires` settles of each membership in it. One
+/// that holds settles the whole. One that fails leaves the others, still
+/// asked together.
+fn category_disjunction_holds(
+    node: &SourceUse,
+    (left, categories): (&SourceUse, Categories),
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let mut terms = vec![node.condition_term()];
+    let mut open: Option<Categories> = None;
+    let mut fails = false;
+    while let Some(term) = terms.pop() {
+        match stated_in(&term, of, scope) {
+            Some(true) => return Some(true),
+            Some(false) => fails = true,
+            None if term.predicate() == Some(Predicate::Or) => {
+                terms.extend(term.parts().map(|side| side.condition_term()));
+            }
+            None => {
+                let (_, category) = term.predicate_pair()?;
+                let category = Categories::written(&category);
+                open = Some(open.map_or(category, |open| open.union(category)));
+            }
+        }
+    }
+    let within = |categories| category_membership(left, categories, of, scope, keys);
+    match open {
+        None => Some(false),
+        Some(open) => within(categories).or_else(|| within(open).filter(|_| fails)),
+    }
+}
+
+/// What the caller's `requires` settles of `node` (GEN-7b, GEN-7c).
+fn stated_in(node: &SourceUse, of: &Condition, scope: Option<&PackScope<'_>>) -> Option<bool> {
+    stated_answer(of.stated, node.site()).or_else(|| stated_answer(scope?.stated, node.site()))
+}
+
 /// The verdict for a condition with any resolved type packs in scope.
 pub(super) fn holds_with_packs(
     node: &SourceUse,
@@ -849,10 +957,9 @@ fn holds_subtree(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
-    if of.stated.contains(&node.site())
-        || scope.is_some_and(|scope| scope.stated.contains(&node.site()))
-    {
-        return Some(true);
+    let settled = stated_in(node, of, scope);
+    if settled.is_some() {
+        return settled;
     }
     // GEN-10a: only this pass knows which side the bound entry
     // selects. Record leaves so a skipped subtree contributes no read.
@@ -901,7 +1008,7 @@ fn holds_subtree(
                 if let Some(reads) = scope.and_then(|scope| scope.reads) {
                     reads.record(&left, keys);
                 }
-                return category_membership(&left, categories, of, scope, keys);
+                return category_disjunction_holds(node, (&left, categories), of, scope, keys);
             }
             // Recovery can leave either side missing. The first written
             // operand can still settle the connective on its own.
@@ -990,9 +1097,10 @@ fn holds_subtree(
                 _ => None,
             };
             let written = |operand: &SourceUse| {
-                (of.annotation)(operand)
+                scope
+                    .and_then(|scope| (scope.value_type)(operand))
+                    .or_else(|| (of.annotation)(operand))
                     .or_else(|| (of.type_of)(option(operand)?))
-                    .or_else(|| (scope?.value_type)(operand))
                     .or_else(|| (scope?.annotation)(operand, keys))
                     .or_else(|| described(operand))
             };

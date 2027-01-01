@@ -127,3 +127,67 @@ test wired {
         include_str!("../../../tests/goldens/captures_probe.rs"),
     );
 }
+
+/// ERR-7, ERR-8.5, TYPE-5: every field and element of a composite `.value` ticks, for one
+/// to four of them, alone or with `.error` read, and where one `capture` feeds another
+/// (#5375).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_captured_composite_gives_all_its_parts() {
+    let source = "module m
+struct One { x: i64 }
+struct Quote { x: i64, y: i64 }
+struct Three { x: i64, y: i64, z: i64 }
+struct Four { x: i64, y: i64, z: i64, w: i64 }
+fn one(a: i64) -> One { when { return One(x: 12 // a) } }
+fn quote(a: i64) -> Quote { when { return Quote(x: 12 // a, y: a) } }
+fn three(a: i64) -> Three { when { return Three(x: 12 // a, y: a, z: a + 1) } }
+fn four(a: i64) -> Four { when { return Four(x: 12 // a, y: a, z: a + 1, w: a + 2) } }
+fn pair(a: i64) -> (i64, i64) { when { return (12 // a, a) } }
+fn listed(a: i64) -> list<i64, 2> { when { return [12 // a, a] } }
+fn quoted(a: i64) -> Quote => quote(a)
+fn swapped(q: Quote) -> Quote { when { return Quote(x: q.y, y: q.x) } }
+
+fn of_one(a: i64) -> One => capture(one, a).value
+fn of_quote(a: i64) -> Quote => capture(quote, a).value
+fn of_graph(a: i64) -> Quote => capture(quoted, a).value
+fn of_three(a: i64) -> Three => capture(three, a).value
+fn of_four(a: i64) -> Four => capture(four, a).value
+fn of_pair(a: i64) -> (i64, i64) => capture(pair, a).value
+fn of_list(a: i64) -> list<i64, 2> => capture(listed, a).value
+fn of_field(a: i64) -> i64 => capture(quote, a).value.y
+fn of_two(a: i64) -> Quote => capture(swapped, capture(quote, a).value).value
+fn both(q: Quote, failure: error) -> i64 {
+    when valid(q) {
+        if modified(failure) { return -1 }
+        return q.x * 100 + q.y
+    }
+}
+fn with_error(a: i64) -> i64 {
+    let seen = capture(quote, a)
+    return both(seen.value, seen.error)
+}
+
+test one_or_two_parts {
+    assert eval of_one([2, 0, 3]) == [One(x: 6), _, One(x: 4)]
+    assert eval of_quote([2, 0, 3]) == [Quote(x: 6, y: 2), _, Quote(x: 4, y: 3)]
+    assert eval of_graph([2, 0, 3]) == [Quote(x: 6, y: 2), _, Quote(x: 4, y: 3)]
+    assert eval of_pair([2, 0, 3]) == [(6, 2), _, (4, 3)]
+    assert eval of_list([2, 0, 3]) == [[6, 2], _, [4, 3]]
+    assert eval of_field([2, 0, 3]) == [2, _, 3]
+    assert eval with_error([2, 0, 3]) == [602, -1, 403]
+}
+test three_parts {
+    assert eval of_three([2, 0, 3]) == [Three(x: 6, y: 2, z: 3), _, Three(x: 4, y: 3, z: 4)]
+}
+test four_parts {
+    assert eval of_four([2, 0, 3])
+        == [Four(x: 6, y: 2, z: 3, w: 4), _, Four(x: 4, y: 3, z: 4, w: 5)]
+}
+test one_feeds_another {
+    assert eval of_two([2, 0, 3]) == [Quote(x: 2, y: 6), _, Quote(x: 3, y: 4)]
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}

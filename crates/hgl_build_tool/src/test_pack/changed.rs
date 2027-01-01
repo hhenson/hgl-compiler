@@ -145,6 +145,12 @@ impl ChangedFile {
 
 type ChangedFiles = BTreeMap<PathBuf, ChangedFile>;
 
+/// Whether the tests under `path` are run for a change to them: those of the workspace's
+/// crates and of the engine (#5418).
+fn has_cases(path: &Path) -> bool {
+    path.starts_with("crates") || path.starts_with("runtime/rust")
+}
+
 fn changed_files(
     paths: &[u8],
     source: &Path,
@@ -154,7 +160,7 @@ fn changed_files(
     let paths = paths
         .split(|&byte| byte == 0)
         .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| path.starts_with("crates") && path.extension() == Some(OsStr::new("rs")));
+        .filter(|path| has_cases(path) && path.extension() == Some(OsStr::new("rs")));
     for path in paths {
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
@@ -471,7 +477,9 @@ fn pack_cases_for_diff(
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
-        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+        // A bench has a `main` of its own, which lists nothing.
+        let listed = !matches!(program.kind.as_str(), "doc" | "bench");
+        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -621,6 +629,11 @@ fn record_cases(
         .and_then(|state| state.as_ref().ok())
         .copied()
         .flatten();
+    // A start that failed or a process that ended by itself is no timeout.
+    let crash = match &ended.state {
+        Ok(_) => status.map(|status| status.to_string()),
+        Err(error) => Some(format!("could not start: {error}")),
+    };
     let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
     if names.len() == 1 {
         let code = ended.record(&report, &mut *out)?;
@@ -630,7 +643,11 @@ fn record_cases(
         } else if let Some(code) = code {
             codes[0] = Some(code);
         }
-        return Ok(codes.into());
+        return Ok(runner::BatchResult {
+            codes,
+            retry: !complete,
+            crash: None,
+        });
     }
     if complete {
         ended.record(&report, out)?;
@@ -647,6 +664,7 @@ fn record_cases(
     Ok(runner::BatchResult {
         codes,
         retry: !complete,
+        crash: crash.filter(|_| !complete),
     })
 }
 
@@ -715,10 +733,19 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    for line in deferred_edits {
-        println!("{line}");
-    }
+    write_deferred_edits(io::stdout(), &deferred_edits)?;
     Ok(u8::from(failed))
+}
+
+/// Count and name the edited tests that the deadline left without a result.
+fn write_deferred_edits(mut out: impl Write, deferred: &[String]) -> io::Result<()> {
+    if !deferred.is_empty() {
+        writeln!(out, "Edited tests deferred: {}", deferred.len())?;
+    }
+    for line in deferred {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -770,6 +797,36 @@ mod tests {
             batch_results(&partial[..], &["early", "late"], None)?,
             (vec![Some(101), None], false)
         );
+
+        // #5484: a crash is told from a stop at the deadline.
+        fs::write(tree.join("crash-changed-case"), "")?;
+        let batch = run(&names, &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.codes, [Some(0), None]);
+        let crash = batch.crash.ok_or("expected a crash")?;
+        assert!(crash.starts_with("signal: 6"), "{crash}");
+        let mut stopped = |names: &[&str]| {
+            let ended = start_cases(tree, &program, names, 1, true)?
+                .wait(|child| children::wait(child).map(|_| None));
+            record_cases(ended, names, true, &mut record)
+        };
+        let batch = stopped(&names)?;
+        assert!(batch.retry);
+        assert_eq!(batch.crash, None);
+        // An `ok` event alone does not show that a single case passed.
+        let single = stopped(&names[..1])?;
+        assert_eq!(single.codes, [Some(0)]);
+        assert!(single.retry);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_edits_are_counted_and_named() -> Result<()> {
+        let mut out = Vec::new();
+        write_deferred_edits(&mut out, &[])?;
+        assert!(out.is_empty());
+        write_deferred_edits(&mut out, &["first".into(), "second".into()])?;
+        assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
         Ok(())
     }
 
@@ -819,6 +876,26 @@ mod tests {
         for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
             assert_eq!(file.edits_function(&path, line)?, edited, "line {line}");
         }
+        Ok(())
+    }
+
+    /// The engine's tests are selected as those of `crates/` are (#5418).
+    #[test]
+    fn a_changed_test_of_the_engine_is_taken() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path();
+        for file in ["runtime/rust/src/a.rs", "runtime/hgraph/b.rs"] {
+            let file = source.join(file);
+            fs::create_dir_all(file.parent().expect("a folder"))?;
+            fs::write(file, "")?;
+        }
+        let paths = b"runtime/rust/src/a.rs\0runtime/rust/README.md\0runtime/hgraph/b.rs\0";
+        let files = changed_files(paths, source, |_| Ok(b"@@ -0,0 +1,2 @@\n".to_vec()))?;
+        let taken: Vec<_> = files.into_keys().collect();
+        assert_eq!(
+            taken,
+            [source.join("runtime/rust/src/a.rs").canonicalize()?]
+        );
         Ok(())
     }
 

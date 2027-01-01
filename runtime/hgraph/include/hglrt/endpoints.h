@@ -269,7 +269,9 @@ struct schema_value<null_or<S>> {
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
-/// tuple or a fixed list "requires `all_valid` of it". A form may also
+/// tuple or a fixed list "requires `all_valid` of it". A form that is no
+/// struct, tuple or nullable of one also says with `can_read(view)` whether
+/// `read` gives a value, and makes none to tell. A form may also
 /// give `read_error(view)`, its message for a failed read (ERR-14).
 template <class S>
 struct whole;
@@ -277,6 +279,8 @@ struct whole;
 template <class T>
 struct whole<hgraph::TS<T>> {
     static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
+
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
 
     template <class E>
     static std::optional<schema_value_t<hgraph::TS<T>>> read(const E& endpoint) {
@@ -290,6 +294,8 @@ struct whole<hgraph::TS<T>> {
 template <class T>
 struct whole<hgraph::TS<hgraph::Optional<T>>> {
     static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
+
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
 
     template <class E>
     static std::optional<std::optional<T>> read(const E& endpoint) {
@@ -341,7 +347,24 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
     }
 };
 
+/// The endpoint of a position that a list does not have yet, for
+/// `gives_value` and `delta_check`: it holds nothing.
+struct not_held {};
+
 namespace detail {
+
+/// Only a growing list can report a resize without a publication (TIME-7).
+/// Follow the schemas that propagate that write to their enclosing endpoint.
+template <class S>
+inline constexpr bool can_resize = false;
+template <class C, auto N>
+inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
+template <class K, class V>
+inline constexpr bool can_resize<hgraph::TSD<K, V>> = can_resize<V>;
+template <class T, class... F>
+inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
+template <class... F>
+inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
 
 /// Whether `E` is a place of an evaluation that holds its writes, a part of
 /// what it holds and no view of hgraph's (TIME-7, part_writes.h).
@@ -351,12 +374,14 @@ concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place;
 /// Fails where the publication of `delta`, a delta of the form `S`, would fail for
 /// what it names: a part that the form has not, at any depth (TYPE-16f, TYPE-16i).
 /// An evaluation that holds its writes asks before it records any of it, so that a
-/// write that fails leaves those before it as they were (ERR-8). A form whose
-/// delta names parts specializes this beside its `publisher`.
+/// write that fails leaves those before it as they were (ERR-8). `at` is what the
+/// delta is about to be added to, or `not_held`: a growing list's size says what a
+/// delta of it may name (TYPE-16e), so it is asked of a form with such a list alone.
+/// A form whose delta names parts specializes this beside its `publisher`.
 template <class S>
 struct delta_check {
-    template <class D>
-    static void of(const D&, std::source_location) {}
+    template <class E, class D>
+    static void of(const E&, const D&, std::source_location) {}
 };
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
@@ -387,7 +412,11 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
     using Delta = typename endpoint_read<S>::delta_type;
     [[maybe_unused]] const auto change = [&](const auto& delta) {
         if constexpr (detail::staged_place<O>) {
-            detail::delta_check<S>::of(delta, where);
+            if constexpr (detail::can_resize<S>) {
+                out.state([&](const auto& at) { detail::delta_check<S>::of(at, delta, where); });
+            } else {
+                detail::delta_check<S>::of(not_held{}, delta, where);
+            }
         }
         Form::change(out, delta, where);
     };
@@ -430,10 +459,6 @@ struct gives_value {
         return true;
     }
 };
-
-/// The endpoint of a position that a list does not have yet, for
-/// `gives_value`: it holds nothing.
-struct not_held {};
 
 /// `valid<T>(input: endpoint<T>) -> bool` (END-1, END-7, END-9, END-10):
 /// whether the endpoint holds a payload, of a collection whether any child
@@ -556,6 +581,47 @@ decltype(auto) viewed(const E& endpoint) {
         return (endpoint);
     }
 }
+
+#ifdef HGLRT_COUNT_COPY_VISITS
+/// The work of the reads of a collection, for a test that depends on no time:
+/// the slots of a dictionary that a walk reaches, whether or not it takes them,
+/// the lookups of one key, and the members, entries, positions and samples that a
+/// whole read copies.
+struct ReadVisits {
+    std::size_t slots = 0;
+    std::size_t probes = 0;
+    std::size_t copies = 0;
+};
+
+/// The counts of the evaluation thread.
+inline ReadVisits& read_visits() {
+    static thread_local ReadVisits visits;
+    return visits;
+}
+#endif
+
+inline void count_slot() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().slots;
+#endif
+}
+inline void count_probe() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().probes;
+#endif
+}
+inline void count_copy() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().copies;
+#endif
+}
+
+/// Whether the endpoint `view` can be read whole: a struct or a tuple whose
+/// every part can, a nullable always (null where it is not valid), and any other
+/// as its own form says (`whole`). It makes no value, but for a part whose writes
+/// the evaluation holds. Defined in structs.h.
+template <class E>
+bool readable(const E& view);
 
 /// The endpoint `endpoint` read whole (TIME-1, TIME-7): what the writes of its
 /// evaluation have made of it where it holds them, and what hgraph holds
@@ -746,18 +812,6 @@ bool fn_all_valid(const E& endpoint) {
 
 namespace detail {
 
-/// Only a growing list can report a resize without a publication (TIME-7).
-/// Follow the schemas that propagate that write to their enclosing endpoint.
-template <class S>
-inline constexpr bool can_resize = false;
-template <class C, auto N>
-inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
-template <class K, class V>
-inline constexpr bool can_resize<hgraph::TSD<K, V>> = can_resize<V>;
-template <class T, class... F>
-inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
-template <class... F>
-inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
 
 /// Whether `S` is, or has in it, a dictionary whose entries can have a size and
 /// no value.
@@ -1045,18 +1099,40 @@ Before child_before_cycle(const E& parent, std::size_t index) {
 [[nodiscard]] bool lost_its_value(const hgraph::TSInputView& part);
 [[nodiscard]] bool lost_its_value(const hgraph::TSOutputView& part);
 
-/// The same of a child, a view or a `Child`. One that is not there lost none.
-template <class E>
-bool child_lost_its_value(const E& child) {
+/// What `ask` says of the hgraph view under `child`, a view or a `Child`, and
+/// false of one that is not there. `ask` names its result type, so that the test
+/// for `base()` can fail without an error.
+template <class E, class F>
+bool ask_child(const E& child, F ask) {
     if (!present(child)) {
         return false;
     }
     const auto& view = viewed(child);
-    if constexpr (requires { lost_its_value(view.base()); }) {
-        return lost_its_value(view.base());
+    if constexpr (requires { ask(view.base()); }) {
+        return ask(view.base());
     } else {
-        return lost_its_value(view);
+        return ask(view);
     }
+}
+
+/// [`lost_its_value`] of a child. One that is not there lost none.
+template <class E>
+bool child_lost_its_value(const E& child) {
+    return ask_child(
+        child, [](const auto& part) -> decltype(lost_its_value(part)) { return lost_its_value(part); });
+}
+
+/// Whether the writer of `part`, a position of a list, recorded in this cycle that
+/// it held no value before its first write (`remember_vacant`). A value that came
+/// and went since is no loss (TIME-7, TYPE-16e.1).
+[[nodiscard]] bool held_nothing(const hgraph::TSInputView& part);
+[[nodiscard]] bool held_nothing(const hgraph::TSOutputView& part);
+
+/// [`held_nothing`] of a child. One that is not there has no record.
+template <class E>
+bool child_held_nothing(const E& child) {
+    return ask_child(
+        child, [](const auto& part) -> decltype(held_nothing(part)) { return held_nothing(part); });
 }
 
 /// Whether the delta of `parent` names its child `child`, at `index`, in
@@ -1266,14 +1342,19 @@ class Invalidation {
     /// Fails where it would give an invalidated place a value.
     template <std::size_t... At, class E, class V>
     V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
-        if constexpr (detail::is_child<E>::value) {
-            if (out.present()) {
-                return admit_as<schema_of<E>, At...>(out.view(), std::forward<V>(value), where);
-            }
-            return admit_as<schema_of<E>, At...>(not_held{}, std::forward<V>(value), where);
-        } else {
-            return admit_as<schema_of<E>, At...>(out, std::forward<V>(value), where);
-        }
+        constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
+        admit_at(out, std::span<const i64>{to}, value, where);
+        return std::forward<V>(value);
+    }
+
+    /// The same of the part that `path` leads to, where only the run gives a
+    /// position on it: each step a field or a position counted from the start
+    /// (`list_place`).
+    template <class E, class V>
+    V&& admit(const E& out, std::initializer_list<i64> path, V&& value,
+              std::source_location where = std::source_location::current()) const {
+        admit_at(out, std::span<const i64>{path.begin(), path.size()}, value, where);
+        return std::forward<V>(value);
     }
 
     /// A designation is about to be given to a `ref` result. Any one counts as
@@ -1301,26 +1382,36 @@ class Invalidation {
     }
 
   private:
-    template <class S, std::size_t... At, class E, class V>
-    V&& admit_as(const E& out, V&& value, std::source_location where) const {
-        const auto& given = static_cast<const std::remove_cvref_t<V>&>(value);
+    /// Fails where `given`, about to be published to the part `out` at `to`,
+    /// would give an invalidated place a value.
+    template <class E, class V>
+    void admit_at(const E& out, std::span<const i64> to, const V& given, std::source_location where) const {
+        if constexpr (detail::is_child<E>::value) {
+            if (out.present()) {
+                admit_as<schema_of<E>>(out.view(), to, given, where);
+            } else {
+                admit_as<schema_of<E>>(not_held{}, to, given, where);
+            }
+        } else {
+            admit_as<schema_of<E>>(out, to, given, where);
+        }
+    }
+
+    template <class S, class E, class V>
+    void admit_as(const E& out, std::span<const i64> to, const V& given, std::source_location where) const {
         if (marked_ && gives_value<S>::of(out, given)) {
             refuse(where);
         }
-        if (!places_.empty()) {
-            constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
-            for (const std::vector<i64>& place : places_) {
-                const auto shared = std::min(to.size(), place.size());
-                if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
-                    continue;
-                }
-                // Written is the place or a part of it, or what holds it.
-                if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
-                    refuse_part(where);
-                }
+        for (const std::vector<i64>& place : places_) {
+            const auto shared = std::min(to.size(), place.size());
+            if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
+                continue;
+            }
+            // Written is the place or a part of it, or what holds it.
+            if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
+                refuse_part(where);
             }
         }
-        return std::forward<V>(value);
     }
 
     [[noreturn]] static void refuse(std::source_location where) {

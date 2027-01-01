@@ -24,6 +24,7 @@ native adaptor relay serves wire_changes
 
 native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
+const fn spelling(symbol: Symbol) -> str => symbol.text
 native const fn trim(value: str) -> str
 
 # NATIVE-2, GEN-8. The result is the first type in both files.
@@ -69,6 +70,17 @@ fn price_age(price: f64, trigger: bool) -> duration {
     when modified(trigger) && valid([]) {
         if valid(out) { return age(out) }
         return (fn() -> duration => age(price))()
+    }
+}
+
+# FN-15: a var endpoint is an output, which set_price may write.
+native const fn set_price<T>(var target: endpoint<T>, value: T)
+fn held_price(price: f64) -> f64 {
+    inject out
+    when {
+        set_price(out, price)
+        # expect-error(name, "binding.immutable")
+        set_price(price, 1.0)
     }
 }
 

@@ -1,7 +1,10 @@
 // ERR-7, ERR-8: the boundary supplies canonical errors and preserves writes
 // made before failure. Its child lifetime is shorter than the boundary's.
-// A switch selects a fresh attempt. Its parent holds both outputs.
-// Each switch owns its selector, including in a map or another capture.
+// The first part has a host of its own, and a second host holds the switch that
+// selects a fresh one. Their parent holds both outputs. Each capture owns its
+// selector, including in a map or another capture.
+// TIME-2: both hosts depend on the arguments and on no step of the library's, so
+// a part runs at the rank of its host, the first one and each that follows.
 #pragma once
 
 #include <hglrt/calls.h>
@@ -55,7 +58,7 @@ hgraph::Port<Field> captured_field(const hgraph::Port<captured<S, E>>& boundary,
 /// and no failure."
 template <class S>
 hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
-    if constexpr (detail::plain_abstract<S>) {
+    if constexpr (detail::holds_abstract<S>) {
         return field_port<0>(boundary);
     } else {
         return detail::captured_field<S>(boundary, 0);
@@ -66,7 +69,7 @@ hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
 /// which ticks with each failure of an evaluation the boundary covers.
 template <class S>
 hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<captured<S>>& boundary) {
-    if constexpr (detail::plain_abstract<S>) {
+    if constexpr (detail::holds_abstract<S>) {
         return field_port<1>(boundary);
     } else {
         return detail::captured_field<hgraph::TS<error>>(boundary, 1);
@@ -82,8 +85,21 @@ inline hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<hgraph:
 namespace detail {
 using CaptureKey = hgraph::TS<i64>;
 
-/// ERR-8: the selector owns the current attempt, separately for each activation.
-hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks);
+/// ERR-8, TIME-2: the selector owns the current attempt, separately for each
+/// activation. It takes no input. Wire it before the hosts that read it, as it
+/// has to start before them.
+hgraph::Port<CaptureKey> capture_attempt(hgraph::Wiring& wiring);
+
+/// ERR-8.3: chooses the part that the switch in the restart host runs: another
+/// at each of `ticks` after the one of `attempt` ended.
+hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& attempt,
+                                     const hgraph::Port<CaptureKey>& ticks);
+
+/// A node that holds the child `graph`, given `inputs`: the selector, which adds
+/// nothing to its rank (TIME-2), and then the arguments. ERR-8.6: identical calls
+/// own separate lifetimes, so no two share one.
+hgraph::WiringPortRef capture_host_node(hgraph::Wiring& wiring, const char* name, hgraph::CompiledSubGraph graph,
+                                        std::vector<hgraph::WiringPortRef> inputs);
 
 /// ERR-1, ERR-8: hgraph's `compiled::try_except_` of `part`, with canonical
 /// errors, which takes failures alone: an exception of the host passes it.
@@ -104,7 +120,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                                      const hgraph::TSValueTypeMetaData* output,
                                      const CaptureReferencePorts* references);
 
-/// The initial host, and the switch that owns subsequent attempts.
+/// The host of the first part, and the one of those that follow.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
 
 /// END-10: only a publication ticks. A valid empty designation is a
@@ -121,9 +137,9 @@ struct CaptureTick {
     }
 };
 
-/// RUN-4, SVC-4: collect the feeds the part reads while
-/// composing the restart branch. Each enclosing capture also watches those
-/// feeds, including ones a member of a map reads.
+/// RUN-4, SVC-4: collect the feeds the part reads while it is composed for
+/// its first host. The restart host watches them, and so does that of each
+/// enclosing capture, including ones a member of a map reads.
 struct CaptureWiring {
     using Pulse = hgraph::Port<CaptureKey>;
     using Watch = std::function<Pulse(hgraph::Wiring&, Pulse)>;
@@ -131,8 +147,10 @@ struct CaptureWiring {
     CaptureWiring* outer = std::exchange(current, this);
     std::vector<Watch> watches;
     std::optional<hgraph::CompiledSubGraph> part;
+    // ERR-8.4: whether a tick starts another part.
+    bool restart;
 
-    CaptureWiring() = default;
+    explicit CaptureWiring(bool restart) : restart(restart) {}
     CaptureWiring(const CaptureWiring&) = delete;
     CaptureWiring& operator=(const CaptureWiring&) = delete;
     ~CaptureWiring() { current = outer; }
@@ -163,6 +181,10 @@ void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now);
 /// The designation for the parent's `holder` to publish, or none.
 const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
                                                                    hgraph::DateTime now);
+
+/// How many parts the capture started after its first, whose selector is the
+/// first input of `reader`.
+i64 attempt_number(const hgraph::NodeView& reader, hgraph::DateTime now);
 
 /// EXPR-7, FN-16: while a captured part is composed, the values it has a
 /// designation of apart, each with that one. A part of such a value is then
@@ -245,20 +267,20 @@ template <class S>
 struct ObservedDesignation {
     static constexpr auto name = "hgl.observed_designation";
 
-    static void start(hgraph::State<hgraph::Bool> waiting) { waiting.set(false); }
+    /// The last part that held a value, as `attempt_number` counts them.
+    static void start(hgraph::State<i64> followed) { followed.set(i64{0}); }
 
-    static void eval(hgraph::In<"key", CaptureKey, hgraph::InputValidity::Unchecked> key,
+    static void eval(hgraph::In<"key", CaptureKey, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked>,
                      hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
                      hgraph::In<"successor", S, hgraph::InputValidity::Unchecked> successor,
-                     hgraph::State<hgraph::Bool> waiting, hgraph::Out<hgraph::REF<S>> out) {
-        if (key.modified()) {
-            waiting.set(true);
-        }
-        if (waiting.get()) {
+                     hgraph::State<i64> followed, hgraph::NodeView node, hgraph::DateTime now,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        const i64 attempt = attempt_number(node, now);
+        if (attempt != followed.get()) {
             if (!successor.valid()) {
                 return;
             }
-            waiting.set(false);
+            followed.set(attempt);
         }
         follow_designation(target, out);
     }
@@ -308,6 +330,11 @@ struct CaptureArgument {
         return input;
     }
 
+    /// `input` of a host, as its boundary gives it to the part.
+    static decltype(auto) cross(hgraph::Wiring&, P& input) {
+        return std::forward<P>(input);
+    }
+
     static decltype(auto) inside(hgraph::Wiring&, P& input) {
         return std::forward<P>(input);
     }
@@ -320,6 +347,10 @@ struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
     template <class A>
     static Type outside(hgraph::Wiring& wiring, const hgraph::Port<A>& input) {
         return ::hglrt::shared_node<ReadDesignation<S>>(wiring, designated(wiring, input));
+    }
+
+    static Type cross(hgraph::Wiring& wiring, const hgraph::Port<hgraph::REF<S>>& input) {
+        return outside(wiring, input);
     }
 
     static auto inside(hgraph::Wiring& wiring, const Type& input) {
@@ -354,7 +385,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     };
 
     struct Live {
-        // nested_ requires a C string for its host. The captured Part
+        // The host of a child graph takes a C string. The captured Part
         // keeps G's own name, which may be a std::string (ERR-4).
         static constexpr auto name = "hgl.capture_live";
 
@@ -395,15 +426,14 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
             return std::type_identity<captured<typename R::schema>>{};
         }
     }
-    // ERR-8.6: identical calls still own separate lifetimes. Give nested_
-    // the same unique selector input as switch_ so it cannot intern two
-    // initial hosts together. The selector is not an argument of the call.
+
+    /// The host of the first part. TIME-2: a designation is read in the host, so
+    /// that reading it is no step before it.
     struct Initial {
         static constexpr auto name = Live::name;
 
-        static Result compose(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>,
-                              typename CaptureArgument<P>::Type... parameters) {
-            return Live::compose(wiring, std::forward<typename CaptureArgument<P>::Type>(parameters)...);
+        static Result compose(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>, P... arguments) {
+            return Live::compose(wiring, CaptureArgument<P>::cross(wiring, arguments)...);
         }
     };
 
@@ -420,36 +450,111 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
             CaptureArgument<P>::outside(wiring, args)...};
     }
 
-    template <class S, class Arg>
-    static auto watch(hgraph::Wiring& wiring, hgraph::Port<CaptureKey> pulse, const Arg& arg) {
-        const auto input = hgraph::Port<S>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
-            wiring, hgraph::schema_descriptor<S>::ts_meta(), child_source<S>(wiring, arg))};
-        return hgraph::wire<CaptureTick<S>>(wiring, pulse, input);
-    }
+    /// ERR-8.3: what of an argument restarts the part.
+    enum class Watched {
+        /// Nothing: a configuration, or the designation beside an ordinary
+        /// argument, which is only how it crosses.
+        nothing,
+        /// A tick of the input that the part takes.
+        input,
+        /// A tick of its value, where only the part's transport is a reference.
+        value
+    };
 
-    template <std::size_t I, class P0, class Arg>
-    static void watch_argument(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>& pulse, const Arg& arg) {
-        using Parameter = std::remove_cvref_t<P0>;
-        // ERR-8.3: the designation beside an ordinary argument is only how it
-        // crosses. The argument's own port has the ticks that restart the part.
-        if constexpr (requires { G::capture_ignores(I); }) {
-            if constexpr (G::capture_ignores(I)) {
-                return;
-            }
-        }
+    template <std::size_t I, class Parameter>
+    static consteval Watched watched() {
         if constexpr (is_port<Parameter>) {
-            using S = typename Parameter::schema;
-            // ERR-8.3: follow value ticks when only the child's transport
-            // uses a reference. Its compose still receives the designation.
-            if constexpr (referenced<S>::value && requires { G::capture_watches_value(I); }) {
-                if constexpr (G::capture_watches_value(I)) {
-                    pulse = watch<typename referenced<S>::type>(wiring, pulse, arg);
-                    return;
+            if constexpr (requires { G::capture_ignores(I); }) {
+                if (G::capture_ignores(I)) {
+                    return Watched::nothing;
                 }
             }
-            pulse = watch<S>(wiring, pulse, arg);
+            if constexpr (referenced<typename Parameter::schema>::value &&
+                          requires { G::capture_watches_value(I); }) {
+                if (G::capture_watches_value(I)) {
+                    return Watched::value;
+                }
+            }
+            return Watched::input;
+        } else {
+            return Watched::nothing;
         }
     }
+
+    /// The port of the value of the argument `I`, where its ticks restart the
+    /// part, and none otherwise.
+    template <std::size_t I, class P0, class Arg>
+    static auto watched_value([[maybe_unused]] hgraph::Wiring& wiring, [[maybe_unused]] const Arg& arg) {
+        using Parameter = std::remove_cvref_t<P0>;
+        if constexpr (watched<I, Parameter>() == Watched::value) {
+            using S = typename referenced<typename Parameter::schema>::type;
+            return std::tuple<hgraph::Port<S>>{
+                hgraph::Port<S>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
+                                            wiring, hgraph::schema_descriptor<S>::ts_meta(), arg.erased())}};
+        } else {
+            return std::tuple<>{};
+        }
+    }
+
+    template <class... Args>
+    static auto watched_values(hgraph::Wiring& wiring, const Args&... args) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return std::tuple_cat(watched_value<I, P>(wiring, args)...);
+        }(std::index_sequence_for<P...>{});
+    }
+
+    template <class S>
+    static void watch(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>& pulse, const hgraph::Port<S>& input) {
+        pulse = hgraph::wire<CaptureTick<S>>(wiring, pulse, input);
+    }
+
+    template <std::size_t I, class P0>
+    static void watch_input([[maybe_unused]] hgraph::Wiring& wiring,
+                            [[maybe_unused]] hgraph::Port<CaptureKey>& pulse,
+                            [[maybe_unused]] const P0& argument) {
+        if constexpr (watched<I, std::remove_cvref_t<P0>>() == Watched::input) {
+            watch(wiring, pulse, argument);
+        }
+    }
+
+    /// TIME-2, ERR-8: the host of each part after the first. What watches the
+    /// arguments, and the choice of a part, have ranks in this host alone, so a
+    /// new part runs at the rank of the first one. `Values` are the ports of
+    /// `watched_values`.
+    template <class Values>
+    struct Restarted;
+
+    template <class... V>
+    struct Restarted<std::tuple<V...>> {
+        static constexpr auto name = "hgl.capture_restart";
+
+        static Result compose(hgraph::Wiring& wiring, hgraph::Port<CaptureKey> attempt, V... values,
+                              P... arguments) {
+            auto pulse = never<CaptureKey>(wiring);
+            if (CaptureWiring::current->restart) {
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    (watch_input<I>(wiring, pulse, arguments), ...);
+                }(std::index_sequence_for<P...>{});
+                (watch(wiring, pulse, values), ...);
+                for (const auto& feed : CaptureWiring::current->watches) {
+                    pulse = feed(wiring, pulse);
+                }
+            }
+            const auto key = capture_key(wiring, attempt, pulse);
+            return std::apply([&](const auto&... ports) {
+                auto live = compile_shaped_child<Live>(wiring, ports...);
+                auto ended = compile_shaped_child<Ended>(wiring, ports...);
+                std::vector<hgraph::SwitchBranchGraph> branches;
+                // Distinct keys that select the same fallback can keep the same SDK
+                // branch. Give each live key its own branch using the same compiled call.
+                branches.push_back({hgraph::Value{i64{1}}, live.graph});
+                branches.push_back({hgraph::Value{i64{2}}, std::move(live.graph)});
+                hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
+                return Result{wiring, hgraph::compiled::switch_(wiring, key.erased(), live.inputs,
+                                                                std::move(branches), std::move(inactive))};
+            }, inputs(wiring, arguments...));
+        }
+    };
 
     /// ERR-8, FN-16: whether the call may give a reference to hold beside its
     /// value: one it makes, or an argument it passes on that is one.
@@ -468,17 +573,6 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
         } else {
             return true;
         }
-    }
-
-    template <class... Args>
-    static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
-        auto pulse = never<CaptureKey>(wiring);
-        if (restart) {
-            [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (watch_argument<I, P>(wiring, pulse, args), ...);
-            }(std::index_sequence_for<P...>{});
-        }
-        return pulse;
     }
 };
 } // namespace detail
@@ -535,42 +629,27 @@ hgraph::Port<S> designating(hgraph::Wiring& wiring, hgraph::Port<S> value) {
     return designating<S>(wiring, value, value);
 }
 
-/// ERR-8, RUN-4: compose the call once and alternate between two live
-/// branches so a tick immediately following a failure selects afresh.
+/// ERR-8, RUN-4: compose the call once, for a host of its first part and for a
+/// host that alternates between two live branches, so a tick immediately following
+/// a failure selects afresh.
 template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
     using Result = typename Branches::Result;
+    const auto key = detail::capture_attempt(wiring);
+    const auto host = [&]<class Host>(std::type_identity<Host>, const auto&... given) {
+        auto child = compile_shaped_child<Host>(wiring, key, given...);
+        return detail::capture_host_node(wiring, Host::name, std::move(child.graph), std::move(child.inputs));
+    };
+    const auto values = Branches::watched_values(wiring, args...);
+    detail::CaptureWiring scope{restart};
     // CRUN-1: the first part belongs to the parent lifecycle, including
-    // when a stop or an upstream failure prevents any selector evaluation.
-    auto ticks = Branches::ticks(wiring, restart, args...);
-    const auto inputs = Branches::inputs(wiring, args...);
-    auto [live, initial, key] = std::apply([&](const auto&... ports) {
-        detail::CaptureWiring scope;
-        auto child = compile_shaped_child<typename Branches::Live>(wiring, ports...);
-        if (restart) {
-            for (const auto& watch : scope.watches) {
-                ticks = watch(wiring, ticks);
-            }
-        }
-        // TIME-2, ERR-8: EndCapture runs inside the fixed host. Find
-        // hgraph::nested_ by argument-dependent lookup at instantiation.
-        // Only units wiring captures include <hgraph/types/subgraph_wiring.h>.
-        const auto selector = detail::capture_key(wiring, ticks);
-        auto first = nested_<typename Branches::Initial>(wiring, selector, ports...);
-        return std::tuple{std::move(child), first.erased(), selector};
-    }, inputs);
-    auto ended = std::apply([&](const auto&... ports) {
-        return compile_shaped_child<typename Branches::Ended>(wiring, ports...);
-    }, inputs);
-    std::vector<hgraph::SwitchBranchGraph> branches;
-    // Distinct keys that select the same fallback can keep the same SDK
-    // branch. Give each live key its own branch using the same compiled call.
-    branches.push_back({hgraph::Value{i64{1}}, live.graph});
-    branches.push_back({hgraph::Value{i64{2}}, std::move(live.graph)});
-    hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
-    auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
-                                            std::move(inactive));
+    // when a stop or an upstream failure prevents any evaluation.
+    auto initial = host(std::type_identity<typename Branches::Initial>{}, args...);
+    auto branch = std::apply([&](const auto&... ports) {
+        using Restarted = typename Branches::template Restarted<std::tuple<std::remove_cvref_t<decltype(ports)>...>>;
+        return host(std::type_identity<Restarted>{}, ports..., args...);
+    }, values);
     std::optional<detail::CaptureReferencePorts> references;
     if constexpr (requires { G::returns_designation; }) {
         using Value = typename detail::field_of<0, typename Result::schema>::schema;
@@ -626,9 +705,9 @@ struct CaptureSlot {
     decltype(auto) receive(hgraph::Wiring&, A&& value) const { return std::forward<A>(value); }
 };
 
-template <plain_abstract S>
+template <crosses_given S>
 struct CaptureSlot<hgraph::Port<S>> : Crossing<S> {
-    using Type = hgraph::Port<Delivery>;
+    using Type = hgraph::Port<CrossingSlot<S>>;
 };
 
 /// TIME-9a.1, ERR-8.3: both hosts take the same typed slots. The schema
@@ -711,7 +790,8 @@ struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : CaptureRoutes<G, R> {
 };
 } // namespace detail
 
-/// ERR-7: the boundary of a graph that takes or gives a plain abstract struct.
+/// ERR-7: the boundary of a graph that takes or gives a plain abstract struct, or
+/// the nullable of one.
 template <class G, class... A>
 auto given_capture(hgraph::Wiring& wiring, bool restart, const A&... args) {
     detail::GivenCapture<G> frame;

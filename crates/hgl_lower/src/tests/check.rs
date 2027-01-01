@@ -932,6 +932,39 @@ fn hook_call_holds_what_a_later_argument_changes() {
     assert_eq!(call.hold(false), Hold::InTurn);
 }
 
+/// FN-15, GEN-2. A copy that a generic native takes has the type of the call, and not the
+/// parameter `V` of its declaration.
+#[test]
+fn a_copy_for_a_generic_native_has_the_type_of_the_call() {
+    use crate::code::{Pass, StatementKind, ValueKind};
+    let node = checked_node(
+        "module m
+fn grown(x: i64) -> i64 {
+    when {
+        var items = [x]
+        append(items, len(items))
+        return len(items)
+    }
+}
+",
+        "grown",
+    );
+    let crate::nodes::Work::Handlers(handlers) = &node.work else {
+        panic!("a node with handlers")
+    };
+    let statement = &handlers[0].body.code.statements[1];
+    let plan = statement.plan.as_deref().unwrap_or(&statement.kind);
+    let StatementKind::Do { value, .. } = plan else {
+        panic!("{plan:?}")
+    };
+    let ValueKind::Call(call) = &value.kind else {
+        panic!("{value:?}")
+    };
+    assert_eq!(call.arguments[1].pass, Pass::Copy);
+    let whole = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
+    assert_eq!(call.arguments[1].held, whole);
+}
+
 /// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
 /// defaults follow by parameter. The callee takes them in its own order.
 #[test]
@@ -998,7 +1031,7 @@ fn hook_call_checks_a_default_in_its_scope() {
         let Source::Default(scoped) = &mut call_of(value).arguments[1].source else {
             panic!("expected a default")
         };
-        scoped.body.locals.truncate(1);
+        scoped.locals.truncate(1);
     });
 }
 
@@ -1542,16 +1575,21 @@ fn a_hook_that_gives_a_value_fails() {
 /// ERR-12, TYPE-9, TYPE-14: both comparisons test the input, even
 /// when the second operand has already been proved present.
 #[test]
-fn repeated_atomic_null_tests_keep_the_binding() {
+fn repeated_null_tests_keep_the_binding() {
     use crate::code::{Tested, ValueKind as K};
 
-    for ty in ["atomic<Leg?>", "atomic<Leg?>?"] {
+    // TIME-1: a struct is read whole where it is all valid.
+    for (ty, guard) in [
+        ("Leg?", "all_valid(leg)"),
+        ("atomic<Leg?>", ""),
+        ("atomic<Leg?>?", ""),
+    ] {
         let mut node = checked_node(
             &format!(
                 "module m
 struct Leg {{ id: str }}
 fn seen(leg: {ty}) -> bool {{
-    when {{ return leg != null && leg == null }}
+    when {guard} {{ return leg != null && leg == null }}
 }}
 "
             ),
@@ -1578,6 +1616,16 @@ fn seen(leg: {ty}) -> bool {{
             };
             read.ty = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
         });
+        // The proved read has the type `Leg`, as that of an omission would.
+        breaks(&node, 0, "invalid null test", |value| {
+            let K::And(_, right) = &mut value.kind else {
+                unreachable!()
+            };
+            let K::TestNull(_, _, test) = &mut right.kind else {
+                unreachable!()
+            };
+            *test = Tested::Present;
+        });
     }
 }
 
@@ -1592,11 +1640,17 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
+        // TYPE-12: a struct is an ordinary value type by its fields (#4168).
+        ("Box<atomic<list<i64>>>", Tested::Present),
+        ("Recent", Tested::Present),
+        ("Box<i64>", Tested::Binding(0)),
         ("atomic<list<i64>?>", Tested::Binding(0)),
         ("list<i64>", Tested::Binding(0)),
     ] {
         let source = format!(
             "module m
+struct Box<T> {{ value: T }}
+struct Recent {{ prices: rolling_window<i64, 3, 2> }}
 fn present<V>(x: V?) -> bool {{
     when valid([]) {{ return valid(x) && x != null }}
 }}
@@ -1611,53 +1665,152 @@ fn seen(x: {ty}) -> bool => present<{ty}>(x)
             panic!("expected a null test for {ty}")
         };
         assert_eq!(*test, expected, "{ty}");
+        breaks(&node, 0, "invalid null test", |value| {
+            let K::And(_, right) = &mut value.kind else {
+                unreachable!()
+            };
+            let K::TestNull(_, _, test) = &mut right.kind else {
+                unreachable!()
+            };
+            *test = match expected {
+                Tested::Binding(_) => Tested::Present,
+                _ => Tested::Binding(0),
+            };
+        });
     }
 }
 
-/// TYPE-14, ERR-12: validity does not refine a nullable value. When
-/// V? marks omission, the hook needs no implicit nullable read of V.
+/// TYPE-12, TYPE-14, ERR-12: validity does not refine a nullable value. When
+/// V? marks omission, the hook needs no implicit nullable read of V, also
+/// where a field of V is what is no ordinary value (#4168).
 #[test]
 fn an_unrefined_atomic_input_has_no_nullable_take() {
     use crate::code::ValueKind as K;
-    let mut node = checked_node(
-        r#"module m
-fn unwrap<V>(x: V?) -> V { when valid(x) { return x } }
-fn seen(x: atomic<list<i64>>) -> atomic<list<i64>> => unwrap<atomic<list<i64>>>(x)
-"#,
-        "unwrap",
-    );
-    let read = hook_value(&mut node, 0);
-    assert!(matches!(read.kind, K::Read(0)));
-    assert!(matches!(read.ty, hgl_analyser::Type::List { .. }));
+    // TIME-1, GEN-7q: a struct is read whole where it is all valid.
+    for (ty, held, bound, guard) in [
+        ("atomic<list<i64>>", "list<i64>", "", "valid(x)"),
+        (
+            "Box<atomic<list<i64>>>",
+            "Box<list<i64>>",
+            "requires V in struct",
+            "all_valid(x)",
+        ),
+    ] {
+        let source = format!(
+            "module m
+struct Box<T> {{ value: T }}
+fn unwrap<V>(x: V?) -> V {bound} {{ when {guard} {{ return x }} }}
+fn seen(x: {ty}) -> {ty} => unwrap<{ty}>(x)
+"
+        );
+        let mut node = checked_node(&source, "unwrap");
+        let read = hook_value(&mut node, 0);
+        assert!(matches!(read.kind, K::Read(0)), "{ty}: {:?}", read.kind);
+        assert_eq!(read.ty.to_string(), held);
+    }
+}
+
+/// TYPE-12, TYPE-14, ERR-12: nor has the read that a null test proves (#4168).
+#[test]
+fn a_proved_read_of_an_omission_has_no_nullable_to_take() {
+    use crate::code::{Tested, ValueKind as K};
+    // TIME-1, GEN-7q: a struct is read whole where it is all valid.
+    for (ty, held, bound, guard) in [
+        ("atomic<list<i64>>", "list<i64>", "", ""),
+        (
+            "Box<atomic<list<i64>>>",
+            "Box<list<i64>>",
+            "requires V in struct",
+            "all_valid(other) && all_valid(x)",
+        ),
+    ] {
+        let source = format!(
+            "module m
+struct Box<T> {{ value: T }}
+fn keep<V>(other: V, x: V?) -> V {bound} {{ when {guard} {{ return if x != null {{ x }} else {{ other }} }} }}
+fn seen(x: {ty}) -> {ty} => keep<{ty}>(x, x)
+"
+        );
+        let mut node = checked_node(&source, "keep");
+        let K::If(arms, _) = &hook_value(&mut node, 0).kind else {
+            panic!("expected a choice for {ty}");
+        };
+        assert!(
+            matches!(arms.cond.kind, K::TestNull(_, false, Tested::Present)),
+            "{ty}: {:?}",
+            arms.cond.kind
+        );
+        let mut read = &arms.then;
+        while let K::Do(_, Some(tail), _) = &read.kind {
+            read = tail;
+        }
+        assert!(matches!(read.kind, K::Read(1)), "{ty}: {:?}", read.kind);
+        assert_eq!(read.ty.to_string(), held);
+    }
 }
 
 /// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then
 /// read under the proof, even for a tree with no positions.
 #[test]
-fn tree_reductions_lower_with_an_atomic_member_or_tuple_field() {
+fn tree_reductions_lower_with_an_atomic_member_or_field() {
     let program = program(&[(
         "m.hgl",
         r#"module m
+struct Box<T> { value: T }
 fn take_last<T>(left: T, right: T) -> T => right
+fn boxes(items: list<Box<atomic<list<i64>>>, 3>) -> Box<atomic<list<i64>>> =>
+    reduce{associative: true}(take_last, items)
 fn full(items: list<atomic<list<i64>>, 3>) -> atomic<list<i64>> =>
     reduce{associative: true}(take_last, items)
 fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<list<i64>>, i64>) -> tuple<atomic<list<i64>>, i64> =>
     reduce{associative: true}(take_last, items, zero)
 "#,
     )]);
-    let nodes = lower_nodes(
-        &program,
-        CallableLimits {
-            size: 200_000,
-            total: 2_000_000,
-            depth: 512,
-            growth: 64,
-        },
-    );
-    assert!(nodes.iter().next().is_some());
-    for node in nodes.iter() {
+    let limits = CallableLimits {
+        size: 200_000,
+        total: 2_000_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(&program, limits, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(lowered.nodes.iter().next().is_some());
+    for node in lowered.nodes.iter() {
         assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
     }
+    // GEN-16b: a Box of an atomic is no value, so core selects the zero in a
+    // graph, `if zero != null { zero }`, and no hook tests it. The branch gives
+    // the connection itself, with no step that takes a payload from it.
+    let zeros: Vec<_> = (lowered.graphs.bodies())
+        .filter_map(|(id, body)| {
+            let typed = lowered.graphs.typed(&program, &lowered.instances, id);
+            let ((module, index), signature, _) = typed?;
+            let name = &program.modules[module].declarations[index].name;
+            let zero = signature.parameters.first()?.ty.to_string();
+            (name == "tree_reduction_zero" && zero == "Box<atomic<list<i64>>>?").then_some(body)
+        })
+        .collect();
+    let [Ok(zero)] = zeros.as_slice() else {
+        panic!("expected one zero of a Box, found {}", zeros.len())
+    };
+    let steps = zero
+        .graph
+        .body
+        .iter()
+        .flat_map(|statement| &statement.steps);
+    let branches: Vec<_> = steps
+        .filter_map(|step| match step {
+            Step::Selection(selection) => Some(&selection.branches),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        (branches.iter())
+            .any(|branch| matches!(branch.sources.as_slice(), [Operand::Local { local: 0 }])),
+        "{branches:?}"
+    );
 }
 
 /// #1042 rule 3, CTRL-10: a block that ends in a statement that is one step

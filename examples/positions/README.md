@@ -429,6 +429,40 @@ test each_side_of_the_market_keeps_its_own_total {
 }
 ```
 
+A venue shows several sizes on each side, and sometimes that trading is
+halted. A struct holds them as lists and an optional field
+([TYPE-5][types]). Each position ticks alone, and `all_valid` does not
+wait for the field that is optional ([TIME-9][temporal]):
+
+```hgl
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+```
+
+```hgl
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+```
+
+The first size on one side gives nothing yet, and a halt ticks without one:
+
+```hgl
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
+}
+```
+
 A book's total follows each exposure ([RED-4][core-mapping]), and is zero
 while there is none ([RED-6][core-mapping]). The hgraph target refuses a
 `reduce` over a dictionary so far (hgl-compiler#370), so `positions.hgl` has
@@ -708,19 +742,21 @@ test a_snapshot_projects_to_reporting_rows {
 
 A price update belongs to the same session until the quote is withdrawn.
 When the instrument returns, `map` builds a fresh child ([MAP-7][core-mapping]).
-That child takes the next number from the run's shared store before any of
-its nodes start ([FN-9][functions], [CRUN-7][core-execution]).
+Its node takes the next number from the run's shared store in `start`, which
+runs once in each child ([FN-9][functions], [TIME-5][temporal]). A call on
+the store in a graph's own body is evaluated once, before the run, and would
+give every session the same number.
 
 ```hgl
+# FN-9, FN-3: `start` runs in each new child. A store call in a graph runs once, in wiring.
 /** Give each uninterrupted price feed a number shared across the book. */
 fn quote_session(price: f64) -> i64 {
+    state number: i64 = 0
     inject global_state
-    let previous: i64 = get(global_state, "sessions")
-    put(global_state, "sessions", previous + 1)
-    return session_number(price, previous + 1)
-}
-
-fn session_number(price: f64, const number: i64) -> i64 {
+    start {
+        number = get<i64>(global_state, "sessions") + 1
+        put(global_state, "sessions", number)
+    }
     when { return number }
 }
 
@@ -730,6 +766,7 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
     return map(quote_session, prices)
 }
 
+# FN-9, MAP-7: the child that starts for the returning price takes the next number.
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
         {"AAPL": 10.0}, {"AAPL": 11.0},
@@ -757,6 +794,7 @@ fn choose_prices(use_backup: bool, ref primary: dict<str, f64>, ref backup: dict
 fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f64>) -> dict<str, i64> =>
     quote_sessions(choose_prices(use_backup, primary, backup))
 
+# FN-9, MAP-7: only MSFT starts a child at the switch, so AAPL keeps its number.
 test a_feed_switch_keeps_an_uninterrupted_session {
     assert eval feed_sessions(
         use_backup: [false, true, true, false],

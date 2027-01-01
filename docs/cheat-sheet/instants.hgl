@@ -327,6 +327,25 @@ test a_field_of_the_result_is_asked {
     assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
 }
 
+struct BidLadder {
+    levels: list<f64>
+    first: f64
+}
+
+/** The first bid beside a list with the last one: a part of a result that holds a list is asked the same way. */
+fn bid_ladder(bid: f64) -> BidLadder {
+    inject out
+    when {
+        if last_modified(out.levels) == null { out.first = bid }
+        out.levels[0] = bid
+    }
+}
+
+test a_list_in_the_result_is_asked {
+    assert eval bid_ladder(bid: [1.0, 2.0]) ==
+        [BidLadder(levels: [1.0], first: 1.0), delta<BidLadder>(levels: delta<list<f64>>(updated: {0: 2.0}))]
+}
+
 /** The two prices first chosen. A part of a `ref` result has the time of the reference, null while there is none. */
 fn first_choice(second: bool, near: Sides, far: Sides) -> ref Sides {
     inject out
@@ -363,6 +382,34 @@ test an_entry_of_the_result_is_asked {
         delta<dict<str, f64>>(updated: {"a": 2.0}),
         delta<dict<str, f64>>(updated: {"b": 3.0, "opening": 3.0}),
     ]
+}
+
+# TIME-1, TIME-7: the ask is unset when the bid is read.
+fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name].bid = bid
+        if valid(out[name].bid) { out["copy"].bid = out[name].bid }
+    }
+}
+
+test a_field_just_written {
+    assert eval copied_bid(name: ["a"], bid: [1.0]) == [
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 1.0), "copy": delta<Sides>(bid: 1.0)}),
+    ]
+}
+
+# TIME-1, TIME-7: a position of a list in an entry is read alone.
+fn copied_level(name: str, price: f64) -> dict<str, list<f64>> {
+    inject out
+    when {
+        out[name][0] = price
+        if valid(out[name][0]) { out["copy"][0] = out[name][0] }
+    }
+}
+
+test a_position_just_written {
+    assert eval copied_level(name: ["a"], price: [1.0]) == [{"a": [1.0], "copy": [1.0]}]
 }
 
 /** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */

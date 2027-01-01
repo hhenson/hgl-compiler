@@ -39,6 +39,34 @@ test offers_match_across_venues {
     assert matching_offers(first, second)
 }
 
+struct IndicativeOffer : Offer {}
+
+/** Whether an order can be sent against an offer: only a firm one takes it. */
+fn tradable(offer: Offer) -> bool => offer is FirmOffer
+
+/** The venue to show for a quote, or a dash once the quote is withdrawn. */
+fn shown_venue(quote: Quote?) -> str {
+    when modified(quote) {
+        if quote == null { return "-" }
+        if valid(quote.venue) { return quote.venue }
+    }
+}
+
+/** The venue to show for an offer of either kind. */
+fn offer_venue(offer: Offer) -> str => shown_venue(offer.quote)
+
+fn firm_tradable(offer: FirmOffer) -> bool => tradable(offer)
+fn indicative_tradable(offer: IndicativeOffer) -> bool => tradable(offer)
+fn firm_venue(offer: FirmOffer) -> str => offer_venue(offer)
+
+test a_live_offer_keeps_its_kind_and_its_quote {
+    let quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+    let firm = FirmOffer(quote: quote)
+    assert eval firm_tradable(offer: [firm]) == [true]
+    assert eval indicative_tradable(offer: [IndicativeOffer(quote: quote)]) == [false]
+    assert eval firm_venue(offer: [firm, delta<FirmOffer>(quote: delta<Quote?>())]) == ["north", "-"]
+}
+
 /** Whether two values of any type that has `==` are equal. */
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
@@ -181,6 +209,21 @@ test a_feed_can_report_unknown_sizes {
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
 }
 
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+
 # TYPE-5, TYPE-9, TYPE-14: levels must be supplied and can publish null.
 struct MarketDepth<T> {
     bid: T
@@ -216,6 +259,14 @@ test an_empty_book_replaces_all_bids {
 operator quoting<T>(input: T) -> bool
 impl const fn quoting<T>(input: T) -> bool => true
 impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+
+/** Whether the desk quotes now: it does while it has lots to offer. */
+fn desk_is_quoting(lots: i64) -> bool => quoting(lots)
+
+test a_desk_quotes_while_it_has_lots {
+    assert eval desk_is_quoting(lots: [3, 0, _, 5]) == [true, false, _, true]
+}
+
 struct Level<T> { price: T }
 const fn level<T>(price: T) -> Level<T> => Level(price: price)
 struct Market<T> {

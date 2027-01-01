@@ -1,0 +1,205 @@
+module demo.nullable_rebind
+
+# GEN-21c.7, GEN-21g.5, IDX-7 (#2598): in a graph a place in a connection of a `T?`
+# is written as one in a connection of the T, and no null is read.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn rebid(price: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    next.bid = price
+    return next
+}
+
+# GEN-21g.5: each row of its table.
+test each_row {
+    let quote = Quote(bid: 1, ask: 3)
+    assert eval rebid(price: [5], quote: [quote]) == [Quote(bid: 5, ask: 3)]
+    assert eval rebid(price: [_], quote: [quote]) == [delta<Quote>(ask: 3)]
+    assert eval rebid(price: [5], quote: [null]) == [delta<Quote>(bid: 5)]
+    assert eval rebid(price: [_], quote: [null, null]) == [null, null]
+    assert eval rebid(price: [5], quote: [_]) == [delta<Quote>(bid: 5)]
+    assert eval rebid(price: [_], quote: [_]) == [_]
+}
+
+# "holds nothing over from an earlier one"
+test a_null_that_comes_and_goes {
+    assert eval rebid(
+        price: [5, _, _], quote: [Quote(bid: 1, ask: 3), null, Quote(bid: 2, ask: 4)],
+    ) == [Quote(bid: 5, ask: 3), delta<Quote>(removed: {"ask",}), delta<Quote>(ask: 4)]
+}
+
+fn unless_zero(x: i64) -> i64 {
+    inject out
+    when x == 0 { invalidate(out) }
+    when x != 0 { return x }
+}
+fn rebid_unless_zero(price: i64, quote: Quote?) -> Quote? => rebid(unless_zero(price), quote)
+
+test a_price_lost_under_a_null {
+    assert eval rebid_unless_zero(price: [5, 0, 6], quote: [null]) ==
+        [delta<Quote>(bid: 5), null, delta<Quote>(bid: 6)]
+}
+
+# CTRL-14: the branch that assigns the place gives the `var`.
+fn rebid_if(on: bool, price: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    if on { next.bid = price }
+    return next
+}
+
+test a_branch_writes_the_place {
+    assert eval rebid_if(on: [true, false], price: [5], quote: [null]) == [delta<Quote>(bid: 5), null]
+}
+
+# EXPR-18: the child that `+=` reads is not valid under a null.
+fn raised(by: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    next.bid += by
+    return next
+}
+
+test a_compound_write {
+    assert eval raised(by: [2], quote: [Quote(bid: 1, ask: 3)]) == [Quote(bid: 3, ask: 3)]
+    assert eval raised(by: [2], quote: [null]) == [null]
+}
+
+fn placed(i: i64, price: i64, row: list<i64>?) -> list<i64>? {
+    var next = row
+    next[i] = price
+    return next
+}
+fn last(price: i64, row: list<i64>?) -> list<i64>? {
+    var next = row
+    next[-1] = price
+    return next
+}
+
+# IDX-7: "a list that grows is extended as an empty one is".
+test a_growing_list {
+    assert eval placed(row: [null], i: [0], price: [9]) == [[9]]
+    assert eval placed(row: [null], i: [_, 0], price: [9]) == [null, [9]]
+    assert eval placed(row: [null], i: [0], price: [_]) == [null]
+    assert eval placed(row: [[1, 2], null], i: [0], price: [9]) == [[9, 2], [9]]
+    assert eval last(row: [[1, 2]], price: [9]) == [[1, 9]]
+    assert raises("value.index_out_of_range") { eval last(row: [null], price: [9]) }
+}
+
+fn paired(i: i64, price: i64, row: list<i64, 2>?) -> list<i64, 2>? {
+    var next = row
+    next[i] = price
+    return next
+}
+fn first_of_pair(price: i64, row: list<i64, 2>?) -> list<i64, 2>? {
+    var next = row
+    next[0] = price
+    return next
+}
+fn plain_pair(row: list<i64, 2>, i: i64, price: i64) -> list<i64, 2> {
+    var next = row
+    next[i] = price
+    return next
+}
+
+test a_fixed_list {
+    let second = delta<list<i64, 2>>(updated: {1: 9})
+    assert eval paired(row: [null], i: [1], price: [9]) == [second]
+    assert eval paired(row: [null], i: [_, -1], price: [9]) == [null, second]
+    assert eval paired(row: [null], i: [1], price: [_]) == [null]
+    assert eval paired(row: [[1, 2]], i: [0, 1], price: [9]) == [[9, 2], [1, 9]]
+    assert raises("value.index_out_of_range") { eval paired(row: [null], i: [2], price: [9]) }
+    assert eval first_of_pair(row: [null], price: [9]) == [delta<list<i64, 2>>(updated: {0: 9})]
+    assert eval first_of_pair(row: [null], price: [_]) == [null]
+    assert eval plain_pair(row: [[1, 2]], i: [0, 1], price: [9]) == [[9, 2], [1, 9]]
+    assert raises("value.index_out_of_range") { eval plain_pair(row: [[1, 2]], i: [-3], price: [9]) }
+}
+
+fn marked(key: str, price: i64, book: dict<str, i64>?) -> dict<str, i64>? {
+    var next = book
+    next[key] = price
+    return next
+}
+
+test a_dictionary {
+    assert eval marked(book: [null], key: ["a"], price: [9]) == [{"a": 9}]
+    assert eval marked(book: [null], key: [_, "a"], price: [9]) == [null, {"a": 9}]
+    assert eval marked(book: [null], key: ["a"], price: [_]) == [null]
+    assert eval marked(book: [{"a": 1}, null], key: ["b"], price: [9]) == [{"a": 1, "b": 9}, {"b": 9}]
+}
+
+fn positioned(price: i64, pair: tuple<i64, str>?) -> tuple<i64, str>? {
+    var next = pair
+    next[0] = price
+    return next
+}
+fn first_position(price: i64, pair: tuple<i64, str>?) -> i64 => positioned(price, pair)[0]
+
+test a_tuple {
+    assert eval positioned(pair: [(1, "a")], price: [5]) == [(5, "a")]
+    assert eval positioned(pair: [null], price: [_]) == [null]
+    assert eval first_position(pair: [null], price: [5]) == [5]
+}
+
+# GEN-21e: a nullable below the root, a struct below a nullable, and an entry of a nullable.
+struct Held {
+    quote: Quote?
+    count: i64
+}
+fn rebid_within(price: i64, held: Held) -> Held {
+    var next = held
+    next.quote.bid = price
+    return next
+}
+fn raised_within(by: i64, held: Held) -> i64 {
+    var next = held
+    next.quote.bid += by
+    return next.quote.bid
+}
+struct Framed {
+    quote: Quote
+    count: i64
+}
+fn reframed(price: i64, framed: Framed?) -> Framed? {
+    var next = framed
+    next.quote.bid = price
+    return next
+}
+fn raised_in_frame(by: i64, framed: Framed?) -> i64 {
+    var next = framed
+    next.quote.bid += by
+    return next.quote.bid
+}
+fn bid_in_frame(price: i64, framed: Framed?) -> i64 => reframed(price, framed).quote.bid
+fn bid_of_entry(price: i64, key: str, book: dict<str, Quote>?) -> i64 {
+    var next = book
+    next[key].bid = price
+    return next["a"].bid
+}
+
+test a_nullable_within_a_struct {
+    let empty = Held(quote: null, count: 1)
+    let full = Held(quote: Quote(bid: 1, ask: 3), count: 1)
+    assert eval rebid_within(price: [5], held: [full]) == [Held(quote: Quote(bid: 5, ask: 3), count: 1)]
+    assert eval rebid_within(price: [5], held: [empty]) == [delta<Held>(quote: delta<Quote>(bid: 5), count: 1)]
+    assert eval rebid_within(price: [_], held: [empty]) == [empty]
+    assert eval raised_within(by: [2], held: [full]) == [3]
+    assert eval raised_within(by: [2], held: [empty]) == [_]
+}
+
+test a_struct_within_a_nullable {
+    let full = Framed(quote: Quote(bid: 1, ask: 3), count: 1)
+    assert eval reframed(price: [5], framed: [full]) == [Framed(quote: Quote(bid: 5, ask: 3), count: 1)]
+    assert eval bid_in_frame(price: [5], framed: [null]) == [5]
+    assert eval reframed(price: [_], framed: [null]) == [null]
+    assert eval raised_in_frame(by: [2], framed: [full]) == [3]
+    assert eval raised_in_frame(by: [2], framed: [null]) == [_]
+}
+
+test an_entry_of_a_nullable {
+    assert eval bid_of_entry(price: [5], key: ["a"], book: [null]) == [5]
+}
+
+# eval-run: compiler, 12 tests: GEN-21c.7, GEN-21g.5: graph writes through a nullable connection

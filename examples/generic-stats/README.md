@@ -34,6 +34,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
+- `absorb(total, entry)` updates a total in place. The operator marks `total`
+  `var`, so each candidate does, and `total_of` requires `absorb(var T, T)`
+  ([FN-15][functions], [GEN-16g][generics]).
 - `advance(count)` increments a mutable integer. In `(count, advance(count))`,
   the first entry keeps the old count. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
@@ -63,6 +66,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A change written in place, `fn(minor) => ("fee", minor + 5)`, handed
   with its amount through `run_step` to a function or an operator
   ([FN-8][functions], [FN-17][functions]).
+- An operator whose type pack only its result names, `opening_rows`. Its
+  candidate's result gives the cells of an audit row their types
+  ([GEN-6][generics], [GEN-31][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -95,6 +101,10 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A graph over a live `Offer`, an abstract struct with a nullable struct
+  field. It tests which kind of offer it is given, and a node reads the
+  quote, which can be withdrawn ([TIME-9a][temporal],
+  [EXPR-34][expressions], [TYPE-14][types]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -175,6 +185,23 @@ impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
 const fn new_amount_batch(sample: Money) -> list<Money> {
     let batch = empty_amounts(sample)
     return batch
+}
+```
+
+An audit batch opens with a row for the first amount. Only the operator's
+result names the types of the cells after the label, `...Cells`, so the
+candidate's result gives them, and the operator's equality checks them
+([GEN-3][generics], [GEN-6][generics], proposed [GEN-31][generics]).
+
+```hgl
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
 }
 ```
 
@@ -378,6 +405,11 @@ const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor
 ```
 
+The type's text writes the currency as a string literal, with the escapes
+that `{:?}` gives ([TYPE-18][types], [FMT-5][core-formatting]). A feed's
+code padded with U+0000 is a different argument, so it gives a distinct `Amount`
+type, and the text shows the padding: `Amount<"GBP\u{0}">`.
+
 ```hgl
 # GEN-8c, GEN-13. A computed currency gives the same type as its literal.
 const fn base_currency() -> str => "GBP"
@@ -391,6 +423,10 @@ test amounts_carry_their_currency {
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, FMT-5. A feed can pad its code; the type's text shows the padding.
+    let padded = Amount<"GBP\u{0}">(minor: 400)
+    assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
+    assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
     let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
         entries })
@@ -754,6 +790,28 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+A node can withdraw the sizes again. A `null` assigned to the field leaves it
+out, so it has no value while the feed is stale. Once the feed is live again,
+the node publishes the list it still holds, though no new one has arrived
+([TIME-7][temporal]):
+
+```hgl
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+```
+
 Without the outer `?`, the feed must supply the levels field. The first
 bid arrives before any levels. The second arrives with a valid report of
 unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
@@ -839,6 +897,43 @@ test offers_match_across_venues {
     let first = FirmOffer(quote: Quote(venue: "north", price: price))
     let second = FirmOffer(quote: Quote(venue: "south", price: price))
     assert matching_offers(first, second)
+}
+```
+
+A live offer is a connection, and its quote ticks on its own. A graph that
+takes any `Offer` keeps the struct it is given, so `tradable` tells a firm
+offer from an indicative one as the graph is built ([TIME-9a][temporal],
+[EXPR-34][expressions]). `offer_venue` reads the quote that both kinds
+have. The empty delta of a `Quote?` withdraws the quote
+([TYPE-16][types]), and the screen then shows a dash.
+
+```hgl
+struct IndicativeOffer : Offer {}
+
+/** Whether an order can be sent against an offer: only a firm one takes it. */
+fn tradable(offer: Offer) -> bool => offer is FirmOffer
+
+/** The venue to show for a quote, or a dash once the quote is withdrawn. */
+fn shown_venue(quote: Quote?) -> str {
+    when modified(quote) {
+        if quote == null { return "-" }
+        if valid(quote.venue) { return quote.venue }
+    }
+}
+
+/** The venue to show for an offer of either kind. */
+fn offer_venue(offer: Offer) -> str => shown_venue(offer.quote)
+
+fn firm_tradable(offer: FirmOffer) -> bool => tradable(offer)
+fn indicative_tradable(offer: IndicativeOffer) -> bool => tradable(offer)
+fn firm_venue(offer: FirmOffer) -> str => offer_venue(offer)
+
+test a_live_offer_keeps_its_kind_and_its_quote {
+    let quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+    let firm = FirmOffer(quote: quote)
+    assert eval firm_tradable(offer: [firm]) == [true]
+    assert eval indicative_tradable(offer: [IndicativeOffer(quote: quote)]) == [false]
+    assert eval firm_venue(offer: [firm, delta<FirmOffer>(quote: delta<Quote?>())]) == ["north", "-"]
 }
 ```
 
@@ -986,6 +1081,26 @@ test the_kind_of_a_trade_says_when_it_settles {
 }
 ```
 
+An operator can have a candidate for live values. `quoting` is true of any
+input, but for a count of lots that ticks it is a node, which answers at
+each tick. The call selects it by the type of `lots`
+([GEN-4][generics], [GEN-5][generics]):
+
+```hgl
+operator quoting<T>(input: T) -> bool
+impl const fn quoting<T>(input: T) -> bool => true
+impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+```
+
+```hgl
+/** Whether the desk quotes now: it does while it has lots to offer. */
+fn desk_is_quoting(lots: i64) -> bool => quoting(lots)
+
+test a_desk_quotes_while_it_has_lots {
+    assert eval desk_is_quoting(lots: [3, 0, _, 5]) == [true, false, _, true]
+}
+```
+
 A live bid can settle the number type of an ask that is worked out beside
 it. In `stepped_spread` the bid is an `f64`, so `whole_price(100)` gives an
 `f64` and the ask is `101.0` ([GEN-2][generics], [EXPR-5][expressions]):
@@ -1020,12 +1135,14 @@ expects is counted and the program is accepted. Run this from the example
 directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
 finds the source without a directory argument. Both `source` and `tests`
 name directories inside the project, including when reached through a link.
+The warning is about the `set<Trade>` of `batch_desk`: a `MarkedTrade<f64>`
+is a `Trade` too, and its `f64` makes it no key ([TYPE-1][types]).
 To check the file directly, run `hgl check generic_stats.hgl`. This project
 uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 3 files in 3 modules: no errors
+checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```

@@ -38,6 +38,7 @@
 #pragma once
 
 #include <hglrt/checked.h>
+#include <hglrt/collection_operations.h>
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
@@ -100,6 +101,76 @@ struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 /// several levels down. Realize the map and its elements in the same graph.
 inline hgraph::ValueTypeRef binding_of(const hgraph::ValueTypeMetaData* meta) {
     return hgraph::value_type_for_wiring(meta);
+}
+
+/// Calls `found` with each slot that hgraph's `range` gives, until a call is
+/// true, and says whether one was. It goes from one candidate to the next where
+/// the range can `seek`, and looks at each slot otherwise.
+template <class R, class F>
+bool any_slot(const R& range, F&& found) {
+    for (std::size_t slot = 0; slot < range.limit; ++slot) {
+        if (range.seek != nullptr) {
+            slot = range.seek(range.context, range.memory, slot);
+            if (slot >= range.limit) {
+                break;
+            }
+        }
+        detail::count_slot();
+        if ((range.predicate == nullptr || range.predicate(range.context, range.memory, slot)) && found(slot)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Calls `found` with the key and the child of each entry of the dictionary
+/// `view` that ticked in the cycle, until a call is true, and says whether one
+/// was (END-3). The `modified_items` of hgraph's typed view looks at every
+/// slot, and that of the view under it only at those that changed (hgraph#2274).
+template <class D, class F>
+bool any_modified_entry(const D& view, F&& found) {
+    const auto search = [&](const auto& untyped) {
+        return any_slot(untyped.modified_items(), [&](std::size_t slot) {
+            const auto child = view.at_slot(slot);
+            return found(view.key_at_slot(slot), child);
+        });
+    };
+    if constexpr (std::is_base_of_v<hgraph::TSDInputView, D>) {
+        return search(static_cast<const hgraph::TSDInputView&>(view));
+    } else if constexpr (std::is_base_of_v<hgraph::TSDOutputView, D>) {
+        return search(static_cast<const hgraph::TSDOutputView&>(view));
+    } else {
+        for (const auto& [key, child] : view.modified_items()) {
+            if (found(key, child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+/// Whether an endpoint of the form `S` can be read whole wherever it is valid
+/// (TIME-1): a scalar, an atomic, a set, and a dictionary of such.
+template <class S>
+inline constexpr bool whole_where_valid = false;
+template <class T>
+inline constexpr bool whole_where_valid<hgraph::TS<T>> = true;
+template <class K>
+inline constexpr bool whole_where_valid<hgraph::TSS<K>> = true;
+template <class K, class V>
+inline constexpr bool whole_where_valid<hgraph::TSD<K, V>> = whole_where_valid<V>;
+
+/// Calls `found` with the slot of each entry that the dictionary `view` holds a
+/// value in, until a call is true, and says whether one was. These are the
+/// entries that a whole read gives (TIME-1).
+template <class D, class F>
+bool any_held_entry(const D& view, F&& found) {
+    if constexpr (whole_where_valid<typename D::schema>) {
+        return any_slot(view.valid_keys(), found);
+    } else {
+        return any_slot(view.valid_items(),
+                        [&](std::size_t slot) { return fn_valid(view.at_slot(slot)) && found(slot); });
+    }
 }
 
 /// The time-series schema hgraph has for `Schema`.
@@ -206,6 +277,7 @@ struct keyed_form<hgraph::TSS<K>> {
     static set<K> read(const E& endpoint) {
         set<K> held;
         for (const auto& member : endpoint.values()) {
+            detail::count_copy();
             held.insert(keyed_detail::key_of<K>(member));
         }
         return held;
@@ -244,6 +316,7 @@ struct keyed_form<hgraph::TSD<K, V>> {
             if (!entry.has_value()) {
                 return std::nullopt;
             }
+            detail::count_copy();
             held.insert_or_assign(keyed_detail::key_of<K>(key), std::move(*entry));
         }
         return held;
@@ -296,6 +369,8 @@ struct whole<hgraph::TSS<K>> {
         return "a set or a dictionary that is not valid is read whole";
     }
 
+    static bool can_read(const auto& endpoint) { return fn_valid(endpoint); }
+
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
         if (!fn_valid(endpoint)) {
@@ -319,6 +394,21 @@ struct whole<hgraph::TSD<K, V>> {
             return "a dictionary read whole has an incomplete entry";
         }
         return "a set or a dictionary that is not valid is read whole";
+    }
+
+    /// TIME-1: a valid entry with a part that has no value fails the read.
+    template <class E>
+    static bool can_read(const E& endpoint) {
+        if (!fn_valid(endpoint)) {
+            return false;
+        }
+        if constexpr (keyed_detail::whole_where_valid<V>) {
+            return true;
+        } else {
+            const auto& view = detail::viewed(endpoint);
+            return !keyed_detail::any_held_entry(
+                view, [&](std::size_t slot) { return !detail::readable(view.at_slot(slot)); });
+        }
     }
 
     template <class E>
@@ -415,6 +505,14 @@ namespace keyed_detail {
 /// dictionary may be another one, or the one that it had already (CTRL-13.2).
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
 
+/// CTRL-13.5: the original publication of a branch-owned dictionary on
+/// restart, before the switch can replace its windows with samples.
+std::optional<hgraph::TSInputView> restarted_dictionary(const hgraph::TSInputView& dictionary);
+
+/// CTRL-13.5, CTRL-13.6: whether the selected dictionary had no value
+/// before this cycle's publication of its own window arrivals.
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary);
+
 /// Give `take` each key of the dictionary `view`, whose entries have the form
 /// `V`, that lost its value in the cycle (TIME-7, END-5). A key without a value
 /// can leave, which loses none, and an entry can lose its value while its key
@@ -429,6 +527,9 @@ void each_lost_key(const D& view, F&& take) {
             }
             return;
         }
+        if (view.base().schema()->contains_window() && was_vacant_dictionary(view.base())) {
+            return;
+        }
     }
     if constexpr (detail::can_resize<V>) {
         for (const auto& key : detail::keys_that_lost_a_value(view.base())) {
@@ -437,9 +538,11 @@ void each_lost_key(const D& view, F&& take) {
     } else {
         const auto data = view.data_view();
         if (data.structural_delta_current(view.evaluation_time())) {
-            for (const auto& key : data.removed_keys()) {
-                take(key);
-            }
+            const auto removed = data.removed_keys();
+            any_slot(removed, [&](std::size_t slot) {
+                take(removed.projector(removed.context, removed.memory, slot));
+                return false;
+            });
         }
     }
 }
@@ -455,18 +558,35 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 
     template <class E>
     static delta_type delta(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+            if (view.base().schema()->contains_window()) {
+                if (auto source = keyed_detail::restarted_dictionary(view.base())) {
+                    using Input = hgraph::In<"source", hgraph::TSD<K, V>>;
+                    return updates(Input{std::move(*source)});
+                }
+            }
+        }
+        auto change = updates(endpoint);
+        // TYPE-16: a key with an update holds a value, and is not removed.
+        keyed_detail::each_lost_key<V>(view, [&](const hgraph::ValueView& raw) {
+            if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
+                change.removed.insert(std::move(key));
+            }
+        });
+        return change;
+    }
+
+    /// CTRL-13.5, CTRL-13.6: after a gap only the branch's updates apply.
+    template <class E>
+    static delta_type updates(const E& endpoint) {
         delta_type change;
-        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+        keyed_detail::any_modified_entry(detail::viewed(endpoint), [&](const auto& key, const auto& child) {
             // TYPE-11, CTRL-2: a window can tick with no arrival.
             if (detail::has_update(child)) {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
-        }
-        // TYPE-16: a key with an update holds a value, and is not removed.
-        keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView& raw) {
-            if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
-                change.removed.insert(std::move(key));
-            }
+            return false;
         });
         return change;
     }
@@ -483,6 +603,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         delta_type change;
         const auto& view = detail::viewed(endpoint);
         for (const auto& [raw, child] : view.items()) {
+            detail::count_slot();
             if (auto update = detail::update_taken<V>(child, mode)) {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(raw), std::move(*update));
             }
@@ -503,11 +624,10 @@ struct endpoint_read<hgraph::TSD<K, V>> {
     /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
     template <class E>
     static bool names_change(const E& endpoint) {
-        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
-            static_cast<void>(key);
-            if (detail::keeps_update(child)) {
-                return true;
-            }
+        if (keyed_detail::any_modified_entry(detail::viewed(endpoint), [](const auto&, const auto& child) {
+                return detail::keeps_update(child);
+            })) {
+            return true;
         }
         bool lost = false;
         keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
@@ -526,7 +646,8 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         if constexpr (requires { view.base(); }) {
             return detail::holds_entry_value(view.base().data_view());
         } else {
-            // The writes of an evaluation (`KeyedEvaluation`), which asks this.
+            // The writes of an evaluation (`KeyedEvaluation`), which has asked its
+            // entries already.
             return true;
         }
     }
@@ -545,11 +666,9 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             }
         }
         detail::Departures parts;
-        for (const auto& [key, child] : view.modified_items()) {
-            static_cast<void>(key);
-            if (!parts.take(child)) {
-                return false;
-            }
+        if (keyed_detail::any_modified_entry(
+                view, [&](const auto&, const auto& child) { return !parts.take(child); })) {
+            return false;
         }
         return parts.some();
     }
@@ -577,17 +696,6 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 };
 
 namespace keyed_detail {
-
-/// TIME-7, TYPE-16: a nullable composite at any dictionary depth needs
-/// each write in order. A null clears the parts that the writes before it set.
-/// What an evaluation holds of its parts does that (part_writes.h), so only one
-/// that it cannot hold, with a growing list or a window in it, is written so.
-template <class S>
-struct needs_ordered_writes : std::false_type {};
-template <class S>
-struct needs_ordered_writes<null_or<S>> : std::bool_constant<!detail::can_stage<null_or<S>>> {};
-template <class K, class V>
-struct needs_ordered_writes<hgraph::TSD<K, V>> : needs_ordered_writes<V> {};
 
 /// Whether `S` is a scalar, set or nested dictionary form that `KeyedWrites`
 /// models directly (TIME-7).
@@ -928,8 +1036,10 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
     void edit(const hgraph::TSDataView& original, const K& key, F&& change) {
         const auto source = initial(original, key);
         auto& entry = entry_for(key, source);
-        const auto child_source =
-            source.valid() && source.has_current_value() ? source.borrowed_ref() : hgraph::TSDataView{};
+        // TYPE-16: an entry with no value can have the length of a list.
+        const auto child_source = source.valid() && (detail::can_resize<V> || source.has_current_value())
+                                      ? source.borrowed_ref()
+                                      : hgraph::TSDataView{};
         if (entry.withdrawn) {
             entry.child.withdraw(child_source);
             entry.withdrawn = false;
@@ -1285,6 +1395,46 @@ void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& va
     }
 }
 
+/// The form of an entry of a dictionary of the form `S`.
+template <class S>
+struct entry_form;
+template <class K, class V>
+struct entry_form<hgraph::TSD<K, V>> {
+    using type = V;
+};
+
+/// The writes by key of a dictionary that is a place of its own, or a part of a
+/// result: `gone` where that part was cleared, and not written since.
+template <class S>
+const KeyedWrites<S>* writes_by_key(const KeyedWrites<S>* writes, bool&) {
+    return writes;
+}
+template <class S>
+const KeyedWrites<S>* writes_by_key(const detail::LeafWrites<S>* writes, bool& gone) {
+    using Action = detail::PartState::Action;
+    if (writes == nullptr || writes->state.action == Action::None) {
+        return nullptr;
+    }
+    gone = writes->state.action == Action::Cleared;
+    return gone ? nullptr : &writes->writes;
+}
+
+/// Gives `look` what is written of the entry of `key`, or null, its data as the
+/// evaluation began, and whether that is gone: `writes`, `held` and `gone` say the
+/// same of the dictionary of the form `S`.
+template <class S, class W, class K, class F>
+void peek_entry(const W* writes, const hgraph::TSDataView& held, bool gone, const K& key, F&& look) {
+    using V = typename entry_form<S>::type;
+    const KeyedWrites<V>* child = nullptr;
+    if (const auto* keys = writes_by_key(writes, gone)) {
+        if (const auto found = keys->entries.find(key); found != keys->entries.end()) {
+            gone = !found->second.member.current;
+            child = gone ? nullptr : &found->second.child;
+        }
+    }
+    look(child, KeyedWrites<S>::initial(held, key), gone);
+}
+
 /// `out[key]`, or an entry of one, in an evaluation that holds its writes
 /// (`KeyedEvaluation`): the place that an assignment writes (TIME-7, GEN-20).
 /// `S` is the form of the entry, and `Parent` a pointer to the evaluation or
@@ -1312,6 +1462,14 @@ class KeyedPlace : public detail::PlaceParts<KeyedPlace<S, Parent>, S> {
                 writes.record(held, delta, where);
             }, where);
         }
+
+        /// TYPE-11: a V written to a window, where its delta is another type.
+        template <class V>
+            requires detail::is_window<S>::value
+        static void arrival(const KeyedPlace& out, const V& value) {
+            using Given = typename S::value_type;
+            change(out, detail::window_arrival<Given>::of(value), std::source_location::current());
+        }
     };
 
     using key_t = typename keyed_form<typename std::remove_pointer_t<Parent>::schema>::type::key_type;
@@ -1332,17 +1490,24 @@ class KeyedPlace : public detail::PlaceParts<KeyedPlace<S, Parent>, S> {
         }
     }
 
+    /// Give `look` what the writes so far are of this entry, as `StagedPart::peek`
+    /// does. The key is not added.
+    template <class F>
+    void peek(F&& look) const {
+        using Outer = typename std::remove_pointer_t<Parent>::schema;
+        const auto within = [&](const auto* writes, const hgraph::TSDataView& held, bool gone) {
+            peek_entry<Outer>(writes, held, gone, key_, look);
+        };
+        if constexpr (std::is_pointer_v<Parent>) {
+            parent_->peek(within);
+        } else {
+            parent_.peek(within);
+        }
+    }
+
   private:
     Parent parent_;
     key_t key_;
-};
-
-/// The form of an entry of a dictionary of the form `S`.
-template <class S>
-struct entry_form;
-template <class K, class V>
-struct entry_form<hgraph::TSD<K, V>> {
-    using type = V;
 };
 
 } // namespace keyed_detail
@@ -1364,7 +1529,15 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether `out` is valid after the actions so far.
-    bool valid() const { return wrote_ || (!cleared_ && fn_valid(output_)); }
+    bool valid() const {
+        if constexpr (detail::is_dict<Value>::value && detail::can_resize<schema>) {
+            // END-7: an entry can have the length of a list and no value.
+            if (wrote_) {
+                return dictionary_holds(writes(), detail::data_of(output_));
+            }
+        }
+        return wrote_ || (!cleared_ && fn_valid(output_));
+    }
 
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
@@ -1418,6 +1591,13 @@ class KeyedEvaluation {
         change(staged_, original());
     }
 
+    /// Give `look` the writes so far, what the output held as the evaluation began,
+    /// and whether that is gone.
+    template <class F>
+    void peek(F&& look) const {
+        look(&writes(), original(), cleared_);
+    }
+
     /// END-4: drop what is staged and what the output held. hgraph is told once,
     /// when the handlers have ended (END-5). No write follows in this evaluation
     /// (TIME-7).
@@ -1440,9 +1620,16 @@ class KeyedEvaluation {
     /// Record a delta against the sparse state of touched keys, in source order.
     void write(const Delta& delta, std::source_location where = std::source_location::current()) {
         invalidation_.admit(output_, delta, where);
-        // ERR-8: a write that fails leaves those before it as they were.
-        detail::delta_check<schema>::of(delta, where);
         materialize_whole();
+        // ERR-8: a write that fails leaves those before it as they were.
+        if constexpr (detail::can_resize<schema>) {
+            using Writes = keyed_detail::KeyedWrites<schema>;
+            detail::delta_check<schema>::of(
+                StagedPart<detail::DataPart<schema>, const Writes>{&staged_, detail::DataPart<schema>{original()}},
+                delta, where);
+        } else {
+            detail::delta_check<schema>::of(not_held{}, delta, where);
+        }
         wrote_ = true;
         staged_.record(original(), delta, where);
     }
@@ -1485,66 +1672,6 @@ class KeyedEvaluation {
     mutable std::optional<Value> whole_{};
     bool wrote_{};
     /// `invalidate(out)` has run, and the output still holds what it held.
-    bool cleared_{};
-    Invalidation invalidation_{};
-};
-
-/// TIME-7: nullable composite entries that hold a growing list or a window need
-/// each write in order (#2026, A4). The entry publisher reads the value left by the
-/// preceding write, and hgraph reports the resulting change once for the cycle.
-template <class O>
-    requires keyed_detail::needs_ordered_writes<schema_of<O>>::value
-class KeyedEvaluation<O> {
-  public:
-    using schema = schema_of<O>;
-    using Value = typename keyed_form<schema>::type;
-    using Delta = endpoint_delta_t<O>;
-
-    explicit KeyedEvaluation(const O& output) : output_(output) {}
-
-    /// TIME-9: read the result of the actions so far.
-    bool valid() const { return !cleared_ && fn_valid(output_); }
-    /// TIME-9: read the current validity of the entries.
-    bool staged_all_valid() const { return !cleared_ && fn_all_valid(output_); }
-    /// TIME-1: read `out` whole, which holds the writes so far.
-    std::optional<Value> staged_whole() const {
-        return cleared_ ? std::nullopt : whole<schema>::read(output_);
-    }
-    /// The output, which holds the writes so far until `invalidate(out)`.
-    const O& original_output() const { return output_; }
-    bool cleared() const { return cleared_; }
-    /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
-    auto entry(const typename Value::key_type& key) { return out_entry(output_, key); }
-
-    /// END-4: invalidate the result once the handlers have ended, and guard
-    /// subsequent writes.
-    void invalidate() {
-        cleared_ = true;
-        invalidation_.mark();
-    }
-
-    /// Publish a whole value or delta through the entry publishers.
-    template <class V>
-    void write(const V& value, std::source_location where = std::source_location::current()) {
-        invalidation_.admit(output_, value, where);
-        hglrt::publish(output_, value, where);
-    }
-
-    /// Each write is already published when the handler returns. An
-    /// invalidation is made then.
-    template <class F>
-    void run(F&& handlers) {
-        detail::run_and_commit(*this, handlers, [this] { commit(); });
-    }
-
-  private:
-    void commit() {
-        if (cleared_) {
-            fn_invalidate(output_);
-        }
-    }
-
-    const O& output_;
     bool cleared_{};
     Invalidation invalidation_{};
 };
@@ -1628,12 +1755,29 @@ namespace detail {
 /// A dictionary's delta fails for what the delta of an entry names.
 template <class K, class V>
 struct delta_check<hgraph::TSD<K, V>> {
-    template <class D>
-    static void of(const D& delta, std::source_location where) {
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
         if constexpr (parts_within<V>) {
             for (const auto& [key, entry] : delta.updated) {
-                static_cast<void>(key);
-                delta_check<V>::of(entry, where);
+                if constexpr (!std::is_same_v<E, not_held> && can_resize<V>) {
+                    // An entry that the delta removes too is a new one.
+                    if (!delta.removed.contains(key)) {
+                        const auto& name = key;
+                        const auto& change = entry;
+                        at.peek([&](const auto* writes, const hgraph::TSDataView& held, bool gone) {
+                            keyed_detail::peek_entry<hgraph::TSD<K, V>>(
+                                writes, held, gone, name,
+                                [&](const auto* child, const hgraph::TSDataView& began, bool taken) {
+                                    using W = std::remove_pointer_t<decltype(child)>;
+                                    delta_check<V>::of(
+                                        StagedPart<DataPart<V>, W>{child, DataPart<V>{same_data(began)}, false, taken},
+                                        change, where);
+                                });
+                        });
+                        continue;
+                    }
+                }
+                delta_check<V>::of(not_held{}, entry, where);
             }
         }
     }
@@ -1849,10 +1993,20 @@ auto held_entry(const E& book, const key_of_t<E>& key) {
 /// the child, read and never made (an output's `at` would add the key).
 template <class E>
 auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(held_entry(book, key))> {
-    if (!book.contains(key)) {
-        return std::nullopt;
+    detail::count_probe();
+    if constexpr (is_output_view<E>) {
+        if (!book.contains(key)) {
+            return std::nullopt;
+        }
+        detail::count_probe();
+        return held_entry(book, key);
+    } else {
+        const std::size_t slot = book.find_slot(key);
+        if (slot == hgraph::TS_DATA_NO_CHILD_ID) {
+            return std::nullopt;
+        }
+        return book.at_slot(slot);
     }
-    return held_entry(book, key);
 }
 } // namespace keyed_detail
 
@@ -1889,7 +2043,15 @@ class KeyedEntry {
         : writes_(writes), held_(std::move(held)), gone_(gone) {}
 
     /// A write of an entry makes it valid.
-    [[nodiscard]] bool valid() const { return writes_ != nullptr || (!gone_ && fn_valid(held_)); }
+    [[nodiscard]] bool valid() const {
+        if constexpr (detail::is_dict<Value>::value && detail::can_resize<S>) {
+            // END-7: its own entries can have the length of a list and no value.
+            if (writes_ != nullptr) {
+                return dictionary_holds(*writes_, detail::data_if_present(held_));
+            }
+        }
+        return writes_ != nullptr || (!gone_ && fn_valid(held_));
+    }
 
     /// Read whole, an entry that is not valid is no null (TIME-1).
     [[nodiscard]] bool is_entry() const noexcept { return true; }
@@ -1903,6 +2065,13 @@ class KeyedEntry {
             return whole<S>::read(held_);
         }
         return detail::whole_after(*writes_, held_);
+    }
+
+    /// END-9: whether this one, a window, holds its minimum.
+    [[nodiscard]] bool staged_all_valid() const
+        requires detail::is_window<S>::value
+    {
+        return !gone_ && (writes_ == nullptr ? fn_all_valid(held_) : detail::window_after(*writes_, held_).all_valid);
     }
 
     /// TIME-9: whether every entry of this one, a dictionary, is valid.
@@ -1949,10 +2118,11 @@ auto staged_entry(const KeyedWrites<hgraph::TSD<K, V>>* writes, H held, const K&
 }
 
 /// TIME-9: whether each entry is valid, `writes` being over `held`, the dictionary
-/// as the evaluation began, or the optional one that is not asked.
+/// as the evaluation began, or the optional one that is not asked. One that is not
+/// valid can hold entries with the length of a list and no value (END-7).
 template <class K, class V, class E>
 bool every_entry_valid(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& held) {
-    if (fn_valid(held)) {
+    if (detail::can_resize<V> ? detail::present(held) : fn_valid(held)) {
         for (const auto& [raw, child] : detail::viewed(held).items()) {
             if (!writes.entries.contains(key_of<K>(raw)) && !detail::asked_valid(child)) {
                 return false;
@@ -1965,6 +2135,35 @@ bool every_entry_valid(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& he
         }
     }
     return true;
+}
+
+/// END-7: whether the dictionary `held` with `writes` over it is valid: an empty one
+/// is, and one with an entry that holds a value. Asked where an entry can have the
+/// length of a list and no value, and only once it is written. `held` is the data, or
+/// none, as that is all there is of a dictionary within an entry (`DataPart`).
+template <class K, class V>
+bool dictionary_holds(const KeyedWrites<hgraph::TSD<K, V>>& writes, const hgraph::TSDataView& held) {
+    using Writes = KeyedWrites<hgraph::TSD<K, V>>;
+    bool empty = true;
+    for (const auto& [key, entry] : writes.entries) {
+        if (entry.member.current) {
+            empty = false;
+            if (fn_valid(staged_entry(&writes, detail::DataPart<V>{Writes::initial(held, key)}, key))) {
+                return true;
+            }
+        }
+    }
+    if (held.valid()) {
+        for (const auto& [raw, child] : held.as_dict().items()) {
+            if (!writes.entries.contains(key_of<K>(raw))) {
+                empty = false;
+                if (detail::holds_entry_value(child)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return empty;
 }
 
 /// TIME-1, TIME-7: the dictionary `held` as the evaluation began with `writes` over
@@ -2007,14 +2206,9 @@ read_over(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& held) {
 template <class O, class K>
 auto keyed_child(const KeyedEvaluation<O>& out, const K& key) {
     using Schema = schema_of<O>;
-    if constexpr (keyed_detail::needs_ordered_writes<Schema>::value) {
-        using Held = decltype(keyed_child(out.original_output(), key));
-        return out.cleared() ? Held{} : keyed_child(out.original_output(), key);
-    } else {
-        const typename keyed_form<Schema>::type::key_type& wanted = key;
-        return keyed_detail::staged_entry(&out.writes(), keyed_child(out.original_output(), key), wanted,
-                                          out.cleared());
-    }
+    const typename keyed_form<Schema>::type::key_type& wanted = key;
+    return keyed_detail::staged_entry(&out.writes(), keyed_child(out.original_output(), key), wanted,
+                                      out.cleared());
 }
 
 /// The same of an entry of a dictionary that is a part of a result or of an entry,
@@ -2119,6 +2313,91 @@ bool structural_has(const E& book, const keyed_detail::key_of_t<detail::viewed_t
                     std::source_location where = std::source_location::current()) {
     detail::check_stable_key(key, where);
     return keyed_entry_valid(detail::viewed(book), key);
+}
+
+/// A set or a dictionary input in a call that asks for its size, its keys or
+/// one member, which needs no copy of it. It refers to the input.
+template <class E>
+class ReadableInput {
+  public:
+    explicit ReadableInput(const E& input) : input_(&input) {}
+
+    [[nodiscard]] const auto& view() const { return detail::viewed(*input_); }
+
+  private:
+    const E* input_;
+};
+
+/// The input `input` of such a call, checked as a read of it whole is
+/// (`checked_whole`, TIME-1, ERR-14), at the same point of the evaluation.
+template <class E>
+ReadableInput<E> readable_input(const E& input, std::source_location where = std::source_location::current()) {
+    if (!detail::readable(input)) {
+        if constexpr (detail::is_child<E>::value) {
+            unset_read("the child read has no complete value", where);
+        } else {
+            unset_read(whole<schema_of<E>>::read_error(input), where);
+        }
+    }
+    return ReadableInput<E>{input};
+}
+template <class E>
+ReadableInput<E> readable_input(const E&& input, std::source_location where = {}) = delete;
+
+/// `len(x)` of a set or a dictionary input (COLL-1, NUM-2): the members, or the
+/// entries that hold a value (TIME-1). hgraph keeps the number of a dictionary's
+/// keys, those with no value among them, so its entries are counted.
+template <class E>
+[[nodiscard]] i64 len_input(const ReadableInput<E>& input,
+                            std::source_location where = std::source_location::current()) {
+    const auto& view = input.view();
+    if constexpr (keyed_detail::is_dictionary_form<schema_of<E>>::value) {
+        std::size_t entries = 0;
+        keyed_detail::any_held_entry(view, [&](std::size_t) {
+            ++entries;
+            return false;
+        });
+        return detail::checked_length(entries, where);
+    } else {
+        return detail::checked_length(view.size(), where);
+    }
+}
+
+/// `has(x, key)` of a set or a dictionary input (COLL-2, COLL-3): one lookup.
+template <class E>
+[[nodiscard]] bool has_input(const ReadableInput<E>& input,
+                             const typename keyed_form<schema_of<E>>::type::key_type& key,
+                             std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
+    if constexpr (keyed_detail::is_dictionary_form<schema_of<E>>::value) {
+        return keyed_entry_valid(input.view(), key);
+    } else {
+        detail::count_probe();
+        return input.view().contains(key);
+    }
+}
+
+/// `key in x` of the same (COLL-6, COLL-11).
+template <class E>
+[[nodiscard]] bool in_input(const typename keyed_form<schema_of<E>>::type::key_type& key,
+                            const ReadableInput<E>& input,
+                            std::source_location where = std::source_location::current()) {
+    return has_input(input, key, where);
+}
+
+/// `keys(x)` of a dictionary input as a value (SET-1): it copies the keys of the
+/// entries that hold a value, and no entry.
+template <class E>
+[[nodiscard]] auto keys_input(const ReadableInput<E>& input) {
+    using K = typename keyed_form<schema_of<E>>::type::key_type;
+    const auto& view = input.view();
+    set<K> keys;
+    keys.reserve(view.size());
+    keyed_detail::any_held_entry(view, [&](std::size_t slot) {
+        keys.insert(keyed_detail::key_of<K>(view.key_at_slot(slot)));
+        return false;
+    });
+    return keys;
 }
 
 /// TYPE-11, END-9: a window entry is all valid at its own minimum.

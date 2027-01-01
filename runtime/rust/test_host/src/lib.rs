@@ -40,8 +40,10 @@
 #![forbid(unsafe_code)]
 
 mod assertions;
+mod recordings;
 
 pub use assertions::{Expected, TestFailure, TestResult};
+pub use recordings::{Publication, Recording, input_times, ordered_times};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -129,9 +131,10 @@ use hgl_engine::collections::{
     DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
     SetRecord,
 };
-use hgl_engine::composite::{Described, EntryParts, PartsRecord};
+use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
 use hgl_engine::types::{Member, Str};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
 macro_rules! recorded {
     ($($ty:ty),*) => {$(
@@ -147,17 +150,7 @@ macro_rules! recorded {
         }
     )*};
 }
-recorded!(
-    i64,
-    bool,
-    f64,
-    Str,
-    Date,
-    DateTime,
-    CivilDateTime,
-    ClockTime,
-    Duration
-);
+recorded!(i64, bool, f64, Str, CivilDateTime, Duration);
 
 // TYPE-14, TST-5. The publication stamp distinguishes None from silence.
 recorded!(
@@ -165,11 +158,37 @@ recorded!(
     Option<bool>,
     Option<f64>,
     Option<Str>,
-    Option<Date>,
-    Option<DateTime>,
     Option<CivilDateTime>,
-    Option<ClockTime>,
     Option<Duration>
+);
+
+// TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as hgraph's
+// do. The engine's own text of these three is that of `convert<str>` (FMT-5), which has no `@`.
+macro_rules! recorded_literal {
+    ($($ty:ty: $write:ident),*) => {$(
+        own_cell!($ty, Option<$ty>);
+        impl Recorded for $ty {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                let mut out = String::new();
+                $write(&mut out, *self);
+                out
+            }
+        }
+        impl Recorded for Option<$ty> {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                self.as_ref().map_or_else(|| "null".to_owned(), Recorded::text)
+            }
+        }
+    )*};
+}
+recorded_literal!(
+    Date: date_literal,
+    ClockTime: time_literal,
+    DateTime: datetime_literal
 );
 
 impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
@@ -184,6 +203,31 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
 }
 
 impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
+
+// TYPE-9. One value, told with the names of its parts.
+impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring, _: Held) {
+        wiring.record_atomic::<V, D>();
+    }
+}
+
+impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
     type Of = Self;
 
     fn met_by(&self, seen: &Self) -> bool {
@@ -431,6 +475,21 @@ impl Running<'_> {
         self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
     }
 
+    /// TST-16, CEVAL-5. The same for an `eval` whose recording the test reads later, or
+    /// compares with cells that it works out after the run (EXPR-2). `wire` is told when
+    /// the run starts, for the instants of its traces (TST-7).
+    pub fn keep<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        wire: impl FnOnce(&mut Wiring, Time),
+    ) -> Result<Recording<T>, TestFailure> {
+        let mut cells = Vec::new();
+        let keep = |time: Time, value: &T| cells.push((time, value.clone()));
+        let start = self.observe::<T>(Mode::Simulated, (statement, config), None, wire, keep)?;
+        Ok(Recording { start, cells })
+    }
+
     fn evaluate_in<T: Recorded + Clone + Default>(
         &mut self,
         mode: Mode,
@@ -439,23 +498,51 @@ impl Running<'_> {
         mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
+        let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+        let whole = cells.iter().filter(|(_, cell)| cell.holds());
+        let whole: Vec<Time> = whole.map(|(time, _)| *time).collect();
+        let mut mismatch = None;
+        let compare = |time: Time, value: &T| {
+            if mismatch.is_none()
+                && let Some(trace) = &mut expected
+            {
+                mismatch = trace.compare(time, value);
+            }
+        };
+        let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
+        self.observe::<T>(mode, (statement, config), Some(whole), wire, compare)?;
+        match expected {
+            Some(trace) => trace.finish(mismatch),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the run and its record, and gives `seen` each publication with its time after
+    /// the start. What a collection holds is copied at the times `whole`, or at each
+    /// one. Gives the start of the run.
+    fn observe<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        (statement, config): (usize, Option<(RunConfig, Place)>),
+        whole: Option<Vec<Time>>,
+        wire: impl FnOnce(&mut Wiring, Time),
+        mut seen: impl FnMut(Time, &T),
+    ) -> Result<Time, TestFailure> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
-        let mut mismatch = None;
         let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
-            wire(&mut wiring);
+            wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
             // A copy of a whole collection is made only where it is written or compared.
-            let held = if self.recording {
-                Held::Always
-            } else {
-                let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
-                let whole = cells.iter().filter(|(_, cell)| cell.holds());
-                Held::At(whole.map(|(time, _)| bounds.start + time).collect())
+            let held = match whole {
+                Some(whole) if !self.recording => {
+                    Held::At(whole.iter().map(|time| bounds.start + time).collect())
+                }
+                _ => Held::Always,
             };
             T::observe(&mut wiring, held);
             run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {
@@ -463,13 +550,10 @@ impl Running<'_> {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", escaped(&value.text())));
                     }
-                    if mismatch.is_none()
-                        && let Some(trace) = &mut expected
-                    {
-                        mismatch = trace.compare(time, value);
-                    }
+                    seen(time, value);
                 }
-            })
+            })?;
+            Ok(bounds.start)
         };
         // Close the eval before the host reports the original panic for the test.
         let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -480,7 +564,7 @@ impl Running<'_> {
             resume_unwind(panic)
         });
         match &ended {
-            Ok(()) => self.record("ended", ""),
+            Ok(_) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
             Err(failures) => {
@@ -488,11 +572,7 @@ impl Running<'_> {
                 self.record("broke", code.unwrap_or("-"));
             }
         }
-        ended.map_err(TestFailure::Run)?;
-        match expected {
-            Some(trace) => trace.finish(mismatch),
-            None => Ok(()),
-        }
+        ended.map_err(TestFailure::Run)
     }
 
     /// Writes a line of the run under way, where runs are recorded.

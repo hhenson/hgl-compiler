@@ -2041,6 +2041,8 @@ fn graph_relayed(x: f64) -> i64 => graph_relay(x)",
 #[test]
 fn a_generic_value_widens_only_with_the_input_that_types_it() {
     let missing = ["operator/operator.no_candidate"];
+    // The declaration gives `T` two types (GEN-6b.1, #4796).
+    let rejected = ["operator/impl.parameter", "operator/operator.no_candidate"];
     let none: [&str; 0] = [];
     for (declared, candidate, calls, expected) in [
         (
@@ -2052,7 +2054,14 @@ fn a_generic_value_widens_only_with_the_input_that_types_it() {
                 "typed<1>(n)",
                 "typed(n, v: 1)",
             ][..],
-            &missing[..],
+            &rejected[..],
+        ),
+        // A `1.0` is no literal that widens: the declaration alone rejects.
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: i64)",
+            &["typed<1.0>(2)", "typed(2, v: 1.0)", "typed<1.0>(n)"][..],
+            &rejected[..1],
         ),
         (
             "const v: T, T>(x: T)",
@@ -2070,13 +2079,13 @@ fn a_generic_value_widens_only_with_the_input_that_types_it() {
             "const v: list<T>, T>(x: T)",
             "const v: list<f64>>(x: i64)",
             &["typed<[1, 2]>(2)", "typed(n, v: [1, 2])"][..],
-            &missing[..],
+            &rejected[..],
         ),
         (
             "const v: T, T>(xs: ...T)",
             "const v: f64>(xs: ...i64)",
             &["typed<1>(2)", "typed(2, 3, v: 1)"][..],
-            &missing[..],
+            &rejected[..],
         ),
         (
             "const v: T, T>(xs: ...T)",
@@ -2100,19 +2109,19 @@ fn a_generic_value_widens_only_with_the_input_that_types_it() {
             "const v: T, T>(x: T)",
             "const v: f64>(x: str)",
             &["typed<1>(\"a\")", "typed(\"a\", v: 1)"][..],
-            &missing[..],
+            &rejected[..],
         ),
         (
             "const v: list<T>, T>(x: T)",
             "const v: list<f64>>(x: str)",
             &["typed<[1, 2]>(\"a\")", "typed(\"a\", v: [1, 2])"][..],
-            &missing[..],
+            &rejected[..],
         ),
         (
             "const v: tuple<A, B>, A, B>(a: A, b: B)",
             "const v: tuple<i64, f64>>(a: i64, b: str)",
             &["typed<(1, 2)>(3, \"a\")", "typed(3, \"a\", v: (1, 2))"][..],
-            &missing[..],
+            &rejected[..],
         ),
         (
             "const v: tuple<A, B>, A, B>(a: A, b: B)",

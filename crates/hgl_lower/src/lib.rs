@@ -41,6 +41,8 @@
 //!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
 //! * [`capabilities`]: what a node asks of its run, itself and through the value
 //!   functions it reaches, for a target's marks (TIME-8, CAP-3, CAP-4);
+//! * [`store`]: which keys a node's or source's configuration fixes for
+//!   checks at attachment, including keys passed to helpers (CAP-6, TIME-8, TIME-12);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -112,7 +114,7 @@ mod work;
 pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};
-use hgl_diagnostics::{Category, Diagnostics};
+use hgl_diagnostics::Diagnostics;
 
 use crate::body::Graphs;
 use crate::instances::Instances;
@@ -208,7 +210,7 @@ pub fn lower<'a>(
         graphs,
         readers,
         operations,
-    } = graph_plans(program, limits, passes, false, diagnostics);
+    } = graph_plans(program, limits, passes, diagnostics);
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
@@ -257,7 +259,7 @@ pub fn check_program(
     diagnostics: &mut Diagnostics,
 ) {
     if program.application_views.is_empty() {
-        graph_plans(program, limits, passes, true, diagnostics);
+        graph_plans(program, limits, passes, diagnostics);
     } else {
         for view in &program.application_views {
             in_view(diagnostics, |local| {
@@ -281,17 +283,12 @@ fn graph_plans(
     program: &Program,
     limits: CallableLimits,
     passes: usize,
-    checking: bool,
     diagnostics: &mut Diagnostics,
 ) -> GraphPlans {
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let meshes = Meshes::of(program, &made, &mut services);
     let instances = Instances::of(program, made);
-    if checking {
-        admit_runs(program, &instances, &mut services, &meshes, diagnostics);
-    } else {
-        services.time(program, &instances, &meshes, diagnostics);
-    }
+    services.time(program, &instances, &meshes, diagnostics);
     meshes.warn(program, &services, diagnostics);
     let readers = Collector::default();
     let operations = operations::Operations::of(program);
@@ -322,33 +319,9 @@ pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagno
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);
-        admit_runs(
-            program,
-            &Instances::of(program, made),
-            &mut services,
-            &meshes,
-            diagnostics,
-        );
+        let instances = Instances::of(program, made);
+        services.time(program, &instances, &meshes, diagnostics);
         meshes.warn(program, &services, diagnostics);
-    }
-}
-
-fn admit_runs(
-    program: &Program,
-    instances: &Instances,
-    services: &mut Services,
-    meshes: &Meshes,
-    diagnostics: &mut Diagnostics,
-) {
-    let mut timed = Diagnostics::new();
-    services.time(program, instances, meshes, &mut timed);
-    // A run that is only not written yet is admitted.
-    for failure in timed
-        .as_slice()
-        .iter()
-        .filter(|report| report.category != Category::Build)
-    {
-        diagnostics.emit(failure.clone());
     }
 }
 

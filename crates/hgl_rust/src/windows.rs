@@ -7,7 +7,7 @@
 //! writes arrivals directly or supplies them to a separate duration node
 //! that wakes as each value leaves (END-9).
 
-use crate::composites::{Shape, nullable_scalar};
+use crate::composites::{Shape, converts, nullable_scalar};
 use hgl_analyser::{ConstantValue, Program, Type};
 
 use crate::graphs::{CMP, scalar_type};
@@ -60,15 +60,15 @@ impl Window {
         })
     }
 
-    /// TST-16. Replay arrivals at their trace times.
+    /// TST-16. Replay arrivals at their trace times. `cells` is the list of them.
     pub(crate) fn replay(&self, cells: &str) -> String {
         let ty = &self.element;
         if self.timed() {
             let held = self.held("arrivals");
-            format!("{{ let arrivals = wiring.replay::<{ty}>(vec![{cells}]); {held} }}")
+            format!("{{ let arrivals = wiring.replay::<{ty}>({cells}); {held} }}")
         } else {
             format!(
-                "wiring.replay_count::<{ty}, {}, {}>(vec![{cells}])",
+                "wiring.replay_count::<{ty}, {}, {}>({cells})",
                 self.maximum, self.minimum
             )
         }
@@ -107,13 +107,19 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
     let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
     Some(match ty {
         Type::Nullable(inner) => scalar(inner).and_then(|_| nullable_scalar(ty))?,
-        Type::List { element, .. } | Type::Set(element) => {
+        Type::List { element, .. } => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }
-        Type::Dict { key, value } => {
-            format!("::std::vec::Vec<({}, {})>", scalar(key)?, scalar(value)?)
+        Type::Set(element) if scalar(element).is_some() => {
+            crate::nodes::ordinary_type(program, ty)?
         }
+        Type::Dict { key, value } if scalar(key).is_some() && scalar(value).is_some() => {
+            crate::nodes::ordinary_type(program, ty)?
+        }
+        Type::Set(_) | Type::Dict { .. } => return None,
         _ if let Some(ty) = scalar(ty) => ty.to_owned(),
+        // What is read of a window is a list of its elements as they lie there.
+        _ if converts(program, ty) => return None,
         _ => Shape::of(program, ty)?.value(),
     })
 }

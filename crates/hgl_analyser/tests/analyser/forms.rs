@@ -452,6 +452,24 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator q<T>(xs: list<T>) -> i64\nimpl const fn q(xs: i64) -> i64 => xs\n",
             "3:17",
         ),
+        // GEN-2b: a generic value and an input, or another such value, that
+        // say two types of one generic parameter (#4796).
+        (
+            "operator only<const v: T, T>(x: T) -> i64\nimpl const fn only<const v: f64>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: T, T>(x: T) -> i64\nimpl const fn only<const v: f64, U>(x: U) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: list<T>, T>(x: T) -> i64\nimpl const fn only<const v: list<str>>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: T, const w: T, T>(x: i64) -> i64\nimpl const fn only<const v: i64, const w: f64>(x: i64) -> i64 => 1\n",
+            "3:40",
+        ),
         // A nullable that the operator does not declare.
         (
             "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
@@ -713,6 +731,34 @@ fn a_candidate_binds_the_operators_generic_parameters() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-6b.1, GEN-6d (#4796): a generic value binds the type parameter that its
+/// type names, for the result too, and agrees with an input as another input
+/// does.
+#[test]
+fn a_generic_value_binds_the_type_parameter_it_names() {
+    let checked = module(concat!(
+        "operator only<const v: T, T>(x: T) -> i64\n",
+        "impl const fn only<const v: f64>(x: f64) -> i64 => 1\n",
+        "impl const fn only<const v: U, U>(x: list<U>) -> i64 => 1\n",
+        "impl const fn only<const v: str, U>(x: U) -> i64 requires U == str => 1\n",
+        "impl const fn only<const v: bool>(x: any) -> i64 => 1\n",
+        "impl const fn only(x: i64) -> i64 => 1\n",
+        "operator kept<const v: T, T>(x: i64) -> T\n",
+        "impl const fn kept<const v: f64>(x: i64) -> f64 => v\n",
+        "operator held<const v: T, T>(x: i64) -> T\n",
+        "impl const fn held<const v: str>(x: i64) -> i64 => x\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:26 operator/impl.parameter GEN-6",
+            "m.hgl:11:45 operator/impl.result GEN-6",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as
 /// `i64?` binds `T` to `i64?`. UNIT-8 permits either order in braces.
 #[test]
@@ -890,17 +936,17 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
     }
 }
 
-/// FN-15: an operator cannot declare var. That syntax has one
-/// declaration error before any candidate configuration is considered.
+/// FN-15, GEN-6c: an operator may declare `var`, and a candidate that
+/// leaves it out is reported where it does.
 #[test]
-fn a_public_var_is_reported_only_on_the_operator() {
+fn a_public_var_is_kept_by_the_candidate() {
     let checked = module(concat!(
         "operator store_value(var target: i64, value: i64)\n",
         "impl const fn store_value(target: i64, value: i64) {}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:22 function-kind/parameter.var FN-15"],
+        ["m.hgl:3:27 operator/impl.parameter GEN-6"],
         "{}",
         checked.report
     );

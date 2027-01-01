@@ -35,6 +35,8 @@ hgraph: partial
 - So does a guarded child below a dictionary's entry at a key known when compiled,
   `book["a"].bid`, and an entry of a dictionary that is a field, `desk.quotes["a"]` (#2920):
   parts of the entry and other entries with no value do not fail it.
+- A guarded field or position of a dictionary result's entry, `out["c"].x`, `out["c"].q.x` or
+  `out["c"][0]`, reads its own endpoint (#5360, #5262, TIME-7).
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
@@ -49,7 +51,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+- A whole read of the engine dictionary skips unset entries. A node's `len`, `has`
+  and `keys` fail with `value.unset_read` on a held entry with a missing part (#5362).
+  Checked reads of incomplete children remain open.
 - A node reads a part of an input through its own view. One without a value fails
   with `value.unset_read` (#4543).
 - A node reads a set or a dictionary of scalars in place, whole or by key (#4599).
@@ -57,5 +61,6 @@ hgl-rust: partial
   whole, which fails with `value.unset_read` where a part has no value. So does a loop
   over the entries (#4608).
 - A node can read a struct, tuple or fixed list whole from its leaf views
-  (#4547). A missing leaf fails with `value.unset_read`. Generic and abstract
-  structs and structs in tuples or lists remain open.
+  (#4547), a generic one and one within another too. A missing leaf fails with
+  `value.unset_read`, but for an optional one, which is null there and where it is
+  read under `all_valid` of its parent (#5302). Abstract structs remain open.

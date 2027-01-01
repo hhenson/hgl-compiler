@@ -85,6 +85,40 @@ struct schema_value<hgraph::TSL<C, N>> {
 
 // ---- Children (TIME-1, TIME-9) --------------------------------------------
 
+namespace detail {
+
+/// The position that `index` names in a list of `Shape` that holds `held`
+/// positions, counted from the start (EXPR-3, EXPR-7).
+template <class Shape>
+i64 place_from_start([[maybe_unused]] std::size_t held, i64 index, std::source_location where) {
+    if constexpr (Shape::growing) {
+        return index >= 0 ? index : static_cast<i64>(list_position(index, held, where));
+    } else {
+        return static_cast<i64>(list_position(index, Shape::size, where));
+    }
+}
+
+} // namespace detail
+
+/// The position that `index` names in the temporal list `values`, a view or a
+/// child of one, counted from the start, and fails as `child` does. It reads at
+/// most the list's size, so it can be asked before a write extends the list
+/// (`Invalidation::admit`).
+template <class E>
+    requires detail::list_schema<schema_of<E>>::value
+i64 list_place([[maybe_unused]] const E& values, i64 index,
+               std::source_location where = std::source_location::current()) {
+    using Shape = detail::list_schema<schema_of<E>>;
+    std::size_t held = 0;
+    if constexpr (Shape::growing) {
+        // Only an index from the end needs the size.
+        if (index < 0 && detail::present(values)) {
+            held = detail::viewed(values).size();
+        }
+    }
+    return detail::place_from_start<Shape>(held, index, where);
+}
+
 /// `values[index]`, the child at `index` of the temporal list `values`, a
 /// view or a child of one (TIME-1, TIME-9): an endpoint whether or not it is
 /// valid. A position past a growing list's end is a child that is not valid,
@@ -95,14 +129,12 @@ struct schema_value<hgraph::TSL<C, N>> {
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
 auto child(const E& values, i64 index, std::source_location where = std::source_location::current()) {
-    using Shape = detail::list_schema<schema_of<E>>;
     using View = std::remove_cvref_t<decltype(std::declval<const detail::viewed_t<E>&>()[std::size_t{}])>;
     const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-    const auto position = !Shape::growing || index < 0
-                              ? detail::list_position(index, Shape::growing ? held : Shape::size, where)
-                              : static_cast<std::uint64_t>(index);
+    const auto position = static_cast<std::uint64_t>(
+        detail::place_from_start<detail::list_schema<schema_of<E>>>(held, index, where));
     if constexpr (detail::staged_place<detail::viewed_t<E>>) {
-        // TIME-7: what an evaluation holds of a fixed list has every position.
+        // TIME-7: what an evaluation holds says itself which positions are there.
         return detail::viewed(values)[static_cast<std::size_t>(position)];
     } else {
         if (position >= held) {
@@ -150,6 +182,35 @@ struct whole<hgraph::TSL<C, N>> {
     using Shape = detail::list_schema<hgraph::TSL<C, N>>;
     using V = schema_value_t<C>;
 
+    /// TIME-1: as `read` takes each position, a hole of a growing list among them.
+    template <class E>
+    static bool can_read(const E& endpoint) {
+        if constexpr (Shape::growing) {
+            if (!fn_valid(endpoint)) {
+                return false;
+            }
+        } else if (!endpoint_read<hgraph::TSL<C, N>>::all_valid(endpoint)) {
+            return false;
+        }
+        const auto& view = detail::viewed(endpoint);
+        const std::size_t size = Shape::growing ? view.size() : Shape::size;
+        for (std::size_t index = 0; index < size; ++index) {
+            const auto element = view[index];
+            if constexpr (Shape::growing) {
+                if (!fn_valid(element)) {
+                    if (!detail::hole<V>().has_value()) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            if (!detail::readable(element)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     template <class E>
     static std::optional<schema_value_t<hgraph::TSL<C, N>>> read(const E& endpoint) {
         if constexpr (Shape::growing) {
@@ -161,10 +222,11 @@ struct whole<hgraph::TSL<C, N>> {
             out.reserve(view.size());
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto element = view[index];
-                std::optional<V> read = fn_valid(element) ? whole<C>::read(element) : detail::hole<V>();
+                std::optional<V> read = fn_valid(element) ? detail::read_whole(element) : detail::hole<V>();
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
+                detail::count_copy();
                 out.push_back(std::move(*read));
             }
             return out;
@@ -179,6 +241,7 @@ struct whole<hgraph::TSL<C, N>> {
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
+                detail::count_copy();
                 out[index] = std::move(*read);
             }
             return out;
@@ -463,9 +526,26 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 return;
             }
         }
+        const std::size_t size = view.size();
+        std::size_t before_size = size;
+        if constexpr (Shape::growing) {
+            before_size = view.base().data_view().as_list().previous_size(view.evaluation_time());
+            // TYPE-16e.6: a shrink names each position that it drops, one that
+            // held no value too.
+            for (std::size_t index = size; index < before_size; ++index) {
+                change.removed.insert(static_cast<i64>(index));
+            }
+        }
         for (const std::size_t index : view.removed_positions()) {
+            // TYPE-16e.1, TIME-7: a position that the list grew by in the cycle, or
+            // that had no value, lost none, whatever was written to it since.
+            if (index >= size || index >= before_size) {
+                continue;
+            }
             // A list made of separate connections is given position by position.
-            if (index >= view.size() || detail::child_before_cycle(view, index) != detail::Before::Nothing) {
+            const auto before = detail::child_before_cycle(view, index);
+            if (before == detail::Before::Held ||
+                (before == detail::Before::Unmoved && !detail::child_held_nothing(view[index]))) {
                 change.removed.insert(static_cast<i64>(index));
             }
         }
@@ -478,7 +558,20 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
-                    if (held && (index >= view.size() || !fn_valid(view[index]))) {
+                    if (index >= size) {
+                        continue;
+                    }
+                    if (held && !fn_valid(view[index])) {
+                        change.removed.insert(static_cast<i64>(index));
+                    } else {
+                        change.removed.erase(static_cast<i64>(index));
+                    }
+                }
+            } else if constexpr (!Shape::growing) {
+                // CTRL-13: the result of a selection forwards part by part and has no
+                // record of its own. What each part follows says whether it lost.
+                for (std::size_t index = 0; index < view.size(); ++index) {
+                    if (detail::lost(view, view[index], index)) {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
@@ -487,8 +580,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         if constexpr (Shape::growing) {
-            if (const std::optional<std::size_t> size = view.size_modified(); size.has_value()) {
-                change.size_modified = static_cast<i64>(*size);
+            if (const std::optional<std::size_t> moved = view.size_modified(); moved.has_value()) {
+                change.size_modified = static_cast<i64>(*moved);
             }
         }
     }
@@ -617,7 +710,9 @@ namespace detail {
 /// END-4: a child of an output loses its value.
 template <class O>
 void invalidated(const O& child) {
-    if constexpr (window_view<O>) {
+    if constexpr (staged_place<O>) {
+        child.invalidate();
+    } else if constexpr (window_view<O>) {
         // TYPE-11, END-4: reusing a position starts with no held samples.
         window_invalidate(child);
     } else {
@@ -686,7 +781,9 @@ void renewed_child(const O& child) {
 /// (TYPE-16h).
 template <class O>
 void cleared_child(const O& part) {
-    if (fn_valid(part)) {
+    if constexpr (staged_place<O>) {
+        part.invalidate();
+    } else if (fn_valid(part)) {
         invalidated(part);
     } else {
         renewed_child(part);
@@ -752,8 +849,16 @@ struct parts<hgraph::TSL<C, N>> {
 
     template <class E, class F>
     static void at(const E& view, i64 index, std::source_location where, F act) {
-        const auto part = child(view, index, where);
-        act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
+        if constexpr (requires { view.written(std::size_t{}); }) {
+            // What an evaluation holds of a list that grows is read by `child`, and
+            // changed through the place that keeps the position's writes.
+            const auto position = index < 0 ? list_position(index, view.size(), where)
+                                            : static_cast<std::size_t>(index);
+            act(static_cast<i64>(position), view.written(position));
+        } else {
+            const auto part = child(view, index, where);
+            act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
+        }
     }
 
     template <class F>
@@ -773,15 +878,31 @@ struct parts<hgraph::TSL<C, N>> {
 /// child back, with what it held, where the list grows over it again.
 template <class O>
 void resized(const O& out, std::size_t size) {
-    const std::size_t held = out.size();
-    // END-4, END-5: whole and delta writes also come here when the size
-    // stays the same. Save validity before they change any positions.
-    remember_list_value(out.base());
-    withdraw_tail(out.base(), size);
-    out.resize(size);
-    for (std::size_t index = held; index < size; ++index) {
-        revived(out.base().indexed_child_at(index));
-        renewed_child(out[index]);
+    if constexpr (staged_place<O>) {
+        // An evaluation that holds the list settles its size when it ends.
+        out.resize(size);
+    } else {
+        const std::size_t held = out.size();
+        // END-4, END-5: whole and delta writes also come here when the size
+        // stays the same. Save validity before they change any positions.
+        remember_list_value(out.base());
+        withdraw_tail(out.base(), size);
+        out.resize(size);
+        for (std::size_t index = held; index < size; ++index) {
+            revived(out.base().indexed_child_at(index));
+            renewed_child(out[index]);
+        }
+    }
+}
+
+/// The position `index` of the list `out`, as the place that a write changes: what
+/// an evaluation holds of a list that grows keeps a record of each one written.
+template <class O>
+auto changed_position(const O& out, std::size_t index) {
+    if constexpr (requires { out.written(index); }) {
+        return out.written(index);
+    } else {
+        return out[index];
     }
 }
 
@@ -797,7 +918,7 @@ auto written_position(const O& out, std::size_t index) {
     } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
     }
-    return out[index];
+    return changed_position(out, index);
 }
 
 /// TIME-7: makes `out`, a struct, a tuple or a fixed list with no part, valid
@@ -836,18 +957,58 @@ void check_fixed_delta(const D& delta, std::size_t size, std::source_location wh
     }
 }
 
-/// A fixed list's own positions, and then what each update names in its element.
-/// No evaluation holds the writes of a list that grows.
+/// The size that `delta` gives a list that grows and holds `held` positions. A
+/// list whose every position lost its value keeps them, not valid (TYPE-16), and one
+/// invalidated holds none (END-4). TYPE-16: positions are absolute, so one below
+/// zero fails, and so does an update outside the size that the delta itself gives.
+template <class D>
+std::size_t growing_size_after(const D& delta, std::size_t held, std::source_location where) {
+    for (const auto& [index, element] : delta.updated) {
+        static_cast<void>(element);
+        if (index < 0) {
+            check_absolute_index(index, held, where);
+        }
+    }
+    for (const i64 index : delta.removed) {
+        if (index < 0) {
+            check_absolute_index(index, held, where);
+        }
+    }
+    const auto size = list_size_after(held, delta);
+    if (delta.size_modified.has_value() && !delta.updated.empty() &&
+        static_cast<std::uint64_t>(delta.updated.rbegin()->first) >= size) {
+        fail(codes::index_out_of_range,
+             std::format("the delta updates the position {} and gives the list a size of {}",
+                         delta.updated.rbegin()->first, size),
+             where);
+    }
+    return size;
+}
+
+/// A list's own positions, and then what each update names in its element.
 template <class C, auto N>
 struct delta_check<hgraph::TSL<C, N>> {
-    template <class D>
-    static void of(const D& delta, std::source_location where) {
-        if constexpr (!list_schema<hgraph::TSL<C, N>>::growing) {
-            check_fixed_delta(delta, list_schema<hgraph::TSL<C, N>>::size, where);
-            for (const auto& [index, element] : delta.updated) {
-                static_cast<void>(index);
-                delta_check<C>::of(element, where);
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
+        using Shape = list_schema<hgraph::TSL<C, N>>;
+        constexpr bool none = std::is_same_v<E, not_held>;
+        std::size_t held = Shape::size;
+        if constexpr (Shape::growing) {
+            if constexpr (!none) {
+                held = at.size();
             }
+            static_cast<void>(growing_size_after(delta, held, where));
+        } else {
+            check_fixed_delta(delta, held, where);
+        }
+        for (const auto& [index, element] : delta.updated) {
+            if constexpr (!none && can_resize<C>) {
+                if (static_cast<std::size_t>(index) < held) {
+                    delta_check<C>::of(at[static_cast<std::size_t>(index)], element, where);
+                    continue;
+                }
+            }
+            delta_check<C>::of(not_held{}, element, where);
         }
     }
 };
@@ -900,39 +1061,19 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class O>
     static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, N>>::delta_type& delta,
                        std::source_location where) {
-        // TYPE-16: positions in updated and removed are absolute.
-        for (const auto& [index, element] : delta.updated) {
-            static_cast<void>(element);
-            if (index < 0) {
-                detail::check_absolute_index(index, out.size(), where);
-            }
-        }
-        for (const i64 index : delta.removed) {
-            if (index < 0) {
-                detail::check_absolute_index(index, out.size(), where);
-            }
-        }
         std::size_t size = 0;
         if constexpr (Shape::growing) {
-            // The size the list holds: a list whose every position lost its
-            // value keeps its positions, not valid (TYPE-16), and one
-            // invalidated holds none, as hgraph empties it (END-4).
-            size = detail::list_size_after(out.size(), delta);
-            if (delta.size_modified.has_value() && !delta.updated.empty() &&
-                static_cast<std::uint64_t>(delta.updated.rbegin()->first) >= size) {
-                // TYPE-16: an update outside the new size is a position failure.
-                fail(codes::index_out_of_range,
-                     std::format("the delta updates the position {} and gives the list a size of {}",
-                                 delta.updated.rbegin()->first, size),
-                     where);
-            }
             const std::size_t held = out.size();
+            size = detail::growing_size_after(delta, held, where);
             detail::resized(out, size);
-            // TYPE-16: a position grown over and given nothing is not valid,
-            // whatever a dropped one held there, an empty value included.
-            for (std::size_t index = held; index < size; ++index) {
-                if (!delta.updated.contains(static_cast<i64>(index)) && out[index].valid()) {
-                    detail::invalidated(out[index]);
+            if constexpr (!detail::staged_place<O>) {
+                // TYPE-16: a position grown over and given nothing is not valid,
+                // whatever a dropped one held there, an empty value included. An
+                // evaluation that holds the list forgets what a position held.
+                for (std::size_t index = held; index < size; ++index) {
+                    if (!delta.updated.contains(static_cast<i64>(index)) && out[index].valid()) {
+                        detail::invalidated(out[index]);
+                    }
                 }
             }
         } else {
@@ -944,11 +1085,11 @@ struct publisher<hgraph::TSL<C, N>> {
         }
         for (const i64 index : delta.removed) {
             if (static_cast<std::uint64_t>(index) < size) {
-                const auto part = out[static_cast<std::size_t>(index)];
                 // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
-                if (!fn_valid(part)) {
+                if (!fn_valid(out[static_cast<std::size_t>(index)])) {
                     continue;
                 }
+                const auto part = detail::changed_position(out, static_cast<std::size_t>(index));
                 if constexpr (detail::tracked_position<C> && !detail::staged_place<O>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
@@ -986,7 +1127,8 @@ struct publisher<hgraph::TSL<C, N>> {
 /// One at or past the end of a list that grows extends it, as the delta that
 /// sets the position does, and leaves the positions between not valid
 /// (TYPE-16). Any other index outside the list fails with
-/// `value.index_out_of_range` (EXPR-3).
+/// `value.index_out_of_range` (EXPR-3). A list that grows and whose writes an
+/// evaluation holds has its own (part_writes.h).
 template <class O>
 auto out_position(const O& out, i64 index, std::source_location where = std::source_location::current()) {
     using Shape = detail::list_schema<schema_of<O>>;
