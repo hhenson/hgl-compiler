@@ -28,11 +28,12 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
+    // TIME-9, FN-15: `last_modified` of a part of `out`, and a call that borrows `out`.
     ("nodes.rs", 17, 11),
     ("scheduling.rs", 6, 1),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
     ("statements.rs", 24, 9),
-    // A proved nullable local is read as its narrowed leaf.
+    // ERR-12, TIME-7: a nullable proved present is passed on as the endpoint it names.
     ("statements/hooks.rs", 0, 1),
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
@@ -47,7 +48,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-4, TYPE-5: emit an empty dictionary default with its field type.
     ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
-    // Child paths start at 0148ccf85 (#3582).
+    // Child paths start at 0148ccf85 (#3582). END-3, ERR-14: `delta_value` taken as
+    // a `result` names its form and the two that it reads.
     ("endpoints.rs", 38, 19),
 ];
 

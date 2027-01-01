@@ -21,6 +21,8 @@
 #   BUILD_TESTING    the unit tests (default ON), which need doctest
 #   HGLRT_SANITIZE   the library and its tests built with the address and
 #                    undefined-behaviour sanitizers (default OFF)
+#   HGLRT_TEST_FILES the files tests/*_tests.cpp to build, by name, and no
+#                    other test (default: every test)
 #
 # The compiler is GCC 15 or later on Linux and Apple clang 21 or later on
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
@@ -316,7 +318,7 @@ if(BUILD_TESTING)
         PROPERTIES COMPILE_DEFINITIONS HGLRT_COUNT_WITHDRAWALS)
     # The macOS runtime CTest jobs run this case with CMake 3.27 or newer,
     # which added support for linking shared libraries through text stubs.
-    if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+    if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27 AND "${HGLRT_TEST_FILES}" STREQUAL "")
         add_test(NAME hglrt_checks_linker_stubs
             COMMAND "${CMAKE_COMMAND}"
                 "-DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -453,6 +455,31 @@ if(BUILD_TESTING)
     target_compile_options(hglrt_integration_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
     set_tests_properties(hglrt_integration_tests PROPERTIES LABELS integration)
+
+    # A single change builds only the test files that it adds or edits (#5317):
+    # the two programs lose the others, and the tests below are not configured.
+    # A program may be left with no case. A file of neither is refused.
+    if(NOT "${HGLRT_TEST_FILES}" STREQUAL "")
+        set(unplaced ${HGLRT_TEST_FILES})
+        foreach(program hglrt_tests hglrt_integration_tests)
+            get_target_property(sources ${program} SOURCES)
+            set(kept)
+            foreach(source IN LISTS sources)
+                string(REGEX REPLACE "^tests/" "" name "${source}")
+                if(name IN_LIST HGLRT_TEST_FILES)
+                    list(REMOVE_ITEM unplaced "${name}")
+                elseif(name MATCHES "_tests\\.cpp$")
+                    continue()
+                endif()
+                list(APPEND kept "${source}")
+            endforeach()
+            set_target_properties(${program} PROPERTIES SOURCES "${kept}")
+        endforeach()
+        if(NOT "${unplaced}" STREQUAL "")
+            message(FATAL_ERROR "no test program of runtime/hgraph/CMakeLists.txt has ${unplaced}")
+        endif()
+        return()
+    endif()
 
     # What `write` has flushed as it returns (OUT-2), a process for each stream,
     # as each gives its own a file (tests/output_flush.cpp). The program uses

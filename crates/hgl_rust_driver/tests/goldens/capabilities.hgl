@@ -101,3 +101,5 @@ test a_graph_fails_at_its_read {
 }
 test values_are_stored_whole { assert eval kept(x: [4, 5]) == [570, 674] }
 test a_helper_logs { assert eval logs(x: [1, 2]) == [false, true] }
+
+# eval-run: compiler, 9 tests: the scheduler, the clock, the store and the logger of a node and a graph, by one record for both targets
