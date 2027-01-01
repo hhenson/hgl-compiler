@@ -520,10 +520,13 @@ const fn told(by: tenor?) -> str => format(\"{}\", by)
     );
     let (_, said) = module("module m\nfn kept(by: tenor) -> tenor => by\n");
     assert_eq!(said, ["2: the type `tenor`"]);
-    // A tenor is no setting of a lifted call either.
+    // Nor is one a setting of a lifted call: a graph takes no literal of the type.
     let (_, said) =
         module("module m\nfn show(span: duration) -> str => format(\"{} {}\", span, 3M)\n");
-    assert_eq!(said, ["2: the type `tenor`"]);
+    assert_eq!(
+        said,
+        ["2: an ordinary value that is no literal and no local"]
+    );
 }
 
 /// TYPE-7, OPS-6, OPS-7: a number that is written in the declaration is no place, and each
@@ -613,6 +616,39 @@ const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
             ".taken(crate::at(4))?",
         ],
     );
+}
+
+/// COLL-6: `id in ids` of a set is a call of core's function, which looks for each member,
+/// is true at the first that is found, and is false only after the last.
+#[test]
+fn a_set_is_asked_for_a_member() {
+    let source = "module m\nconst fn among(ids: set<str>, id: str) -> bool => id in ids\n";
+    writes(source, &["::core_::in_"]);
+    let (output, _) = written(&[("m.hgl", source)]);
+    let mut files = output.files.iter();
+    let core = files.find(|file| file.path == "crates/core_/src/lib.rs");
+    let core = &core.unwrap().text;
+    let (_, function) = core.split_once("fn in_").unwrap();
+    let (before, after) = function.split_once("for member in (").unwrap();
+    // The loop ends at the first brace that stands as far in as its line.
+    let tab = before.rsplit('\n').next().unwrap();
+    assert!(tab.trim().is_empty(), "{core}");
+    let (pass, rest) = after.split_once(&format!("\n{tab}}}\n")).unwrap();
+    let mut left = pass;
+    for part in [
+        "let temp4: ::hgl_engine::types::Str = member.clone(); ",
+        "::hgl_engine::collections::get_result(temp3, &temp4)",
+        ").is_ok() {",
+        "return Ok(true);",
+    ] {
+        // Each comes after the one before it.
+        let (_, after) = left
+            .split_once(part)
+            .unwrap_or_else(|| panic!("no `{part}` there in\n{core}"));
+        left = after;
+    }
+    assert!(!pass.contains("return Ok(false);"), "{core}");
+    assert!(rest.trim_start().starts_with("return Ok(false);"), "{core}");
 }
 
 /// IDX-10: a slice of a text and of octets, in value code and over a connection, whose ends

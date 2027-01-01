@@ -35,7 +35,7 @@ impl Emitter<'_> {
         let definition = if let Some((lowered, split)) = graph {
             // An anonymous function has no `expect` lines (FN-20).
             let routes = split.then(|| {
-                hgl_lower::references::graph_routes(
+                hgl_hgraph_plan::references::graph_routes(
                     self.program,
                     self.instances,
                     signature,
