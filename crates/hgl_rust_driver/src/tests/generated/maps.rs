@@ -142,17 +142,24 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     );
 }
 
-/// The calculation of the pricing example that its README says runs on both targets.
+/// What its README says of the pricing example runs on both targets: the prices of `map`,
+/// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
-fn the_pricing_example_maps_its_instruments() {
+fn the_pricing_example_runs_what_its_readme_says() {
     let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
     let source = fs::read_to_string(example.join("pricing.hgl")).unwrap();
     let directory = scratch();
     // Other tests of the file may still wait for this target.
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
-    let test = "test examples.pricing::one_skew_moves_every_instrument\n";
-    let (_, ours) = record.split_once(test).unwrap();
-    let ours = ours.split("test ").next().unwrap();
-    assert!(ours.ends_with("\npassed\n"), "{record}");
+    for name in [
+        "one_skew_moves_every_instrument",
+        "each_request_has_the_next_number",
+        "a_zero_price_gives_no_count",
+    ] {
+        let test = format!("test examples.pricing::{name}\n");
+        let (_, ours) = record.split_once(&test).unwrap();
+        let ours = ours.split("test ").next().unwrap();
+        assert!(ours.ends_with("\npassed\n"), "{record}");
+    }
 }
