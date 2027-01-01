@@ -329,7 +329,7 @@ fn a_call_of_an_operator_selects_a_value_candidate() {
         "impl const fn doubled(value: i64) -> i64 => value * 2\n",
         "impl const fn doubled(value: f64) -> f64 => value * 2.0\n",
         "impl fn doubled(value: str) -> str => value\n",
-        "operator pick<T>(lhs: T, rhs: T) -> T\n",
+        "operator pick<T>(lhs: T, rhs: T?) -> T\n",
         "impl const fn pick(lhs: i64, rhs: i64) -> i64 => lhs\n",
         "impl const fn pick(lhs: i64, rhs: i64?) -> i64 => lhs\n",
         "impl const fn pick(lhs: str, rhs: str = \"x\") -> str => lhs\n",
