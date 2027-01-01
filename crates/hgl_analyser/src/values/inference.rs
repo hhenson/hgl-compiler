@@ -1339,7 +1339,6 @@ impl<'a> Typer<'a> {
                             value,
                         }));
                     } else {
-                        let mut reported = false;
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]
                         {
@@ -1349,7 +1348,6 @@ impl<'a> Typer<'a> {
                             if self.computed_argument_fits(node, constant, slot) {
                                 self.report_unvalued_argument(node, constant, slot, *at);
                             } else {
-                                reported = true;
                                 faulty = true;
                             }
                         }
@@ -1366,14 +1364,13 @@ impl<'a> Typer<'a> {
                                     &self.constants,
                                     super::part_equalities::compare_constants,
                                 );
-                                // EXPR-9, ERR-1: a key that the selected value
-                                // repeats was reported above, and also fails here.
-                                if read.evaluation_failed() && !reported {
+                                if read.evaluation_failed() {
                                     faulty = true;
-                                    let place = format!("`{}`", generic.name);
-                                    self.results
-                                        .diagnostics
-                                        .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                    if !self.repeat_reported(&constant.value, *at) {
+                                        let place = format!("`{}`", generic.name);
+                                        let why = crate::constant::Refused::Fails;
+                                        self.results.diagnostics.emit(why.report(*at, &place));
+                                    }
                                 }
                                 // GEN-8c, OPS-12: core's answer would be a guess.
                                 // Every `compare_` that can be evaluated here is
@@ -1452,6 +1449,21 @@ impl<'a> Typer<'a> {
                 constant.value = fields;
             }
         }
+    }
+
+    /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
+    /// evaluation fails, fails because a set or a dictionary in it repeats a
+    /// member or a key, and that is reported there. Any other report inside
+    /// `at` is of another fault, and hides no failure.
+    fn repeat_reported(&self, value: &ConstantValue, at: Location) -> bool {
+        let unvalued = crate::constant::unvalued_when_given(
+            value,
+            &|_| None,
+            (self.env.program, &self.constants),
+            Some(super::part_equalities::compare_constants),
+        );
+        matches!(unvalued, Some(crate::constant::Unvalued::Repeats(repeated))
+            if repeated.reported_in(self.results.diagnostics.as_slice(), at))
     }
 
     /// GEN-8: "The value a call gives a generic value parameter is a

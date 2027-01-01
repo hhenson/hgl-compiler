@@ -132,6 +132,17 @@ impl Repeated {
         })
     }
 
+    /// ERR-9: whether `reports` has one of such a repeat inside `at`.
+    pub(crate) fn reported_in(&self, reports: &[Diagnostic], at: Location) -> bool {
+        let (code, _) = self.given_to("call");
+        reports.iter().any(|report| {
+            report.code.as_str() == code
+                && report.primary.file == at.file
+                && at.span.start <= report.primary.span.start
+                && report.primary.span.end <= at.span.end
+        })
+    }
+
     /// The code of the report, and why, after what is given to `taker`: a
     /// `call`, or a `type` ([`NoDefault::report`]).
     fn given_to(&self, taker: &str) -> (&'static str, String) {
