@@ -835,7 +835,12 @@ hgraph: partial
 - Writes `set<T>?`, `dict<K, V>?` and both `list<T>?` and `list<T, N>?` as `hglrt::null_or<S>`, a
   mark that a null is held beside the collection's own form, whose parts stay
   endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
-  null, and refine and widen in a graph with no node (ERR-12, #2587, #2351).
+  null, and refine and widen in a graph with no copy (ERR-12, #2587, #2351).
+- A connection of a struct or a tuple given where its `T?` is expected is the same
+  connection beside a null mark that is never valid, so each part keeps its validity
+  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct is
+  held whole, and waits for every field of the struct given (TIME-9a). Test:
+  `demo.nullable_widened.hgl`.
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
   `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request

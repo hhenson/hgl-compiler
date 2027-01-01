@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a set, a dictionary or a list `::hglrt::as_nullable<S>(x)`, the connection beside a mark that nothing sets; one of a struct or a tuple is reported, hgraph widening a `TS` only |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct, a tuple, a set, a dictionary or a list `::hglrt::as_nullable<S>(wiring_, x)`, the connection beside a mark that is never valid; one of an abstract struct the node of its whole value, as of a cast (`given`) |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -26,9 +26,7 @@ mod children;
 pub(super) use children::Slot;
 
 use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
-use hgl_analyser::{
-    DeclarationKind, LocalKind, NamedKind, Phase, Role as CallableRole, Signature, Type,
-};
+use hgl_analyser::{DeclarationKind, LocalKind, Phase, Role as CallableRole, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
@@ -546,35 +544,29 @@ impl Emitter<'_> {
         Some(text)
     }
 
-    /// TYPE-14: hgraph widens a scalar port, not a struct's or a tuple's
-    /// bundle (`Port::as` of a `TS` alone).
-    pub(super) fn struct_widening(&mut self, inner: &Type, expected: &Type, at: Location) -> bool {
-        let is_struct = matches!(
-            inner,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } | Type::Tuple(_)
-        );
-        if is_struct {
-            self.refuse(
-                at,
-                reasons::with(&reasons::STRUCT_WIDENING, &[inner, expected]),
-            );
-        }
-        is_struct
-    }
-
-    /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`.
-    pub(super) fn widened_port(&mut self, ty: &Type, port: &str, schema: &str) -> String {
-        if let Type::Nullable(inner) = ty
-            && matches!(
-                **inner,
-                Type::List { .. } | Type::Dict { .. } | Type::Set(_)
-            )
-            && let Some(held) = self.temporal_schema_of(inner)
-        {
-            return format!("::{}::as_nullable<{held}>({port})", runtime::NAMESPACE);
+    /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`. One of a
+    /// composite keeps its own children beside a null mark (TYPE-9, TIME-9). The
+    /// nullable of an abstract struct has no such children and is held whole, as
+    /// that of a cast is (TIME-9a, EXPR-34.9).
+    pub(super) fn widened_port(
+        &mut self,
+        ty: &Type,
+        port: &str,
+        schema: &str,
+        at: Location,
+    ) -> String {
+        if let Type::Nullable(inner) = ty {
+            let ns = runtime::NAMESPACE;
+            if self.plain_abstract(inner) {
+                if let Some(held) = self.temporal_schema_of(inner) {
+                    let given = format!("::{ns}::branch_cast<{held}>({port}, true)");
+                    return self.cast_port(&given, inner, at);
+                }
+            } else if super::nullables::with_parts(self, ty)
+                && let Some(held) = self.temporal_schema_of(inner)
+            {
+                return format!("::{ns}::as_nullable<{held}>({WIRING}, {port})");
+            }
         }
         format!("({port}).as<{schema}>()")
     }
@@ -1249,11 +1241,6 @@ impl<'a> Printer<'a> {
             }
             Wired::Struct { .. } => Some(emitter.struct_step(scope, self, wire)),
             Wired::View { of, ty, .. } => {
-                if let Type::Nullable(inner) = ty.omission_removed()
-                    && emitter.struct_widening(inner, ty, at)
-                {
-                    return None;
-                }
                 // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
                 let port = match of {
                     Ok(from) => {
@@ -1271,7 +1258,7 @@ impl<'a> Printer<'a> {
                         runtime::NAMESPACE
                     ))
                 } else {
-                    Some(emitter.widened_port(ty.omission_removed(), &port, &schema))
+                    Some(emitter.widened_port(ty.omission_removed(), &port, &schema, at))
                 }
             }
             Wired::Child { parent, of, by, .. } => {
