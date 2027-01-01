@@ -28,6 +28,10 @@
 //!   of a program that no target writes (FN-17, CTRL-5);
 //! * [`calls`]: what a call gives a parameter it leaves out, and a
 //!   field's default (UNIT-7, UNIT-8, TYPE-5);
+//! * [`facts`]: names, kinds, fields and signatures of declarations, with no
+//!   body, for a target's writers (UNIT-4, FN-1, TYPE-4);
+//! * [`vocabulary`]: the types, constants and literals that facts and lowered
+//!   forms are said with;
 //! * [`canonical`]: the analyser's canonical type text, for names;
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
@@ -89,6 +93,7 @@ mod dropped_calls;
 pub mod each;
 pub mod endpoints;
 pub mod equality;
+pub mod facts;
 pub mod graphs;
 pub mod instances;
 pub mod limits;
@@ -112,6 +117,7 @@ pub mod statement;
 pub mod store;
 pub mod text;
 pub mod types;
+pub mod vocabulary;
 pub mod wire;
 mod wired_calls;
 mod work;
@@ -121,6 +127,7 @@ use hgl_analyser::{CallableLimits, Program};
 use hgl_diagnostics::Diagnostics;
 
 use crate::body::Graphs;
+use crate::facts::Facts;
 use crate::instances::Instances;
 pub use crate::limits::Limits;
 use crate::meshes::Meshes;
@@ -245,6 +252,13 @@ impl<'a> Lowered<'a> {
     /// and has none of its own.
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// What the program's declarations are: names, kinds, fields and
+    /// signatures, and no body. For a target's writers, in place of
+    /// [`Lowered::program`].
+    pub fn facts(&self) -> Facts<'a> {
+        Facts::of(self.program)
     }
 }
 
