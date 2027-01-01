@@ -825,7 +825,7 @@ struct M {{
     note: str
 }}
 operator rated<T>(x: T) -> i64
-impl const fn rated<T>(x: T, forced: bool = false) -> i64 => 0
+impl const fn rated(x: i64?, forced: bool = false) -> i64 => 0
 impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
 const M1: M = M(amount: 1, note: "a")
 const M2: M = M(amount: 1, note: "b")
