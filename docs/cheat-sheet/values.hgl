@@ -1862,3 +1862,26 @@ test constants_in_types {
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
 }
+
+# GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
+enum Pool { north, south }
+enum Floor { north, south }
+
+# The two pools clear together. The two floors keep the enum's own equality.
+impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
+
+struct Cleared<const together: bool> { lots: i64 }
+
+const fn cleared<const together: bool>(lots: i64) -> Cleared<together> => Cleared(lots: lots)
+
+const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =>
+    cleared<([P] == [Pool.north])>(lots)
+
+const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
+    cleared<([F] == [Floor.north])>(lots)
+
+test a_type_compares_lists_by_their_parts {
+    let pools: Cleared<true> = from_pool<(Pool.south)>(3)
+    let floors: Cleared<false> = from_floor<(Floor.south)>(3)
+    assert pools.lots == floors.lots
+}
