@@ -1,0 +1,40 @@
+module demo.dictionary_whole_reads
+
+# eval-run: compiler, 2 tests: whole reads of dictionaries with composite entries #5362
+struct Quote {
+    x: i64
+    y: i64
+}
+
+# TIME-1: a partial entry fails a whole read. TIME-9a's exception
+# for key questions applies to a dictionary of a plain abstract struct.
+fn size(d: dict<str, Quote>) -> i64 { when { return len(d) } }
+fn contains_a(d: dict<str, Quote>) -> bool { when { return has(d, "a") } }
+fn names(d: dict<str, Quote>) -> set<str> { when { return keys(d) } }
+fn each(d: dict<str, Quote>) -> i64 {
+    when {
+        var n = 0
+        for k, v in d { n += 1 }
+        return n
+    }
+}
+test incomplete_entry {
+    assert raises("value.unset_read") {
+        eval size([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
+    }
+    assert raises("value.unset_read") {
+        eval contains_a([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
+    }
+    assert raises("value.unset_read") {
+        eval names([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
+    }
+    assert raises("value.unset_read") {
+        eval each([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
+    }
+}
+
+test complete_entries {
+    assert eval size([{"a": Quote(x: 1, y: 2)}]) == [1]
+    assert eval contains_a([{"a": Quote(x: 1, y: 2)}]) == [true]
+    assert eval names([{"a": Quote(x: 1, y: 2)}]) == [{"a",}]
+}

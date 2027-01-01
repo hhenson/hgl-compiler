@@ -4487,7 +4487,9 @@ fn a_field_fails_as_the_type_its_own_parameter_takes() {
 /// parent, though each argument names what the next gives.
 #[test]
 fn a_chain_of_generic_parents_keeps_the_work_linear() {
-    let mut source = String::from("abstract struct P0<T, U> { id: i64 }\n");
+    let mut source = String::from(
+        "abstract struct P0<T, U> {\n    id: i64\n    t: T? = null\n    u: U? = null\n}\n",
+    );
     for i in 1..=24 {
         let prior = i - 1;
         source.push_str(&format!(
@@ -4499,7 +4501,7 @@ fn a_chain_of_generic_parents_keeps_the_work_linear() {
         "struct Last<T, U>: P24<T, U> {{\n    a: T\n    b: U\n}}\n\
          const X: f64 = Last(id: 0, {fields}a: 1 // 0, b: 1.0).b\n"
     ));
-    expect(&source, &["31 constant.failure"]);
+    expect(&source, &["35 constant.failure"]);
 }
 
 /// GEN-8, ERR-9: a call that writes its generic arguments is followed, and
