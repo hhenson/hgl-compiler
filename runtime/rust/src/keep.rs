@@ -19,8 +19,8 @@ pub(crate) type Value = dyn Any + Send + Sync;
 /// that time.
 pub(crate) type Snapshot = fn(&Value, Time) -> Box<Value>;
 
-/// See the module.
-pub(crate) enum After<T> {
+/// See the module. It and [`Keep`] are `pub` only because [`Keeps`] names them.
+pub enum After<T> {
     /// What ends the evaluation of a collection, once this one has begun to
     /// edit it.
     Finish(fn(&mut T)),
@@ -29,7 +29,7 @@ pub(crate) enum After<T> {
 }
 
 /// The place for one value that goes.
-pub(crate) struct Keep<T> {
+pub struct Keep<T> {
     boxed: fn(T) -> Box<Value>,
     erased: fn(&T) -> &Value,
     /// `None` for a value that is replaced whole: it moves here.
@@ -111,5 +111,29 @@ impl Kept {
     /// The value that went, if the walk changed it.
     pub(crate) fn into_value(mut self) -> Option<Box<Value>> {
         (self.taken)(&mut *self.after)
+    }
+}
+
+/// Who keeps a value that goes, in the walk of a host that copies a result. `()` is
+/// nobody: it has no size, and the code for it asks nothing. So only
+/// [`Job::Keep`](crate::flow::Job) does any work for a mesh. It is `pub` only because
+/// `BranchResult` names it.
+pub trait Keeps: Copy {
+    /// What the output or the leaf at `link` has to do.
+    fn at<T: Stored>(&self, link: Link<T>) -> Option<&After<T>>;
+}
+
+impl Keeps for () {
+    #[inline]
+    fn at<T: Stored>(&self, _: Link<T>) -> Option<&After<T>> {
+        None
+    }
+}
+
+impl Keeps for &Kept {
+    fn at<T: Stored>(&self, link: Link<T>) -> Option<&After<T>> {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.mesh += 1);
+        Kept::at(self, link)
     }
 }

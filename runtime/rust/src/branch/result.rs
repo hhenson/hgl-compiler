@@ -25,7 +25,7 @@ use crate::{CapturedError, Dict, In, Outcome};
 
 /// What one walk changed in the host's output. It is `pub` only because
 /// [`BranchResult`] names it.
-pub struct Told<'a> {
+pub struct Told {
     pub(crate) news: News,
     /// Where the parts lie that changed, for a graph that is walked again at this time
     /// (TIME-3). Without `lists` nobody asks.
@@ -38,13 +38,10 @@ pub struct Told<'a> {
     next: usize,
     /// Whether a part was published, and not only lost.
     ticked: bool,
-    /// Who wants what one leaf held before the walk, as `Evaluation::with` takes it for a
-    /// whole output (CTRL-13).
-    kept: Option<&'a Kept>,
 }
 
-impl<'a> Told<'a> {
-    pub(crate) fn new(lists: bool, kept: Option<&'a Kept>) -> Self {
+impl Told {
+    pub(crate) fn new(lists: bool) -> Self {
         Told {
             news: News::None,
             parts: Vec::new(),
@@ -52,15 +49,14 @@ impl<'a> Told<'a> {
             touched: None,
             next: 0,
             ticked: false,
-            kept,
         }
     }
 
     /// The same, and it collects the leaves that change.
-    pub(crate) fn touching(lists: bool, kept: Option<&'a Kept>) -> Self {
+    pub(crate) fn touching(lists: bool) -> Self {
         Told {
             touched: Some(Touched::default()),
-            ..Told::new(lists, kept)
+            ..Told::new(lists)
         }
     }
 
@@ -105,18 +101,20 @@ pub trait BranchResult: Stored + Default {
     /// A `capture` asks before it lets go of what it holds (ERR-8.5).
     #[doc(hidden)]
     fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
-    /// Copies what the branch did in the walk that ended. `at` is where `out` lies.
+    /// Copies what the branch did in the walk that ended. `at` is where `out` lies, and
+    /// `kept` is who wants what a leaf of it held before (CTRL-13).
     #[doc(hidden)]
-    fn retain(
+    fn retain<W: Keeps>(
         links: &Self::Links,
         gave: &Gave<'_>,
         at: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     );
     /// Takes the value away, as no branch is selected (CTRL-2).
     #[doc(hidden)]
-    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told<'_>);
+    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told);
     /// Finds what each leaf observes outside the graph that is about to end.
     #[doc(hidden)]
     fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
@@ -137,12 +135,13 @@ pub trait BranchResult: Stored + Default {
     /// ERR-8.5. Copies what the endpoints in `held` published or lost on this walk, but
     /// for a leaf whose news [`retain`](Self::retain) gave already.
     #[doc(hidden)]
-    fn follow(
+    fn follow<W: Keeps>(
         held: &Self::Held,
         seen: &Seen<'_, '_>,
         at: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     );
 }
 
@@ -188,12 +187,13 @@ impl<V: Single> BranchResult for V {
         (news != News::None, input.valid())
     }
 
-    fn retain(
+    fn retain<W: Keeps>(
         link: &Link<Self>,
         gave: &Gave<'_>,
         _: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         let (input, news) = gave.of(*link);
         // Entry and a simultaneous publication are one tick.
@@ -203,7 +203,7 @@ impl<V: Single> BranchResult for V {
         }
     }
 
-    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told<'_>) {
+    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
         let keyed = V::lose(out);
         told.news = heard(out, keyed);
     }
@@ -230,12 +230,13 @@ impl<V: Single> BranchResult for V {
         }
     }
 
-    fn follow(
+    fn follow<W: Keeps>(
         held: &Beyond<Self>,
         seen: &Seen<'_, '_>,
         _: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         let Some(held) = held.as_ref().filter(|_| told.news == News::None) else {
             return;
@@ -338,20 +339,21 @@ impl<P: Retained> BranchResult for InPlace<P> {
         P::told(links, gave)
     }
 
-    fn retain(
+    fn retain<W: Keeps>(
         links: &P::Links,
         gave: &Gave<'_>,
         at: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         told.next = 0;
         let parts = out.editing_parts();
-        parts.retain(links, gave, at.inside().parts(), told);
+        parts.retain(links, gave, at.inside().parts(), told, kept);
         settle(out, told);
     }
 
-    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told<'_>) {
+    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
         told.next = 0;
         let now = out.now();
         out.editing_parts().vacate(now, at.inside().parts(), told);
@@ -376,22 +378,23 @@ impl<P: Retained> BranchResult for InPlace<P> {
         P::seek(links, from, at.inside().parts(), output, into);
     }
 
-    fn follow(
+    fn follow<W: Keeps>(
         held: &P::Held,
         seen: &Seen<'_, '_>,
         at: Link<Self>,
         out: &mut Out<'_, Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         told.next = 0;
         let parts = out.editing_parts();
-        parts.follow(held, seen, at.inside().parts(), told);
+        parts.follow(held, seen, at.inside().parts(), told, kept);
         settle(out, told);
     }
 }
 
 /// TIME-9. The whole ticks where a part does, and has a value while one has.
-fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told<'_>) {
+fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told) {
     if told.ticked {
         out.publish();
     } else if told.news != News::None && !out.stored().0.holds() {
@@ -410,10 +413,17 @@ pub trait Retained: crate::composite::SnapshotParts {
     fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
     /// [`BranchResult::retain`] for the parts at `at`.
     #[doc(hidden)]
-    fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told<'_>);
+    fn retain<W: Keeps>(
+        &mut self,
+        links: &Self::Links,
+        gave: &Gave<'_>,
+        at: Spot<Self>,
+        told: &mut Told,
+        kept: W,
+    );
     /// Takes the value of each away that has one.
     #[doc(hidden)]
-    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told<'_>);
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told);
     /// [`BranchResult::reach`] of the parts.
     #[doc(hidden)]
     fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
@@ -431,12 +441,13 @@ pub trait Retained: crate::composite::SnapshotParts {
     );
     /// [`BranchResult::follow`] for the parts at `at`.
     #[doc(hidden)]
-    fn follow(
+    fn follow<W: Keeps>(
         &mut self,
         held: &Self::Held,
         seen: &Seen<'_, '_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     );
     /// Whether any has a value.
     #[doc(hidden)]
@@ -456,10 +467,11 @@ fn publish<T: Stored + Default + Clone>(
     now: Time,
     at: Spot<Stamped<T>>,
     number: usize,
-    told: &mut Told<'_>,
+    told: &mut Told,
+    kept: impl Keeps,
 ) {
-    if leaf.stamp() > NEVER
-        && let Some(After::Keep(keep)) = told.kept.and_then(|kept| kept.at(at.link()))
+    if let Some(After::Keep(keep)) = kept.at(at.link())
+        && leaf.stamp() > NEVER
     {
         keep.save(leaf.inside().clone());
     }
@@ -474,7 +486,7 @@ fn lose<T: Stored + Default + Clone>(
     now: Time,
     at: Spot<Stamped<T>>,
     number: usize,
-    told: &mut Told<'_>,
+    told: &mut Told,
 ) {
     if leaf.stamp() > NEVER {
         *leaf.history_mut() = leaf.history().changed(-now);
@@ -490,7 +502,14 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         (news != News::None, input.valid())
     }
 
-    fn retain(&mut self, link: &Link<T>, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told<'_>) {
+    fn retain<W: Keeps>(
+        &mut self,
+        link: &Link<T>,
+        gave: &Gave<'_>,
+        at: Spot<Self>,
+        told: &mut Told,
+        kept: W,
+    ) {
         let leaf = told.leaf();
         let (input, news) = gave.of(*link);
         if !gave.first && news != News::Value {
@@ -499,10 +518,10 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let Some(value) = input.value() else {
             return lose(self, gave.now, at, leaf, told);
         };
-        publish(self, value, gave.now, at, leaf, told);
+        publish(self, value, gave.now, at, leaf, told, kept);
     }
 
-    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told<'_>) {
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
         let leaf = told.leaf();
         lose(self, now, at, leaf, told);
     }
@@ -523,12 +542,13 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         }
     }
 
-    fn follow(
+    fn follow<W: Keeps>(
         &mut self,
         held: &Beyond<T>,
         seen: &Seen<'_, '_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         let leaf = told.leaf();
         let given = told.touched.as_ref().is_some_and(|all| all.has(leaf));
@@ -538,7 +558,7 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let (input, news) = held.look(seen);
         match input.value() {
             Some(value) if news == News::Value => {
-                publish(self, value, seen.now(), at, leaf, told);
+                publish(self, value, seen.now(), at, leaf, told, kept);
             }
             Some(_) => {}
             None => lose(self, seen.now(), at, leaf, told),
@@ -558,9 +578,9 @@ impl Retained for () {
         (false, false)
     }
 
-    fn retain(&mut self, (): &(), _: &Gave<'_>, _: Spot<Self>, _: &mut Told<'_>) {}
+    fn retain<W: Keeps>(&mut self, (): &(), _: &Gave<'_>, _: Spot<Self>, _: &mut Told, _: W) {}
 
-    fn vacate(&mut self, _: Time, _: Spot<Self>, _: &mut Told<'_>) {}
+    fn vacate(&mut self, _: Time, _: Spot<Self>, _: &mut Told) {}
 
     fn reach((): &(), _: &mut Reach<'_>) {}
 
@@ -568,7 +588,7 @@ impl Retained for () {
 
     fn seek((): &(), _: &mut Reach<'_>, _: Spot<Self>, _: u32, _: &mut dyn Any) {}
 
-    fn follow(&mut self, (): &(), _: &Seen<'_, '_>, _: Spot<Self>, _: &mut Told<'_>) {}
+    fn follow<W: Keeps>(&mut self, (): &(), _: &Seen<'_, '_>, _: Spot<Self>, _: &mut Told, _: W) {}
 
     fn holds(&self) -> bool {
         false
@@ -582,18 +602,20 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         either(A::told(&links.first, gave), B::told(&links.rest, gave))
     }
 
-    fn retain(
+    fn retain<W: Keeps>(
         &mut self,
         links: &Self::Links,
         gave: &Gave<'_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
-        self.first.retain(&links.first, gave, at.first(), told);
-        self.rest.retain(&links.rest, gave, at.rest(), told);
+        self.first
+            .retain(&links.first, gave, at.first(), told, kept);
+        self.rest.retain(&links.rest, gave, at.rest(), told, kept);
     }
 
-    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told<'_>) {
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
         self.first.vacate(now, at.first(), told);
         self.rest.vacate(now, at.rest(), told);
     }
@@ -624,15 +646,16 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         }
     }
 
-    fn follow(
+    fn follow<W: Keeps>(
         &mut self,
         held: &Self::Held,
         seen: &Seen<'_, '_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
-        self.first.follow(&held.0, seen, at.first(), told);
-        self.rest.follow(&held.1, seen, at.rest(), told);
+        self.first.follow(&held.0, seen, at.first(), told, kept);
+        self.rest.follow(&held.1, seen, at.rest(), told, kept);
     }
 
     fn holds(&self) -> bool {
@@ -648,19 +671,20 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         each.fold((false, false), either)
     }
 
-    fn retain(
+    fn retain<W: Keeps>(
         &mut self,
         links: &Self::Links,
         gave: &Gave<'_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         for (nth, (part, links)) in self.0.iter_mut().zip(links).enumerate() {
-            part.retain(links, gave, at.nth(nth), told);
+            part.retain(links, gave, at.nth(nth), told, kept);
         }
     }
 
-    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told<'_>) {
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
         for (nth, part) in self.0.iter_mut().enumerate() {
             part.vacate(now, at.nth(nth), told);
         }
@@ -688,15 +712,16 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         }
     }
 
-    fn follow(
+    fn follow<W: Keeps>(
         &mut self,
         held: &Self::Held,
         seen: &Seen<'_, '_>,
         at: Spot<Self>,
-        told: &mut Told<'_>,
+        told: &mut Told,
+        kept: W,
     ) {
         for (nth, (part, held)) in self.0.iter_mut().zip(held.iter()).enumerate() {
-            part.follow(held, seen, at.nth(nth), told);
+            part.follow(held, seen, at.nth(nth), told, kept);
         }
     }
 

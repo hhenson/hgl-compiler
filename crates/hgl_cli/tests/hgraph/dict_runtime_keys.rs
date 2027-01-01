@@ -8,7 +8,7 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// issue's program: `{key: 1, "a": 2}`, whose `key` may be `"a"`, reads 2
 /// under `"a"` for every call.
 const SOURCE: &str =
-    include_str!("../../../hgl_hgraph/tests/fixtures/audit.dict_dynamic_collision.hgl");
+    hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/audit.dict_dynamic_collision.hgl");
 
 /// EXPR-9: the target writes the literal, and the test passes on the SDK.
 #[test]

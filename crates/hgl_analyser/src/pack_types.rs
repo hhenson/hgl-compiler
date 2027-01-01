@@ -254,20 +254,9 @@ impl<'p> PackTypes<'p> {
         generics: &[GenericArgument],
         map: &[(Location, &GenericArgument)],
     ) -> Signature {
-        let project = |ty: &Type| self.project_in_instance(program, ty, map);
-        Signature {
-            generics: Vec::new(),
-            parameters: signature
-                .parameters
-                .iter()
-                .map(|parameter| Parameter {
-                    ty: project(&parameter.ty),
-                    ..parameter.clone()
-                })
-                .collect(),
-            result: signature.result_at_call(generics).map(project),
-            reference: signature.reference,
-        }
+        project_signature(signature, signature.result_at_call(generics), |ty| {
+            self.project_in_instance(program, ty, map)
+        })
     }
 
     /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
@@ -483,6 +472,29 @@ impl<'p> PackTypes<'p> {
                     .then(|| PackPositions::known(given.types.len()))
             },
         );
+    }
+}
+
+/// `signature` with each type as `project` gives it, and no generic parameter
+/// left. `result` is what the use takes of its result, which can be none
+/// (GEN-1).
+pub(crate) fn project_signature(
+    signature: &Signature,
+    result: Option<&Type>,
+    project: impl Fn(&Type) -> Type,
+) -> Signature {
+    Signature {
+        generics: Vec::new(),
+        parameters: signature
+            .parameters
+            .iter()
+            .map(|parameter| Parameter {
+                ty: project(&parameter.ty),
+                ..parameter.clone()
+            })
+            .collect(),
+        result: result.map(project),
+        reference: signature.reference,
     }
 }
 

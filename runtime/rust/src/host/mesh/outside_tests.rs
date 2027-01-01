@@ -3,12 +3,15 @@
 
 use super::InstanceKey;
 use super::graph_tests::moving_reader;
+use crate::branch::Told;
 use crate::common::members::Act::Set;
 use crate::common::members::{Both, Div, MAP, dict, drive, said};
 use crate::common::refs::{row, shows};
+use crate::composite::Touched;
 use crate::memory::{Lower, Stamped};
 use crate::outer::{Parent, Splits, Up};
 use crate::refs::To;
+use crate::views::News;
 use crate::{Dict, In, Join, Out, Time, Wiring, trial};
 
 fn id() -> InstanceKey {
@@ -96,8 +99,9 @@ fn a_tick_reaches_the_asker_of_its_member_alone() {
 }
 
 /// A graph without a mesh does no work for one: graphs of every host, with
-/// references, collections and a `capture` that restarts. That the count sees the
-/// work where there is a mesh is the second half.
+/// references, collections, a `capture` that restarts, and values that a branch or a
+/// `capture` copies part by part. That the count sees the work where there is a mesh
+/// is the second half.
 #[test]
 fn a_graph_without_a_mesh_does_no_work_for_one() {
     let steps = if cfg!(miri) { 10 } else { 300 };
@@ -105,6 +109,7 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
     crate::common::members::random(1, steps);
     crate::common::members::random_nested(1, steps);
     crate::common::branches::random(1, steps);
+    crate::common::branch_parts::random_parts(1, steps);
     crate::common::refs_model::random_refs(1, steps);
     let mut w = Wiring::new();
     let by = row(&mut w, "2 0 1 4");
@@ -114,6 +119,15 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
     });
     w.result(kept.value);
     drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1_i64), (1, 2), (2, 3)]);
+    let y = w.replay(vec![(0, 4_i64), (2, 5)]);
+    let parts = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+    w.result(parts.value[0]);
+    let mut values = Vec::new();
+    let see = |_, part: In<'_, i64>| values.extend(part.value().filter(|_| part.modified()));
+    drive(w, |_| {}, see).unwrap();
+    assert_eq!(values, [1, 2, 3]);
     let counts = trial::counts();
     assert!(counts.nodes > 0 && counts.members > 0);
     assert_eq!(counts.mesh, 0);
@@ -134,7 +148,8 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
 /// Nor does it hold memory for one. An output in evaluation has what a collection
 /// needs to end its edit, and no more. What every host makes for each walk of a child,
 /// a member of a `map`, a branch, a part or a step, is what the child reads through it:
-/// with no field for a mesh there is none to fill. What a run, a plan and a frame
+/// with no field for a mesh there is none to fill. Nor has what a host notes as it
+/// copies a result one. What a run, a plan and a frame
 /// allocate is counted in `tests/counts.rs`.
 #[test]
 fn nothing_in_a_walk_has_room_for_a_mesh() {
@@ -162,6 +177,17 @@ fn nothing_in_a_walk_has_room_for_a_mesh() {
         named: Option<To<i64>>,
     }
     assert_eq!(size_of::<Out<'_, i64>>(), size_of::<Plain<'_, i64>>());
+
+    #[expect(dead_code, reason = "only its size is asked")]
+    struct Copied {
+        news: News,
+        parts: Vec<u32>,
+        lists: bool,
+        touched: Option<Touched>,
+        next: usize,
+        ticked: bool,
+    }
+    assert_eq!(size_of::<Told>(), size_of::<Copied>());
 }
 
 /// A node may lend its output to a thread that it waits for, whatever a mesh keeps.

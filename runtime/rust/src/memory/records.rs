@@ -9,8 +9,7 @@
 //! So all that one step of a walk needs lies together. A record is only ever
 //! shared, by the instances of the plan and by their threads.
 
-use std::mem::offset_of;
-use std::slice;
+use std::{mem::offset_of, slice};
 
 use super::{Block, Dropped};
 use crate::flow::{Flow, Job};

@@ -13,7 +13,6 @@ use super::Access;
 use crate::flow::Job;
 use crate::memory::{FrameMut, LayoutId, Lower, Slab};
 use crate::outer::Up;
-use crate::places::slots;
 use crate::plan::Plan;
 
 /// Where a node is in the plan of its frame.
@@ -164,12 +163,13 @@ impl Blocks {
             #[cfg(test)]
             crate::trial::count(|counts| counts.probes += 1);
             // What began in here was freed in this turn.
-            let end = begin + slots(block) as usize * slab.stride() as usize;
+            let slots = slab.layout.slots.of(block);
+            let end = begin + slots as usize * slab.stride() as usize;
             while let Some((&old, _)) = self.0.range(begin..end).next() {
                 self.0.remove(&old);
             }
             self.0.insert(begin, first);
-            first += slots(block);
+            first += slots;
         }
     }
 }
@@ -179,11 +179,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::Blocks;
+    use crate::config::Settings;
     use crate::memory::{Layout, Slab};
 
     /// A slab with a frame in each of so many slots.
     fn slab(frames: u32) -> Slab {
-        let mut layout = Layout::new();
+        let mut layout = Layout::new(Settings::default());
         let value = layout.place::<i64>();
         let mut slab = Slab::new(Arc::new(layout));
         for slot in 0..frames {

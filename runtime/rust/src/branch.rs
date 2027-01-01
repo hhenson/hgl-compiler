@@ -6,7 +6,7 @@ use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::keep::Kept;
+use crate::keep::Keeps;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
@@ -264,8 +264,9 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         &self,
         host: Lower<'_>,
         own: &mut State<K>,
-        (out, told): (&mut Out<'_, V>, &mut Told<'_>),
+        (out, told): (&mut Out<'_, V>, &mut Told),
         cx: &Cx<'_>,
+        kept: impl Keeps,
     ) -> Result<Walked, Box<Failure>> {
         let now = cx.now();
         if !own.walking {
@@ -306,7 +307,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             cx,
             ports.iter().map(|(source, tell)| (*source, tell)),
             // CTRL-13.
-            |gave| V::retain(result, gave, self.at.link(), out, told),
+            |gave| V::retain(result, gave, self.at.link(), out, told, kept),
         );
         if !own.walking {
             own.wakes.pending = hints
@@ -323,14 +324,13 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        kept: Option<&Kept>,
+        kept: impl Keeps,
     ) -> Flow<'p> {
         let (host, Node { out, own }) = frame.split(self.at);
-        let mut told = Told::new(cx.report().is_some(), kept);
+        let mut told = Told::new(cx.report().is_some());
         let walked = {
-            let after = kept.and_then(|kept| kept.at(self.at.link()));
-            let mut out = Evaluation::with(out, cx.now(), after);
-            self.walk(host, own, (&mut out, &mut told), cx)
+            let mut out = Evaluation::with(out, cx.now(), kept.at(self.at.link()));
+            self.walk(host, own, (&mut out, &mut told), cx, kept)
         };
         if V::PARTS {
             cx.record_parts(&told.parts);
@@ -362,8 +362,8 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 },
             ),
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
-            Job::Keep(frame, cx, kept) => return self.run(frame, readers, cx, Some(kept)),
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, ()),
+            Job::Keep(frame, cx, kept) => return self.run(frame, readers, cx, kept),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {
