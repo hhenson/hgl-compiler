@@ -960,6 +960,27 @@ fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
     said();
 }
 
+// CTRL-13, TYPE-12. A signal has no value to compare, but that it was valid is kept.
+#[test]
+fn moving_from_a_signal_keeps_that_it_was_there() {
+    use crate::Signal;
+    let mut host = moving_reader(|_: &Signal, old| i64::from(old.is_some()));
+    for _ in 0..2 {
+        host.wire(
+            |w, _| {
+                let x = w.replay(vec![(0, 3_i64), (1, 30)]);
+                w.signal(&x)
+            },
+            |_| Signal,
+        );
+    }
+    host.cycle(1).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&0))));
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&1))));
+    host.end().unwrap();
+}
+
 // ERR-8. The error is written by the host but has a different
 // output link and notification node from the captured value.
 #[test]
