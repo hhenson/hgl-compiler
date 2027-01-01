@@ -1,9 +1,9 @@
-//! Find the tests that a change adds or edits in the sources of a checked
+//! Find the cases that a change adds or edits in the sources of a checked
 //! document: the cheat sheet or an example (#5295). The packer does this while
 //! Git is available, and `sdk_fixtures.rs` runs them from the pack. A whole
 //! document can take longer than a Ready run has, so the nightly runs those.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -12,9 +12,7 @@ use std::path::{Path, PathBuf};
 
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_parser::HasSpan;
-use hgl_parser::ast::{AstNode, TestDecl};
-use serde::{Deserialize, Serialize};
+use hgl_runner::WrittenCase;
 
 use super::Result;
 use super::changed::{self, Hunk};
@@ -23,18 +21,9 @@ const PLAN: &str = "target/debug/changed-document-tests.json";
 const CHEAT_SHEET: &str = "docs/cheat-sheet.md";
 const CHEAT_SHEET_SOURCES: &str = "docs/cheat-sheet";
 
-/// The changed tests of one document.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) struct Tests {
-    /// The sources that hold them, by their paths in the document's folder.
-    pub(super) files: BTreeSet<PathBuf>,
-    /// Their identities, as `hgl test` prints them: `sheet.values::holds`. The
-    /// module tells two tests of one name apart.
-    pub(super) names: BTreeSet<String>,
-}
-
-/// Each document with a changed test, by its path in the workspace.
-pub(super) type Documents = BTreeMap<PathBuf, Tests>;
+/// Each document with a changed case, by its path in the workspace, and those
+/// cases. The file of a case's place is its path in the document's folder.
+pub(super) type Documents = BTreeMap<PathBuf, Vec<WrittenCase>>;
 
 /// The document that `source` is part of, and the path of `source` in the
 /// document's folder. A release note is not among them: its steps run every suite.
@@ -58,42 +47,53 @@ pub(super) fn harness_test(document: &Path) -> Option<String> {
     Some(format!("documents::the_{example}_example_runs_as_shown"))
 }
 
-/// The identities of the tests in `file` that one of `hunks` changes: a line of
-/// the test is written, or one between its first and its last is deleted.
-fn tests_on(file: &Path, hunks: &[Hunk]) -> Result<BTreeSet<String>> {
+/// The cases in `file` that one of `hunks` changes: a line of the case is
+/// written, or one between its first and its last is deleted. The runner says
+/// which cases the file has and which lines are theirs (TST-12, TST-18,
+/// SDOC-9). `shown` is the file's path in the cases' places.
+fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>> {
     let parsed = parse_program_as_written(
         &[SourcePath::given(file.to_owned())],
         Default::default(),
-        false,
+        true,
     )
     .map_err(|_| format!("cannot read {}", file.display()))?;
-    let mut names = BTreeSet::new();
-    for parsed_file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
-        let source = parsed.sources.file(parsed_file.file);
-        let root = &parsed_file.root;
-        let module = hgl_runner::unit_path(root);
-        for test in root.descendants().filter_map(TestDecl::cast) {
-            // Blank lines and comments before a test can be part of its node.
-            let mut tokens = (test.syntax().descendants_with_tokens())
-                .filter_map(|part| part.into_token())
-                .filter(|token| !token.kind().is_trivia());
-            let Some(start) = tokens.next() else {
-                continue;
-            };
-            let end = tokens.last().unwrap_or_else(|| start.clone());
-            let first = source.line_number(start.span().start);
-            let last = source.line_number(end.span().start);
-            if let Some(name) = test.name()
-                && hunks.iter().any(|hunk| hunk.changes(first, last))
-            {
-                names.insert(format!("{module}::{}", name.text()));
-            }
-        }
+    let text = fs::read_to_string(file)?;
+    let freed: Vec<_> = hunks
+        .iter()
+        .filter_map(|hunk| line_without_annotation(hunk, &text))
+        .collect();
+    let mut cases = hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    cases.retain(|case| {
+        let (first, last) = (*case.lines.start(), *case.lines.end());
+        hunks.iter().any(|hunk| hunk.changes(first, last))
+            || freed.iter().any(|line| case.lines.contains(line))
+    });
+    for case in &mut cases {
+        case.place.file = shown.to_owned();
     }
-    Ok(names)
+    Ok(cases)
 }
 
-/// Write the changed tests among the paths of `diff` into the pack. `patch`
+/// The line that an `# expect-error` which `hunk` removed applied to: the next
+/// one with code (TST-12). The annotation was above the lines of its test, which
+/// now is to pass.
+fn line_without_annotation(hunk: &Hunk, text: &str) -> Option<usize> {
+    let annotation = |line: &str| {
+        let comment = line.trim_start().strip_prefix('#');
+        comment.is_some_and(|comment| comment.trim_start().starts_with("expect-error"))
+    };
+    if !hunk.removed().lines().any(annotation) {
+        return None;
+    }
+    let code = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    (1..)
+        .zip(text.lines())
+        .skip_while(|(number, _)| *number < hunk.after())
+        .find_map(|(number, line)| code(line).then_some(number))
+}
+
+/// Write the changed cases among the paths of `diff` into the pack. `patch`
 /// gives the change of one path.
 pub(super) fn pack(
     tree: &Path,
@@ -111,18 +111,19 @@ pub(super) fn pack(
         if path.extension() != Some(OsStr::new("hgl")) || !written.is_file() {
             continue;
         }
-        let names = tests_on(&written, &changed::hunks(&patch(path)?)?)?;
-        if !names.is_empty() {
-            let tests = documents.entry(document).or_default();
-            tests.files.insert(file);
-            tests.names.extend(names);
+        let shown = file
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+        let cases = cases_on(&written, shown, &changed::hunks(&patch(path)?)?)?;
+        if !cases.is_empty() {
+            documents.entry(document).or_default().extend(cases);
         }
     }
     fs::write(tree.join(PLAN), serde_json::to_vec(&documents)?)?;
     Ok(())
 }
 
-/// The changed tests in the pack. One made without a comparison has none.
+/// The changed cases in the pack. One made without a comparison has none.
 pub(super) fn read(tree: &Path) -> Result<Documents> {
     match fs::read(tree.join(PLAN)) {
         Ok(plan) => Ok(serde_json::from_slice(&plan)?),
@@ -178,59 +179,124 @@ test added { assert true }
                 b"@@ -3 +3,2 @@\n".to_vec()
             })
         })?;
-        let tests = |file: &str, names: &[&str]| Tests {
-            files: [file.into()].into(),
-            names: names.iter().map(|&name| name.to_owned()).collect(),
+        let places = |document: &str| -> Vec<_> {
+            let packed = read(root).unwrap();
+            let cases = packed[Path::new(document)].iter();
+            cases
+                .map(|case| (case.place.file.clone(), case.place.line))
+                .collect()
         };
-        let expected = Documents::from([
-            (
-                "docs/cheat-sheet.md".into(),
-                tests("values.hgl", &["m::added", "m::edited"]),
-            ),
-            (
-                "examples/two-words/README.md".into(),
-                tests("src/main.hgl", &["m::kept"]),
-            ),
-        ]);
-        assert_eq!(read(root)?, expected);
+        assert_eq!(read(root)?.len(), 2);
+        assert_eq!(
+            places("docs/cheat-sheet.md"),
+            [("values.hgl".to_owned(), 6), ("values.hgl".to_owned(), 11)]
+        );
+        assert_eq!(
+            places("examples/two-words/README.md"),
+            [("src/main.hgl".to_owned(), 3)]
+        );
         Ok(())
+    }
+
+    /// The line of the place of each case of `source` that `patch` changes.
+    fn lines_on(source: &str, patch: &str) -> Result<Vec<u64>> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("m.hgl");
+        fs::write(&file, source)?;
+        let cases = cases_on(&file, "m.hgl", &changed::hunks(patch.as_bytes())?)?;
+        Ok(cases.iter().map(|case| case.place.line).collect())
     }
 
     /// A deletion leaves no line of its own. It changes the test that it was in,
     /// and not one that it stood before or after.
     #[test]
     fn a_deleted_line_selects_the_test_that_it_was_in() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let file = root.path().join("m.hgl");
-        fs::write(&file, SOURCE)?;
-        let on = |patch: &str| tests_on(&file, &changed::hunks(patch.as_bytes())?);
         for patch in ["@@ -7 +6,0 @@\n", "@@ -8,2 +7,0 @@\n"] {
-            assert_eq!(on(patch)?, ["m::edited".to_owned()].into(), "{patch}");
+            assert_eq!(lines_on(SOURCE, patch)?, [6], "{patch}");
         }
         for patch in ["@@ -6 +5,0 @@\n", "@@ -9 +8,0 @@\n", "@@ -4 +3,0 @@\n"] {
-            assert!(on(patch)?.is_empty(), "{patch}");
+            assert!(lines_on(SOURCE, patch)?.is_empty(), "{patch}");
         }
         Ok(())
     }
 
-    /// Two modules of one document can each have a test of the same name.
+    /// SDOC-9: a runnable fence is a test, and its lines are those of the fence.
     #[test]
-    fn a_test_is_known_by_its_module_and_its_name() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let root = root.path();
-        fs::create_dir_all(root.join("target/debug"))?;
-        fs::create_dir_all(root.join(CHEAT_SHEET_SOURCES))?;
-        let paths = ["docs/cheat-sheet/one.hgl", "docs/cheat-sheet/two.hgl"];
-        for (path, module) in paths.iter().zip(["sheet.one", "sheet.two"]) {
-            let source = format!("module {module}\ntest smoke {{ assert true }}\n");
-            fs::write(root.join(path), source)?;
+    fn an_edited_documentation_example_is_packed() -> Result<()> {
+        let source = "\
+module m
+/**
+Groups items.
+
+Examples:
+    ~~~hgl
+    assert lots(7) == 3
+    ~~~
+
+~~~hgl
+lots(1)
+~~~
+*/
+const fn lots(items: i64) -> i64 => items // 2
+";
+        for line in 6..=8 {
+            let patch = format!("@@ -{line} +{line} @@\n");
+            assert_eq!(lines_on(source, &patch)?, [6], "{patch}");
         }
-        pack(root, root, paths.join("\0").as_bytes(), |_| {
-            Ok(b"@@ -2 +2 @@\n".to_vec())
-        })?;
-        let changed = &read(root)?[Path::new(CHEAT_SHEET)];
-        let names = ["sheet.one::smoke", "sheet.two::smoke"].map(str::to_owned);
-        assert_eq!(changed.names, names.into());
+        // Prose, a fence that is only shown, and the declaration.
+        for line in [3, 5, 11, 14] {
+            let patch = format!("@@ -{line} +{line} @@\n");
+            assert!(lines_on(source, &patch)?.is_empty(), "{patch}");
+        }
+        Ok(())
+    }
+
+    /// TST-12, TST-14: a rejection's annotation is part of its case, whether a
+    /// declaration or a test owns it. A test that lost one is to pass.
+    #[test]
+    fn an_edited_rejection_is_packed_with_its_annotation() -> Result<()> {
+        let source = "\
+module m
+# expect-error(type, \"type.mismatch\")
+const fn wrong() -> i64 => true
+
+# expect-error(type, \"type.mismatch\")
+test refused { assert 1 }
+test beside { assert true }
+";
+        for (line, owner) in [(2, 3), (3, 3), (5, 6), (6, 6), (7, 7)] {
+            let patch = format!("@@ -{line} +{line} @@\n");
+            assert_eq!(lines_on(source, &patch)?, [owner], "{patch}");
+        }
+        assert!(lines_on(source, "@@ -4 +4 @@\n")?.is_empty());
+
+        let removed = "@@ -7 +6,0 @@\n-# expect-error(type, \"type.mismatch\")\n";
+        assert_eq!(lines_on(source, removed)?, [7]);
+        let comment = "@@ -7 +6,0 @@\n-# Another comment.\n";
+        assert!(lines_on(source, comment)?.is_empty());
+        Ok(())
+    }
+
+    /// TST-18: an annotated header owns its file, so that the tests in it are
+    /// no cases that a run could be asked for.
+    #[test]
+    fn a_rejected_file_is_one_case() -> Result<()> {
+        let source = "\
+# expect-error(module, \"module.duplicate_unnamed\")
+module m
+test inside { assert true }
+";
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("m.hgl");
+        fs::write(&file, source)?;
+        for line in 1..=3 {
+            let patch = format!("@@ -{line} +{line} @@\n");
+            let cases = cases_on(&file, "m.hgl", &changed::hunks(patch.as_bytes())?)?;
+            assert_eq!(cases.len(), 1, "{patch}");
+            assert_eq!(cases[0].kind, hgl_runner::CaseKind::Rejection);
+            assert_eq!(cases[0].selection, hgl_runner::CaseSelection::Always);
+            assert_eq!(cases[0].place.line, 2);
+        }
         Ok(())
     }
 

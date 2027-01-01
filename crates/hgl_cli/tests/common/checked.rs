@@ -33,13 +33,15 @@
 //! for each document.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
+use hgl_driver::case_outcome::Status;
+use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
+use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -1000,10 +1002,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
             path.ends_with("hgl.toml")
         }))
         .map(|(path, text)| (path, one_line(&text)))
-        .partition(|(path, _)| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(NOT_YET))
-        });
+        .partition(|(path, _)| is_not_yet(path));
     let shown_in = |sources: &[(PathBuf, String)], code: &str| {
         sources.iter().any(|(_, text)| stands_in(text, code))
     };
@@ -1045,119 +1044,172 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// which the target declines: one that comes to run is a problem, so
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
-    hgraph_tests(checked, scratch, &[], unexpected_results)
-}
-
-/// Runs the tests `names`, each `module::name`, in `files`, paths in the
-/// sources of `checked`, in a copy, and gives each that did not end as
-/// [`unmet_tests`] says. The commands of the document are not run.
-pub fn run_tests(
-    checked: &Checked,
-    scratch: &Path,
-    files: &[PathBuf],
-    names: &[&str],
-) -> Vec<String> {
-    let mut selection: Vec<&OsStr> = Vec::new();
-    for file in files {
-        selection.extend([OsStr::new("--test-path"), file.as_os_str()]);
-    }
-    for name in names {
-        selection.extend([OsStr::new("--test"), OsStr::new(name)]);
-    }
-    hgraph_tests(checked, scratch, &selection, |output| {
-        unmet_tests(output, names)
-    })
-}
-
-/// Runs `hgl test` with the arguments `selection` on hgraph, in a copy of the
-/// sources of `checked` made in `scratch`. Where `judge` finds a problem in what
-/// it prints, the whole output follows.
-fn hgraph_tests(
-    checked: &Checked,
-    scratch: &Path,
-    selection: &[&OsStr],
-    judge: impl FnOnce(&str) -> Vec<String>,
-) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", ".", "--target", "hgraph"])
-        .args(selection)
-        .current_dir(scratch)
-        .output()
-        .expect("the hgl binary runs");
-    let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let mut problems = judge(&output);
-    // A test that the target declines makes the status 2.
-    let declined = output.lines().any(|line| line.starts_with("not run "));
-    let expected = if declined { 2 } else { 0 };
-    if ran.status.code() != Some(expected) {
-        problems.push(format!("{}, not exit status {expected}", ran.status));
-    }
-    if problems.is_empty() {
-        return problems;
-    }
-    vec![format!(
-        "{}: {}\n{output}{}",
-        checked.name(),
-        problems.join("\n"),
-        String::from_utf8_lossy(&ran.stderr)
-    )]
-}
-
-/// The problem with `line`, of an executable test that passed in a source named
-/// `not_yet...`.
-fn runs_now(line: &str) -> String {
-    format!("`{line}`: it runs now, and the page says \"not yet\"")
-}
-
-/// What `output`, which `hgl test --target hgraph` prints, lacks of each test in
-/// `names`, each `module::name`, and each failure in it. A test is to pass. An
-/// executable one of a source named `not_yet...` is to be declined.
-pub fn unmet_tests(output: &str, names: &[&str]) -> Vec<String> {
-    let failed = output.lines().filter(|line| line.starts_with("FAILED"));
-    let mut problems: Vec<_> = failed
-        .map(|line| format!("`{line}`: it is to pass"))
-        .collect();
-    for name in names {
-        let not_yet = name.contains(&format!(".{NOT_YET}"));
-        let printed = |result: &str| {
-            let line = format!("{result}{name}");
-            output
-                .lines()
-                .any(|printed| printed == line)
-                .then_some(line)
-        };
-        let ran = printed("passed   executable  ");
-        if let Some(line) = ran.as_ref().filter(|_| not_yet) {
-            problems.push(runs_now(line));
-        } else if ran.is_none()
-            && printed("passed   rejection   ").is_none()
-            && !(not_yet && printed("not run  executable  ").is_some())
-        {
-            problems.push(format!("the test `{name}` did not pass"));
-        }
-    }
-    problems
-}
-
-/// The lines of `output`, what `hgl test --target hgraph` prints, that
-/// [`run_sources`] does not expect.
-pub fn unexpected_results(output: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut passed = 0;
-    for line in output.lines() {
-        let declined = line.starts_with("not run  executable ");
-        let ran = line.starts_with("passed   executable ");
-        let not_yet = line.contains(&format!(".{NOT_YET}"));
-        passed += usize::from(ran);
-        if line.starts_with("FAILED") || declined && !not_yet {
-            problems.push(format!("`{line}`: it is to pass"));
-        } else if ran && not_yet {
-            problems.push(runs_now(line));
-        }
-    }
-    if passed == 0 {
+    let ran = HglTest::run(scratch, &["--target=hgraph".to_owned()]);
+    let mut problems = ran.problems(checked);
+    let passed =
+        |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
+    if !ran.rows.iter().any(passed) {
         problems.push("no test passed".to_owned());
+    }
+    ran.explain(checked, problems)
+}
+
+/// Runs `cases` of the sources of `checked` on hgraph, in a copy made in
+/// `scratch`, and gives each that did not end as [`unexpected_results`] says.
+/// A rejection case that a declaration owns has no name to select it by, and
+/// each one in the files of `cases` runs (TST-14). The commands of the document
+/// are not run.
+pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
+    copy_directory(&checked.sources, scratch);
+    let is = |row: &CaseResult, case: &WrittenCase| {
+        row.kind == case.kind && row.site.place == case.place
+    };
+    let files: BTreeSet<&str> = cases.iter().map(|case| &*case.place.file).collect();
+    let mut arguments: Vec<_> = files
+        .iter()
+        .map(|file| format!("--test-path={file}"))
+        .collect();
+    let named: Vec<_> = cases
+        .iter()
+        .filter(|case| case.selection != CaseSelection::Always)
+        .collect();
+    if named.is_empty() {
+        arguments.push("--rejections-only".to_owned());
+    } else {
+        // The name of a documentation example counts those of its whole module
+        // (SDOC-9), so the command itself says what each case is called.
+        let mut listing = arguments.clone();
+        listing.push("--integration".to_owned());
+        let listed = HglTest::run(scratch, &listing);
+        let names: BTreeSet<_> = listed
+            .rows
+            .iter()
+            .filter(|row| named.iter().any(|case| is(row, case)))
+            .map(|row| format!("--test={}", identity(row)))
+            .collect();
+        // Without a name, a run would select every test of the files.
+        if names.is_empty() {
+            return listed.explain(checked, vec!["the sources list no such test".to_owned()]);
+        }
+        arguments.extend(names);
+    }
+    arguments.push("--target=hgraph".to_owned());
+    let ran = HglTest::run(scratch, &arguments);
+    let mut problems = ran.problems(checked);
+    for case in cases {
+        if !ran.rows.iter().any(|row| is(row, case)) {
+            let Place { file, line, .. } = &case.place;
+            problems.push(format!("the case at {file}:{line} did not run"));
+        }
+    }
+    ran.explain(checked, problems)
+}
+
+/// What one `hgl test` of a copy of a document's sources gave.
+struct HglTest {
+    /// The results of `--results-json`. None where the run was stopped. The
+    /// files are paths in the copy.
+    rows: Vec<CaseResult>,
+    status: ExitStatus,
+    /// What it printed, standard error last.
+    printed: String,
+}
+
+impl HglTest {
+    /// Runs `hgl test .` with `arguments` in `directory`.
+    fn run(directory: &Path, arguments: &[String]) -> HglTest {
+        let results = tempfile::tempdir().expect("a directory for the results");
+        let results = results.path().join("results.json");
+        let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .args(["test", ".", "--results-json"])
+            .arg(&results)
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .expect("the hgl binary runs");
+        let mut rows: Vec<CaseResult> = match fs::read(&results) {
+            Ok(rows) => serde_json::from_slice(&rows).expect("the results are JSON"),
+            Err(_) => Vec::new(),
+        };
+        for row in &mut rows {
+            // `.` is the root that the command was given.
+            let file = &mut row.site.place.file;
+            if let Ok(inside) = Path::new(&*file).strip_prefix(".") {
+                *file = inside.display().to_string();
+            }
+        }
+        let printed = [&ran.stdout, &ran.stderr].map(|text| String::from_utf8_lossy(text));
+        HglTest {
+            rows,
+            status: ran.status,
+            printed: printed.concat().replace("\r\n", "\n"),
+        }
+    }
+
+    /// Each result, and a status, that the run of `checked` is not to give.
+    fn problems(&self, checked: &Checked) -> Vec<String> {
+        let mut problems = unexpected_results(checked, &self.rows);
+        // A test that the target declines makes the status 2.
+        let declined = self.rows.iter().any(|row| row.outcome == Status::NotRun);
+        let expected = if declined { 2 } else { 0 };
+        if self.status.code() != Some(expected) {
+            problems.push(format!("{}, not exit status {expected}", self.status));
+        }
+        problems
+    }
+
+    /// `problems`, if there are any, with what the run printed.
+    fn explain(&self, checked: &Checked, problems: Vec<String>) -> Vec<String> {
+        if problems.is_empty() {
+            return problems;
+        }
+        vec![format!(
+            "{}: {}\n{}",
+            checked.name(),
+            problems.join("\n"),
+            self.printed
+        )]
+    }
+}
+
+/// The name that `--test` takes for a case (TST-14).
+fn identity(row: &CaseResult) -> String {
+    format!("{}::{}", row.site.module, row.site.name)
+}
+
+/// Whether the file at `path` of a cheat sheet's sources holds what the release
+/// refuses or cannot run. The name of the file says so, and not its module.
+fn is_not_yet(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(NOT_YET))
+}
+
+/// The results of a run of the sources of `checked` that are not as the
+/// document has them. Each case is to pass, but an executable one in a source
+/// of the cheat sheet named `not_yet...`: the target is to refuse that for a
+/// form that it does not write. A build that failed is no such refusal.
+pub fn unexpected_results(checked: &Checked, rows: &[CaseResult]) -> Vec<String> {
+    let cheat_sheet = checked.document == cheat_sheet().document;
+    let mut problems = Vec::new();
+    for row in rows {
+        let name = identity(row);
+        let not_yet = cheat_sheet
+            && row.kind == CaseKind::Executable
+            && is_not_yet(Path::new(&row.site.place.file));
+        let refused =
+            row.outcome == Status::NotRun && matches!(row.cause, Some(Cause::Unsupported(_)));
+        match (not_yet, row.outcome) {
+            (false, Status::Passed) => {}
+            (true, _) if refused => {}
+            (false, _) => problems.push(format!("`{name}`: it is to pass")),
+            (true, Status::Passed) => problems.push(format!(
+                "`{name}`: it runs now, and the page says \"not yet\""
+            )),
+            (true, _) => problems.push(format!(
+                "`{name}`: the target is to refuse a form of it, and it ended otherwise"
+            )),
+        }
     }
     problems
 }

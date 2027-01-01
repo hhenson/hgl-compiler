@@ -215,6 +215,16 @@ impl Hunk {
         (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
     }
 
+    /// The first line that now stands where the change removed or wrote text.
+    pub(super) fn after(&self) -> usize {
+        self.start + usize::from(self.count == 0)
+    }
+
+    /// The text that the change removed here.
+    pub(super) fn removed(&self) -> &str {
+        &self.removed
+    }
+
     /// Whether it writes a line from `first` to `last`, or deletes one between.
     pub(super) fn changes(&self, first: usize, last: usize) -> bool {
         if self.count == 0 {
