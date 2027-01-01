@@ -202,6 +202,52 @@ fn graphs_nested_100_deep_run() {
     );
 }
 
+/// FN-3, RUN-4. What the body of a test holds on the stack counts: with 10 MiB of the 16 in
+/// use the first graph fails, and with 2 MiB a few large ones are wired. Eight graphs of
+/// 256 KiB fit in what is left either way, so a check that misses the 10 MiB fails this
+/// test and does not end the process.
+#[test]
+fn the_stack_that_a_test_body_holds_counts() {
+    fn nest(wiring: &mut Wiring, calls: u32) {
+        let frame = [0_u8; 256 * 1024];
+        std::hint::black_box(&frame);
+        if calls > 0
+            && let Some(_graph) = wiring.enter_graph(at(calls))
+        {
+            nest(wiring, calls - 1);
+        }
+    }
+    fn holding<const BYTES: usize>(test: &mut Running<'_>) -> TestResult {
+        let held = [0_u8; BYTES];
+        std::hint::black_box(&held);
+        let ended = test.eval::<()>(1, |wiring| {
+            wiring.node::<Counts>(0, ());
+            nest(wiring, 8);
+        });
+        // The body holds it until here.
+        std::hint::black_box(&held);
+        ended
+    }
+    const HOLDING: &[Test] = &[
+        Test {
+            name: "demo::much",
+            body: holding::<{ 10 * 1024 * 1024 }>,
+        },
+        Test {
+            name: "demo::little",
+            body: holding::<{ 2 * 1024 * 1024 }>,
+        },
+    ];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("held", None, &["demo::much", "demo::little"], HOLDING));
+    // The outermost of the eight calls is at line 8.
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\nfailed 0 1 demo.hgl:8: graph.depth_limit, in build of `graph`\n\
+         start 1\npassed 1\n"
+    );
+}
+
 #[test]
 fn a_record_has_the_runs_of_each_test() {
     let all: Vec<_> = TESTS.iter().map(|test| test.name).collect();

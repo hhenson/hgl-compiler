@@ -9,7 +9,8 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_graph_runs_its_ordinary_code_once() {
     // `the_program_that_cargo_runs_is_written_whole` of `hgl_rust` checks the same file.
-    let source = include_str!("../../../tests/goldens/graph_code/graph_code.hgl");
+    let source =
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/graph_code/graph_code.hgl");
     let directory = scratch();
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);

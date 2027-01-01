@@ -139,7 +139,7 @@ mod wiring;
 pub use activity::Activity;
 pub use alarm::Alarm;
 pub use branch::{BranchResult, BranchWires};
-pub use config::{Bounds, RunConfig, Settings};
+pub use config::{Bounds, RunConfig, Settings, StackStart};
 pub use error::{CapturedError, Outcome};
 pub use failure::{Detail, Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};

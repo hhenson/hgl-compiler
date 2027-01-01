@@ -23,7 +23,7 @@ use std::slice;
 use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
-use crate::config::Settings;
+use crate::config::{Settings, StackStart};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -730,11 +730,14 @@ pub struct Wiring {
 const GRAPH_DEPTH_LIMIT: usize = 512;
 
 /// FN-3. Large fixed lists can use the stack long before the count runs out.
-/// Measure from the first active call, including any intervening branch frames.
+/// Measure from the start of the stack where the host gave it, and otherwise from the
+/// first active call, including any intervening branch frames.
 #[derive(Default)]
 struct GraphDepth {
     active: Cell<usize>,
     base: Cell<usize>,
+    /// Whether `base` is the start that the host gave.
+    given: bool,
 }
 
 /// FN-3. Leaving the call block releases its slot on every exit.
@@ -763,6 +766,9 @@ impl Wiring {
     /// A graph with no node, at these settings, as are the graphs wired inside it.
     /// Panics if the slots of a slab's blocks are no powers of two, or the first
     /// block has more than the most.
+    ///
+    /// The stack is counted from the first graph call. A host that may use much of it
+    /// before that gives its start to [`Wiring::on_stack`].
     ///
     /// ```standalone_crate
     /// #![forbid(unsafe_code)]
@@ -810,6 +816,20 @@ impl Wiring {
         }
     }
 
+    /// As [`Wiring::with`], on a thread whose stack starts at `start`. What the thread
+    /// uses before the first graph call counts against the half that calls may use
+    /// (FN-3, RUN-4), as on hgraph.
+    pub fn on_stack(settings: Settings, start: StackStart) -> Self {
+        Wiring {
+            depth: Rc::new(GraphDepth {
+                active: Cell::new(0),
+                base: Cell::new(start.address),
+                given: true,
+            }),
+            ..Self::with(settings)
+        }
+    }
+
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
     /// Keep the returned guard until the call finishes. However few the calls,
     /// they may use half of [`Settings::host_stack_bytes`], as on hgraph. The
@@ -821,7 +841,7 @@ impl Wiring {
         let marker = 0_u8;
         let here = std::ptr::from_ref(&marker).addr();
         let active = self.depth.active.get();
-        if active == 0 {
+        if active == 0 && !self.depth.given {
             self.depth.base.set(here);
         }
         let used = self.depth.base.get().abs_diff(here);
@@ -1236,6 +1256,48 @@ fn half_the_host_stack_bounds_graph_calls() {
     root.finish_child(&mut child);
     assert_eq!(root.failure().unwrap().code, "graph.depth_limit");
     assert!(root.enter_graph(at).is_none());
+}
+
+/// FN-3, RUN-4. Where the host gives the start of its stack, what it used before the first
+/// graph counts, in a child too. Without the start, only the calls themselves do.
+#[test]
+fn the_stack_in_use_before_the_first_graph_counts() {
+    #[inline(never)]
+    fn failed(mut wiring: Wiring, in_child: bool) -> Option<&'static str> {
+        let frame = [0_u8; 3 * 1024 * 1024];
+        std::hint::black_box(&frame);
+        let at = crate::Place {
+            file: "m.hgl",
+            line: 3,
+        };
+        if in_child {
+            let mut child = wiring.child(None);
+            drop(child.enter_graph(at));
+            wiring.finish_child(&mut child);
+        } else {
+            drop(wiring.enter_graph(at));
+        }
+        // The frame stays in use until here.
+        std::hint::black_box(&frame);
+        wiring.failure().map(|failure| failure.code)
+    }
+    let settings = |host_stack_bytes| Settings {
+        host_stack_bytes,
+        ..Settings::default()
+    };
+    // The thread has at least what each of the settings says, so none can end it.
+    let thread = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+    let wired = thread.spawn(move || {
+        let start = StackStart::here();
+        let (small, large) = (settings(4 * 1024 * 1024), settings(16 * 1024 * 1024));
+        let limit = Some("graph.depth_limit");
+        for in_child in [false, true] {
+            assert_eq!(failed(Wiring::on_stack(small, start), in_child), limit);
+            assert_eq!(failed(Wiring::on_stack(large, start), in_child), None);
+            assert_eq!(failed(Wiring::with(small), in_child), None);
+        }
+    });
+    wired.unwrap().join().unwrap();
 }
 
 /// FN-3, RUN-4. Wiring that is told no stack may use 1 MiB, half of that of a thread as

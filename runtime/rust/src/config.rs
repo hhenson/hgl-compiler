@@ -5,6 +5,8 @@
 //!
 //! The engine's tuning figures stand here too, in [`Settings`].
 
+use std::marker::PhantomData;
+
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
 use crate::piece::{Fault, NodeDesc, Place};
@@ -46,6 +48,29 @@ impl Settings {
         Settings {
             host_stack_bytes: 2 * 1024 * 1024,
             ..Settings::default()
+        }
+    }
+}
+
+/// Where the stack of a thread starts (FN-3, RUN-4). Whoever makes the thread takes it first
+/// thing there, and gives it to [`crate::Wiring::on_stack`], so that what the thread already
+/// uses when a graph is wired counts too.
+#[derive(Clone, Copy, Debug)]
+pub struct StackStart {
+    /// An address, which is only measured from and never read through.
+    pub(crate) address: usize,
+    /// A raw pointer is not `Send`, so neither is this: it says nothing of another thread.
+    _of_thread: PhantomData<*const ()>,
+}
+
+impl StackStart {
+    /// The place in the stack where this is called.
+    #[inline(never)]
+    pub fn here() -> Self {
+        let marker = 0_u8;
+        StackStart {
+            address: std::ptr::from_ref(&marker).addr(),
+            _of_thread: PhantomData,
         }
     }
 }
