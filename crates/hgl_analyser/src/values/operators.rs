@@ -46,7 +46,7 @@ use super::fit::{
 };
 use super::held::null_is_omission;
 use super::inference::{ExplicitGenerics, generic_value_place, mentions, tuple_pack_bindings};
-use super::lifting::contextual_type_is_pending;
+use super::lifting::{contextual_type_is_pending, walk_settling};
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;

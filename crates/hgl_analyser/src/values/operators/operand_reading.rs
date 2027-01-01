@@ -403,7 +403,7 @@ impl<'a> Typer<'a> {
         replaying: bool,
     ) -> bool {
         let mut pending = false;
-        argument.walk(&mut |value| {
+        walk_settling(argument, &mut |value| {
             if pending {
                 return;
             }
@@ -414,7 +414,10 @@ impl<'a> Typer<'a> {
                     callee: Callee::Unread,
                     ..
                 } if open(&value.ty) => false,
-                ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::Call { .. } => {
+                ExprKind::Local(_)
+                | ExprKind::Narrowed(_)
+                | ExprKind::Call { .. }
+                | ExprKind::Captured { .. } => {
                     !whole(&value.ty) || self.category(value) == ValueCategory::Unsettled
                 }
                 _ => false,

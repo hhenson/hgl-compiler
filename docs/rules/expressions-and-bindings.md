@@ -661,7 +661,7 @@ analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
 - In a hook or node condition, a struct bound distinguishes omission from payload nullability on `atomic<T>?` and `atomic<T?>?` (TYPE-9, TYPE-14, GEN-7d, FN-12, FN-20, #4196). To prove a concrete struct in the hook, bind the payload to the stated parent type, such as `let shape: Shape? = x`, and test `shape is Round` (condition 5, `atomic_null_tests`).
-- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868). A null test of a cast of a pack's entry is an ordinary `bool` in the declaration too (FN-19, #5277).
 
 lowering: partial
 
