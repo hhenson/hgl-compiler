@@ -6,6 +6,8 @@
 //! that [`super::label_values`] prepares. It is pure: it works out no value,
 //! types nothing and reports nothing. Its caller says what an answer means.
 
+use std::collections::HashMap;
+
 use hgl_diagnostics::Location;
 
 use crate::hir::LabelValue;
@@ -73,11 +75,20 @@ impl Named {
 pub(crate) trait SameLabel {
     /// Whether the two are known to be one value.
     fn same_label(&self, other: &Self) -> bool;
+
+    /// What finds an equal label with no search: two labels with a key are
+    /// one value where their keys are equal, and a label with a key is never
+    /// one value with a label without. `None` where only the comparison says.
+    fn key(&self) -> Option<LabelValue>;
 }
 
 impl SameLabel for LabelValue {
     fn same_label(&self, other: &Self) -> bool {
         self == other
+    }
+
+    fn key(&self) -> Option<LabelValue> {
+        Some(self.clone())
     }
 }
 
@@ -85,6 +96,10 @@ impl SameLabel for LabelValue {
 impl SameLabel for ConstantValue {
     fn same_label(&self, other: &Self) -> bool {
         self.equals(other) == Some(true)
+    }
+
+    fn key(&self) -> Option<LabelValue> {
+        None
     }
 }
 
@@ -133,6 +148,9 @@ pub(crate) struct Judgement<V> {
     /// The labels that are the first of their value, and the first that
     /// covers a value an earlier label has without covering it.
     first: Vec<(V, Location, Option<Named>)>,
+    /// Of each value with a key, its first label, and whether a label of it
+    /// covers ([`SameLabel::key`]).
+    by_key: HashMap<LabelValue, (Location, bool)>,
     repeats: Vec<(Location, Location)>,
     waiting: usize,
     /// Whether any label was given.
@@ -144,6 +162,7 @@ impl<V: SameLabel> Judgement<V> {
     pub(crate) fn new() -> Self {
         Judgement {
             first: Vec::new(),
+            by_key: HashMap::new(),
             repeats: Vec::new(),
             waiting: 0,
             labelled: false,
@@ -156,18 +175,23 @@ impl<V: SameLabel> Judgement<V> {
         self.labelled = true;
         self.waiting += usize::from(label.waits);
         let value = label.value?;
-        let mut first = None;
-        let mut covers = label.named.is_some();
-        for (other, at, named) in &self.first {
-            if other.same_label(&value) {
-                first = first.or(Some(*at));
-                covers &= named.is_none();
-            }
-        }
+        let names = label.named.is_some();
+        // The first label of this value, and whether one of it covers.
+        let (first, covered) = if let Some(key) = value.key() {
+            let known = self.by_key.get(&key).copied();
+            let (at, covered) = known.unwrap_or((label.at, false));
+            self.by_key.insert(key, (at, covered || names));
+            (known.map(|_| at), covered)
+        } else {
+            let same = (self.first.iter()).filter(|(other, ..)| other.same_label(&value));
+            same.fold((None, false), |(first, covered), (_, at, named)| {
+                (first.or(Some(*at)), covered || named.is_some())
+            })
+        };
         if let Some(first) = first {
             self.repeats.push((label.at, first));
         }
-        if first.is_none() || covers {
+        if first.is_none() || names && !covered {
             self.first.push((value, label.at, label.named));
         }
         first

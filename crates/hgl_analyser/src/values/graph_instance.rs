@@ -1737,9 +1737,7 @@ fn check_control(
         let at = typer.env.declaration.at;
         let name = format!("`{}`", typer.env.declaration.name);
         let report = missing_return(at, &name, result);
-        if !typer.results.diagnostics.as_slice().contains(&report) {
-            typer.results.diagnostics.emit(report);
-        }
+        typer.results.diagnostics.emit(report);
     }
 }
 

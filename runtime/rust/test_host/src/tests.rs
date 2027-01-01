@@ -487,6 +487,8 @@ fn temporal_values_are_recorded_as_literals() {
         "@1970-01-02T09:30:00.000001Z"
     );
     assert_eq!(Recorded::text(&Some(at(morning))), "@1970-01-02T09:30Z");
+    assert_eq!(Recorded::text(&Some(date)), "@1970-01-02");
+    assert_eq!(Recorded::text(&Some(time(morning))), "@09:30");
     assert_eq!(Recorded::text(&None::<DateTime>), "null");
     assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
 }

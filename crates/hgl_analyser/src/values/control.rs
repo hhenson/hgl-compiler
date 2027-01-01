@@ -3080,10 +3080,7 @@ pub(crate) fn check_instance_switch_labels(
         };
         let judged = judge_switch(observed_labels(program, selector, cases, Knows::Instance));
         for (label, first) in judged.repeats() {
-            let report = duplicate_switch_label(*label, *first);
-            if !diagnostics.as_slice().contains(&report) {
-                diagnostics.emit(report);
-            }
+            diagnostics.emit(duplicate_switch_label(*label, *first));
         }
     });
 }

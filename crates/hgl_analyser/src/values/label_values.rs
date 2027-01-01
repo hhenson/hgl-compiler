@@ -12,7 +12,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::children;
 use super::operator_defaults::FieldDefaultReads;
-use super::switch_judge::{Coverage, Domain, Named, Observed, judge_switch};
+use super::switch_judge::{Coverage, Domain, Named, Observed, enum_members, judge_switch};
 use crate::hir::{self, Expr, ExprKind, LabelValue as Label};
 use crate::program::Program;
 use crate::type_facts::{mentions_any, type_has_instance_query};
@@ -28,20 +28,23 @@ pub(crate) enum Knows {
 }
 
 /// The labels of `cases` for the judge, each with its value worked out. A
-/// member of another enum than the selector's covers nothing.
+/// member of another enum than the selector's, or past its last, covers nothing.
 pub(super) fn observed_labels<'a>(
     program: &'a Program,
     selector: &'a Expr,
     cases: &'a [hir::Case],
     knows: Knows,
 ) -> impl Iterator<Item = Observed<Label>> + 'a {
+    let members = enum_members(program, &selector.ty).unwrap_or(0);
     cases.iter().map(move |case| {
         // A configured label can already have a value even if a skipped
         // operand names a parameter. Only one without a value waits.
         let value = case.resolved_label(program, knows);
         let named = match &value {
             Some(Label::Bool(side)) => Some(Named::Side(*side)),
-            Some(Label::Member(_)) if case.label.ty == selector.ty => Some(Named::Member),
+            Some(Label::Member(member)) if *member < members && case.label.ty == selector.ty => {
+                Some(Named::Member)
+            }
             _ => None,
         };
         let waits = knows == Knows::Declaration && settled_by_instance(&case.label, value.as_ref());
@@ -396,6 +399,17 @@ mod tests {
         let mut cases = cases(&of(0), &[Some(Label::Member(0)), Some(Label::Member(1))]);
         cases[1].label.ty = of(1);
         assert_eq!(covered(&program, &of(0), &cases, Knows::Instance), left(1));
+    }
+
+    /// CTRL-6: a position past the last member names none, so it does not
+    /// stand for the member left out.
+    #[test]
+    fn a_position_past_the_last_member_covers_nothing() {
+        let program = enums(&[2]);
+        let labels = [Some(Label::Member(0)), Some(Label::Member(2))];
+        for knows in [Knows::Declaration, Knows::Instance] {
+            assert_eq!(coverage(&program, &of(0), &labels, knows), left(1));
+        }
     }
 
     /// GEN-13: an instance reads the value of a label from the expression
