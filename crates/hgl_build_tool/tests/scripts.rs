@@ -395,13 +395,14 @@ fn a_selection_without_a_test_runs_every_rust_case() {
     };
     executable::publish_executable(
         &other.path().join("bin/cargo"),
-        br#"#!/bin/sh
+        r#"#!/bin/sh
 all="$*"
 case $all in
   *--list) printf 'tests::packs::two: test\ntests::generated::maps::one: test\n' ;;
   *--ignored*) echo "ran:${all##*--ignored}" ;;
 esac
-"#,
+"#
+        .as_bytes(),
         std::fs::Permissions::from_mode(0o755),
     );
     let script = "scripts/rust-cases-of-change";
