@@ -16,10 +16,10 @@ hgraph: done
 hgl-rust: partial
 
 - The shared text and byte cases check concatenation and text repetition, including
-  the negative-count failure. Text and byte storage and emission still wait.
+  the negative-count failure. Value code writes both.
 - The native table covers unzoned temporal arithmetic, including `date + time`,
-  shifts and differences, and duration arithmetic. Temporal emission and
-  zoned operations (V3b) still wait.
+  shifts and differences, and duration arithmetic, which value code and lifted calls
+  write. Zoned operations (V3b) still wait.
 
 ## OPS-2
 
@@ -124,7 +124,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The native table binds `date` to `datetime` and `datetime` to `date` through
-  UTC. Both directions have shared cases. Temporal emission still waits.
+  UTC. Both directions have shared cases.
+- Value code converts a member of an enum and a value of parts to `str` (FMT-5).
 
 ## OPS-5
 
@@ -158,15 +159,13 @@ hgraph: done
 
 hgl-rust: partial
 
-- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
-  remains open.
-- The temporal natives convert a date to UTC midnight and an instant to its
-  UTC date. The cases cover instants on both sides of the epoch. Temporal
-  emission still waits.
-- Writes the five infallible lifted conversions between `i64`, `f64` and
-  `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
-  integers and octets, and rounded conversions. The emitter still needs text,
-  byte, enum, nullable and result types for these other conversions.
+- Value code converts `i64`, `f64`, `bool`, `str`, `date` and `datetime`, decodes and
+  encodes UTF-8, and writes the text of an enum, a nullable, a list, a set, a dictionary
+  and a tuple. The five infallible conversions between `i64`, `f64` and `bool` also lift.
+- Shared cases test scalar text, UTC conversions on both sides of the epoch, UTF-8,
+  integers and octets, and rounded conversions.
+- Left: a `tenor`, an enum from and to `i64`, `f64` to `i64`, and integers from and to
+  `bytes`.
 
 ## OPS-7
 
@@ -187,8 +186,10 @@ hgl-rust: partial
   `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
   text. Shared cases also check `convert.invalid` for malformed UTF-8 and
   invalid integer and byte conversions. Tests check the unsigned overflow
-  message against pinned core. Emission still needs rounding, nullable, text,
-  byte, enum and result types.
+  message against pinned core.
+- Value code writes the conversions of a `str` to `i64`, `f64` and `bool` and of `bytes` to
+  `str`. The `result` keeps its error, and a read of it as T fails at the read.
+- Left: `rounding` and `nan`, and the conversions of an enum and of integers and `bytes`.
 
 ## OPS-8
 
@@ -205,8 +206,9 @@ hgl-rust: partial
 
 - The numeric and UTF-8 bodies distinguish `.error` result data from escaping
   `.fail` failures. The byte helpers honor size, byte order and signedness.
-  Emission still needs rounding, nullable NaN sentinels, text, byte and result
-  types, and the enum and configuration inputs for integer and byte conversions.
+- Value code writes `.error` and `.fail` of the conversions of text. A `.fail` fails at the
+  conversion.
+- Left: `rounding`, `nan`, `size`, `order` and `signed` in written code.
 
 ## OPS-9
 
@@ -236,8 +238,8 @@ hgraph: done
 hgl-rust: partial
 
 - The shared cases check unzoned arithmetic with range checking, ties rounded
-  to the even microsecond, and a date shifted from midnight. Temporal
-  emission and zoned arithmetic (V3b) still wait.
+  to the even microsecond, and a date shifted from midnight. Value code and lifted
+  calls write it. Zoned arithmetic (V3b) still waits.
 
 ## OPS-11
 

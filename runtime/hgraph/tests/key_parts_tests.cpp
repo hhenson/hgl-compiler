@@ -356,7 +356,7 @@ struct Nested {
     static Delta removal(const Option&) { return {{}, {"x"}}; }
     static Delta update(const Option& what) { return {{{"x", Scalars<Key>::update(what)}}, {}}; }
 };
-/// A set of such keys, and a dictionary of one.
+/// A set of such keys.
 template <class K>
 struct Members {
     using Schema = hgraph::TSS<K>;
@@ -366,17 +366,18 @@ struct Members {
     static Delta removal(const Option& what) { return {{}, {key_with<K>(what)}}; }
     static Delta update(const Option& what) { return {{key_with<K>(what)}, {}}; }
 };
-template <class K>
+/// A dictionary whose entry is of the form `Child`. A removal changes the entry and keeps it.
+template <class Child>
 struct Rows {
-    using Schema = hgraph::TSD<str, typename Members<K>::Schema>;
-    using Value = hglrt::dict<str, hglrt::set<K>>;
-    using Delta = hglrt::dict_delta<str, hglrt::set<K>>;
-    static Value value(const Option& what) { return {{"x", Members<K>::value(what)}}; }
-    static Delta removal(const Option& what) { return row(Members<K>::removal(what)); }
-    static Delta update(const Option& what) { return row(Members<K>::update(what)); }
+    using Schema = hgraph::TSD<str, typename Child::Schema>;
+    using Value = hglrt::dict<str, typename Child::Value>;
+    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
+    static Value value(const Option& what) { return {{"x", Child::value(what)}}; }
+    static Delta removal(const Option& what) { return row(Child::removal(what)); }
+    static Delta update(const Option& what) { return row(Child::update(what)); }
 
   private:
-    static Delta row(const typename Members<K>::Delta& change) {
+    static Delta row(const typename Child::Delta& change) {
         Delta made;
         made.updated.emplace(str{"x"}, change);
         return made;
@@ -397,22 +398,6 @@ struct Parted {
         Delta made;
         std::get<0>(made.updated) = i64{1};
         std::get<1>(made.updated) = members;
-        return made;
-    }
-};
-/// A dictionary whose entry is such a tuple.
-struct PartedRows {
-    using Schema = hgraph::TSD<str, Parted::Schema>;
-    using Value = hglrt::dict<str, Parted::Value>;
-    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
-    static Value value(const Option& what) { return {{"x", Parted::value(what)}}; }
-    static Delta removal(const Option& what) { return row(Parted::removal(what)); }
-    static Delta update(const Option& what) { return row(Parted::update(what)); }
-
-  private:
-    static Delta row(const Parted::Delta& change) {
-        Delta made;
-        made.updated.emplace(str{"x"}, change);
         return made;
     }
 };
@@ -563,19 +548,19 @@ TEST_CASE("an evaluation that takes a key out and back holds the right value (TY
     check_rewrites<Lists<Key>>();
     check_rewrites<Lists<Group>>();
     check_rewrites<Members<Key>>();
-    check_rewrites<Rows<Key>>();
+    check_rewrites<Rows<Members<Key>>>();
 }
 
 TEST_CASE("an evaluation that holds its writes keeps the same keys (TYPE-25.5, END-5, TIME-7)") {
     check_rewrites<Scalars<Key>, true>();
     check_rewrites<Scalars<Group>, true>();
     check_rewrites<Members<Key>, true>();
-    check_rewrites<Rows<Key>, true>();
+    check_rewrites<Rows<Members<Key>>, true>();
 }
 
 TEST_CASE("the parts that an evaluation holds keep the same keys (TYPE-25.5, END-5, TIME-7)") {
     check_rewrites<Parted, true>();
-    check_rewrites<PartedRows, true>();
+    check_rewrites<Rows<Parted>, true>();
     check_rewrites<PartedEntries, true>();
 }
 
@@ -606,9 +591,9 @@ TEST_CASE("a key inside an abstract struct is the one that last came (TYPE-1, TY
     check_rewrites<Scalars<Holder>>();
     check_rewrites<Lists<Holder>>();
     check_rewrites<Members<Holder>>();
-    check_rewrites<Rows<Holder>>();
+    check_rewrites<Rows<Members<Holder>>>();
     check_rewrites<Scalars<Holder>, true>();
-    check_rewrites<Rows<Holder>, true>();
+    check_rewrites<Rows<Members<Holder>>, true>();
 }
 
 TEST_CASE("the keys of a row that leaves and comes back are those that last came (TYPE-25.5, TIME-7)") {
