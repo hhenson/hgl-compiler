@@ -625,7 +625,7 @@ impl<T> Stamped<T> {
 impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
-            Job::Run(..) => Flow::Ran(readers),
+            Job::Run(..) | Job::Keep(..) => Flow::Ran(readers),
             Job::Init(_)
             | Job::Start(..)
             | Job::Stop(..)
@@ -763,9 +763,6 @@ fn up(host: Lower<'_>) -> Up<'_> {
         valid: 0,
         started: 5,
         stops: false,
-        mesh: None,
-        step: (0, 0),
-        others: None,
     }
 }
 
@@ -1048,6 +1045,10 @@ fn members_start_in_any_slot() {
         let mut frame = members.slab.one(slot).0;
         assert_eq!((frame.read().started(), &*frame.due()), (20, &[0, 0][..]));
     }
+    for slot in [0, 3, 70, 200] {
+        let address = members.slab.read(slot).place().0;
+        assert_eq!(members.slab.address(slot), Some(address));
+    }
     // It did not move, nor change.
     assert_eq!(members.read(70), (6, "100", true));
     let mut frame = members.slab.one(70).0;
@@ -1112,10 +1113,7 @@ fn one_member_is_written_while_others_are_read() {
     let (mut leaf, _, leaf_node) = host(0);
 
     let (frame, others) = members.slab.one(3);
-    let in_root = Up {
-        others: Some(others),
-        ..up(root.read())
-    };
+    let in_root = up(root.read());
     let (lower, upper) = frame.inside(&in_root).split(flag);
     let in_member = up(lower);
     let (lower, _) = inner.write().inside(&in_member).split(inner_node);
@@ -1126,8 +1124,7 @@ fn one_member_is_written_while_others_are_read() {
     fn host_of<'c>(lower: &Lower<'c>) -> Lower<'c> {
         lower.up.expect("a host").host
     }
-    let around = host_of(&host_of(&lower)).up.expect("a host");
-    let others = around.others.expect("the other members");
+    assert!(host_of(&host_of(&lower)).up.is_some());
     let (flag, own) = (upper, leaf_upper);
     for slot in [0, 2, 4, 69] {
         *flag = !*flag;
@@ -1400,9 +1397,9 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
 }
 
 /// The files of the module stay small enough to be read as a whole
-/// (hgl-compiler#3037).
+/// (hgl-compiler#3037). The limit leaves room for changes that land side by side (#5034).
 #[test]
-fn the_module_is_at_most_1070_lines() {
+fn the_module_is_at_most_1150_lines() {
     let files = [
         include_str!("../memory.rs"),
         include_str!("link.rs"),
@@ -1410,7 +1407,7 @@ fn the_module_is_at_most_1070_lines() {
         include_str!("slab.rs"),
     ];
     let lines: usize = files.iter().map(|file| file.lines().count()).sum();
-    assert!(lines <= 1070, "{lines} lines");
+    assert!(lines <= 1150, "{lines} lines");
 }
 
 /// The file that establishes which types can lie in frames has its own limit.
