@@ -45,6 +45,7 @@ use crate::{TARGET, codes};
 
 mod branches;
 mod lifted;
+mod list_traces;
 mod map_forms;
 mod maps;
 mod structs;

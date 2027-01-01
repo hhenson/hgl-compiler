@@ -372,6 +372,8 @@ pub(crate) struct ByKey {
 pub(crate) struct Template<K> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) join: Join,
+    /// Whether the keys are the positions of a list (MAP-6).
+    pub(crate) positional: bool,
     /// The graph of a member. Its ports are first the splits, then what the
     /// members read as a whole.
     pub(crate) plan: Arc<Plan>,
@@ -1319,7 +1321,12 @@ impl<K: Key, V: Stored> Host<K, V> {
             own.wakes = Wakes::new();
         }
         let settles = std::mem::take(&mut own.changed) && own.begun;
-        let news = if settles { out.settle() } else { News::None };
+        let mut news = if settles { out.settle() } else { News::None };
+        // TYPE-16. A change of size alone ticks a list that has a value.
+        if self.template.positional && news == News::Keys && out.valid() {
+            out.publish();
+            news = News::Value;
+        }
         let (keys, _) = out.inside().members();
         if settles {
             keys.publish();

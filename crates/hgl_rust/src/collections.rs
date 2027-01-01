@@ -21,7 +21,8 @@
 //!
 //! A dictionary of sets or of dictionaries of scalars ([`nested`]) is a connection of a
 //! graph that a `map` gives and another one splits. A node and a trace have no form for
-//! one yet, nor is there one for a set of anything but scalars or a list that grows.
+//! one yet, nor is there one for a set of anything but scalars. A list of scalars that
+//! grows ([`listed`]) is a connection of a graph too, with a trace, and no node has one.
 
 use hgl_analyser::{Program, Type};
 
@@ -91,9 +92,25 @@ impl Keyed {
     }
 }
 
-/// MAP-10. The Rust type of what a connection of `ty` carries, where that is a dictionary
-/// of sets or of dictionaries of scalars. `None` for any other type.
+/// TYPE-10. The Rust type of an element of `ty`, where that is a list of scalars that
+/// grows. The engine has the list as the dictionary of its positions (MAP-6).
+pub(crate) fn listed(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::List {
+            element,
+            size: None,
+        } => scalar_type(element).filter(|&element| element != CMP),
+        _ => None,
+    }
+}
+
+/// MAP-10. The Rust type of what a connection of `ty` carries, where only a graph has one:
+/// a dictionary of sets or of dictionaries of scalars, or a list that grows. `None` for
+/// any other type.
 pub(crate) fn nested(ty: &Type) -> Option<String> {
+    if let Some(element) = listed(ty) {
+        return Some(format!("::hgl_engine::Dict<i64, {element}>"));
+    }
     let Type::Dict { key, value } = ty else {
         return None;
     };

@@ -12,8 +12,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Generated code has the keyed form, over dictionaries and sets, of a function with a result or with none: one child graph, wired once (`hgl_rust`'s `graphs::maps` and `graphs::map_forms`, #4736, #5192). Tests: `maps_tests` and `generated::maps`.
-- Left: the forms by position.
+- Generated code has the keyed form, over dictionaries and sets, and the form by position, over lists of scalars that grow, of a function with a result or with none: one child graph, wired once (`hgl_rust`'s `graphs::maps` and `graphs::map_forms`, #4736, #5192). Tests: `maps_tests` and `generated::maps`.
+- Left: a list whose elements are no scalars.
 
 ## MAP-2
 
@@ -103,6 +103,11 @@ hgraph: done
 - The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
 - For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. The `positional_joins` test in `docs/cheat-sheet/options.hgl` covers all three over both `list<i64>` and `list<i64?>`.
 
+hgl-rust: partial
+
+- The engine has a list that grows as the dictionary of its positions, and `Wiring::map_positions` splits one to four of them, with each join. A change of size alone ticks a result that has a value (TYPE-16, #5192). Tests: `graph::map_forms`, the golden `map_lists`.
+- Left: lists of nullables and of what is no scalar.
+
 ## MAP-7
 
 analyser: done
@@ -129,7 +134,6 @@ hgl-rust: partial
 
 - Dictionary members see current splits in stop, including a key that
   arrived before a failure prevented the host from running (TIME-5, #3796).
-  Split growing lists remain open.
 - In generated code a key that comes starts a fresh child, one that goes stops it, and one that goes and comes back in one cycle keeps it. A cycle evaluates the children with something new only (TIME-3, #4736). Tests: `generated::maps`.
 
 ## MAP-8
@@ -144,8 +148,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps` and `map_forms`.
-- Left: lists.
+- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps`, `map_forms` and `map_lists`.
 
 ## MAP-9
 
@@ -166,8 +169,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The parameter that `key` names has the key, a scalar (#4736).
-- Left: positions.
+- The parameter that `key` names has the key, a scalar (#4736), or the position, an `i64` (#5192).
 
 ## MAP-10
 
@@ -200,7 +202,7 @@ hgl-rust: partial
 - The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
 - Generated code gives an entry for each child, with no value until the child gives one (#4736). A child that gives on an input as it is has a node that copies it. A result with parts is put together by a node, and its parts tick and lose their values alone (`Wiring::owned_parts`, #5192).
 - A function with no result runs in each child, and the map gives nothing (#5192).
-- Left: lists that grow as results, and a trace of a dictionary of sets or dictionaries.
+- Left: a trace of a dictionary of sets or dictionaries.
 
 ## MAP-11
 

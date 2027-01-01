@@ -1,4 +1,4 @@
-//! Writes a `map` over dictionaries and sets (MAP-1, MAP-2, MAP-5, MAP-9, MAP-10) and the
+//! Writes a `map` over dictionaries, sets and lists that grow (MAP-1, MAP-2, MAP-5, MAP-9, MAP-10) and the
 //! anonymous function that one can be given (FN-14, FN-17). Part of the hgl-rust
 //! transpiler.
 //!
@@ -18,7 +18,7 @@
 //! what all members share, or the key. An ordinary value is captured as any value of a
 //! closure is.
 //!
-//! A set is split as the dictionary of its members, and `keys` are the first split of a
+//! A list that grows is the dictionary of its positions (MAP-6). A set is split as the dictionary of its members, and `keys` are the first split of a
 //! left join, which no member reads. `map_forms` says what the types may be.
 
 use std::fmt::Write as _;
@@ -61,8 +61,9 @@ impl Writer<'_> {
         let member = self.member_graph(map, &form, first, depth);
         self.piece.engine.insert("Place");
         let made = format!(
-            "wiring.map(const {{ &::hgl_engine::NodeDesc {{ name: \"map\", at: {} }} }}, \
+            "wiring.{}(const {{ &::hgl_engine::NodeDesc {{ name: \"map\", at: {} }} }}, \
              ::hgl_engine::Join::{}, ({keys}{splits}), |wiring, ({no_keys}{splits})| {member})",
+            form.method,
             place(self.lowered, self.module, map.at),
             form.join,
         );

@@ -732,7 +732,7 @@ fn instance(value: i64) -> i64 => generic(value)
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
-            "21: the type `list<i64>`",
+            "21: a part of a connection",
         ]
     );
     assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));

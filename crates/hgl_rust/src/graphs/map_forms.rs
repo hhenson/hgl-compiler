@@ -22,7 +22,7 @@ use hgl_lower::wire::{Join, KeyedMap, MapSource};
 
 use super::structs::struct_of;
 use super::{CMP, scalar_type};
-use crate::collections::{Keyed, nested};
+use crate::collections::{Keyed, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
 
 /// The most connections that the engine splits in one `map`, its `keys` among them.
@@ -68,6 +68,8 @@ fn kept(ty: &Type) -> Option<&'static str> {
 pub(super) struct Form<'m> {
     /// The name of the engine's `Join`.
     pub(super) join: &'static str,
+    /// The method of the wiring: lists that grow have one of their own.
+    pub(super) method: &'static str,
     /// The Rust type of the keys.
     pub(super) key: &'static str,
     /// For each input that is split, the type of its entry and how that passes.
@@ -79,10 +81,8 @@ pub(super) struct Form<'m> {
 impl<'m> Form<'m> {
     /// The form of `map`. Where it is not written, what that is.
     pub(super) fn of(program: &Program, map: &'m KeyedMap) -> Result<Self, String> {
-        if map.positional {
-            return Err("a `map` over a list".into());
-        }
-        let mut key = None;
+        // MAP-6: the keys of a `map` over lists that grow are the positions.
+        let mut key = map.positional.then_some("i64");
         if let Some(keys) = &map.keys {
             let ty = &keys.binding.ty;
             let Some(Keyed::Set(of)) = Keyed::of(ty) else {
@@ -101,6 +101,12 @@ impl<'m> Form<'m> {
                 continue;
             };
             let ty = &from.binding.ty;
+            if let (Type::List { element, .. }, Some(scalar)) = (ty, listed(ty))
+                && scalar_type(&input.ty) == Some(scalar)
+            {
+                splits.push(Some((&**element, Passed::Whole(scalar.to_owned()))));
+                continue;
+            }
             let (of, value) = match ty {
                 // MAP-2: the dictionary that has each member as the entry of its key.
                 Type::Set(member) => (member, member),
@@ -124,6 +130,9 @@ impl<'m> Form<'m> {
             Some(gives) if !map.child.gives.is_empty() => {
                 let ty = gives.ty(&[]);
                 let value = match ty {
+                    Type::List { element, .. } => {
+                        listed(ty).map(|scalar| (element, Passed::Whole(scalar.to_owned())))
+                    }
                     Type::Dict { value, .. } => {
                         Passed::entry(program, value).map(|passed| (value, passed))
                     }
@@ -139,11 +148,16 @@ impl<'m> Form<'m> {
         let split = splits.iter().flatten().count() + usize::from(map.keys.is_some());
         if split > MOST_SPLITS {
             return Err(format!(
-                "a `map` over more than {MOST_SPLITS} dictionaries, sets and `keys`"
+                "a `map` over more than {MOST_SPLITS} collections, its `keys` among them"
             ));
         }
         Ok(Self {
             join: join(map, split)?,
+            method: if map.positional {
+                "map_positions"
+            } else {
+                "map"
+            },
             key: key.ok_or("a `map` with no dictionary and no `keys`")?,
             splits,
             gives,

@@ -14,7 +14,7 @@ use hgl_lower::statement::statement_at;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
-use crate::collections::{Entries, Keyed};
+use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, nullable_scalar};
 use crate::names;
 use crate::nodes::Code;
@@ -281,6 +281,7 @@ impl Writer<'_> {
                         Some(ty) if let Some(keyed) = Keyed::of(ty) => {
                             self.keyed_cells(cells, (ty, keyed), start)
                         }
+                        Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
                         Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                             self.expected_entries(cells, ty, start)
                         }
@@ -411,6 +412,9 @@ impl Writer<'_> {
             };
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
+        }
+        if let Some(element) = listed(&replayed.ty) {
+            return self.list_replay(replayed, element, start);
         }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
@@ -606,6 +610,9 @@ impl Writer<'_> {
         }
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
+        }
+        if let Some(element) = listed(ty) {
+            return super::list_traces::record(element);
         }
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);

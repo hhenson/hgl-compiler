@@ -121,7 +121,8 @@ own_cell!((), hgl_value_rules::compare::CmpResult);
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
-    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, SetEdit, SetRecord,
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
+    SetRecord,
 };
 use hgl_engine::composite::{Described, EntryParts, PartsRecord};
 use hgl_engine::types::Str;
@@ -242,6 +243,11 @@ recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_eng
 recorded_collection!(
     [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
     DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
+);
+
+recorded_collection!(
+    [V: hgl_engine::types::Value + Stored + PartialEq]
+    ListRecord<V>, ListEdit<V>, record_list::<V>
 );
 
 // Of a dictionary whose entries have parts, `D` has the names of these.

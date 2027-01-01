@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::slice;
 
 use crate::branch::{BranchResult, BranchWires};
-use crate::collections::{Collection, EntriesRecord, Held};
+use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
 use crate::composite::{Described, EntryParts, InPlace};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
@@ -974,6 +974,15 @@ impl Wiring {
         }
     }
 
+    /// The same for a list that grows, which is the dictionary of its positions.
+    pub fn record_list<V: Stored + Clone>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<Dict<i64, V>>() {
+            let held = HeldList(held);
+            let recorded = self.node::<RecordResult<Dict<i64, V>, HeldList>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// Takes the result, for a node that records it.
     fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
         let result = self.result.take()?;
@@ -1035,6 +1044,25 @@ impl<T: Collection> Observes<T> for Held {
 
     fn observe(&self, input: crate::In<'_, T>, now: crate::Time) -> Option<T::Record> {
         T::observe(input, self.at(now))
+    }
+}
+
+/// [`Held`], for a list that grows.
+struct HeldList(Held);
+
+registered! {
+    [] HeldList { Self(held) }
+}
+
+impl<V: Stored + Clone> Observes<Dict<i64, V>> for HeldList {
+    type Record = ListRecord<V>;
+
+    fn observe(
+        &self,
+        input: crate::In<'_, Dict<i64, V>>,
+        now: crate::Time,
+    ) -> Option<Self::Record> {
+        ListRecord::observe(input, self.0.at(now))
     }
 }
 

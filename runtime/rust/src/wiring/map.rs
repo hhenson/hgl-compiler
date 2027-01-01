@@ -266,6 +266,8 @@ struct HostOf<K, V> {
 struct Map {
     desc: &'static NodeDesc,
     join: Join,
+    /// Whether the keys are the positions of a list (MAP-6).
+    positional: bool,
     inner: Wiring,
 }
 
@@ -298,6 +300,7 @@ impl Map {
         let Map {
             desc,
             join,
+            positional,
             mut inner,
         } = self;
         let (mut splits, mut wholes, mut ports) = (Vec::new(), Vec::new(), Vec::new());
@@ -336,6 +339,7 @@ impl Map {
         let template = Template {
             desc,
             join,
+            positional,
             plan: Arc::new(plan),
             nested,
             splits: splits.into(),
@@ -435,6 +439,29 @@ impl Wiring {
         splits: S,
         inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
     ) -> Wire<Dict<S::Key, V>> {
+        self.hosted(desc, (join, false), splits, inner)
+    }
+
+    /// The same over lists that grow, each the dictionary of its positions, which gives
+    /// one (MAP-6). A member that starts or stops changes the size of the result, and that
+    /// alone is a tick of a list which has a value (TYPE-16).
+    pub fn map_positions<S: Splits<Key = i64>, V: Stored>(
+        &mut self,
+        desc: &'static NodeDesc,
+        join: Join,
+        splits: S,
+        inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
+    ) -> Wire<Dict<i64, V>> {
+        self.hosted(desc, (join, true), splits, inner)
+    }
+
+    fn hosted<S: Splits, V: Stored>(
+        &mut self,
+        desc: &'static NodeDesc,
+        (join, positional): (Join, bool),
+        splits: S,
+        inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
+    ) -> Wire<Dict<S::Key, V>> {
         let mut member = self.child(Some(TypeId::of::<S::Key>()));
         let entries = splits.split(&mut Ports { inner: &mut member });
         let split = member.ports().len();
@@ -462,6 +489,7 @@ impl Wiring {
             map: Cell::new(Some(Map {
                 desc,
                 join,
+                positional,
                 inner: member,
             })),
             place: HostPlace::new(uses.stops),

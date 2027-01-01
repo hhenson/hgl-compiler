@@ -166,23 +166,49 @@ fn sizes(xs: dict<str, dict<i64, i64>>) -> dict<str, i64> => map(size, xs)
     );
 }
 
+/// MAP-6, MAP-9: a list that grows is split by position, and each join has the shortest,
+/// the longest or the first.
+#[test]
+fn lists_are_split_by_position() {
+    let (text, said) = written(
+        "fn placed(key: i64, x: i64) -> i64 => key + x
+fn both(x: i64, y: i64) -> i64 => x + y
+fn listed(xs: list<i64>) -> list<i64> => map(placed, xs)
+fn longest(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .outer}(both, xs, ys)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "xs: Wire<::hgl_engine::Dict<i64, i64>>",
+            "wiring.map_positions(const",
+            "let member0 = wiring.key::<i64>();",
+            "Join::Outer, (member0, member1, ), |",
+        ],
+    );
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_maps_are_named() {
     let (_, said) = written(
         "fn same(x: i64) -> i64 => x
 fn five(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 => a + b + c + d + e
-fn listed(xs: list<i64>) -> list<i64> => map(same, xs)
 fn many(xs: dict<str, i64>) -> dict<str, i64> => map(five, xs, xs, xs, xs, xs)
 fn total(rows: dict<str, dict<i64, i64>>) -> i64 { when { return len(rows) } }
+fn long(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn rows(xs: list<i64>) -> list<list<i64, 2>> => map(pair, xs)
+fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
 ",
     );
     assert_eq!(
         said,
         [
-            "5: the type `list<i64>`",
-            "6: a `map` over more than 4 dictionaries, sets and `keys`",
-            "7: the type `dict<str, dict<i64, i64>>` of the input `rows`",
+            "5: a `map` over more than 4 collections, its `keys` among them",
+            "6: the type `dict<str, dict<i64, i64>>` of the input `rows`",
+            "7: the type `list<i64>` of the input `xs`",
+            "8: the type `list<list<i64, 2>>`",
         ]
     );
 }

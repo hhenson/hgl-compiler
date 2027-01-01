@@ -25,7 +25,9 @@ use crate::types::Value;
 use crate::views::{In, Out, Time};
 
 mod entries;
+mod listed;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
+pub use listed::{ListDelta, ListEdit, ListRecord};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]

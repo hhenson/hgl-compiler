@@ -133,6 +133,18 @@ fn map_forms_have_one_record_on_both_targets() {
     );
 }
 
+/// MAP-6, MAP-7, MAP-9, MAP-10, TYPE-16: over lists that grow and shrink, with state by
+/// position, the position, a shared input and each join. The test `map_lists_on_the_sdk`
+/// of `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn maps_over_lists_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/map_lists.hgl"),
+        include_str!("../../../tests/goldens/map_lists.txt"),
+    );
+}
+
 /// The other places of these forms: what a member gives on as it is, a captured struct and
 /// a literal set of keys (FN-14), in a branch and in a member, and a graph that fails as it
 /// is built and gives such a dictionary (ERR-17).
