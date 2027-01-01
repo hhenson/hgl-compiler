@@ -16,6 +16,7 @@ mod keyed;
 mod maps;
 mod nodes;
 mod ordinary;
+mod reductions;
 mod shapes;
 mod sinks;
 mod windows;

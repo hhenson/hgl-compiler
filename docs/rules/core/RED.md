@@ -6,9 +6,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired engine reduces dictionary values. Its ordered fold can
-  take different member and accumulator types. Native lists, sets and
-  reduction emission remain open.
+- Generated code reduces the values of a dictionary of scalars, and a list of a fixed size
+  whose members and result are scalars of any two types (`hgl_rust`'s `graphs::reductions`,
+  #5193). Tests: `reductions_tests`, `generated::reductions`, `reductions_on_the_sdk`.
+- Left: a list that grows, a set, and a struct or a collection as a member or a result.
 
 ## RED-2
 
@@ -24,8 +25,10 @@ hgl-rust: partial
 
 - Invalid positions drop out. A step starts fresh when both inputs
   return. The tree distinguishes no members, a value, waiting for a whole
-  input and a callback without a result. Nullable callbacks and generated
-  whole-input checks remain open.
+  input and a callback without a result.
+- In generated code the members are scalars, which are whole while they are valid, so no step
+  waits (#5193).
+- Left: a function that takes each position as null, and members that can be valid and not whole.
 
 ## RED-3
 
@@ -38,9 +41,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired tree groups by dictionary slot and combines values of
-  one type. Emitting the selected associative candidate and the fixed-list
-  fold remains open.
+- The tree over a dictionary groups by its slots. One change calls the function once a level at
+  most (`generated::reductions`, #5193).
+- Over a list of a fixed size lowering names what core's own fold combines
+  (`hgl_lower::wire::FixedFold`), and the engine folds with it in the order of the positions
+  (`Wiring::reduce_fixed`). Left: a nullable tree, and a list that grows.
 
 ## RED-4
 
@@ -55,9 +60,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Dictionary wiring takes a tree callback whose associativity and
-  commutativity the caller supplies. Set support and emitting the
-  analyser's choice remain open.
+- A dictionary is reduced by the candidate that the analyser chose, with a value function, a
+  node or a graph (#5193). Left: sets.
 
 ## RED-5
 
@@ -79,9 +83,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The ordered fold uses dictionary keys as list positions. It waits for
-  the required seed and recomputes from the first changed position. Native
-  list storage and emission of the ordered candidate remain open.
+- Over a list of a fixed size generated code folds from the seed, which it waits for, past the
+  positions without a value (`Wiring::reduce_fixed_ordered`, #5193).
+- The engine's fold by hand over a list that grows uses dictionary keys as positions. Left:
+  that list as a connection.
 
 ## RED-6
 
@@ -94,7 +99,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The tree uses its supplied identity only when no valid member
-  remains. Emitting the identity from the selected call remains open.
+  remains. It can be a constant, a connection, or a connection that can be null, whose null
+  counts as none given (#5193).
 
 ## RED-7
 
@@ -104,9 +110,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The integer addition tests supply the laws and identity by hand.
-  Reading the operator declarations for emitted reductions, multiplication
-  and floating-point cases remain open.
+- The laws that `add_` and `mul_` declare select the tree over `i64` and `f64`, in
+  `generated::reductions` (#5193).
+- Left: `+` of collections.
 
 ## RED-8
 
@@ -116,9 +122,25 @@ hgraph: partial
 - `reduce` in value code runs as Core HGL. Target tests for the remaining value cases are pending (#2513).
 - The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
+hgl-rust: partial
+
+- A null identity of a tree in a graph counts as none given: written out, and as a connection
+  that is null or becomes so while no member is valid (`Wiring::present`, `generated::reductions`,
+  #5193).
+- Left: `reduce` in value code but where it has no member (`value_reduce_of_nothing_fails_in_a_test`),
+  and an ordered fold that starts from null.
+
 ## RED-9
 
 hgraph: partial
 
 - `child_sinks` checks that two fixed steps reading the same member connection each run their own sink (FN-3). The growing-list case checks print order.
 - Left: check step ranks for growing lists, sets and dictionaries.
+
+hgl-rust: partial
+
+- Over a dictionary the steps run in the one node of the reduction, a step after those whose
+  result it takes: in that node itself by a value function, and as child graphs by a node or a
+  graph (`hgl_engine`'s `fold`, #5193). Over a list of a fixed size each step is a selection in
+  the graph around.
+- Left: a list that grows, a set, and a reduction by a graph in a member of a mesh.
