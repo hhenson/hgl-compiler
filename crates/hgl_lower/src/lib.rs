@@ -104,6 +104,8 @@ pub mod selection;
 pub mod services;
 pub mod simple;
 mod sinks;
+#[cfg(any(test, feature = "test_hooks"))]
+pub mod sized_stack;
 pub mod statement;
 pub mod store;
 pub mod text;
