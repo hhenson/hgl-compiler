@@ -283,6 +283,67 @@ fn a_native_borrows_a_part_of_the_result() {
     }
 }
 
+/// FN-15, EXPR-2, ERR-17.3: a provider writes through the endpoint that it is
+/// given, so a call whose arguments are kept in order holds it by a reference
+/// that is not `const`, before the arguments after it. One that only reads has
+/// a `const` one (TIME-9).
+#[test]
+fn a_lent_output_kept_in_order_can_be_written() {
+    for (ty, body, view, writes) in [
+        (
+            "i64",
+            "out = 1\n        set_both(out, x // y, y // x)",
+            "out_",
+            true,
+        ),
+        (
+            "Row",
+            "out.a = 1\n        set_both(out.a, x // y, y // x)",
+            "::hglrt::child<0>(out_)",
+            true,
+        ),
+        (
+            "i64",
+            "out = 1\n        if seen(out, x // y, y // x) { out = 2 }",
+            "out_",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "module m\nstruct Row {{\n    a: i64\n    b: i64\n}}\n\
+             export fn priced(x: i64, y: i64) -> {ty} {{\n    inject out\n    \
+             when {{\n        {body}\n    }}\n}}\n"
+        );
+        let natives = "module core part lending\n\
+             export native const fn set_both(var target: endpoint<i64>, a: i64, b: i64)\n\
+             export native const fn seen(target: endpoint<i64>, a: i64, b: i64) -> bool\n";
+        // With source positions, and without them.
+        for named in [true, false] {
+            let emitted = super::emit_named(
+                &[("lending.hgl", natives), ("m.hgl", &source)],
+                &|name| {
+                    ["fn_set_both", "fn_seen"].contains(&name)
+                        || hgl_hgraph::runtime::provides(name)
+                },
+                named,
+            );
+            assert_eq!(emitted.reported, Vec::<String>::new(), "{body}");
+            let unit = emitted.module_cpp("m");
+            let (held, call) = if writes {
+                ("auto&& argument_", "::hglrt::fn_set_both(argument_")
+            } else {
+                ("const auto& argument_", "::hglrt::fn_seen(argument_")
+            };
+            let given = format!(" = {view};");
+            super::in_order(
+                &unit,
+                &[held, &given, "const ::hgraph::Int argument_", call],
+            );
+            assert_eq!(unit.contains("const auto& argument_"), !writes, "{unit}");
+        }
+    }
+}
+
 /// The C++ of the module `m` in `source`, which reports nothing: a program with a
 /// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
 /// names the case in a failure.
