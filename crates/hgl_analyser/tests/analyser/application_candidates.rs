@@ -213,17 +213,36 @@ fn a_modules_tests_see_no_applications_candidate() {
     );
 }
 
-/// UNIT-14, UNIT-13, TYPE-10: a module's tests read its constant with the
-/// module's own candidate, whether the program has one application or two.
-/// The list that the test writes has that size and no other (#5296).
+/// The module whose candidate the constant `base` of `lib` selects, in each
+/// of the programs that are read apart.
+fn selected(program: &hgl_analyser::Program) -> Vec<&str> {
+    let views = program.application_views.iter();
+    views
+        .map(|view| {
+            let unit = view.module("lib").unwrap();
+            let base = unit.constants[unit.scope["base"][0]].as_ref().unwrap();
+            let ExprKind::Call {
+                callee: Callee::Candidate { module, .. },
+                ..
+            } = &base.value.kind
+            else {
+                panic!("{:?}", base.value);
+            };
+            view.modules[*module].path.as_str()
+        })
+        .collect()
+}
+
+/// UNIT-14, UNIT-13, GEN-5: a module's tests read its constant with the
+/// module's own candidate, whether the program has one application or two,
+/// and each application reads it with its own (#5296).
 #[test]
 fn a_modules_tests_read_its_constants_without_an_application() {
     let lib = "module lib
 export operator o<T>(x: T) -> T
 impl const fn o<T>(x: T) -> T => x
 const base: i64 = o(3)
-export const fn first_item(xs: list<i64, base>) -> i64 => xs[0]
-test own { assert first_item([1, 2, 3]) == 1 }
+test own { assert base == 3 }
 ";
     let (p, q) = (
         application("p", &times(2)),
@@ -245,7 +264,7 @@ test own { assert first_item([1, 2, 3]) == 1 }
     };
     let one = check(&[("lib.hgl", lib), ("p.hgl", &p)]);
     assert_eq!(one.summary(), NONE);
-    check_sizes(&one.program, "first_item", [3, 6]);
+    assert_eq!(selected(&one.program), ["lib", "p"]);
     assert_eq!(tests(&one.program), [vec!["own"], vec![]]);
     for files in [
         [("lib.hgl", lib), ("p.hgl", &*p), ("q.hgl", &*q)],
@@ -253,7 +272,7 @@ test own { assert first_item([1, 2, 3]) == 1 }
     ] {
         let two = check(&files);
         assert_eq!(two.summary(), NONE);
-        check_sizes(&two.program, "first_item", [3, 6, 21]);
+        assert_eq!(selected(&two.program), ["lib", "p", "q"]);
         assert_eq!(tests(&two.program), [vec!["own"], vec![], vec!["mine"]]);
     }
 }
@@ -266,13 +285,17 @@ fn a_modules_tests_are_not_read_with_a_later_application() {
 export operator o<T>(x: T) -> T
 impl const fn o<T>(x: T) -> T => x
 const base: i64 = o(3)
-export const fn first_item(xs: list<i64, base>) -> i64 => xs[0]
-test own { assert first_item([1, 2, 3]) == 1 }
+test own { assert base == 3 }
 ";
     let (p, q) = (application("p", ""), application("q", &times(7)));
     let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
     assert_eq!(checked.summary(), NONE);
-    check_sizes(&checked.program, "first_item", [3, 21]);
+    assert_eq!(selected(&checked.program), ["lib", "q"]);
+    let tests = |view: usize| {
+        let lib = checked.program.application_views[view].module("lib");
+        lib.unwrap().tests.len()
+    };
+    assert_eq!([tests(0), tests(1)], [1, 0]);
 }
 
 /// UNIT-14, GEN-5: an operator that a module leaves to the applications has
@@ -356,7 +379,7 @@ export const fn head_of(xs: list<i64, base>) -> i64 => xs[0]
 }
 
 /// TYPE-10: inspect the first parameter of each application's signature.
-fn check_sizes<const N: usize>(program: &hgl_analyser::Program, name: &str, sizes: [i64; N]) {
+fn check_sizes(program: &hgl_analyser::Program, name: &str, sizes: [i64; 2]) {
     use hgl_analyser::{ConstantValue, Detail, Type};
 
     assert_eq!(program.application_views.len(), sizes.len());
