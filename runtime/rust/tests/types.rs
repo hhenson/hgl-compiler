@@ -287,7 +287,7 @@ value_struct! { struct Fix, 1, market::Fix { at: Time, seen: Vec<Option<DateTime
 #[test]
 fn a_temporal_part_has_a_literal_beside_its_text() {
     let day = Date::new(2026, 11, 22).unwrap();
-    let half_past = |micros| Time::from_micros(34_200_000_000 + micros).unwrap();
+    let half_past = |micros: i64| Time::from_micros(34_200_000_000 + micros).unwrap();
     let midnight = i64::from(day.days()) * 86_400_000_000;
     let seen = DateTime::from_micros(midnight + 34_200_000_000).unwrap();
     assert_eq!(seen.literal(), "@2026-11-22T09:30Z");
