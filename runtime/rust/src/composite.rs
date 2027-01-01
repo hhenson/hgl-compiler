@@ -24,7 +24,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Side, Spot, Stamped, Stored};
+use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, NEVER, Out, Stamp, Time, Write};
@@ -33,10 +33,12 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 mod entries;
 mod forms;
 mod rolled;
+mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
 pub use rolled::Rolled;
+pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in

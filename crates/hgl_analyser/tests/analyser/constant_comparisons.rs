@@ -332,9 +332,20 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         ("eq_<const forced: bool>(lhs: i64, rhs: i64)", false),
         ("eq_<const forced: bool = true>(lhs: i64, rhs: i64)", true),
         ("eq_<const n: i64>(lhs: i64, rhs: Tag<n>)", true),
+        // GEN-2b: the parameter that is left out does not say what `n` is.
+        (
+            "eq_<const n: i64>(lhs: i64, rhs: i64, extra: Tag<n>?)",
+            false,
+        ),
         (
             "eq_<const forced: bool>(lhs: i64, rhs: i64) requires forced == true",
             false,
+        ),
+        // The typing pass selects this one: see the test below.
+        (
+            "eq_<const forced: bool, const other: bool = true>(lhs: i64, rhs: i64) \
+             requires forced == other",
+            true,
         ),
     ] {
         let (head, requires) = match candidate.split_once(" requires ") {
@@ -368,6 +379,17 @@ test joined {{
             assert_eq!(found, NONE, "{text}");
         }
     }
+}
+
+/// GEN-3c, GEN-2d: the typing pass binds an omitted option from the default of
+/// another and selects the candidate, which GEN-6f.3 does not admit (#5805).
+/// While it does, a comparison of constants has to count such a candidate (#5792).
+#[test]
+fn an_equality_with_a_default_still_gives_an_omitted_option() {
+    let text = "operator op(x: i64) -> i64\n\
+         impl const fn op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a == b => a\n\
+         const fn used() -> i64 => op(1)\n";
+    assert_eq!(codes(text), NONE, "{text}");
 }
 
 /// GEN-8c: a part that waits for a generic parameter excuses no other part,
@@ -737,12 +759,49 @@ const HD: Holder = Holder(shape: D)
     );
 }
 
+/// The program that compares two `M` by a `compare_` of the body `body`, beside
+/// the module's `declared`, and its codes. It compares them outside the tests and,
+/// where there is a `candidate`, in a test beside another that declares it.
+fn compared_beside(declared: &str, body: &str, candidate: Option<&str>) -> (String, Vec<String>) {
+    let tests = candidate.map(|candidate| {
+        format!(
+            r#"
+test declares {{
+    impl const fn {candidate} -> CmpResult => .less
+    assert true
+}}
+test another {{
+    assert told<(M1 == M2)>()
+}}
+"#
+        )
+    });
+    let tests = tests.unwrap_or_default();
+    let text = format!(
+        r#"{SHARED}
+struct M {{
+    amount: i64
+    note: str
+}}
+{declared}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+{tests}"#
+    );
+    let found = codes(&text);
+    (text, found)
+}
+
 /// GEN-5, TST-1: a candidate that a test declares counts in every test of its
 /// module, inside the bodies they call too. A `compare_` body that it may
 /// change has no value there, and keeps the one it has outside the tests.
 #[test]
 fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
     let unknown = &["type/generic.argument_constant"][..];
+    let by_amount = "const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b";
     for (body, of_i64) in [
         ("lhs.amount <=> rhs.amount", unknown),
         ("by_amount(lhs.amount, rhs.amount)", unknown),
@@ -758,111 +817,66 @@ fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
         ),
     ] {
         for (scalar, expected) in [("i64", of_i64), ("str", &NONE[..])] {
-            let text = format!(
-                r#"{SHARED}
-struct M {{
-    amount: i64
-    note: str
-}}
-const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b
-impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
-const M1: M = M(amount: 1, note: "a")
-const M2: M = M(amount: 1, note: "b")
-const fn told<const same: bool>() -> bool => same
-const fn outside() -> Flag<true> => flag<(M1 == M2)>()
-test declares {{
-    impl const fn compare_(lhs: {scalar}, rhs: {scalar}) -> CmpResult => .less
-    assert true
-}}
-test another {{
-    assert told<(M1 == M2)>()
-}}
-"#
-            );
-            assert_eq!(codes(&text), expected, "{text}");
+            let candidate = format!("compare_(lhs: {scalar}, rhs: {scalar})");
+            let (text, found) = compared_beside(by_amount, body, Some(&candidate));
+            assert_eq!(found, expected, "{text}");
         }
     }
 }
 
 /// GEN-6f, TST-1: a candidate that a test declares changes no body whose calls
 /// cannot select it: one with a parameter or an option that they do not give and
-/// that has no default (#5792).
+/// that has no default. It changes one whose call gives what it needs (#5792). The
+/// module's own candidate takes `i64?`, so the test's is the more specific one.
 #[test]
-fn a_test_candidate_that_needs_more_changes_no_body() {
+fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
     let unknown = &["type/generic.argument_constant"][..];
     let none = &NONE[..];
-    for (candidate, expected) in [
-        ("compare_(lhs: i64, rhs: i64, forced: bool)", none),
-        ("compare_{forced: bool}(lhs: i64, rhs: i64)", none),
-        ("compare_<const forced: bool>(lhs: i64, rhs: i64)", none),
-        ("compare_(lhs: i64, rhs: i64, var forced: bool?)", none),
-        ("compare_(lhs: i64, rhs: i64, more: ...i64{1:*})", none),
-        ("compare_(lhs: i64, rhs: i64, forced: bool = true)", unknown),
-        ("compare_{forced: bool = true}(lhs: i64, rhs: i64)", unknown),
+    let plain = ("", "lhs.amount <=> rhs.amount");
+    let gives = (
+        "impl const fn compare_(lhs: i64?, rhs: i64?, forced: bool = false) -> CmpResult => \
+         .equivalent",
+        "compare_(lhs.amount, rhs.amount, forced: true)",
+    );
+    for (declared, body) in [plain, gives] {
+        let (text, found) = compared_beside(declared, body, None);
+        assert_eq!(found, NONE, "{text}");
+    }
+    for (of, needs, expected) in [
+        (plain, "(lhs: i64, rhs: i64, forced: bool)", none),
+        (plain, "{forced: bool}(lhs: i64, rhs: i64)", none),
+        (plain, "<const forced: bool>(lhs: i64, rhs: i64)", none),
+        (plain, "(lhs: i64, rhs: i64, var forced: bool?)", none),
+        (plain, "(lhs: i64, rhs: i64, more: ...i64{1:*})", none),
+        (plain, "(lhs: i64, rhs: i64, forced: bool = true)", unknown),
+        (plain, "{forced: bool = true}(lhs: i64, rhs: i64)", unknown),
         (
-            "compare_<const forced: bool = true>(lhs: i64, rhs: i64)",
+            plain,
+            "<const forced: bool = true>(lhs: i64, rhs: i64)",
             unknown,
         ),
+        (gives, "(lhs: i64, rhs: i64, forced: bool)", unknown),
+        (
+            gives,
+            "(lhs: i64, rhs: i64, forced: bool, extra: bool = true)",
+            unknown,
+        ),
+        // FN-8: one argument supplies one parameter, in either order.
+        (
+            gives,
+            "(lhs: i64, rhs: i64, forced: bool, extra: bool)",
+            none,
+        ),
+        (
+            gives,
+            "(lhs: i64, rhs: i64, extra: bool, forced: bool)",
+            none,
+        ),
     ] {
-        let text = format!(
-            r#"{SHARED}
-struct M {{
-    amount: i64
-    note: str
-}}
-impl const fn compare_(lhs: M, rhs: M) -> CmpResult => lhs.amount <=> rhs.amount
-const M1: M = M(amount: 1, note: "a")
-const M2: M = M(amount: 1, note: "b")
-const fn told<const same: bool>() -> bool => same
-const fn outside() -> Flag<true> => flag<(M1 == M2)>()
-test declares {{
-    impl const fn {candidate} -> CmpResult => .less
-    assert true
-}}
-test another {{
-    assert told<(M1 == M2)>()
-}}
-"#
-        );
-        assert_eq!(codes(&text), expected, "{text}");
+        let (declared, body) = of;
+        let (text, found) = compared_beside(declared, body, Some(&format!("compare_{needs}")));
+        assert_eq!(found, expected, "{text}");
     }
-}
-
-/// GEN-6f, TST-1: a candidate that needs a parameter does change a body whose
-/// call gives it (#5792). The module's own takes `i64?`, so the test's is the more
-/// specific one. The comparison has its value outside the tests.
-#[test]
-fn a_test_candidate_changes_a_body_that_gives_what_it_needs() {
-    let text = format!(
-        "{SHARED}{}",
-        r#"
-struct M {
-    amount: i64
-    note: str
-}
-impl const fn compare_(lhs: i64?, rhs: i64?, forced: bool = false) -> CmpResult => .equivalent
-impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
-    compare_(lhs.amount, rhs.amount, forced: true)
-const M1: M = M(amount: 1, note: "a")
-const M2: M = M(amount: 1, note: "b")
-const fn told<const same: bool>() -> bool => same
-const fn outside() -> Flag<true> => flag<(M1 == M2)>()
-"#
-    );
-    assert_eq!(codes(&text), NONE, "{text}");
-    let text = format!(
-        "{text}{}",
-        r#"
-test declares {
-    impl const fn compare_(lhs: i64, rhs: i64, forced: bool) -> CmpResult => .less
-    assert true
-}
-test another {
-    assert told<(M1 == M2)>()
-}
-"#
-    );
-    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
 }
 
 /// GEN-8c: a comparison inside a list has its value there.

@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use crate::program::{CollectionComparison, Equality, OperatorRef};
 use crate::test_candidates::operator_candidates;
-use crate::types::{Argument, Detail, Type};
+use crate::types::{Argument, Detail, Signature, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
@@ -620,38 +620,81 @@ fn may_take_call(
         .zip(public.candidate_parameters(taking))
         .collect();
     let further = |slot: &usize| !paired.iter().any(|(own, _)| *own == Some(*slot));
-    let fits = taking.parameters.iter().enumerate().all(|(slot, taken)| {
-        let from = match paired.iter().find(|(_, to)| *to == Some(slot)) {
-            Some((from, _)) => *from,
-            None => (selected.parameters.iter())
-                .position(|own| own.name == taken.name)
-                .filter(further),
-        };
-        (from.and_then(given).flatten()).is_none_or(|ty| may_take(program, &taken.ty, ty))
-    });
-    if !fits {
+    let fits = |from: usize, to: usize| {
+        let taken = &taking.parameters[to];
+        taken.pack.is_some()
+            || (given(from).flatten()).is_none_or(|ty| may_take(program, &taken.ty, ty))
+    };
+    let mut operands = paired.iter().filter_map(|(from, to)| from.zip(*to));
+    if !operands.all(|(from, to)| fits(from, to)) {
         return false;
     }
     let Some(of) = program.modules[other.0].declarations[other.1].owner else {
         return true;
     };
+    let takes_with = |names: &[&str]| {
+        let body = program.body_tree.owner(of);
+        crate::constant::takes_with(program, operator, (of, body), names)
+    };
     // A call names an option only where the candidate it selects, or the
-    // operator, declares it. Whether it gives one of these may not be known.
-    let options: Vec<_> = (selected.parameters.iter().enumerate())
-        .filter(|(slot, _)| further(slot) && given(*slot).is_some())
-        .map(|(_, parameter)| parameter)
+    // operator, declares it. Whether it gives a generic one is not known here.
+    let named: Vec<&str> = (public.parameters.iter().map(|own| own.name.as_str()))
+        .chain((public.generics.iter().chain(&selected.generics)).map(|own| own.name.as_str()))
         .collect();
-    // FN-8: one given by position, as to a pack, goes to a parameter of any name.
-    let placed = options.iter().any(|option| !option.configuration);
-    let others = (taking.parameters.iter()).filter(|own| placed && !own.configuration);
-    let names: Vec<&str> = (public.parameters.iter().chain(options).chain(others))
-        .map(|parameter| parameter.name.as_str())
-        .chain(
-            (public.generics.iter().chain(&selected.generics)).map(|generic| generic.name.as_str()),
-        )
+    let options: Vec<usize> = (0..selected.parameters.len())
+        .filter(|slot| further(slot) && given(*slot).is_some())
         .collect();
-    let body = program.body_tree.owner(of);
-    crate::constant::takes_with(program, operator, (of, body), &names)
+    let pack = |signature: &Signature| {
+        signature
+            .parameters
+            .iter()
+            .position(|own| own.pack.is_some())
+    };
+    if pack(public).is_some()
+        || (options.iter()).any(|slot| selected.parameters[*slot].pack.is_some())
+    {
+        // FN-8: the entries of a pack go to parameters of any name.
+        let others = (taking.parameters.iter()).filter(|own| !own.configuration);
+        let names = (options.iter().map(|slot| &selected.parameters[*slot])).chain(others);
+        let names = names.map(|own| own.name.as_str());
+        return takes_with(&named.into_iter().chain(names).collect::<Vec<_>>());
+    }
+    // FN-8: an argument with no name goes to the parameter in its position, and
+    // one with a name to that of its name. The typed call does not keep which
+    // had one, but those without come first. So each such split is tried, and
+    // in each an argument supplies one parameter.
+    let positions = |signature: &Signature| -> Vec<usize> {
+        let fixed = public.positional_parameters().count();
+        let further = signature.positional_parameters().skip(fixed);
+        further.map(|(slot, _)| slot).collect()
+    };
+    let (own, theirs) = (positions(selected), positions(taking));
+    let placed = own.iter().take_while(|slot| options.contains(slot)).count();
+    (0..=placed).any(|unnamed| {
+        let mut names = named.clone();
+        for &from in &options {
+            let position = own[..unnamed].iter().position(|slot| *slot == from);
+            let to = match position {
+                Some(position) => theirs.get(position).copied(),
+                None => {
+                    let name = &selected.parameters[from].name;
+                    names.push(name);
+                    (0..taking.parameters.len()).find(|slot| {
+                        taking.parameters[*slot].name == *name
+                            && !paired.iter().any(|(_, to)| *to == Some(*slot))
+                    })
+                }
+            };
+            match to.or_else(|| pack(taking)) {
+                Some(to) if fits(from, to) => names.push(&taking.parameters[to].name),
+                Some(_) => return false,
+                // More arguments than the candidate has positions for.
+                None if position.is_some() => return false,
+                None => {}
+            }
+        }
+        takes_with(&names)
+    })
 }
 
 /// Whether a parameter of the type `taken` may take a value of `given`. One
@@ -687,7 +730,7 @@ fn may_take(program: &Program, taken: &Type, given: &Type) -> bool {
 fn undecided(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
     )
 }
 

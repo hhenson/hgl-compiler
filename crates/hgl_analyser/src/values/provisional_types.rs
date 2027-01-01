@@ -335,8 +335,10 @@ impl Typer<'_> {
 /// or one with a part left open. A tuple that holds an open result reads
 /// as it is projected, so `(1, f(x))[1]` is still open (TYPE-18, GEN-7).
 fn still_open(projected: Type, read: &Type) -> Option<Type> {
-    let open =
-        projected != *read || projected.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    let open = projected != *read
+        || projected.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        });
     open.then_some(projected)
 }
 

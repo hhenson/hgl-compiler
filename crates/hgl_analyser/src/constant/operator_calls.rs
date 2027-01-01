@@ -295,14 +295,22 @@ pub(crate) fn takes_with(
                 }
             }
     };
-    let mut further = candidate.declaration.parameters.iter().skip(operands.len());
+    let declaration = &candidate.declaration;
+    let mut further = declaration.parameters.iter().skip(operands.len());
+    // GEN-2b: what the call gives, whose types may say what a generic is.
+    let inputs: Vec<&Binder> = (declaration.parameters.iter().enumerate())
+        .filter(|(slot, input)| packed || *slot < operands.len() || names(given, input))
+        .map(|(_, input)| input)
+        .chain((declaration.configuration.iter()).filter(|input| names(given, input)))
+        .chain((declaration.generics.iter()).filter(|input| names(given, input)))
+        .collect();
     (packed || further.all(supplied))
         && options_supplied(program, operator, (of, candidate), given) != Some(false)
-        && (candidate.declaration.generics.iter()).all(|generic| {
+        && (declaration.generics.iter()).all(|generic| {
             generic.policy != Policy::GenericValue
                 || names(given, generic)
                 || default_of(candidate, generic).is_some()
-                || may_resolve(program, (of, candidate), generic)
+                || may_resolve(program, (of, candidate), generic, &inputs)
         })
 }
 
@@ -327,22 +335,39 @@ fn names(given: &[&str], binder: &Binder) -> bool {
     (binder.name.as_ref()).is_none_or(|name| given.contains(&&*name.text))
 }
 
-/// GEN-2b, GEN-6f.3: whether something other than its name in a call may give
-/// the generic value parameter `generic` of `candidate` its value: a type that
-/// the signature writes with it, or a plain conjunct of the `requires` that
-/// equates it with another parameter. One that tests it against a constant, as
-/// `requires forced == true` does, gives an omitted option no value.
-fn may_resolve(program: &Program, (of, body): (OwnerId, &OwnerBody), generic: &Binder) -> bool {
+/// GEN-2b: whether something other than its name in a call may give the generic
+/// value parameter `generic` of a candidate its value: the type of one of the
+/// `inputs` that the call gives, the result's, or a plain conjunct of the
+/// `requires` that equates it with another generic parameter. The type of a
+/// parameter that the call leaves out says nothing.
+///
+/// GEN-6f.3 lets no `requires` give an omitted option its value. One that tests it
+/// against a constant, as `requires forced == true` does, gives none. The typing
+/// pass does bind `forced` by `requires forced == other`, also where `other` takes
+/// its default, and then selects the candidate (#5805). So that one counts here:
+/// without it a comparison would fold to a value that the selected candidate does not give.
+fn may_resolve(
+    program: &Program,
+    (of, body): (OwnerId, &OwnerBody),
+    generic: &Binder,
+    inputs: &[&Binder],
+) -> bool {
     let Some(name) = &generic.name else {
         return true;
     };
-    let declaration = &body.declaration;
-    let typed = (declaration.parameters.iter())
-        .chain(&declaration.configuration)
-        .chain(&declaration.generics)
-        .filter_map(|binder| binder.annotation)
-        .chain(body.root(Slot::Result))
-        .any(|used| generic_reads(program, (of, used)).any(|at| at.span == name.span));
+    // Whether the type of `binder` is written with the generic parameter `one`.
+    let writes = |binder: &Binder, one: &Binder| {
+        (binder.annotation.zip(one.name.as_ref())).is_some_and(|(used, name)| {
+            generic_reads(program, (of, used)).any(|at| at.span == name.span)
+        })
+    };
+    let given = |one: &Binder| inputs.iter().any(|input| writes(input, one));
+    // `n` of `<const n: i64, const xs: list<i64, n>>` follows from an input
+    // whose type says what `xs` is.
+    let typed = given(generic)
+        || (body.declaration.generics.iter()).any(|other| writes(other, generic) && given(other))
+        || (body.root(Slot::Result).into_iter())
+            .any(|used| generic_reads(program, (of, used)).any(|at| at.span == name.span));
     if typed {
         return true;
     }
