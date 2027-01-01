@@ -5517,7 +5517,7 @@ impl ConstantValue {
                 value
             }
             ConstantValue::Binary(operator, left, right) => {
-                placed_binary(self, (*operator, left, right), (given, descriptor), held)
+                placed_binary(self, (*operator, left, right), given, descriptor, held)
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
@@ -5583,10 +5583,8 @@ impl ConstantValue {
 fn placed_binary(
     whole: &ConstantValue,
     (operator, left, right): (BinaryOperator, &ConstantValue, &ConstantValue),
-    (given, descriptor): (
-        &dyn Fn(Location) -> Option<ConstantValue>,
-        &dyn Fn(&ConstantValue) -> ConstantValue,
-    ),
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
     held: bool,
 ) -> ConstantValue {
     // TYPE-8, OPS-2: reading an operand drops its mark, so a
