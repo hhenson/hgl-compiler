@@ -277,6 +277,13 @@ hgraph: done
 - A dynamic constructor whose number or name is no member's fails with
   `enum.no_member`.
 
+hgl-rust: partial
+
+- A member is its place and its name, on a connection and in value code. A node takes, keeps and
+  gives one, a branch gives one, and a test's trace and record have one (#5200).
+- Left: a member as a field of a struct on a connection, as a key, and as a `const` argument of a node or a
+  graph; a construction from a number or a name; and a lifted call over one.
+
 ## TYPE-8
 
 analyser: partial
@@ -880,7 +887,9 @@ hgl-rust: partial
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
 - Scalar wires and test traces carry nullable payloads, including a published null (#4692).
-- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
+- A branch gives a nullable scalar or enum. A connection of a `T` given for a `T?` is seen as
+  one, and a null written in a graph is published (TYPE-15, #5200).
+- Left: nullable composite interfaces, `not_null` and collection key checks.
 
 ## TYPE-15
 
