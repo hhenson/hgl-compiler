@@ -122,6 +122,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
+            "limits::tests::the_documented_table_is_this_one",
         ],
     },
     Check {
@@ -254,7 +255,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "emit::names::tests::an_operation_is_named_by_what_it_takes",
             "emit::reasons::tests::catalogues_match_their_refusal_sites",
-            "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
+            "runtime::tests::the_listed_enums_are_those_of_core_that_the_common_header_declares",
             "runtime::tests::the_library_declares_each_operation_the_target_says_it_does",
         ],
     },
@@ -595,7 +596,8 @@ test shared_more ... ok
     assert_eq!(passes, ["shared", "shared_more"]);
 }
 
-fn passed_name(line: &str) -> Option<&str> {
+/// The test that a line of libtest reports as passed.
+pub(crate) fn passed_name(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("test ")?
         .strip_suffix(" ... ok")

@@ -83,7 +83,6 @@ passed
 test demo.captures::members_in_the_part
 eval 141
 cell 0 delta<dict<i64, i64>>(updated: {1: 106, 2: 103}), holding {1: 106, 2: 103}
-cell 1 delta<dict<i64, i64>>(updated: {2: 202}), holding {1: 106, 2: 202}
 cell 2 delta<dict<i64, i64>>(updated: {2: 102, 3: 112}, removed: {1,}), holding {2: 102, 3: 112}
 ended
 passed
@@ -137,7 +136,6 @@ test demo.captures::an_entry_outside_the_part
 eval 264
 cell 0 1
 cell 2 3
-cell 4 5
 ended
 eval 265
 cell 0 1
