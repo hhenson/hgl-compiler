@@ -2130,7 +2130,7 @@ fn wired(step: const fn(i64) -> i64, x: i64) -> i64? =>
     }
 }
 
-/// ERR-7, RED-3, MAP-1, GEN-5: `.value` and `.error` are connections, so a
+/// ERR-7, RED-3, RED-5, MAP-1, GEN-5: `.value` and `.error` are connections, so a
 /// list written out with one in it selects the temporal candidate of `reduce`
 /// and `map`. The capture itself has no type, which the call does not await.
 #[test]

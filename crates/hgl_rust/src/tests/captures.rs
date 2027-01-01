@@ -97,39 +97,19 @@ fn a_branch_takes_one_connection_of_a_capture() {
     holds(&text, &[taken]);
 }
 
-/// ERR-7, RED-3, MAP-1: a part in a list written out is one of its connections, and the
-/// `reduce` or `map` over that list is wired in the graph around.
+/// ERR-7, RED-3, RED-5, MAP-1: a part in a list written out is one of its connections, and
+/// the ordered fold, the tree and the `map` over that list are wired in the graph around.
+/// The driver runs the same file: `generated::captures`.
 #[test]
 fn a_list_written_out_takes_a_part_of_a_capture() {
-    let (text, said) = written(
-        "fn dig(t: i64, d: i64) -> i64 { when { return t * 10 + d } }
-fn folded(x: i64) -> i64 {
-    let seen = capture(counted, x)
-    return reduce(dig, [seen.value, x], 0)
-}
-fn called(x: i64) -> i64 {
-    let seen = capture(counted, x)
-    return reduce(dig, [counted(seen.value), x], 0)
-}
-fn selected(c: bool, x: i64) -> i64 {
-    let seen = capture(counted, x)
-    return reduce(dig, [if c { seen.value } else { x }, x], 0)
-}
-fn added(x: i64) -> i64 {
-    let seen = capture(counted, x)
-    return reduce(add_, [seen.value, x], 0)
-}
-fn mapped(x: i64) -> list<i64, 2> {
-    let seen = capture(counted, x)
-    return map(counted, [seen.value, x])
-}
-",
-    );
+    let (text, said) = module(include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    ));
     assert_eq!(said, [""; 0]);
-    let ordered = text.matches("wiring.reduce_fixed_ordered(").count();
-    assert_eq!(ordered, 3, "{text}");
-    assert_eq!(text.matches("wiring.reduce_fixed(").count(), 1, "{text}");
-    holds(&text, &["fn mapped(", "seen.value"]);
+    let calls = |name: &str| text.matches(&format!("wiring.{name}(")).count();
+    assert_eq!(calls("reduce_fixed_ordered"), 6, "{text}");
+    assert_eq!(calls("reduce_fixed"), 1, "{text}");
+    assert_eq!(calls("each_position::<_, 2>"), 1, "{text}");
 }
 
 /// ERR-2 to ERR-5, ERR-15, ERR-17.3: in a value function a failure is that of its result,
