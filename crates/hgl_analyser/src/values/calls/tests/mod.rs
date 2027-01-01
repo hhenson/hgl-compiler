@@ -522,6 +522,50 @@ fn nested_operator_callbacks_read_each_body_once() {
     }
 }
 
+/// GEN-34, EXPR-5 (#1466): the cost of leaving a `map` callback's input
+/// types out, in readings of anonymous bodies. A candidate whose `requires`
+/// the inferred types do not meet reads no body, so nested callbacks cost no
+/// more than the same ones with their types written. At depths 1, 2, 4 and 8
+/// that was 4, 11, 31 and 95 readings against 15, 36, 84 and 204. Both grow
+/// with the square of the depth: twice the depth is at most four times the
+/// readings, where a body read twice at each level would be 16 times. The
+/// written counts are of #1466 as it was made, and hold the written form to
+/// them. What the written form cost before it is not measured here (#5702).
+/// #821's nesting curve is a separate measurement.
+#[test]
+fn inferred_map_callbacks_read_no_more_than_the_written_ones() {
+    let reads = |depth: usize, annotation: &str| {
+        let nested = (2..=depth).rev().fold("1".to_string(), |inner, level| {
+            format!("map(fn(x{level}{annotation}) => x{level} + {inner}, values)[0]")
+        });
+        let (diagnostics, _, _, reads) = check_with_read_counts(&format!(
+            "fn d(values: list<i64, 2>) -> list<i64, 2> => \
+             map(fn(x1{annotation}) => x1 + {nested}, values)\n"
+        ));
+        assert!(
+            diagnostics.as_slice().is_empty(),
+            "d={depth}{annotation}: {diagnostics:?}"
+        );
+        reads
+    };
+    let counts = [1usize, 2, 4, 8].map(|depth| (depth, reads(depth, ": i64"), reads(depth, "")));
+    assert!(
+        counts
+            .iter()
+            .all(|(_, written, inferred)| inferred <= written),
+        "(depth, written, inferred): {counts:?}"
+    );
+    assert!(
+        counts
+            .iter()
+            .zip([15, 36, 84, 204])
+            .all(|((_, written, _), recorded)| *written <= recorded),
+        "(depth, written, inferred): {counts:?}"
+    );
+    let [.., (_, _, half), (_, _, full)] = counts;
+    assert!(full <= 4 * half, "(depth, written, inferred): {counts:?}");
+}
+
 /// FN-4: a non-callback block operand that discards a temporal pair call
 /// and yields an ordinary tail value still selects the outer value overload.
 #[test]
