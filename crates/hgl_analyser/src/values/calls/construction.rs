@@ -1,6 +1,7 @@
 //! The construction of a struct: its fields and generic arguments against the
 //! declaration (TYPE-5, TYPE-3, GEN-2).
 
+use super::settling::has_tails;
 use super::*;
 use crate::declared::is_optional;
 use crate::program::Declaration;
@@ -279,6 +280,10 @@ impl<'a> Typer<'a> {
                 {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
+                    // GEN-2e, CTRL-10: a field that widens late gives the tails
+                    // of the others their place, also where no field is kept.
+                    pending.tails = !reopened.is_empty()
+                        && arguments.iter().any(|field| has_tails(&field.value));
                     pending.width = read.generics.iter().any(is_pack)
                         && self.modes.graph()
                         && !type_packs

@@ -46,6 +46,7 @@ pub enum Step {
 /// A part of an ordinary value: a field of a struct, a position of a tuple, the
 /// value that a dictionary has for a key (EXPR-7) or a property of a change (TYPE-16c). An element of a list is an
 /// [`Element`](super::Element).
+/// A property of a capability is one too (CAP-8).
 #[derive(Debug, Clone)]
 pub struct Member {
     /// The value that the part is read from.
@@ -139,6 +140,15 @@ impl Values<'_> {
         };
         if endpoint {
             return None;
+        }
+        // NATIVE-6, CAP-8. A property of a capability, by its place in the native type.
+        if let Selector::Field(property) = selector
+            && self.program.is_capability_type(&base.ty)
+        {
+            return Some(Member {
+                of: self.apart(base),
+                step: Step::Member(property),
+            });
         }
         if let (Type::Delta(of), Selector::Field(nth)) = (&base.ty, selector) {
             return Some(Member {

@@ -318,7 +318,7 @@ impl ForwardingInstance {
         {
             return None;
         }
-        let pack_inputs = program.call_pack_inputs(callee, signature, arguments);
+        let pack_inputs = program.call_pack_inputs(callee, callee.generics(), signature, arguments);
         if pack_inputs.iter().any(|entry| !known(&entry.ty)) {
             return None;
         }

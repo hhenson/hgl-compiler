@@ -206,7 +206,7 @@ impl GraphDestinations {
                     callee: Callee::Function { contextual, .. },
                     ..
                 } => !contextual.is_empty(),
-                ExprKind::Construct { pending, .. } => !pending.contextual.is_empty(),
+                ExprKind::Construct { pending, .. } => pending.rereads(),
                 _ => false,
             };
         });

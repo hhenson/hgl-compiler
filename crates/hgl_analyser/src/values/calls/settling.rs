@@ -24,6 +24,12 @@ pub(in crate::values) struct DependentValues {
     supplied: Vec<(usize, SourceUse)>,
 }
 
+/// CTRL-10: whether a field's `value` takes its type from tails, which
+/// `Typer::replay_widened_tails` can read again in the settled field.
+pub(super) fn has_tails(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. })
+}
+
 impl<'a> Typer<'a> {
     /// GEN-2b: [`Typer::check_inferred_values`] of a call that has settled
     /// as `resolved`, where nothing is reported of it since `before`.
@@ -601,7 +607,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, TYPE-5: reads each field kept with a construction again, in
-    /// written order (EXPR-2), once the type pack they share is settled. The
+    /// written order (EXPR-2), once the generic arguments they share are
+    /// settled, and the kept tails of the others (GEN-2e, CTRL-10). The
     /// other fields are fitted where the graph's destinations are.
     fn settle_fields(&mut self, value: &mut Expr) -> bool {
         let Expr {
@@ -701,16 +708,14 @@ impl<'a> Typer<'a> {
             let replayed = (pending.contextual.iter()).any(|source| source.position == position);
             if !replayed
                 && let Some(index) = argument.parameter
-                && matches!(
-                    argument.value.kind,
-                    ExprKind::Block { .. } | ExprKind::If { .. }
-                )
+                && has_tails(&argument.value)
             {
                 let place = field_value_type(&types[index]);
                 self.replay_widened_tails(&mut argument.value, &place);
             }
         }
         pending.contextual.clear();
+        pending.tails = false;
         true
     }
 
