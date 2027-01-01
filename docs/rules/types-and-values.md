@@ -82,6 +82,7 @@ analyser: partial
 
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
+- A nullable struct inside an atomic connection can widen to its nullable parent (TYPE-14, `dispatch`).
 - An `atomic<...>` of a struct is taken where an `atomic<...>` of an abstract struct it inherits from is expected; a candidate for the exact atomic, or a lifted one for the struct itself, outranks one for its parent, and nothing else inside a payload widens (GEN-5, #2375). A `?` that marks omission, on the argument or a parameter, is no part of that comparison (TYPE-14, #2532).
 
 lowering: partial
@@ -1011,7 +1012,7 @@ analyser: partial
 - Two applications of one struct that select different members of its pack are each checked for a stored `Type`, in either order, whatever stands before the selecting argument and with a type parameter still free (GEN-10c, TYPE-16, #4527). Test: `type_values::each_selected_member_of_a_tuple_delta_is_checked`.
 - The spelling is reserved only for type declarations and type parameters (`name.reserved` at the declared name). Ordinary value, callable, parameter and member names remain valid. GEN-13 inferred value parameters remain valid; a deferred type instance rejects at its declared parameter name with making-call context.
 - A cold operand retains the call-role rules of its source place (FN-3). A graph query of a temporal call retains its payload type and wires no call.
-- A deferred query captures the held type of an input read in a hook or node condition, including a non-null or proved struct type. An inferred alias uses the input's bounds and its own guards (FN-12, FN-20, ERR-12, ERR-14, EXPR-34, #4196).
+- Direct and deferred queries use the held type of an input read in a hook or node condition, including a non-null or proved struct type. An inferred alias uses the input's bounds and its own guards (FN-12, FN-20, ERR-12, ERR-14, EXPR-34, #4196).
 - Generic cold queries use the existing instance source reread with concrete inputs, so a newly selected operator result replaces the provisional type (GEN-7). Operand diagnostics still reject at the making call; no operand calls enter runtime HIR, including recursive calls and node/graph queries.
 - A membership trial resolves queries in tuple positions even when no signature contains a query. A constructor bound to a local keeps the types visible at the query, including the non-null type of a guarded local or parameter (ERR-12). Each member supplies its own generic arguments for these types (GEN-7 D2/D4, OPS-2, #1836).
 - A query captures the types of the locals it reads, and a local's type can hold an earlier capture. The type-size bound charges each captured type, including one in a list, a tuple or a type value, and is checked before copying. A substitution charges only the arguments its type names (`a_field_is_not_charged_an_argument_it_does_not_name`). Past it, the query keeps only its generic arguments and the instance reads it again (GEN-13, `chained_query_captures_stay_within_the_type_size_bound`, #1861).

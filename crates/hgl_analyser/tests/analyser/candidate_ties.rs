@@ -3937,18 +3937,28 @@ fn two_required_generic_options_can_tie() {
 
 const EIGHT_BOOLEAN_OPTIONS: &str = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
 
-/// GEN-3c, GEN-6h.2. The candidates infer opposite values of h.
-/// Supplying all eight options explicitly cannot expose the tie.
+/// GEN-6e.4, GEN-6f.3, GEN-6h.2: comparisons with constants test
+/// required options. Opposite guards on h cannot tie.
 #[test]
 fn equality_bound_options_leave_only_one_required_input() {
     let common =
         " requires b == true && c == true && d == true && e == true && f == true && g == true";
-    let yes = format!("{common} && h == true");
-    let no = format!("{common} && h == false");
-    let left = (EIGHT_BOOLEAN_OPTIONS, yes.as_str());
-    let right = (EIGHT_BOOLEAN_OPTIONS, no.as_str());
-    for (one, two) in [(left, right), (right, left)] {
-        check_guarded_tie(one, two, "a: false");
+    let supplied = "a: false, b: true, c: true, d: true, e: true, f: true, g: true";
+    for (one, two) in [(true, false), (false, true)] {
+        let declarations = format!(
+            "operator pick(x: i64) -> i64\n\
+             impl const fn pick<{EIGHT_BOOLEAN_OPTIONS}>(x: i64) -> i64{common} && h == {one} => 1\n\
+             impl const fn pick<{EIGHT_BOOLEAN_OPTIONS}>(x: i64) -> i64{common} && h == {two} => 2\n"
+        );
+        let checked = module(&format!(
+            "{declarations}const fn use_pick() -> i64 => pick{{a: false}}(1)\n"
+        ));
+        assert!(warnings(&checked).is_empty(), "{}", checked.report);
+        assert!(no_candidate(&checked), "{}", checked.report);
+        let accepted = module(&format!(
+            "{declarations}test picks {{\n    assert pick{{{supplied}, h: {one}}}(1) == 1\n    assert pick{{{supplied}, h: {two}}}(1) == 2\n}}\n"
+        ));
+        assert!(accepted.judged().is_empty(), "{}", accepted.report);
     }
 }
 

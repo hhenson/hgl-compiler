@@ -142,16 +142,23 @@ pub(super) fn header_constants<'a>(
         } else if diagnostics.has_errors() && !refused {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(
-                    program,
-                    &signature.generics,
-                    &default,
-                    ty,
-                    report,
-                    &|call| declared_arguments(program, call),
-                ) && !sink.as_slice().iter().any(|previous| {
-                    previous.code == report.code && previous.primary == report.primary
-                }) {
+                // FN-17d.3–4: a bare callback needs a binding even when
+                // the enclosing default is never used (GEN-2d).
+                let unresolved = report.rule == Some("FN-17")
+                    && report.code.as_str() == codes::GENERIC_UNRESOLVED;
+                if (unresolved
+                    || settled_operator_error(
+                        program,
+                        &signature.generics,
+                        &default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ))
+                    && !sink.as_slice().iter().any(|previous| {
+                        previous.code == report.code && previous.primary == report.primary
+                    })
+                {
                     sink.emit(report.clone());
                 }
             }

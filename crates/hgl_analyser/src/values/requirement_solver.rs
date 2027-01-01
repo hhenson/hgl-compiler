@@ -1034,6 +1034,7 @@ impl Solver {
         &self,
         frame: Option<AdmissionFrame>,
         candidate: (usize, usize),
+        testing_order: impl FnOnce(usize) -> bool,
     ) -> Option<bool> {
         let (current, outer) = self.requirements_testing.split_last()?;
         if frame? != self.admission_frame()? {
@@ -1042,6 +1043,11 @@ impl Solver {
         let earlier = outer
             .iter()
             .rposition(|test| test.candidate == Some(candidate) && test.same_inputs(current))?;
+        // GEN-47: this candidate already passed its guard. Let the
+        // repeated order test decide whether the comparison counts.
+        if testing_order(earlier + 1) && outer[earlier].same_requirement(current) {
+            return Some(true);
+        }
         // GEN-10g: a field path can return from a test or graph call
         // through a value-only lookup. These are distinct requirements.
         // Let the narrower lookup check the fields until repeat() sees
