@@ -1852,10 +1852,17 @@ const ROUND_LOT: LotSize = LotSize(size: 100)
 const ODD_LOT: LotSize = LotSize(size: 7)
 const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 
+# GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
+const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
+const fn lot_step<const Lot: LotSize>() -> i64 =>
+    sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
+
 test constants_in_types {
     assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
     assert sized_by<BOOK.legs[0].lots>(3) == 12
     assert weighted_lots<true, 0.5>() == 2.0
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert lot_step<ROUND_LOT>() == 10
+    assert lot_step<ODD_LOT>() == 1
 }
