@@ -47,6 +47,9 @@ test mean_of_fixed_size_lists {
 fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
     requires N != 0 => reduce(add_, fills)
 
+/** Total the distinct batch sizes currently offered. */
+fn offered_total(sizes: set<i64>) -> i64 => reduce(add_, sizes)
+
 # GEN-8c.3, EXPR-17 count both fees even with an unsized return type.
 const fn fees{base: i64}() -> list<i64> => [base, base + 1]
 fn net_fills(quantity: i64) -> list<i64, 2> => [for fee in fees{base: 1}(): quantity - fee]
@@ -54,6 +57,8 @@ fn net_fills(quantity: i64) -> list<i64, 2> => [for fee in fees{base: 1}(): quan
 # GEN-7b, RED-3: the nonempty size requirement admits the reduction without a seed.
 test totals_of_nonempty_batches {
     assert eval net_fills([10]) == [[9, 8]]
+    # RED-4, RED-7: each offered size contributes once, in any order.
+    assert eval offered_total(sizes: [{10, 25}, {25, 50}]) == [35, 75]
     assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
 }
 
@@ -281,6 +286,24 @@ fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
 
 test an_update_to_the_backup_does_not_publish_the_primary {
     assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
+}
+
+# FN-19, TIME-7, TIME-10: passing on a packed pair follows its designation.
+fn primary_pair<...As>(readings: ...As) -> list<i64, 2> {
+    when { return readings[0] }
+}
+
+fn route_primary_pair(use_backup: bool, primary: list<i64, 2>, backup: list<i64, 2>) -> list<i64, 2> {
+    let selected = if use_backup { backup } else { primary }
+    return primary_pair(selected)
+}
+
+test a_primary_pair_samples_the_quiet_backup {
+    assert eval route_primary_pair(
+        use_backup: [false, true, _],
+        primary: [[7, 11], _, _],
+        backup: [delta<list<i64, 2>>(updated: {0: 9}), _, _],
+    ) == [[7, 11], delta<list<i64, 2>>(updated: {0: 9}, removed: {1,}), _]
 }
 
 /** The reading that leads a batch. */

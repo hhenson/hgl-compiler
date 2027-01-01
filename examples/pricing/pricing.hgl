@@ -357,9 +357,22 @@ test one_skew_moves_every_instrument {
 }
 
 # TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
-fn live_quote(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+# TIME-1, TIME-7. Pass on each side as it arrives, even before the other is valid.
+fn relay_quote(q: Quote) -> Quote { when { return q } }
+fn live_quote(bid: f64, ask: f64) -> Quote => relay_quote(Quote(bid: bid, ask: ask))
 
 test the_quote_keeps_the_bid_when_the_ask_moves {
     assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
         [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
+}
+
+# OPS-2, FN-11, TIME-9: a quote with one side waits, and two nulls are equal.
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
 }

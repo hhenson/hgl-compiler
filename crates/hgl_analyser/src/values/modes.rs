@@ -4,8 +4,8 @@ use crate::body::Site;
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
-use super::Typer;
 use crate::hir::Hook;
+use crate::types::Type;
 
 /// The declaration whose initializer is being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,10 @@ impl CapturePlace {
 /// [`Position`], or set what a read begins with by a method named for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
+    /// GEN-8c: parts of a generic argument checked only for their types.
+    skipped: Option<Rc<[Location]>>,
+    /// TIME-7: only the expression directly published can pass on an input.
+    relay: Option<Rc<(Location, Type)>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
@@ -61,6 +65,8 @@ pub(super) struct Modes {
     query_payload: bool,
     /// Result tails of a dictionary entry with partial tuple context (EXPR-9, CTRL-10).
     inferred_tuple: Option<Rc<[Location]>>,
+    /// Inferred list reads whose context must come from the original place.
+    inferred_list_holes: Option<(Rc<[Location]>, bool)>,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
@@ -140,12 +146,25 @@ impl ArmAdmission {
     }
 }
 
-/// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
+/// One temporary position of [`Modes`], for [`super::Typer::with_position`]. Only
 /// this file can reach the field.
 pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
 
+impl<T> Position<T> {
+    /// Exchange this position with its saved value on entry and exit.
+    pub(super) fn swap(&self, modes: &mut Modes, saved: &mut T) {
+        std::mem::swap((self.0)(modes), saved);
+    }
+}
+
 /// The positions a reader can take for a time.
 impl Modes {
+    /// TIME-7: the publication site and the type of its target.
+    pub(super) const RELAY: Position<Option<Rc<(Location, Type)>>> =
+        Position(|modes| &mut modes.relay);
+    /// CTRL-10, EXPR-6: subtrees skipped in the current generic argument.
+    pub(super) const SKIPPED: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.skipped);
     /// Composition, or outside it (FN-3).
     pub(super) const GRAPH: Position<bool> = Position(|modes| &mut modes.graph);
     /// Value code, or outside it (GEN-5).
@@ -160,11 +179,15 @@ impl Modes {
     /// The call an `eval` takes (TST-5).
     pub(super) const EVALUATING: Position<bool> = Position(|modes| &mut modes.evaluating);
     /// The cold operand of `type(...)` (TYPE-18).
-    const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
-    const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
+    pub(super) const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    /// Whether a cold query may read a temporal payload (TYPE-18).
+    pub(super) const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
     /// A dictionary entry with partial tuple context (EXPR-9).
     pub(super) const INFERRED_TUPLE: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.inferred_tuple);
+    /// Context holes in tuple entries and whether the original place is unknown.
+    pub(super) const INFERRED_LIST_HOLES: Position<Option<(Rc<[Location]>, bool)>> =
+        Position(|modes| &mut modes.inferred_list_holes);
     /// A child endpoint being named (TIME-9).
     pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
     /// A value given to a `ref` result (FN-16).
@@ -214,6 +237,25 @@ impl Modes {
 
 /// What a reader asks of its modes.
 impl Modes {
+    /// TIME-7: no conversion takes place when an input is passed on.
+    pub(super) fn relays(&self, at: Location, input: &Type) -> bool {
+        self.relay.as_deref().is_some_and(|(site, place)| {
+            at == *site
+                && (input == place || matches!(place, Type::Nullable(inner) if input == &**inner))
+        })
+    }
+
+    /// EXPR-9: an instance cannot introduce duplicates in skipped braces.
+    pub(super) fn skipped(&self, at: Location) -> bool {
+        self.skipped.as_deref().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.file == at.file
+                    && part.span.start <= at.span.start
+                    && at.span.end <= part.span.end
+            })
+        })
+    }
+
     /// In composition (FN-3).
     pub(super) fn graph(&self) -> bool {
         self.graph
@@ -264,6 +306,14 @@ impl Modes {
         self.inferred_tuple
             .as_ref()
             .is_some_and(|tails| tails.contains(&at))
+    }
+
+    /// A marked position is read without a place, or with an unknown place
+    /// when the enclosing list's place is still unknown.
+    pub(super) fn inferred_list_hole(&self, at: Location) -> Option<bool> {
+        self.inferred_list_holes
+            .as_ref()
+            .and_then(|(positions, probing)| positions.contains(&at).then_some(*probing))
     }
 
     /// The child endpoint being named (TIME-9).
@@ -452,51 +502,5 @@ impl Modes {
     /// Ends what [`Modes::enter_pass`] began.
     pub(super) fn leave_pass(&mut self) {
         self.generating = false;
-    }
-}
-
-/// Owns the mutable reader until the saved position has been restored.
-struct PositionGuard<'read, 'a, T> {
-    typer: &'read mut Typer<'a>,
-    field: fn(&mut Modes) -> &mut T,
-    saved: T,
-}
-
-impl<T> Drop for PositionGuard<'_, '_, T> {
-    fn drop(&mut self) {
-        std::mem::swap((self.field)(&mut self.typer.modes), &mut self.saved);
-    }
-}
-
-impl Typer<'_> {
-    /// Reads with one temporary position. The guard restores the previous
-    /// position when it leaves scope, including during unwinding.
-    #[inline]
-    pub(super) fn with_position<T, R>(
-        &mut self,
-        Position(field): Position<T>,
-        position: T,
-        read: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let saved = std::mem::replace(field(&mut self.modes), position);
-        let guard = PositionGuard {
-            typer: self,
-            field,
-            saved,
-        };
-        // Reborrow the reader for the call so the guard still owns it on exit.
-        read(&mut *guard.typer)
-    }
-
-    /// Reads a cold operand outside any hook or initializer (TYPE-18).
-    pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
-        let payload = self.modes.hook().is_some() || self.modes.query_payload();
-        self.with_position(Modes::QUERY_PAYLOAD, payload, |typer| {
-            typer.with_position(Modes::TYPE_QUERY, true, |typer| {
-                typer.with_position(Modes::HOOK, None, |typer| {
-                    typer.with_position(Modes::INITIALIZER, None, read)
-                })
-            })
-        })
     }
 }

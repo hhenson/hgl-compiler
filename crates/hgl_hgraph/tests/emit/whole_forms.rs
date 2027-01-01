@@ -143,6 +143,31 @@ fn keyed(book: dict<str, list<Shape>>) -> list<i64> {
     }
 }
 
+/// TIME-1, TIME-9a.3, ERR-14 (#5189): a position of a row that a loop binds is a
+/// child, checked as it is read. An element of the row's structure alone would
+/// be an empty list, whatever the child holds.
+#[test]
+fn a_loop_selects_a_child_of_the_row_it_binds() {
+    let unit = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn first_size(grids: list<list<list<Shape>>>, at: i64) -> i64 {
+    when valid(grids) && valid(at) {
+        for grid in grids { return len(grid[at]) }
+        return 0
+    }
+}
+fn sizes(grids: list<list<list<Shape>>>, at: i64) -> list<i64> {
+    when valid(grids) && valid(at) { return [for grid in grids: len(grid[at])] }
+}
+"#,
+    );
+    let read = "::hglrt::structure(::hglrt::checked_structure_view(::hglrt::child(grid_hgl, ";
+    assert_eq!(unit.matches(read).count(), 2, "{unit}");
+    assert!(!unit.contains("::hglrt::structure(::hglrt::checked_structure_view(grid_hgl, "));
+}
+
 /// TYPE-16b: delta values have one endpoint. Their own delta is the
 /// entire held value, including for a delta embedded in a struct.
 #[test]
@@ -648,31 +673,34 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
 /// name. The application, or the test, that declares the struct registers it.
 #[test]
 fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
-    let emitted = emit(&[
-        (
-            "lib.hgl",
-            concat!(
-                "module lib\n",
-                "export abstract struct Shape { name: str }\n",
-                "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
-                "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
-                "test own {\n",
-                "    struct Local : Shape { size: i64 }\n",
-                "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
-                "}\n",
+    let emitted = super::emit_with(
+        &[
+            (
+                "lib.hgl",
+                concat!(
+                    "module lib\n",
+                    "export abstract struct Shape { name: str }\n",
+                    "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
+                    "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
+                    "test own {\n",
+                    "    struct Local : Shape { size: i64 }\n",
+                    "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
+                    "}\n",
+                ),
             ),
-        ),
-        (
-            "app.hgl",
-            concat!(
-                "application app\n",
-                "use lib::{Shape, wired}\n",
-                "struct Trade : Shape { size: i64 }\n",
-                "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
-                "eval sent()\n",
+            (
+                "app.hgl",
+                concat!(
+                    "application app\n",
+                    "use lib::{Shape, wired}\n",
+                    "struct Trade : Shape { size: i64 }\n",
+                    "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
+                    "eval sent()\n",
+                ),
             ),
-        ),
-    ]);
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
     let library = unit_of(&emitted, "mod-lib");
     assert!(library.contains("::hglrt::given_constant<"), "{library}");

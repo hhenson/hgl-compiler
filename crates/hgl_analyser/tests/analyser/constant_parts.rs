@@ -1772,8 +1772,8 @@ const fn from_inline() -> bool => build_it<Settings(width: 3, name: "z")>()
     assert_eq!(sizes, [ConstantValue::Int(1).key()]);
 }
 
-/// GEN-13: both spellings ask for one instance.
-fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_set::InstanceId {
+/// GEN-13: collect the instances made for a function in the case.
+fn specializations(checked: &Checked, name: &str) -> Vec<hgl_program::instance_set::InstanceId> {
     let program = &checked.program;
     let (module, declaration) = program
         .modules
@@ -1786,11 +1786,62 @@ fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_s
                 .map(|declaration| (module, declaration))
         })
         .expect("function declaration");
-    let instances = program.instances();
-    let [id] = instances.of_declaration((module, declaration)) else {
+    common::monomorphise(program);
+    program
+        .instances()
+        .of_declaration((module, declaration))
+        .to_vec()
+}
+
+/// GEN-13: both spellings ask for one instance.
+fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_set::InstanceId {
+    let instances = specializations(checked, name);
+    let [id] = instances.as_slice() else {
         panic!("expected one instance of {name}");
     };
     *id
+}
+
+/// GEN-13c, UNIT-13: inherited fields distinguish constants even when
+/// the declaration reader has already visited the exporting module.
+#[test]
+fn inherited_values_distinguish_instances_in_either_module_order() {
+    // Modules are read in path order, so put the exporter on each side of m.
+    for owner in ["a", "z"] {
+        let declarations = format!(
+            "module {owner}
+export abstract struct Base {{ id: i64 }}
+export struct Child: Base {{}}
+export const FIRST: Child = Child(id: 1)
+export const SECOND: Child = Child(id: 2)
+"
+        );
+        let calls = format!(
+            "module m
+use {owner}::{{Child, FIRST, SECOND}}
+const fn inspect<const X: Child>() -> i64 => X.id
+const fn both() -> i64 => inspect<FIRST>() + inspect<SECOND>()
+"
+        );
+        let checked = check(&[("types.hgl", &declarations), ("m.hgl", &calls)]);
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let mut keys = specializations(&checked, "inspect")
+            .into_iter()
+            .map(|id| {
+                checked.program.instance(id).key().generics[0]
+                    .text()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                format!("{owner}::Child(id: 1)"),
+                format!("{owner}::Child(id: 2)")
+            ]
+        );
+    }
 }
 
 /// GEN-8c, GEN-13: keep nested and inherited fields in the same slot order
@@ -1883,7 +1934,7 @@ const fn trigger() -> bool => build_it<{value}>()
 "#
         )
     };
-    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    // GEN-43, OPS-12, GEN-5: an unrelated overload cannot change core equality.
     let unrelated = r#"struct Quote { price: i64 }
 struct DifferentQuote { price: i64 }
 impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equivalent"#;

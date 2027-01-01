@@ -2,11 +2,10 @@
 //! use, including a group's origin, across calls to other readers and
 //! candidate trials.
 
-use super::Typer;
 use crate::body::terms::{
     Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Role,
 };
-use crate::body::{Site, Term, TokenSite, Use, walk};
+use crate::body::{Term, TokenSite, Use, walk};
 pub(super) use crate::written_use::{OperandUses, Written};
 
 /// The parts of a slice as they are written, in brackets or in a call.
@@ -40,44 +39,6 @@ impl<'w> WrittenSlice<'w> {
     /// is an `i64?` (EXPR-35).
     pub(super) fn is_step(&self, part: Written<'_>) -> bool {
         self.step.is_some_and(|step| step.site() == part.site())
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// ERR-7 and ERR-8: this application supplies the boundary's callable
-    /// and options. An application nested inside an argument does not.
-    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
-        self.modes.callable().is_some_and(|site| {
-            call.arguments()
-                .next()
-                .is_some_and(|(_, first)| first.site() == site)
-        })
-    }
-
-    /// EXPR-2: omit the callable already supplied by a capture.
-    pub(super) fn supplied<'b>(
-        &self,
-        call: Written<'b>,
-    ) -> impl Iterator<Item = (Option<&'b TokenSite>, Written<'b>)> + use<'b> {
-        let callable = self.modes.callable();
-        call.arguments()
-            .filter(move |(_, value)| callable != Some(value.site()))
-    }
-
-    /// The outermost site with the extent of `source`: the argument or the
-    /// statement an expression is the whole of (EXPR-2, CTRL-10). In
-    /// preorder it immediately precedes its child. A read of the
-    /// expression itself starts at its own site, [`Self::operation`].
-    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
-        let root = self.env.read_root();
-        source.map(|site| self.env.tree().outer_site(root, site))
-    }
-    /// The operation at an exact written occurrence, without unwrapping it.
-    /// ERR-7, TIME-1: an argument or statement can have exactly the same
-    /// span, but it has no argument list or base of its own.
-    pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
-        let value = self.env.program.at_site(site)?.own();
-        (value.body().term_site(value.used.term) == site.origin).then_some(value)
     }
 }
 
@@ -232,37 +193,6 @@ impl<'a> Written<'a> {
         let mut arguments = self.arguments();
         let (name, payload) = arguments.next()?;
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))
-    }
-}
-
-impl Typer<'_> {
-    /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
-    /// has already been reported and supplies no local value. ERR-14: the
-    /// name of a `let` that holds a whole input is that input.
-    pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
-        let local = self.name_use(node)?;
-        Some(self.held_input(local).unwrap_or(local))
-    }
-
-    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
-    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
-        match self.flow.locals()[local].holds? {
-            crate::hir::Held::Input(input) => self.flow.declared().get(&input).copied(),
-            crate::hir::Held::Child => None,
-        }
-    }
-
-    /// The local whose name is written, a `let` that holds a whole input
-    /// among them ([`Typer::held_input`]).
-    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
-        let crate::program::Binding::Local { at, kind } =
-            self.env.program.binding_of(node.owner, node.used)?
-        else {
-            return None;
-        };
-        self.flow.declared().get(at).copied().filter(|&local| {
-            !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
-        })
     }
 }
 

@@ -67,14 +67,15 @@ fn total(row: set<i64>?) -> i64 {
         else { return sum(row) }
     }
 }
-fn entry(row: dict<str, i64>?) -> i64 { when { if row != null { return row["a"] } } }
-fn first(row: list<i64>?) -> i64 { when { if row != null { return row[0] } } }
-fn unguarded(row: list<i64>?) -> i64 { when { return row[0] } }
+# TIME-1: `all_valid` admits the child, and a null is all valid (TIME-9).
+fn entry(row: dict<str, i64>?) -> i64 { when all_valid(row) { if row != null { return row["a"] } } }
+fn first(row: list<i64>?) -> i64 { when all_valid(row) { if row != null { return row[0] } } }
+fn untested(row: list<i64>?) -> i64 { when all_valid(row) { return row[0] } }
 test a_hook_reads_what_is_held {
     assert eval total([{1, 2}, null, {5,}]) == [3, -1, 5]
     assert eval entry([{"a": 4}, null, {"a": 6}]) == [4, _, 6]
     assert eval first([[4], null, [6]]) == [4, _, 6]
-    assert raises("value.null") { eval unguarded([null]) }
+    assert raises("value.null") { eval untested([null]) }
 }
 
 # TIME-9: a graph's child is the collection's own, and a null leaves it with no value.

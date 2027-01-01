@@ -4,6 +4,33 @@
 
 use super::*;
 
+/// GEN-3: a guard can be judged once its ordinary arguments, pack entries
+/// and the options it names are all known.
+fn guard_inputs_known(
+    taken: &TakenCandidate<'_>,
+    facts: &GuardFacts,
+    option_names: &[String],
+) -> bool {
+    let signature = &taken.signature;
+    let generics = &taken.generics;
+    let type_packs = &taken.type_packs;
+    // A pack's own argument says nothing of it: the
+    // types it takes are in `type_packs`.
+    let one = signature.generics.iter().zip(generics);
+    one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .all(|(_, given)| super::super::requirements::all_known(std::slice::from_ref(given)))
+        && type_packs.iter().all(|pack| {
+            pack.types
+                .iter()
+                .all(|ty| whole(ty) && !names_parameter(ty))
+        })
+        && option_names.iter().all(|name| {
+            facts.options.iter().any(|(option, _, value)| {
+                option == name && super::super::requirements::resolved_default_constant(value)
+            })
+        })
+}
+
 impl<'a> Typer<'a> {
     /// Whether a candidate as `taken` gives what the call asks: a success it
     /// guarantees, the group's reading, and the callback's signature.
@@ -366,26 +393,7 @@ impl<'a> Typer<'a> {
                 let option_names =
                     condition_option_names(self.env.program, &condition, &signature.parameters);
                 let constant = unvalued.filter(|why| *why != Unvalued::Option);
-                let known = || {
-                    // A pack's own argument says nothing of it: the
-                    // types it takes are in `type_packs`.
-                    let one = signature.generics.iter().zip(generics);
-                    one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-                        .all(|(_, given)| {
-                            super::super::requirements::all_known(std::slice::from_ref(given))
-                        })
-                        && type_packs.iter().all(|pack| {
-                            pack.types
-                                .iter()
-                                .all(|ty| whole(ty) && !names_parameter(ty))
-                        })
-                        && option_names.iter().all(|name| {
-                            facts.options.iter().any(|(option, _, value)| {
-                                option == name
-                                    && super::super::requirements::resolved_default_constant(value)
-                            })
-                        })
-                };
+                let known = || guard_inputs_known(taken, &facts, &option_names);
                 let own = (constant.is_some() || below.is_none() && !reported && known())
                     .then_some(Unjudged {
                         candidate: (module, declaration),

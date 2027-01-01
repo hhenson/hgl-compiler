@@ -166,12 +166,9 @@ enum DeferredRead {
 }
 
 /// True where a value of `ty`, a temporal input or a child of one, is
-/// read whole only where its `all_valid` holds. TIME-1: "A read of a
-/// struct, a tuple or a fixed list whole, `return quote`, requires
-/// `all_valid` of it ... A dictionary and an unsized list hold what they
-/// hold: a read of one whole requires its `valid` and no more." An
-/// `atomic<V>` holds whole values, and has no child (TYPE-9). A `V?` of such a
-/// V is asked the same: a published null is all valid (TIME-9).
+/// read whole only where its `all_valid` holds (TIME-1). A dictionary
+/// or unsized list needs only `valid`. An `atomic<V>` has no child
+/// (TYPE-9). A published null is all valid (TIME-9).
 pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
     matches!(
         of_nullable(ty),
@@ -222,6 +219,29 @@ impl<'a> Typer<'a> {
             return None;
         }
         Some(origin)
+    }
+
+    /// GEN-7q, EXPR-19: checking admission again does not turn a declared
+    /// presence check of a V? input into an operator call. The instance
+    /// may make the question mark mean only omission (TYPE-14).
+    pub(super) fn declared_optional_input(&self, value: &Expr) -> bool {
+        if self.reads_children()
+            && let Some(origin) = self.whole_input_origin(value)
+            && origin.entry.is_none()
+            && matches!(origin.steps.as_deref(), Some([]))
+            && let Some(index) = self.env.declaration_index()
+            && let Some(Detail::Callable(signature)) = self.env.module.details.get(index)
+            && let Some(parameter) = signature.parameters.get(origin.input)
+            && self
+                .env
+                .signature
+                .parameters
+                .get(origin.input)
+                .is_some_and(|input| input.at == parameter.at)
+        {
+            return matches!(&parameter.ty, Type::Nullable(inner) if matches!(**inner, Type::Parameter { .. }));
+        }
+        false
     }
 
     /// ERR-14, TYPE-12: a whole input has an empty path. Its aliases
@@ -1588,7 +1608,7 @@ impl<'a> Typer<'a> {
     /// standing at `at`, where nothing admits it (TIME-1: "one that is
     /// not admitted rejects (`payload.unguarded`)"). Where `whole`, the
     /// child is a struct, a tuple or a fixed list read whole, which only
-    /// its own `all_valid` admits (TIME-1: "`return rows[0]`, for `rows:
+    /// its own `all_valid` admits (TIME-1: "`var first = rows[0]`, for `rows:
     /// list<Quote, 2>`, requires `all_valid(rows[0])`, which
     /// `all_valid(rows)`, one level deep, does not give").
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
@@ -2946,14 +2966,8 @@ impl<'a> Typer<'a> {
             Some(Hook::Stop) => ("`stop` requires no input to be", "TIME-5"),
             None => return,
         };
-        // TIME-1: "A read of a struct, a tuple or a fixed list whole,
-        // `return quote`, requires `all_valid` of it ... Where such a
-        // read is seen when the program is compiled and `all_valid` does
-        // not admit it, it rejects (`payload.unguarded`)." TIME-4: "The
-        // guard of a whole read of a struct, a tuple or a fixed list ...
-        // is a test of `all_valid` of what it reads". TIME-9: `valid` of
-        // a collection "admits no child's read", and a whole read is one
-        // of every child.
+        // TIME-1, TIME-4: a whole read needs all_valid. Passing on the
+        // endpoint's delta only needs the input's admission (TIME-7).
         if is_packed
             && self.flow.present().iter().any(|fact| match fact {
                 Fact::DeferredPackGuard { pack, all_valid } => {

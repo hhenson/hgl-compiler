@@ -17,7 +17,7 @@ use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::env::Env;
 use super::list_extent::ListConstant;
-use super::modes::Modes;
+use super::modes::{Modes, Position};
 use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
@@ -75,6 +75,29 @@ impl OrderTests {
         self.active
             .iter()
             .any(|test| test.requirement_mark == depth)
+    }
+
+    /// GEN-47.1–2: a repeat through order conditions holds. A comparison
+    /// guard on the path leaves it out until the GEN-16f counted replay.
+    pub(super) fn repeat_refusal(&mut self, repeat: usize) -> Option<Location> {
+        let guard = self.active[repeat..].iter().find_map(|test| test.guard)?;
+        let test = &self.active[repeat];
+        if self.counted_repeat.as_ref() == Some(&test.operands) {
+            return None;
+        }
+        if self.counted_repeat.is_none()
+            && !self
+                .guard_repeats
+                .iter()
+                .any(|(seen, _, _)| seen == &test.operands)
+        {
+            self.guard_repeats.push((
+                test.operands.clone(),
+                guard,
+                test.requirement_mark.saturating_sub(self.requirement_base),
+            ));
+        }
+        Some(guard)
     }
 
     /// Keep a definite requirement verdict before any enclosing negation.
@@ -1018,4 +1041,50 @@ pub(super) enum Fact {
         path: Vec<WrittenStep>,
         proof: DeferredProof,
     },
+}
+
+/// Owns the mutable reader until the saved position has been restored.
+struct PositionGuard<'read, 'a, T> {
+    typer: &'read mut Typer<'a>,
+    field: Position<T>,
+    saved: T,
+}
+
+impl<T> Drop for PositionGuard<'_, '_, T> {
+    fn drop(&mut self) {
+        self.field.swap(&mut self.typer.modes, &mut self.saved);
+    }
+}
+
+impl Typer<'_> {
+    /// Reads with one temporary position. The guard restores the previous
+    /// position when it leaves scope, including during unwinding.
+    #[inline]
+    pub(super) fn with_position<T, R>(
+        &mut self,
+        field: Position<T>,
+        mut position: T,
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        field.swap(&mut self.modes, &mut position);
+        let guard = PositionGuard {
+            typer: self,
+            field,
+            saved: position,
+        };
+        // Reborrow the reader for the call so the guard still owns it on exit.
+        read(&mut *guard.typer)
+    }
+
+    /// Reads a cold operand outside any hook or initializer (TYPE-18).
+    pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let payload = self.modes.hook().is_some() || self.modes.query_payload();
+        self.with_position(Modes::QUERY_PAYLOAD, payload, |typer| {
+            typer.with_position(Modes::TYPE_QUERY, true, |typer| {
+                typer.with_position(Modes::HOOK, None, |typer| {
+                    typer.with_position(Modes::INITIALIZER, None, read)
+                })
+            })
+        })
+    }
 }
