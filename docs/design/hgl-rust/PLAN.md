@@ -145,8 +145,9 @@ The generated program still has to match hgraph.
 
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
-`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
-statement. A node now writes and invalidates one part, reads back its result and passes on an input.
+`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop
+and expression statement beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
+result and passes on an input.
 Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
@@ -171,7 +172,8 @@ function that is lent one, in a branch and in a member of a `map`, and they swit
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
 integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
-key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, and a capability of a source.
+key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, a capability
+of a source, and `scheduled()` in the first value of a cell.
 
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a

@@ -715,7 +715,7 @@ impl Writer<'_> {
     }
 
     /// Whether [`keep`](Self::keep) made a field of `local`.
-    pub(super) fn is_field(&self, local: LocalId) -> bool {
+    fn is_field(&self, local: LocalId) -> bool {
         let name = &self.locals[local];
         name.starts_with("self.") || name.starts_with("(*self.")
     }

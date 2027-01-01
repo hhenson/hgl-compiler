@@ -274,6 +274,61 @@ fn numbered(side: Side) -> i64 { when { return convert<i64>(side) } }
     }
 }
 
+/// FN-7, CTRL-5, CTRL-6: a hook runs a call for its effect, in a branch and in a block
+/// too, and a block that stands as a statement keeps its own scope.
+#[test]
+fn a_hook_runs_calls_and_blocks_as_statements() {
+    let (text, said) = module(
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"first\")
+        { let y = x + 1
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
+        switch x {
+            case 1: { write(\"fourth\") }
+            default: { return 0 }
+        }
+        return x
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
+/// says what woke the node. That is named where it stands, and no Rust is written for it.
+#[test]
+fn a_first_value_does_not_ask_what_woke_the_node() {
+    let (text, said) = module(
+        "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+fn doubled(x: i64) -> i64 { when { return x + x } }
+",
+    );
+    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    assert!(text.contains("fn doubled("), "{text}");
+    assert!(!text.contains("_timer_woke"), "{text}");
+}
+
 /// TIME-6: a cell is a field of the piece, made at each start from the settings and the
 /// cells before it. One of a type with no form is named where it stands.
 #[test]

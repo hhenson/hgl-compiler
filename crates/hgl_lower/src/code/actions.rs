@@ -1,9 +1,9 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value, Values, Waking};
+use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
-use hgl_analyser::LocalKind;
-use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::{LocalKind, Program};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -15,6 +15,17 @@ pub enum Effect {
     Drop,
     /// EXPR-18. Store the result in the first operand.
     Store(LocalId),
+}
+
+impl Effect {
+    /// FN-7. What follows a call of `callee` that stands as a statement.
+    pub(super) fn of(program: &Program, callee: &Callee) -> Self {
+        if callee.has_result(program) == Some(false) {
+            Self::Void
+        } else {
+            Self::Drop
+        }
+    }
 }
 
 /// TYPE-1. A compound call that can append in place.
@@ -56,22 +67,6 @@ pub enum Otherwise {
     Unmatched,
 }
 
-impl Values<'_> {
-    /// The plan of `expr`, which stands in a hook for its effect: a call, such as one
-    /// that asks a scheduler for a wake or writes to the store (FN-7, FN-15, TIME-8),
-    /// and an `activate` or a `passivate` (END-5). `None` for any other expression.
-    pub(super) fn performed(&self, expr: &Expr) -> Option<K> {
-        let gives = match &expr.kind {
-            ExprKind::Call { callee, .. } => callee.has_result(self.program) != Some(false),
-            _ => !matches!(self.waking(expr)?, Waking::Switch(..)),
-        };
-        Some(K::Do {
-            value: self.apart(expr),
-            effect: if gives { Effect::Drop } else { Effect::Void },
-        })
-    }
-}
-
 impl Lower<'_> {
     /// The first value of a `state` or a `cache` (TIME-5, TIME-6). As in
     /// [`hook_action`](Self::hook_action), no call in it is the one that the
@@ -87,9 +82,8 @@ impl Lower<'_> {
 
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
-    /// CTRL-12, TIME-6), what stands for its effect ([`Values::performed`]), and a write or
-    /// an `invalidate` of a part of `out` (TIME-7, END-11). `None` for another assignment of
-    /// `out` and for a binding of an endpoint.
+    /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
+    /// and a write or an `invalidate` of a part of `out` (TIME-7, END-11). `None` for another assignment of `out` and for a binding of an endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -141,16 +135,41 @@ impl Lower<'_> {
                 value,
                 ..
             } => self.values().part_write(place, value),
-            Stmt::Expr(value) => {
-                let values = self.values();
-                let cleared = values.invalidation(value);
-                cleared.or_else(|| values.performed(value))
-            }
+            Stmt::Expr(value) => self.values().effect_plan(value),
             _ => None,
         };
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
+    }
+
+    /// The plan of an expression that stands as a statement of a hook, the tail of
+    /// a block or a branch among them (FN-7, CTRL-5): it is evaluated, with its effects
+    /// and failures, and its value is dropped.
+    pub(super) fn hook_effect(&self, expr: &Expr) -> Option<K> {
+        if self.returns != super::Returns::Publishes {
+            return None;
+        }
+        // As in `hook_action`, no call in it is the one the target itself lowers.
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let action = match &expr.kind {
+            ExprKind::Call { callee, .. } => K::Do {
+                value: self.values().value(expr),
+                effect: Effect::of(self.program, callee),
+            },
+            ExprKind::Block { .. } => K::Do {
+                value: self.values().discarded_block(expr),
+                effect: Effect::Void,
+            },
+            _ => K::Do {
+                value: self.values().value(expr),
+                effect: Effect::Drop,
+            },
+        };
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        Some(action)
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`

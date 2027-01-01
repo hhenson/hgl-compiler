@@ -353,6 +353,11 @@ impl Writer<'_> {
                 if let [local] = inputs.as_slice()
                     && let Some(node) = self.node =>
             {
+                if self.starting {
+                    return Some(
+                        self.missing(value.at, "`is_active` in the first value of a cell"),
+                    );
+                }
                 let slot = node.inputs.iter().position(|input| input.local == *local)?;
                 if switches(node) {
                     Some(format!("self.{ACTIVITY}.is_active({slot})"))
@@ -384,6 +389,14 @@ impl Writer<'_> {
         let Some(node) = self.node else {
             return self.missing(at, "an endpoint question outside a node");
         };
+        // TIME-5. It is evaluated before the node has an evaluation.
+        if self.starting {
+            let asks = match waking {
+                Waking::Scheduled => "`scheduled()` in the first value of a cell",
+                Waking::Switch(..) => "a switched input in the first value of a cell",
+            };
+            return self.missing(at, asks);
+        }
         match waking {
             Waking::Scheduled if node.timer.is_some() && self.within == Within::Handler => {
                 TIMER_WOKE.to_owned()
