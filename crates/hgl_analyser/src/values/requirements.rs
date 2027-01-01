@@ -380,7 +380,7 @@ impl<'a> Typer<'a> {
         // The sizes of a branch that the declaration reads are held with the
         // rest of its body's ([`Program::judged_branches`]).
         if !instance && self.modes.judges_for_instances() {
-            program.judged_branches.borrow_mut().insert(site);
+            program.judge_branch(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
         if sized && instance && !self.branch_types_stand(site, &written, &within, &given) {

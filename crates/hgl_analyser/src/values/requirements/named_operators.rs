@@ -25,7 +25,9 @@ impl Typer<'_> {
         let options = &requirement.asking.options;
         let mut found = options_of_operator(public, options);
         let said = found.iter().any(Option::is_some);
-        let supplied = requirement_inputs(public, &requirement.operands, options);
+        let supplied = requirement
+            .asking
+            .candidate_inputs(public, &requirement.operands);
         from_place(public, arrow, &supplied, &mut found);
         let Requested { place, unfit, .. } =
             self.output_requested(operator, public, found, &supplied, said);
@@ -208,7 +210,10 @@ impl Typer<'_> {
     ) -> Option<Tested> {
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        self.requirement_read(call, &|node| {
+        // GEN-16b, GEN-8: infer a stated call's result in the declaring
+        // phase. A graph's atomic input can decide the whole result type.
+        let temporal = self.env.declaration_phase() == Some(Phase::Graph);
+        self.requirement_read(call, temporal, &|node| {
             let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
@@ -223,6 +228,7 @@ impl Typer<'_> {
     pub(super) fn requirement_read(
         &self,
         call: &SourceUse,
+        temporal: bool,
         type_at: &dyn Fn(&SourceUse) -> Option<Type>,
     ) -> Option<Tested> {
         let program = self.env.program;
@@ -242,10 +248,8 @@ impl Typer<'_> {
             module,
             declaration,
         };
-        // GEN-16b, condition 5: which kind of candidate the body's own
-        // requirement asks for says nothing of a use it states.
         let asking = self.asking(
-            (false, operator),
+            (temporal, operator),
             call,
             &type_at,
             Some((&operands, result.as_ref())),
@@ -994,7 +998,9 @@ pub(in crate::values) fn read_requirement(
     written: &RequirementType<'_>,
     scope: (&[GenericParameter], &[(Location, &Argument)]),
 ) -> Option<Read> {
-    let operator = named_operator(typer.env.program, call)?;
+    let program = typer.env.program;
+    let operator = named_operator(program, call)?;
+    let temporal = asks_as_graph(program, owner);
     let mut operands = Vec::new();
     for part in call.requirement_operands() {
         if !part.source_type() && !part.index_operand() {
@@ -1004,7 +1010,6 @@ pub(in crate::values) fn read_requirement(
         operands.push((part, ty));
     }
     let result = call.requirement_result(written)?;
-    let temporal = asks_as_graph(typer.env.program, owner);
     let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
 }

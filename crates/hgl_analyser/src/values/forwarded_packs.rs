@@ -905,9 +905,12 @@ impl crate::Program {
     /// FN-19). A concrete parameter type takes precedence over the type
     /// of the argument read at the call. For a trace that supplies an
     /// independently typed entry, use its replay payload (TST-5).
+    /// `generics` is what the generic parameters of `callee` stand for: its
+    /// own arguments, or those with each open default completed (GEN-2d).
     pub(crate) fn call_pack_inputs(
         &self,
         callee: &Callee,
+        generics: &[Argument],
         signature: &crate::Signature,
         arguments: &[crate::hir::Argument],
     ) -> Vec<PackInput> {
@@ -916,7 +919,7 @@ impl crate::Program {
             .generics
             .iter()
             .map(|parameter| parameter.at)
-            .zip(callee.generics())
+            .zip(generics)
             .collect();
         // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
         // const callback parameter must remain ordinary in each composed call.

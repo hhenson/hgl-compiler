@@ -1094,9 +1094,10 @@ fn settle_captures(program: &Program, locals: &[Local], value: &mut Expr) {
     record(program, &mut function.body, true);
 }
 
-/// True for a construction with fields still to read again (GEN-2b).
+/// True for a construction with fields, or tails of them, still to read
+/// again (GEN-2b, GEN-2e).
 fn pending_fields(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
+    matches!(kind, ExprKind::Construct { pending, .. } if pending.rereads())
 }
 
 /// GEN-8, EXPR-9: an unread dictionary entry kept for its column
@@ -1304,7 +1305,8 @@ pub(super) fn record_with(
                 NodeMut::Expression(value)
                     if composition
                         && (pending_function_inference(&value.kind)
-                            // TYPE-5: so for the fields kept with a type pack.
+                            // TYPE-5, CTRL-10: so for the fields, and the tails of
+                            // fields, kept with a construction.
                             || pending_fields(&value.kind)
                             // EXPR-9: and for the keys and values kept with a dictionary.
                             || typer.as_deref().is_some_and(|typer| {

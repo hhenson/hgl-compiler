@@ -71,6 +71,12 @@ impl Report<'_> {
             .unwrap_or(News::None)
     }
 
+    /// Whether the part of an output at this offset was published or lost.
+    pub(crate) fn part(self, offset: u32) -> bool {
+        let part = u64::from(self.slot) << 32 | u64::from(offset);
+        self.all.outputs.get(&part) == Some(&News::Value)
+    }
+
     pub(crate) fn split(self, split: u8) -> News {
         self.all
             .splits

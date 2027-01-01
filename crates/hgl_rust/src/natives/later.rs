@@ -7,7 +7,9 @@ use super::Native;
 pub(super) const WRITTEN: &[Native] = &[];
 
 #[cfg(test)]
-const CAPABILITIES: &str = "Capability emission (2c.3)";
+const CAPABILITIES: &str = "Written in value code (`nodes::capabilities`)";
+#[cfg(test)]
+const POOLS: &str = "The buffer pool of a run (7a)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
 #[cfg(test)]
@@ -23,7 +25,7 @@ const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)"
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
 #[cfg(test)]
-const ACTIVITY: &str = "Input activity emission (2c.3)";
+const ACTIVITY: &str = "Written in value code (`nodes::capabilities`)";
 #[cfg(test)]
 const FORMAT: &str = "Written from the plan of each call (`nodes::format`)";
 #[cfg(test)]
@@ -44,6 +46,8 @@ const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 #[cfg(test)]
 const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
+const NUMBER: &str = "Written in value code (`nodes::capabilities`). A lifted call waits";
+#[cfg(test)]
 const MEMBER_TEXT: &str = "Written by the name of the member (`nodes::texts`). A lifted call waits";
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
@@ -63,7 +67,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     buffer_size: i64 = 8_192,
     low_water_mark: i64 = 2_097_152,
     high_water_mark: i64 = 4_194_304
-}() -> BufferPool"#, CAPABILITIES),
+}() -> BufferPool"#, POOLS),
     ("native const fn log(logger: Logger, level: LogLevel, message: str)", CAPABILITIES),
     (r#"native impl const fn schedule(
     capability: Scheduler,
@@ -254,7 +258,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     (r#"native impl const fn convert<E>(value: E) -> str
     requires E in enum"#, MEMBER_TEXT),
     (r#"native impl const fn convert<E>(value: E) -> i64
-    requires E in enum"#, TYPES),
+    requires E in enum"#, NUMBER),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>
     requires E in enum && invalid == .error"#, TYPES),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy>(value: i64) -> E

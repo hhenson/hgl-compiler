@@ -305,6 +305,18 @@ fn a_value_fault_reports_the_expectation() {
     );
 }
 
+/// ERR-17.3, ERR-17.7. Held as data and raised again, it still names the line of the
+/// `expect` beside that of the failure.
+#[test]
+fn a_raised_expectation_reports_both_lines() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    let called = TestFailure::Value(fault.clone().called_at(at(9)));
+    let raised = hgl_engine::CapturedError::from(fault).raised_at(at(9));
+    let said = "demo.hgl:9: demo.bad: expect x > 0, at demo.hgl:7";
+    assert_eq!(called.to_string(), said);
+    assert_eq!(TestFailure::Value(raised).to_string(), said);
+}
+
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
 #[test]
 fn ordinary_assertions_keep_faults_distinct_from_false() {
@@ -451,4 +463,58 @@ fn nullable_and_fixed_results_keep_their_publications() {
         "{text}"
     );
     assert!(text.contains("passed 0\n"), "{text}");
+}
+
+/// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
+/// time, and ends at its bound by the clock.
+#[test]
+fn a_run_in_real_time_waits() {
+    let tests = [Test {
+        name: "waits",
+        body: |test| {
+            let config = RunConfig {
+                length: Some(30_000),
+                ..RunConfig::default()
+            };
+            let at = Place {
+                file: "waits.hgl",
+                line: 1,
+            };
+            test.run::<i64>(1, Some((config, at)), None, |wiring| {
+                let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (40_000, 3)]);
+                wiring.result(input);
+            })
+        },
+    }];
+    let before = std::time::Instant::now();
+    let text = results_of("waits", Some("--record"), &["waits"], &tests);
+    assert!(before.elapsed() >= std::time::Duration::from_millis(30));
+    let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
+    assert!(text.ends_with(cells), "{text}");
+}
+
+/// CAP-2, CAP-4: one line a record, whatever its text holds.
+#[test]
+fn a_log_record_is_one_line() {
+    const NODE: &NodeDesc = &NodeDesc {
+        name: "asks",
+        at: Place {
+            file: "log.hgl",
+            line: 1,
+        },
+    };
+    let line = |level, said| {
+        log_line(&LogRecord {
+            level,
+            node: NODE,
+            time: 7,
+            said,
+        })
+    };
+    let text = line(Level::Error, Said::Text("one\ntwo"));
+    assert_eq!(text, "7us error asks: one\\ntwo");
+    let first = line(Level::Warning, Said::Dropped(3));
+    assert_eq!(first, "7us warning asks: dropped a wake asked for at 3us");
+    let more = line(Level::Info, Said::MoreDropped(2));
+    assert_eq!(more, "7us info asks: dropped 2 more wakes");
 }

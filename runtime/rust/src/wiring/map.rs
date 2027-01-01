@@ -336,6 +336,8 @@ impl Map {
             let at = key.at.downcast_ref().expect("the key is of this type");
             *at
         });
+        let mut leaves = Vec::new();
+        V::parts(result, &mut |offset, _| leaves.push(offset));
         let template = Template {
             desc,
             join,
@@ -348,6 +350,7 @@ impl Map {
             ports: ports.into(),
             sources: sources.into(),
             result: tell(result),
+            leaves: leaves.into(),
             key,
         };
         (template, result)
@@ -528,10 +531,10 @@ impl Wiring {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
         self.globals = std::mem::take(&mut child.globals);
-        if let Some(fault) = child.fault
+        if let Some(fault) = &child.fault
             && child.late == 0
         {
-            self.fail(fault);
+            self.fail(fault.clone());
         }
     }
 
