@@ -2,7 +2,7 @@
 //! the analyser for those alone. These tests hold them against the errors
 //! of the full check of the same case.
 
-use hgl_analyser::{analyse, analyse_for_rejections};
+use hgl_analyser::{analyse_for_rejections, analyse_with};
 use hgl_diagnostics::{Diagnostic, Diagnostics};
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::tree::SourcePath;
@@ -30,11 +30,12 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
     assert!(discovery.problems.is_empty(), "{:?}", discovery.problems);
     let mut surviving = discovery.surviving_front_end.clone();
     let files = discovery.without(&parsed.files, None);
-    let (_, checks) = analyse_for_rejections(&files, &mut surviving);
+    let (_, checks) = analyse_for_rejections(&files, &parsed.kept, &mut surviving);
     assert!(!surviving.has_errors(), "{surviving:?}");
 
-    // The threads share the source map, and not the parsed files.
-    let sources = &parsed.sources;
+    // The threads share the source map and the kept core, and not the
+    // parsed files.
+    let (sources, kept) = (&parsed.sources, &parsed.kept);
     let judge = |owner, case: &Restored<'_>, front_end: Diagnostics| {
         let mut found = front_end.clone();
         let whole = case.errors(&mut found);
@@ -42,7 +43,7 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
         let mut full = front_end;
         match case {
             Restored::File(_, files) => {
-                analyse(files, &mut full);
+                analyse_with(files, kept, &mut full);
             }
             Restored::Item(checks, at) => checks.check(*at, &mut full),
         }

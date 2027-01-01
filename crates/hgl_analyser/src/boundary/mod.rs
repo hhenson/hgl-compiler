@@ -315,7 +315,7 @@ const PIPELINE: &str = "src/pipeline.rs";
 const ENTRIES: &[&str] = &[
     "use crate::ParsedFile;",
     "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
-    "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "pub fn analyse_with(files: &[ParsedFile], kept: &Kept, diagnostics: &mut Diagnostics) -> Program {",
     "pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {",
     "files: &[ParsedFile],",
     "files: &'a [ParsedFile],",
@@ -342,7 +342,7 @@ const CORE_PARSING: &[&str] = &[
 /// Exact lines of the test input adapter. Its root goes only to
 /// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
-    "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
+    "use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};",
     "use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};",
     "use hgl_parser::{Entry, Limits};",
     ") -> ParsedFile {",

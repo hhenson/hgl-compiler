@@ -36,6 +36,7 @@ use hgl_rust::runtime::FILES;
 
 use crate::cargo::{self, Built};
 use crate::manifests;
+use crate::profile::Profile;
 
 /// The variable that names the cache of the native builds, the hgraph
 /// target's too.
@@ -105,13 +106,14 @@ impl Workspace {
         optimisation: Optimisation,
     ) -> Result<Built, String> {
         progress::begin(Phase::Generating);
-        write(output, &self.directory, optimisation)?;
-        cargo::build(&self.directory, jobs)
+        let profile = Profile::of(optimisation);
+        write(output, &self.directory, profile)?;
+        cargo::build(&self.directory, jobs, profile)
     }
 
     /// Emits an unoptimised workspace while holding its lock.
     pub(crate) fn write(&self, output: &Output) -> Result<usize, String> {
-        write(output, &self.directory, Optimisation::None)
+        write(output, &self.directory, Profile::of(Optimisation::None))
     }
 }
 
@@ -129,14 +131,14 @@ fn cache() -> Result<PathBuf, String> {
 
 /// Writes all that Cargo builds the program of `output` from under
 /// `directory`, and gives the number of files.
-fn write(output: &Output, directory: &Path, optimisation: Optimisation) -> Result<usize, String> {
+fn write(output: &Output, directory: &Path, profile: Profile) -> Result<usize, String> {
     let inputs = output
         .files
         .iter()
         .map(|file| (file.path.as_str(), file.text.as_str()))
         .chain(FILES.iter().copied());
     // Sort a copy of the iterator for hashing, keeping the write order.
-    let manifests = manifests::of(output, &inputs.clone().collect(), optimisation);
+    let manifests = manifests::of(output, &inputs.clone().collect(), profile);
     let files: Vec<_> = manifests
         .iter()
         .map(|file| (file.path.as_str(), file.text.as_str()))
