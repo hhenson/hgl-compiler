@@ -112,12 +112,18 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-/// The place of an ignored test from its line of libtest's discovery JSON.
-/// Libtest does not escape the ignore reason, so take that out first.
-fn ignored_case(line: &str) -> Option<Case> {
-    let (head, rest) = line.split_once(r#""ignore_message": ""#)?;
-    let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
-    serde_json::from_str(&format!(r#"{head}"source_path": {place}"#)).ok()
+/// The ignored tests with their places from libtest's discovery JSON. Libtest
+/// does not escape the ignore reason, which can hold quotes and newlines. So
+/// find each record by its start, and take the reason out before reading it.
+fn ignored_cases(output: &str) -> impl Iterator<Item = Case> {
+    const START: &str = r#"{ "type": "test", "event": "discovered", "#;
+    output.split(START).skip(1).filter_map(|record| {
+        let (head, rest) = record.split_once(r#""ignore_message": ""#)?;
+        let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
+        // The last record has the end of the suite after it.
+        let place = place.lines().next()?;
+        serde_json::from_str(&format!(r#"{{{head}"source_path": {place}"#)).ok()
+    })
 }
 
 pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
@@ -407,13 +413,9 @@ fn ignored_edits(
         .env("RUSTC_BOOTSTRAP", "1")
         .args(["-Z", "unstable-options", "--list", "--ignored"])
         .arg("--format=json");
-    // Libtest panics at a reason with a newline. Use the lines before it: a
-    // test without one is judged by its name, as all are where time ran out.
-    let output = listing_output(&mut command, expired)?.map(|(_, output)| output);
-    let output = String::from_utf8_lossy(output.as_deref().unwrap_or_default());
-    let places: BTreeMap<_, _> = output
-        .lines()
-        .filter_map(ignored_case)
+    // Where time ran out, no test has a place and its name decides.
+    let output = discovery_output(&mut command, expired)?.unwrap_or_default();
+    let places: BTreeMap<_, _> = ignored_cases(std::str::from_utf8(&output)?)
         .map(|case| (case.name.clone(), case))
         .collect();
     let krate_path = krate.canonicalize()?;
@@ -510,25 +512,6 @@ pub(super) fn discovery_output(
     command: &mut Command,
     expired: impl Fn() -> bool,
 ) -> Result<Option<Vec<u8>>> {
-    let Some((status, output)) = listing_output(command, expired)? else {
-        return Ok(None);
-    };
-    if !status.success() {
-        return Err(format!(
-            "could not list {} ({status}): {}",
-            command.get_program().to_string_lossy(),
-            String::from_utf8_lossy(&output)
-        )
-        .into());
-    }
-    Ok(Some(output))
-}
-
-/// The same with the command's status, which may be a failure.
-fn listing_output(
-    command: &mut Command,
-    expired: impl Fn() -> bool,
-) -> Result<Option<(ExitStatus, Vec<u8>)>> {
     if expired() {
         return Ok(None);
     }
@@ -542,7 +525,15 @@ fn listing_output(
     log.rewind()?;
     let mut output = Vec::new();
     log.read_to_end(&mut output)?;
-    Ok(Some((status, output)))
+    if !status.success() {
+        return Err(format!(
+            "could not list {} ({status}): {}",
+            command.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&output)
+        )
+        .into());
+    }
+    Ok(Some(output))
 }
 
 fn filename_filter(
@@ -1534,15 +1525,25 @@ mod tests {
         Ok(())
     }
 
-    /// #5821: libtest writes the reason as it is, with its quotes.
+    /// #5821: libtest writes the reason as it is, with its quotes and newlines.
     #[test]
     fn the_place_of_an_ignored_test_is_read_past_its_reason() {
-        let line = r#"{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "no" reason", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }"#;
-        let case = ignored_case(line).expect("a place");
-        assert_eq!(case.name, "a::b");
-        assert_eq!(case.source_path, Path::new("crates/a/src/b.rs"));
-        assert_eq!(case.start_line, 7);
-        assert!(ignored_case(r#"{ "type": "suite", "event": "completed" }"#).is_none());
+        let output = r#"{ "type": "suite", "event": "discovery" }
+{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "no" reason
+on two lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
+{ "type": "test", "event": "discovered", "name": "c", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/c.rs", "start_line": 9, "start_col": 4, "end_line": 9, "end_col": 5 }
+{ "type": "suite", "event": "completed", "tests": 2, "benchmarks": 0, "total": 2, "ignored": 2 }
+"#;
+        let places: Vec<_> = ignored_cases(output)
+            .map(|case| (case.name, case.source_path, case.start_line))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (String::from("a::b"), PathBuf::from("crates/a/src/b.rs"), 7),
+                (String::from("c"), PathBuf::from("crates/a/src/c.rs"), 9),
+            ]
+        );
     }
 
     /// #5821: each name on a macro's changed line can be that of its test.
@@ -1565,8 +1566,8 @@ mod tests {
         Ok(())
     }
 
-    /// #5821: libtest gives no place for `ignored`, whose reason has a newline,
-    /// nor for the tests after it. So its twin in another module is marked.
+    /// #5821: `ignored` has a twin of its name in another module. Only where
+    /// time ran out before the places were listed are both named, with a mark.
     #[test]
     fn an_edited_test_that_is_ignored_is_named_and_not_planned() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1576,10 +1577,21 @@ mod tests {
         let text = fs::read_to_string(source.join(path))?;
         let case = |name: &str| format!("fixture-harness test_pack::changed::fixture::{name}");
         let marked = |name: &str| case(name) + BY_NAME;
-        for (name, expected) in [
-            ("earlier_ignored", vec![case("earlier_ignored")]),
-            ("ignored", vec![marked("ignored"), marked("twin::ignored")]),
-            ("selected", vec![]),
+        let names = ["earlier_ignored", "ignored", "twin::ignored"]
+            .map(|name| format!("test_pack::changed::fixture::{name}"));
+        let names = names.each_ref().map(String::as_str);
+        for (name, expected, without_places) in [
+            (
+                "earlier_ignored",
+                vec![case("earlier_ignored")],
+                vec![marked("earlier_ignored")],
+            ),
+            (
+                "ignored",
+                vec![case("ignored")],
+                vec![marked("ignored"), marked("twin::ignored")],
+            ),
+            ("selected", vec![], vec![]),
         ] {
             let function = format!("fn {name}()");
             let line = text
@@ -1603,6 +1615,9 @@ mod tests {
                 let planned = cases.iter().any(|case| case.group == Group::Edited);
                 assert_eq!(planned, name == "selected" && writes, "{hunk}");
                 assert_eq!(ignored_edits, expected, "{hunk}");
+                let program = &pack.programs[0];
+                let edits = super::ignored_edits(&tree, program, &source, &files, &names, || true)?;
+                assert_eq!(edits, without_places, "{hunk}");
             }
         }
         Ok(())
