@@ -313,9 +313,11 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
 /// run beside an `eq_` that needs a further argument or option, as it cannot
 /// call that one. An `eq_` whose further parameter or option may be left out
 /// counts (#5760), and so does one whose generic option has a default or is
-/// resolved from the operands (GEN-2b). Its `requires` gives an omitted option
-/// no value (GEN-6f.3, #5792). A `var` parameter is always given, also where its
-/// type is `bool?` (FN-15, UNIT-8), and a pack can ask for an entry (FN-19).
+/// resolved from the operands (GEN-2b). Its `requires` gives an omitted option no
+/// value by a test against a constant (GEN-6f.3), but does by an equality with an
+/// option that has one (GEN-3c, #5792). A `var` parameter is always given, also
+/// where its type is `bool?` (FN-15, UNIT-8), and a pack can ask for an entry
+/// (FN-19).
 #[test]
 fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
     for (candidate, counts) in [
@@ -346,7 +348,7 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
             "eq_<const a: bool, const b: bool>(lhs: i64, rhs: i64) requires a == b",
             false,
         ),
-        // The typing pass selects this one: see the test below.
+        // GEN-3c.1, GEN-8d: the default of `other` gives `forced` its value.
         (
             "eq_<const forced: bool, const other: bool = true>(lhs: i64, rhs: i64) \
              requires forced == other",
@@ -386,10 +388,9 @@ test joined {{
     }
 }
 
-/// GEN-3c, GEN-2d: the typing pass binds an omitted option that has no default
-/// from the default of another, and selects the candidate. So a comparison of
-/// constants has to count such a candidate. Should the typing pass leave it out
-/// (GEN-6f.3, #5805), the comparison can skip it too (#5792).
+/// GEN-3c.1, GEN-8d, GEN-10b.1: a `requires` gives an omitted option that has no
+/// default the value of another's default, and the call selects the candidate. So
+/// a comparison of constants counts such a candidate too (#5792).
 #[test]
 fn an_equality_with_a_default_still_gives_an_omitted_option() {
     let text = "operator op(x: i64) -> i64\n\

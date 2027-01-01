@@ -369,9 +369,8 @@ fn names(given: &[&str], binder: &Binder) -> bool {
 /// equates it with a generic parameter that has one (GEN-3c).
 ///
 /// So `requires forced == true` gives an omitted `forced` no value (GEN-6f.3), and
-/// `requires a == b` none to two that are both omitted. Where `b` has a default,
-/// the typing pass does bind `a` and selects the candidate. This has to follow it:
-/// a candidate skipped here alone would leave a comparison with a wrong value.
+/// `requires a == b` none to two that are both omitted. Where `b` has a default, it
+/// does give `a` one, as `a` has none of its own (GEN-3c.1, GEN-8d).
 fn may_resolve_all(
     program: &Program,
     (of, body): (OwnerId, &OwnerBody),
