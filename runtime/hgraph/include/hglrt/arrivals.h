@@ -25,7 +25,7 @@
 //     A third comes between them where an offer gave a dictionary's entry a value
 //     and a later one removed the last part of it. The key stays, with no part set
 //     (TYPE-16i), and `after`, which sets none, adds no key (TIME-7). So `between`
-//     gives the entry what it had before that removal.
+//     gives the entry the parts that were removed, each as it last was.
 //
 // A list that shrinks by a count, `size_modified: -1`, is the exception: where
 // the size that the result will have is not known, what such an offer drops is not
@@ -232,6 +232,8 @@ struct Collapsing<S> {
 //   before()     the first of the deltas, or none where `after` says all
 //   between()    what to publish after it and before `after`, or none: the
 //                entries of a dictionary whose key `after` alone does not add
+//   lost()       what its parts had as they were last removed, or none. `after`
+//                removes them again, so `between` can add a key with it
 //   after()      the last, which takes what is held: called last, and once
 //   gives()      whether its part has a value after the deltas, whatever it held
 
@@ -247,6 +249,7 @@ class Last {
     void merge(D&& change) { last_.emplace(std::move(change)); }
     [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
     [[nodiscard]] std::optional<D> between() const { return std::nullopt; }
+    [[nodiscard]] std::optional<D> lost() const { return std::nullopt; }
     [[nodiscard]] D after() { return *std::move(last_); }
     [[nodiscard]] bool gives() const { return last_.has_value(); }
 
@@ -280,7 +283,45 @@ struct MergedEntry {
     [[nodiscard]] bool takes(const D& change, bool fresh) const {
         return set.has_value() ? set->takes(change) : M(fresh || removed).takes(change);
     }
+
+    /// The delta of what it tells of.
+    using Delta = decltype(std::declval<M&>().after());
+
+    [[nodiscard]] std::optional<Delta> between() const {
+        return set.has_value() ? set->between() : std::nullopt;
+    }
 };
+
+/// The same of a list's position or a struct's field, which also keeps what its
+/// last removal took. That is moved and not copied, so a batch that removes the
+/// parts one at a time does no more work for it than one that removes them at once.
+template <class M>
+struct MergedPart : MergedEntry<M> {
+    using Delta = typename MergedEntry<M>::Delta;
+    std::optional<Delta> taken{};
+
+    void remove() {
+        if (this->set.has_value()) {
+            taken.emplace(this->set->after());
+        }
+        MergedEntry<M>::remove();
+    }
+    /// What was lost of it: all, where it ends removed, or else of its own parts.
+    [[nodiscard]] std::optional<Delta> lost() const { return this->set.has_value() ? this->set->lost() : taken; }
+};
+
+/// The delta D of a dictionary or a list that updates each of `entries` with what
+/// `of` gives for it, or none where it gives nothing for any.
+template <class D, class Entries, class Of>
+[[nodiscard]] std::optional<D> updates_of(const Entries& entries, const Of& of) {
+    D made{};
+    for (const auto& [key, entry] : entries) {
+        if (auto given = of(entry); given.has_value()) {
+            made.updated.emplace(key, *std::move(given));
+        }
+    }
+    return made.updated.empty() ? std::nullopt : std::optional<D>{std::move(made)};
+}
 
 /// Whether `given`, a delta of the form `S`, leaves the part or position that `held`
 /// tells of as its removal did, with no value (TIME-7). The removal then says it
@@ -400,22 +441,10 @@ class MergedParts {
         return any ? std::optional<D>{std::move(made)} : std::nullopt;
     }
     [[nodiscard]] std::optional<D> between() const {
-        D made{};
-        bool any = false;
-        const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
-            const auto& held = std::get<I>(parts_);
-            if (!held.set.has_value()) {
-                return;
-            }
-            if (auto given = held.set->between(); given.has_value()) {
-                part_of<I>(made) = *std::move(given);
-                any = true;
-            }
-        };
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (one(std::integral_constant<std::size_t, I>{}), ...);
-        }(all);
-        return any ? std::optional<D>{std::move(made)} : std::nullopt;
+        return updates([](const auto& held) { return held.between(); });
+    }
+    [[nodiscard]] std::optional<D> lost() const {
+        return updates([](const auto& held) { return held.lost(); });
     }
     [[nodiscard]] D after() {
         D made{};
@@ -440,6 +469,24 @@ class MergedParts {
   private:
     static constexpr std::index_sequence_for<M...> all{};
 
+    /// The delta that gives each part what `of` gives for it, or none where it gives
+    /// nothing for any.
+    template <class Of>
+    [[nodiscard]] std::optional<D> updates(const Of& of) const {
+        D made{};
+        bool any = false;
+        const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if (auto given = of(std::get<I>(parts_)); given.has_value()) {
+                part_of<I>(made) = *std::move(given);
+                any = true;
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (one(std::integral_constant<std::size_t, I>{}), ...);
+        }(all);
+        return any ? std::optional<D>{std::move(made)} : std::nullopt;
+    }
+
     /// Whether the removal of what `held` says of a list that grows leaves it with
     /// no position: it has a value then, which is lost with its size.
     template <class Part>
@@ -451,7 +498,7 @@ class MergedParts {
         }
     }
 
-    std::tuple<MergedEntry<M>...> parts_{};
+    std::tuple<MergedPart<M>...> parts_{};
     bool fresh_;
 };
 
@@ -477,25 +524,13 @@ class MergedSet {
     }
     [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
     [[nodiscard]] std::optional<D> between() const { return std::nullopt; }
+    [[nodiscard]] std::optional<D> lost() const { return std::nullopt; }
     [[nodiscard]] D after() { return std::move(net_); }
     /// A set with no member is a value (TIME-7).
     [[nodiscard]] bool gives() const { return true; }
 
   private:
     D net_{};
-};
-
-/// What was said of a dictionary's key, `Member` the delta of its entry.
-template <class M, class Member>
-struct MergedKey : MergedEntry<M> {
-    /// What the entry had come to before the last delta that could take its last
-    /// value, where it then had one. The key was added, whatever is left of it.
-    std::optional<Member> valued{};
-
-    void remove() {
-        MergedEntry<M>::remove();
-        valued.reset();
-    }
 };
 
 /// Of a dictionary, M what an entry's deltas come to and V the entry's form.
@@ -541,16 +576,7 @@ class MergedDict {
             entries_[key].remove();
         }
         for (auto& [key, given] : change.updated) {
-            Entry& entry = entries_[key];
-            if constexpr (hglrt::detail::staged_parts<V>) {
-                // Only a delta that gives no value itself can leave the entry with none.
-                if (entry.set.has_value() && !gives_value<V>::of(not_held{}, given)) {
-                    if (Member now = come_to(entry); adds_key(now)) {
-                        entry.valued.emplace(std::move(now));
-                    }
-                }
-            }
-            entry.merge(std::move(given), fresh_);
+            entries_[key].merge(std::move(given), fresh_);
         }
     }
     [[nodiscard]] std::optional<D> before() {
@@ -568,23 +594,21 @@ class MergedDict {
         return made.removed.empty() && made.updated.empty() ? std::nullopt : std::optional<D>{std::move(made)};
     }
     [[nodiscard]] std::optional<D> between() const {
-        D made{};
-        for (const auto& [key, entry] : entries_) {
-            if (!entry.set.has_value()) {
-                continue;
-            }
+        return updates_of<D>(entries_, [](const Entry& entry) -> std::optional<Member> {
             if constexpr (hglrt::detail::staged_parts<V>) {
-                if (entry.valued.has_value() && !adds_key(come_to(entry))) {
-                    made.updated.emplace(key, *entry.valued);
-                    continue;
+                // The key was added where the entry had a value, whatever is left of it.
+                if (entry.set.has_value()) {
+                    if (auto had = entry.set->lost();
+                        had.has_value() && adds_key(*had) && !adds_key(come_to(entry))) {
+                        return had;
+                    }
                 }
             }
-            if (auto given = entry.set->between(); given.has_value()) {
-                made.updated.emplace(key, *std::move(given));
-            }
-        }
-        return made.updated.empty() ? std::nullopt : std::optional<D>{std::move(made)};
+            return entry.between();
+        });
     }
+    /// A dictionary is a value whatever it loses, and so adds the key that it is in.
+    [[nodiscard]] std::optional<D> lost() const { return std::nullopt; }
     [[nodiscard]] D after() {
         D made{};
         for (auto& [key, entry] : entries_) {
@@ -602,7 +626,7 @@ class MergedDict {
   private:
     using Key = typename decltype(D::removed)::value_type;
     using Member = typename D::member_delta;
-    using Entry = MergedKey<M, Member>;
+    using Entry = MergedEntry<M>;
 
     /// What is set of `entry`, as one delta. `after` takes what it says, so it is
     /// asked of a copy.
@@ -727,11 +751,7 @@ class MergedList {
             if (size_.has_value() && static_cast<std::uint64_t>(position) >= *size_) {
                 continue;
             }
-            Entry& entry = entries_[position];
-            if (grown_ == position && entry.set.has_value()) {
-                growth_ = entry.set->after();
-            }
-            entry.remove();
+            entries_[position].remove();
         }
         for (auto& [position, given] : change.updated) {
             Entry& entry = entries_[position];
@@ -767,7 +787,7 @@ class MergedList {
             if (!entry.set.has_value()) {
                 // The list grew to hold it, and `after` only removes it.
                 if (grown_ == position) {
-                    made.updated.emplace(position, *std::move(growth_));
+                    made.updated.emplace(position, *std::move(entry.taken));
                 }
             } else if (entry.removed) {
                 made.removed.insert(position);
@@ -780,18 +800,17 @@ class MergedList {
     }
 
     [[nodiscard]] std::optional<D> between() const {
-        D made{};
-        for (const auto& [position, entry] : entries_) {
-            if (!entry.set.has_value()) {
-                continue;
-            }
-            if (auto given = entry.set->between(); given.has_value()) {
-                made.updated.emplace(position, *std::move(given));
-            }
-        }
-        return made.updated.empty() ? std::nullopt : std::optional<D>{std::move(made)};
+        return updates_of<D>(entries_, [](const Entry& entry) { return entry.between(); });
     }
-
+    /// One that grows keeps the size that it came to, which `before` or `after` gives
+    /// and which adds a key itself (TYPE-16).
+    [[nodiscard]] std::optional<D> lost() const {
+        if constexpr (Shape::growing) {
+            return std::nullopt;
+        } else {
+            return updates_of<D>(entries_, [](const Entry& entry) { return entry.lost(); });
+        }
+    }
     [[nodiscard]] D after() {
         D made{};
         if (size_.has_value()) {
@@ -815,7 +834,7 @@ class MergedList {
     }
 
   private:
-    using Entry = MergedEntry<M>;
+    using Entry = MergedPart<M>;
 
     [[nodiscard]] static bool valid_removals_only(const D& change) {
         if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
@@ -841,7 +860,6 @@ class MergedList {
         least_ = std::min(least_.value_or(size), size);
         entries_.erase(entries_.lower_bound(static_cast<i64>(size)), entries_.end());
         grown_.reset();
-        growth_.reset();
     }
 
     std::map<i64, Entry> entries_{};
@@ -849,9 +867,8 @@ class MergedList {
     std::optional<std::size_t> size_{};
     std::optional<std::size_t> least_{};
     /// The last position set while the size is not known, which the list grew to
-    /// hold, and once that is removed the delta that it had.
+    /// hold.
     std::optional<i64> grown_{};
-    std::optional<typename D::member_delta> growth_{};
     bool fresh_;
 };
 
@@ -909,6 +926,8 @@ class MergedNullable {
         auto given = set_->between();
         return given.has_value() ? std::optional<D>{D{*std::move(given)}} : std::nullopt;
     }
+    /// Nothing: `takes` refuses a removal from what was set.
+    [[nodiscard]] std::optional<D> lost() const { return std::nullopt; }
     [[nodiscard]] D after() { return set_.has_value() ? D{set_->after()} : D{}; }
     /// A null is a value.
     [[nodiscard]] bool gives() const { return null_ || (set_.has_value() && set_->gives()); }
