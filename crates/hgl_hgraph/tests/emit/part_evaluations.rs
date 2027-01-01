@@ -283,6 +283,105 @@ fn a_native_borrows_a_part_of_the_result() {
     }
 }
 
+/// The C++ node of a function `priced` with the result `ty` and the handler `body`,
+/// which may call a core native that writes an endpoint or one that only reads
+/// it. With `named` the code has source positions.
+#[track_caller]
+fn lending_node(ty: &str, body: &str, named: bool) -> String {
+    let natives = "module core part lending\n\
+         export native const fn set_both(var target: endpoint<i64>, a: i64, b: i64)\n\
+         export native const fn seen(target: endpoint<i64>, a: i64, b: i64) -> bool\n";
+    let source = format!(
+        "module m\nexport fn priced(x: i64, y: i64) -> {ty} {{\n    inject out\n    \
+         when {{\n        {body}\n    }}\n}}\n"
+    );
+    let emitted = super::emit_named(
+        &[("lending.hgl", natives), ("m.hgl", &source)],
+        &|name| ["fn_set_both", "fn_seen"].contains(&name) || hgl_hgraph::runtime::provides(name),
+        named,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{body}");
+    let unit = emitted.module_cpp("m");
+    let node = unit.split_once("namespace n_::priced_hgl\n{\n");
+    let node = node.and_then(|(_, rest)| rest.split_once("}  // namespace n_::priced_hgl"));
+    node.unwrap_or_else(|| panic!("no node in\n{unit}"))
+        .0
+        .to_string()
+}
+
+/// C++ without its indent, its empty lines and its `#line`s.
+fn unplaced(text: &str) -> String {
+    let lines = text.lines().map(str::trim);
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with("#line "));
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
+/// FN-15, EXPR-2, ERR-17.3: a provider writes through the endpoint that it is
+/// given, so a call whose arguments are kept in order holds it by a reference
+/// that is not `const`, before the arguments after it. One that only reads has
+/// a `const` one (TIME-9). `lent_outputs_tests.cpp` of the runtime compiles the nodes
+/// that write, and runs them.
+#[test]
+fn a_lent_output_kept_in_order_can_be_written() {
+    const WHOLE: &str = "out = 1\n        set_both(out, x // y, y // x)";
+    const PART: &str = "out[0] = 1\n        set_both(out[0], x // y, y // x)";
+    const READ: &str = "out = 1\n        if seen(out, x // y, y // x) { out = 2 }";
+    let compiled = unplaced(hgl_test_paths::fixture!(
+        "runtime/hgraph/tests/lent_outputs.inc"
+    ));
+    let (writes, reads) = ("auto&& argument_", "const auto& argument_");
+    for (ty, body, view, case) in [
+        ("i64", WHOLE, "out_", Some("whole")),
+        (
+            "tuple<i64, i64>",
+            PART,
+            "::hglrt::child<0>(out_)",
+            Some("part"),
+        ),
+        ("i64", READ, "out_", None),
+    ] {
+        let (held, call) = match case {
+            Some(_) => (writes, "::hglrt::fn_set_both(argument_"),
+            None => (reads, "::hglrt::fn_seen(argument_"),
+        };
+        // With source positions, and without them.
+        for (named, suffix) in [(true, "_with_positions"), (false, "")] {
+            let node = lending_node(ty, body, named);
+            // Short lines, as a test's log cuts a long one.
+            let shown = unplaced(&node).replace("; ", ";\n");
+            assert!(node.contains(held), "no `{held}` in\n{shown}");
+            assert_eq!(node.contains(reads), case.is_none(), "{shown}");
+            let given = format!(" = {view};");
+            let integer = "const ::hgraph::Int argument_";
+            // `x // y`, and then `y // x`.
+            let (x, y) = ("(x_hgl)", "(y_hgl)");
+            super::in_order(&node, &[held, &given, integer, x, y, integer, y, x, call]);
+            if let Some(case) = case {
+                let written = format!("namespace {case}{suffix}\n{{\n{}}}\n", unplaced(&node));
+                assert!(
+                    compiled.contains(&written),
+                    "lent_outputs.inc has another `{case}{suffix}` than\n{shown}"
+                );
+            }
+        }
+    }
+}
+
+/// ERR-17.3, FN-15: where nothing but the lent endpoint counts as one that can fail,
+/// only source positions keep the arguments in order, and the provider can write
+/// what it is given in either form.
+#[test]
+fn source_positions_alone_keep_a_lent_output_in_order() {
+    let body = "out = 1\n        set_both(out, x, y)";
+    let held = lending_node("i64", body, true);
+    let call = "::hglrt::fn_set_both(argument_";
+    super::in_order(&held, &["auto&& argument_", " = out_;", call]);
+    assert!(!held.contains("const auto& argument_"), "{held}");
+    let nested = lending_node("i64", body, false);
+    assert!(nested.contains("::hglrt::fn_set_both(out_, "), "{nested}");
+    assert!(!nested.contains("argument_"), "{nested}");
+}
+
 /// The C++ of the module `m` in `source`, which reports nothing: a program with a
 /// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
 /// names the case in a failure.

@@ -12,6 +12,7 @@ use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 use hgl_lower::pieces::Used;
 
+use crate::designations::Designations;
 use crate::{PROGRAM, runtime};
 
 /// Rust's reserved words, those kept for later among them (edition 2024). HGL
@@ -50,6 +51,7 @@ const WRITTEN: &[&str] = &[
     "_activity",
     "_called",
     "_cleared",
+    "_follows",
     "_graph",
     "_input_woke",
     "_left",
@@ -112,6 +114,7 @@ fn kept(name: &str) -> bool {
         "default_arg_",
         "positions_",
         PASSES,
+        FOLLOWED,
         AHEAD,
     ]
     .iter()
@@ -140,6 +143,14 @@ const PASSES: &str = "passes_";
 /// The name of those of comprehension `number` of a function.
 pub(crate) fn passes(number: usize) -> String {
     format!("{PASSES}{number}")
+}
+
+/// What the name of an input that a node is given once more, to name it, begins with.
+const FOLLOWED: &str = "follows_";
+
+/// The name of input `number` of those (FN-16).
+pub(crate) fn followed(number: usize) -> String {
+    format!("{FOLLOWED}{number}")
 }
 
 /// What the name of an argument that is worked out before its call begins with.
@@ -249,6 +260,9 @@ pub(crate) struct ProgramNames {
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
+    /// TIME-10. What the graphs give `ref` inputs that is refused. It is of the whole
+    /// program too, and is asked where a graph is written.
+    pub(crate) designations: Designations,
     /// What the crate of each module has names for.
     given: Vec<Names>,
     /// Each instance that is not written in the crate of its own module, with the module
@@ -305,6 +319,7 @@ impl ProgramNames {
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
+            designations: Designations::of(lowered),
             given,
             moved: BTreeMap::new(),
             opened: BTreeSet::new(),
