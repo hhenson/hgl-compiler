@@ -445,22 +445,32 @@ fn the_limits_of_lowering_apply() {
 }
 
 /// FN-17, SVC-11: the weather station's README shows what the check prints
-/// under the default limits, and under one that leaves a graph no instance.
+/// under the default limits, and what it and `hgl emit` for a target print
+/// under one that leaves a graph no instance.
 #[test]
 fn the_weather_station_shows_a_limit_of_lowering() {
     let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     let example = root.join("examples/weather-station");
     let readme = fs::read_to_string(example.join("README.md")).unwrap();
     let example = argument(&example);
-    for (options, status, shown) in [
-        (&[][..], 0, "$ hgl check .\n"),
+    let written = scratch("weather-station-limit").join("written");
+    let out = argument(&written);
+    let limit = ["--instance-size-limit", "1"];
+    let emit = ["emit", &example, "--target", "hgraph", "--out", &out];
+    for (line, status, shown) in [
+        (vec!["check", &example], 0, "$ hgl check .\n"),
         (
-            &["--instance-size-limit", "1"][..],
+            [&["check", example.as_str()], &limit[..]].concat(),
             1,
             "$ hgl check . --instance-size-limit 1\n? 1\n",
         ),
+        (
+            [&emit[..], &limit].concat(),
+            1,
+            "$ hgl emit . --target hgraph --out written --instance-size-limit 1\n? 1\n",
+        ),
     ] {
-        let output = hgl(&[&["check", example.as_str()], options].concat());
+        let output = hgl(&line);
         let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
         assert_eq!(output.status.code(), Some(status), "{stdout}{stderr}");
         assert!(
@@ -473,6 +483,7 @@ fn the_weather_station_shows_a_limit_of_lowering() {
             "{stderr}"
         );
     }
+    assert!(!written.exists());
 }
 
 /// The modules of core's conformance packs other than the language pack's
@@ -1318,7 +1329,12 @@ export const fn paint() -> i64 => shade([.red])",
         let ordinary = hgl(&["check", &argument(&root)]);
         assert_eq!(ordinary.status.code(), Some(0), "{operator}");
         let output = hgl(&["check", "--open-calls", &argument(&root)]);
-        assert_eq!(text(&output.stderr), text(&ordinary.stderr), "{operator}");
+        // The list fails the check, whose last line names `hgl explain`.
+        let reports = format!(
+            "{}`hgl explain CODE` shows the rule\n",
+            text(&ordinary.stderr)
+        );
+        assert_eq!(text(&output.stderr), reports, "{operator}");
         assert_eq!(output.status.code(), Some(1), "{operator}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let calls = report["calls"].as_array().unwrap();
@@ -1356,7 +1372,7 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
     let generic = "impl const fn plus_one<T>(value: T) -> i64 => 1\n";
     let output = check(&format!("{generic}{call}"));
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stderr), "`hgl explain CODE` shows the rule\n");
     let at = |line: u32, from: u32, to: u32| place(&argument(&file), (line, from), (line, to));
     let reason = "the candidate is generic: one for these types alone outranks it (GEN-5n)";
     let entry = json!({

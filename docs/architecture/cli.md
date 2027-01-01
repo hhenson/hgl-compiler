@@ -790,6 +790,50 @@ What a missing library names cannot be told: it is in no `namedBy`, and
 standard error says so. The status is 0 also then. It is 2 with no
 `hgl.toml`, or with a lock or manifest that a build command would refuse.
 
+## Explaining a rule or a code
+
+`hgl explain NAME` prints what the specification says of a rule or of a code
+of the diagnostic catalogue. It needs no source, project or network: the
+chapters of the `spec/hgl_spec` and `spec/hgl_core` pins are built into `hgl`.
+No other command reads them.
+
+- A rule is named as a report names it, `hgl explain EXPR-5`, and so is a
+  lettered part of one. The output is its heading, the chapter's file, its
+  text, and each code whose row in the catalogue cites it or a part of it.
+- A code is named with or without its category: `hgl explain type.mismatch`
+  or `hgl explain type/type.mismatch`. The output is its row, once for each
+  table that has it, and the heading of each rule the row cites. With the
+  category it is the rows of that category alone: `type/key.unstable` leaves
+  out the execution code `key.unstable`. Where one rule is cited, that rule
+  follows whole.
+- Links show their text only, and bold text has no marks. Code blocks and
+  tables stay as they are written.
+- A code local to this compiler is in no catalogue, and is unknown here.
+
+The exit status is 2 for an unknown rule or code. The message names the
+nearest one, if at most a third of the name differs.
+
+`--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
+For a code it has these keys:
+
+| Key | Value |
+| --- | --- |
+| `version` | 1 |
+| `code` | The code, without its category |
+| `catalogue` | The chapter that has the rows: its `repository` and `path` |
+| `rows` | Each row: `kind`, which is `rejection`, `failure` of a running program or `warning`; `category`, `condition` and `status`, each `null` where the table has none; `rules`, the IDs it cites |
+| `rules` | The heading of each rule cited: `id`, `title`, which only a part has, `chapter`, `section`, `repository` and `path` |
+| `rule` | The rule whole where one is cited, otherwise `null` |
+
+A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
+`category` and `code`. `text`, `condition` and `status` are Markdown as the
+specification has it. A relative link in `text` is relative to the rule's
+`path`, and one in a row to the `path` of `catalogue`.
+
+A `hgl check` that fails ends its standard error with one line that names this
+command, also where the list of `--open-calls` fails it. `--json` does not
+have the line.
+
 ## Native application debug launch
 
 `hgl build --debug --application NAME --out DIR --format json ROOT...`

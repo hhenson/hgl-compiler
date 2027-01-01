@@ -152,6 +152,15 @@ checked 2 files in 1 module and 1 application: 1 error
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
 
+A command for a target takes the same option. Under the limit of 1 `hgl emit`
+reports the same error and writes no file:
+
+```console
+$ hgl emit . --target hgraph --out written --instance-size-limit 1
+? 1
+nothing written: the hgraph target does not write all of the program yet
+```
+
 The [limits of lowering](../../docs/architecture/cli.md#limits-of-lowering)
 lists the other limits and the defaults.
 

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{argument, hgl_in, scratch, text, write};
+use common::{argument, fixture, hgl_in, scratch, text, write};
 
 const PROGRAM: &str = concat!(
     "module demo.one\n",
@@ -113,23 +113,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
 #[test]
 fn a_test_is_not_run_past_a_limit_of_the_command() {
     let demo = Demo::new("limited");
-    let source = write(
-        &demo.directory,
-        "limited.hgl",
-        "module demo.limited
-fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
-fn copied(ended: bool, x: i64) -> i64 {
-    var last = x
-    if ended {
-        last = doubled(x)
-        if ended { return x }
-    } else { last = doubled(last) }
-    let twice = doubled(last)
-    return twice
-}
-test picks { assert eval copied([true], [1]) == [1] }
-",
-    );
+    let source = fixture("demo.copied_continuation.hgl");
     let run = |limit: &[&str]| {
         let line = ["test", source.as_str(), "--target", "hgl-rust"];
         demo.hgl(&[&line[..], limit].concat())

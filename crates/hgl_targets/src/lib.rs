@@ -37,9 +37,9 @@ impl Target {
 mod tests {
     use super::*;
 
-    /// `hgl check` applies the command's limits, which are lowering's defaults
-    /// where no option is given, so a program it accepts is accepted by
-    /// `hgl test` on each target only if the targets' own are the same.
+    /// FN-17, CTRL-5: the limits that each driver names, `callable_limits` and
+    /// `returning_passes`, are lowering's defaults. No command reads them: each
+    /// lowers under the limits of its own options.
     #[test]
     fn every_target_has_the_same_limits() {
         let default = hgl_lower::Limits::default();

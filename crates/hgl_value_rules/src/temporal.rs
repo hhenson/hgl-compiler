@@ -214,6 +214,13 @@ impl Duration {
         modulo(self.0, other.0).map(Self)
     }
 
+    /// The time of day that long after midnight (TYPE-2). One before midnight, or of a
+    /// day or more, is out of range: core asks for none.
+    #[inline]
+    pub fn after_midnight(self) -> Result<Time, Fault> {
+        Time::from_micros(self.0).ok_or(Fault::OutOfRange)
+    }
+
     /// The duration of that sign and size, where there is one: that of the
     /// least is 2^63.
     fn signed(negative: bool, size: u128) -> Result<Self, Fault> {
