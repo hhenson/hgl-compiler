@@ -19,14 +19,16 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blake3::{Hash, Hasher};
+use hgl_driver::digest::{field, file, tree_digest};
 use tempfile::{NamedTempFile, TempDir};
 use walkdir::WalkDir;
 
-use super::{field, note};
+use super::note;
 use crate::Result;
 
 /// What `tests.toml` sets to the tester's directory. `HGL_SDK_OBJECTS` is the
@@ -34,8 +36,11 @@ use crate::Result;
 const OFFERED: &str = "HGL_SDK_KEPT_OBJECTS";
 /// For the launcher: the unfinished entry of this run, inside the directory.
 const MADE: &str = "HGL_PACKED_REUSE";
-/// For the launcher: the objects of all entries, a line `KEY DIGEST ENTRY` each.
+/// For the launcher: the objects of all entries, a line `KEY DIGEST ENTRY`
+/// each, in the order of the keys.
 const INDEX: &str = "HGL_PACKED_REUSE_INDEX";
+/// The length of a line of the index: three digests, each with its separator.
+const ROW: usize = 3 * 65;
 /// The folders of this step, in the order of [`offer`].
 const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 /// `hgl`'s cache. A test that sets its own can spoil what is in it.
@@ -117,8 +122,8 @@ impl Earlier {
     }
 
     fn read(store: PathBuf) -> Result<(Self, [u64; 3])> {
-        let mut index = NamedTempFile::new()?;
-        let [mut entries, mut bytes, mut objects] = [0; 3];
+        let mut rows = Vec::new();
+        let [mut entries, mut bytes] = [0; 2];
         for entry in fs::read_dir(&store)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -133,16 +138,18 @@ impl Earlier {
                 }
             }
             for (key, digest) in listed(&entry.path(), name).unwrap_or_default() {
-                objects += 1;
-                writeln!(index, "{key} {digest} {name}")?;
+                rows.push(format!("{key} {digest} {name}\n"));
             }
         }
+        rows.sort_unstable();
+        let mut index = NamedTempFile::new()?;
+        index.write_all(rows.concat().as_bytes())?;
         // Beside the entries, as a rename cannot leave the file system.
         let made = tempfile::Builder::new()
             .prefix(".making-")
             .tempdir_in(&store)?;
         let earlier = Self { store, index, made };
-        Ok((earlier, [entries, bytes, objects]))
+        Ok((earlier, [entries, bytes, rows.len() as u64]))
     }
 
     /// Make the entry of a gate that passed, and say in the log what it holds.
@@ -331,15 +338,12 @@ impl Reuse {
 
     /// Put the kept object and its dependency file in place, if there are any.
     pub(super) fn take(&self, object: &Path, dep: &Path) -> io::Result<bool> {
-        let (Ok(index), Some(store)) = (fs::read_to_string(&self.index), self.made.parent()) else {
+        let (Ok(rows), Some(store)) = (indexed(&self.index, &self.key), self.made.parent()) else {
             return Ok(false);
         };
         // Two entries can hold one key, so a damaged one is no end.
-        for line in index.lines() {
-            let Some((digest, entry)) = line
-                .strip_prefix(&self.key)
-                .and_then(|rest| rest.trim_start().split_once(' '))
-            else {
+        for row in rows {
+            let Some((digest, entry)) = row.split_once(' ') else {
                 continue;
             };
             let file = fs::read(store.join(entry).join(&self.key)).unwrap_or_default();
@@ -375,6 +379,37 @@ impl Reuse {
         file.persist(self.made.join(&self.key))?;
         Ok(true)
     }
+}
+
+/// `DIGEST ENTRY` of each line of `index` that has `key`. Every launcher asks
+/// for one key, so it seeks the first such line and reads no others.
+fn indexed(index: &Path, key: &str) -> io::Result<Vec<String>> {
+    let index = File::open(index)?;
+    let row = |at: u64| -> io::Result<String> {
+        let mut row = [0; ROW];
+        index.read_exact_at(&mut row, at * ROW as u64)?;
+        Ok(String::from_utf8_lossy(&row).into_owned())
+    };
+    let end = index.metadata()?.len() / ROW as u64;
+    let (mut from, mut to) = (0, end);
+    while from < to {
+        let middle = from + (to - from) / 2;
+        // A line starts with its key, so it sorts after the key alone.
+        if row(middle)?.as_str() < key {
+            from = middle + 1;
+        } else {
+            to = middle;
+        }
+    }
+    let mut found = Vec::new();
+    for at in from..end {
+        let row = row(at)?;
+        let Some(rest) = row.strip_prefix(key) else {
+            break;
+        };
+        found.push(rest.trim().to_owned());
+    }
+    Ok(found)
 }
 
 /// The file of an object in an entry: the length of the dependency file in
@@ -485,11 +520,11 @@ fn inputs(folders: &Folders, compiler: &str, flags: &[&str]) -> Result<String> {
         Ok(output)
     };
     let mut hash = Hasher::new();
-    contents(&mut hash, Path::new(compiler))?;
+    file(&mut hash, Path::new(compiler))?;
     for program in ["cc1plus", "as"] {
         let output = ask(&[&format!("-print-prog-name={program}")])?;
         let path = String::from_utf8(output.stdout)?;
-        contents(&mut hash, &found(Path::new(path.trim_end()))?)?;
+        file(&mut hash, &found(Path::new(path.trim_end()))?)?;
     }
     let output = ask(&["-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"])?;
     for directory in searched(&String::from_utf8(output.stderr)?)? {
@@ -497,7 +532,7 @@ fn inputs(folders: &Folders, compiler: &str, flags: &[&str]) -> Result<String> {
             .portable(&format!("{directory}/"))
             .ok_or("a directory has a mark in its name")?;
         field(&mut hash, name.as_bytes());
-        tree(&mut hash, Path::new(directory))?;
+        field(&mut hash, tree_digest(Path::new(directory))?.as_bytes());
     }
     Ok(hash.finalize().to_hex().to_string())
 }
@@ -532,43 +567,6 @@ fn searched(said: &str) -> Result<Vec<&str>> {
     Ok(directories)
 }
 
-fn contents(hash: &mut Hasher, file: &Path) -> Result<()> {
-    let mut bytes = Hasher::new();
-    File::open(file)
-        .and_then(|file| bytes.update_reader(file).map(|_| ()))
-        .map_err(|error| format!("{}: {error}", file.display()))?;
-    hash.update(bytes.finalize().as_bytes());
-    Ok(())
-}
-
-/// Every file below `directory` by name and contents, links followed.
-fn tree(hash: &mut Hasher, directory: &Path) -> Result<()> {
-    for entry in WalkDir::new(directory)
-        .follow_links(true)
-        .sort_by_file_name()
-    {
-        let entry = match entry {
-            Ok(entry) => entry,
-            // A link that leads nowhere gives the compiler no header.
-            Err(error)
-                if error.depth() > 0
-                    && error.io_error().map(io::Error::kind) == Some(io::ErrorKind::NotFound) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if entry.file_type().is_file() {
-            let name = entry.path().strip_prefix(directory)?;
-            hash.update(&[1]);
-            field(hash, name.as_os_str().as_encoded_bytes());
-            contents(hash, entry.path())?;
-        }
-    }
-    hash.update(&[0]);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +598,29 @@ mod tests {
         assert_eq!(first.portable("/runs/firsts/a").unwrap(), "/runs/firsts/a");
         assert!(first.portable("@hgl-step-1/a").is_none());
         assert!(second.placed("@hgl-step-9/a").is_none());
+    }
+
+    #[test]
+    fn the_index_gives_every_line_of_a_key() {
+        let digest = |byte: u8| blake3::hash(&[byte]).to_hex().to_string();
+        // Key 3 is in two entries, and no line has key 9.
+        let mut rows: Vec<_> = [(0, 20), (1, 20), (2, 21), (3, 20), (3, 21), (4, 21)]
+            .map(|(key, entry)| format!("{} {} {}\n", digest(key), digest(10), digest(entry)))
+            .into();
+        rows.sort_unstable();
+        let mut index = NamedTempFile::new().unwrap();
+        index.write_all(rows.concat().as_bytes()).unwrap();
+        let found = |key| indexed(index.path(), &digest(key)).unwrap();
+        let line = |entry| format!("{} {}", digest(10), digest(entry));
+        for (key, entry) in [(0, 20), (1, 20), (2, 21), (4, 21)] {
+            assert_eq!(found(key), [line(entry)], "{key}");
+        }
+        let mut both = [line(20), line(21)];
+        both.sort_unstable();
+        assert_eq!(found(3), both);
+        assert!(found(9).is_empty());
+        let empty = NamedTempFile::new().unwrap();
+        assert!(indexed(empty.path(), &digest(0)).unwrap().is_empty());
     }
 
     #[test]

@@ -380,8 +380,11 @@ kept, but the table is written anew, its case names sorted and its
 formatting normalised.
 A named reason no listed case reaches has no key there; for example
 `WIRE_WIDEN` is in `hgl_lower::reasons::WIRE` and its text is not
-a key. The catalogues of every named refusal are `hgl_lower::reasons` and
-`hgl_hgraph::emit::reasons`.
+a key. Each refusal is named: the catalogues are `hgl_lower::reasons` and
+`hgl_hgraph::emit::reasons`. `Refusal::report` there makes each report of the
+emitter from an entry of them and no free text, and the report carries the
+entry's name as `unsupported_reason`. `Emitter::refuse` and
+`Emitter::missing_reason` report one in the piece being written.
 
 **Adding a family**, as `nullables` adds `T?`:
 
@@ -1057,6 +1060,9 @@ is kept as
 Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
 
+A failed build is reported by the first step that failed: its name, up to ten
+of its lines with `error:`, and then the first twenty of its other lines.
+
 The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
 For module units, Ninja adds a forced include only when the toolchain has
@@ -1242,11 +1248,13 @@ Without the directory each unit is compiled.
 
 - A passing run adds one entry, with the objects that it had to compile, one
   file for each key. The entry's `list` gives their digests, and the digest
-  of the list is the entry's name. The gate reads all lists at its start.
+  of the list is the entry's name. The gate reads all lists at its start and
+  writes one sorted index, in which each compilation seeks its key.
 - The key covers the command, the generated text, the compiler with `cc1plus`
   and the assembler, and the contents of every directory the compiler
   searches. The step's folders have fixed names in it. The precompiled
-  header is covered by what it is made of.
+  header is covered by what it is made of. The directories have the digest
+  of the kept runtime libraries (`crates/hgl_driver/src/digest.rs`).
 - Both gates give their sources by relative paths, as `#line` repeats them in
   the generated text. Programs that a test writes to a scratch folder have
   another path in each run, and are compiled.

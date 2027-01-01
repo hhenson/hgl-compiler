@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blake3::Hasher;
+use hgl_driver::digest::field;
 
 use crate::Result;
 
@@ -44,11 +45,6 @@ fn digest(store: &Path, path: &Path) -> io::Result<Vec<u8>> {
     temp.write_all(&bytes)?;
     temp.persist(memo)?;
     Ok(bytes)
-}
-
-fn field(hash: &mut Hasher, bytes: &[u8]) {
-    hash.update(&bytes.len().to_le_bytes());
-    hash.update(bytes);
 }
 
 /// Keep the step root in the key, but count a move separately from
