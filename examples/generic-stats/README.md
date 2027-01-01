@@ -34,6 +34,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
+- `absorb(total, entry)` updates a total in place. The operator marks `total`
+  `var`, so each candidate does, and `total_of` requires `absorb(var T, T)`
+  ([FN-15][functions], [GEN-16g][generics]).
 - `advance(count)` increments a mutable integer. In `(count, advance(count))`,
   the first entry keeps the old count. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
@@ -1105,6 +1108,26 @@ test the_kind_of_a_trade_says_when_it_settles {
     assert settlement_label(spot) == "rates now"
     assert settlement_label(forward) == "metals later"
     assert settlement_label(forward, false) == "metals now"
+}
+```
+
+An operator can have a candidate for live values. `quoting` is true of any
+input, but for a count of lots that ticks it is a node, which answers at
+each tick. The call selects it by the type of `lots`
+([GEN-4][generics], [GEN-5][generics]):
+
+```hgl
+operator quoting<T>(input: T) -> bool
+impl const fn quoting<T>(input: T) -> bool => true
+impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+```
+
+```hgl
+/** Whether the desk quotes now: it does while it has lots to offer. */
+fn desk_is_quoting(lots: i64) -> bool => quoting(lots)
+
+test a_desk_quotes_while_it_has_lots {
+    assert eval desk_is_quoting(lots: [3, 0, _, 5]) == [true, false, _, true]
 }
 ```
 

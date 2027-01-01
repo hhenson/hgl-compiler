@@ -724,3 +724,119 @@ fn pair_of(r: atomic<Round>, s: atomic<Shape>) -> i64 {{
         assert_eq!(graph.locals[2].ty.to_string(), "Pair<Shape>", "{fields}");
     }
 }
+
+/// GEN-1c, GEN-2b.6, GEN-2e.4, CTRL-10, ERR-2, TYPE-3: once a later argument or
+/// field widens the parameter, a keyed literal is read at the struct that is
+/// settled, wherever it stands in its own argument or field. The abstract one
+/// rejects as it does where the call or the constructor writes `<Base>`.
+#[test]
+fn a_keyed_literal_within_a_value_takes_the_widened_struct() {
+    let found = |body: &str| {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+abstract struct Base {{ count: i64 }}
+struct Child : Base {{}}
+struct Tagged<U> {{
+    a: U
+    b: result<U, error>
+    c: U
+}}
+struct Paired<U> {{
+    a: U
+    b: tuple<U, i64>
+    c: U
+}}
+struct Listed<U> {{
+    a: U
+    b: list<U>
+    c: U
+}}
+struct Spare<U> {{
+    a: U
+    b: U?
+    c: U
+}}
+const fn as_base() -> Base => Child(count: 2)
+const fn take<U>(a: U, b: U, c: U) -> i64 => 0
+const fn take_tagged<U>(a: U, b: result<U, error>, c: U) -> i64 => 0
+const fn take_paired<U>(a: U, b: tuple<U, i64>, c: U) -> i64 => 0
+
+{body}"#
+        ));
+        let codes = checked.findings.iter().map(|finding| finding.code.clone());
+        codes.collect::<Vec<_>>().join(" ")
+    };
+    // The type is settled as the call is read, or in the instance of a graph.
+    let codes = |settled: &str, made: &str| {
+        let read = format!(
+            "const fn early(flag: bool) -> i64 {{
+    let chosen = {settled}
+    let made = {made}
+    return 0
+}}"
+        );
+        let late = format!(
+            "fn wide<T>(const input: T, const flag: bool) -> i64 {{
+    let chosen = if predicate(input) {{ {settled} }}
+    let made = {made}
+    return 0
+}}
+
+fn widened(const flag: bool) -> i64 => wide(1, flag)"
+        );
+        [read, late].map(|body| found(&body))
+    };
+    let keyed = "{ let n = 3\n {count: n} }";
+    let branches = format!("if flag {{ {keyed} }} else {{ {{count: 2}} }}");
+    let mut wrong = Vec::new();
+    for (name, value) in [
+        ("take", keyed.to_owned()),
+        ("take", branches.clone()),
+        ("take_tagged", format!("ok({keyed})")),
+        ("take_tagged", format!("ok({branches})")),
+        ("take_paired", format!("({keyed}, 0)")),
+        ("Tagged", "ok({count: 3})".to_owned()),
+        ("Tagged", format!("ok({keyed})")),
+        ("Tagged", format!("ok({branches})")),
+        ("Paired", "({count: 3}, 0)".to_owned()),
+        ("Paired", format!("({keyed}, 0)")),
+        ("Paired", format!("({branches}, 0)")),
+        ("Listed", format!("[{keyed}]")),
+    ] {
+        let made =
+            |generic: &str| format!("{name}{generic}(a: Child(count: 1), b: {value}, c: chosen)");
+        // The literal is a `Child` where nothing widens the parameter.
+        let plain = codes("Child(count: 2)", &made(""));
+        if plain != ["", ""] {
+            wrong.push(format!("{} with a Child: {plain:?}", made("")));
+        }
+        let inferred = codes("as_base()", &made(""));
+        let written = codes("as_base()", &made("<Base>"));
+        let rejected = |codes: &String| codes.contains("type/struct.abstract");
+        if inferred != written || !inferred.iter().all(rejected) {
+            wrong.push(format!("{}: {inferred:?}, written {written:?}", made("")));
+        }
+    }
+    // A constructor that names its concrete struct is a value of the base.
+    for (name, value) in [
+        ("take", "Child(count: 3)"),
+        ("take_tagged", "ok(Child(count: 3))"),
+        ("take_paired", "(Child(count: 3), 0)"),
+        ("Tagged", "ok(Child(count: 3))"),
+        ("Paired", "(Child(count: 3), 0)"),
+        ("Listed", "[Child(count: 3)]"),
+        // So is what takes its type from the field alone.
+        ("Spare", "null"),
+        ("Listed", "[]"),
+        ("Tagged", "err(error(message: \"none\"))"),
+    ] {
+        let made = format!("{name}(a: Child(count: 1), b: {value}, c: chosen)");
+        let named = codes("as_base()", &made);
+        if named != ["", ""] {
+            wrong.push(format!("{made}: {named:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

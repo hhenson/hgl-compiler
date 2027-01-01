@@ -494,6 +494,9 @@ hgraph: partial
   producer. A publication in that cycle is the same tick. A repeated condition,
   and a result that holds no value, give no sample. A sample passes through an
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
+- Selecting an inner `if` that holds nothing wakes active readers of the old
+  value without a tick, including a dictionary of lists (TIME-3, #5358).
+  Test: `demo.branch_samples`.
 - A branch may give a part of what an inner selection gives, at any depth of
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
