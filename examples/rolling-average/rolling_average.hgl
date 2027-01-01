@@ -105,6 +105,11 @@ test a_skipped_reading_stays_out_of_the_average {
     assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 
+/** A mean that no short decimal gives exactly is compared within a tolerance (TST-4, NUM-4). */
+test a_mean_is_close_to_its_rounded_value {
+    assert eval accepted_mean([1.0, 2.0, 2.0], [true, true, true]) =={abs: 0.01} [1.0, 1.5, 1.67]
+}
+
 /** How much warmer it is indoors, over every pair of `batches`. */
 const fn mean_gap(batches: list<list<tuple<f64, f64>>>) -> f64 {
     var sum = 0.0

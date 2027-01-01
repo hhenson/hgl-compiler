@@ -35,12 +35,24 @@ impl Printer<'_> {
                 }
                 TestStatement::Compare {
                     left,
+                    within,
                     right,
                     negated,
                 } => {
                     let left = self.side(&mut line, left);
                     let right = self.side(&mut line, right);
                     let op = if *negated { "!=" } else { "==" };
+                    if !within.is_empty() {
+                        line.text = format!("{} assert {left} {op} {right} within", at(place));
+                        self.flush(out, indent, line);
+                        for (option, value) in within {
+                            out.push_str(&" ".repeat(indent + INDENT));
+                            out.push_str(option.name());
+                            out.push(' ');
+                            self.site(out, value, indent + 2 * INDENT, true);
+                        }
+                        continue;
+                    }
                     format!("assert {left} {op} {right}")
                 }
                 TestStatement::Assert { holds } => {

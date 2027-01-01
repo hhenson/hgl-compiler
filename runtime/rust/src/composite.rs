@@ -760,12 +760,17 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
         }
     }
 
-    /// Whether the publication meets the written expectation.
-    pub fn meets(&self, expected: &Self) -> bool {
-        if expected.change.is_some() {
-            self.change == expected.change
+    /// Whether the publication meets the written expectation, each number `within`
+    /// the tolerance (TST-4).
+    pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
+        if let Some(change) = &expected.change {
+            let seen = self.change.as_ref();
+            seen.is_some_and(|seen| P::close_change(seen, change, within))
+        } else if let Some(held) = &expected.held {
+            let seen = self.held.as_ref();
+            seen.is_some_and(|seen| P::close(seen, held, within))
         } else {
-            self.held == expected.held
+            self.held.is_none()
         }
     }
 

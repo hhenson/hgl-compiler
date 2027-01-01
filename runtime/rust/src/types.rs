@@ -17,6 +17,8 @@ pub use layout::{ListView, Reader, Writer, put, view};
 pub use member::Member;
 pub use scalars::Str;
 
+use crate::Tolerance;
+
 /// A component of a definition. The function keeps even a generic type's
 /// description static, without a registry or a heap allocation.
 ///
@@ -95,6 +97,12 @@ pub trait Value: Clone + 'static {
 
     /// OPS-2. This also applies when the type has no order.
     fn equal(&self, other: &Self) -> bool;
+    /// TST-4. Equality in which each number may differ from the `expected` one
+    /// `within` a tolerance. A type that holds no number has this default.
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        let _ = within;
+        self.equal(expected)
+    }
     /// FMT-5. A string inside a compound value needs quotes.
     fn write_text(&self, out: &mut String, nested: bool);
     /// Standalone engine text, using FMT-5 where defined.

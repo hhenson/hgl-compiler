@@ -19,6 +19,7 @@ use super::{Both, InPlace, Row};
 use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Stamped, Stored};
 use crate::table::endpoint::{Dict, Key};
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, NEVER, Stamp, Time};
 use crate::wiring::{Wire, Wiring};
@@ -238,6 +239,12 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     #[doc(hidden)]
     fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32);
 
+    /// TST-4. Whether a value is the one expected, each number `within` the tolerance.
+    #[doc(hidden)]
+    fn close(seen: &Self::Value, expected: &Self::Value, within: &mut Tolerance) -> bool;
+    /// The same of a change. Which parts it gives and takes away is exact.
+    #[doc(hidden)]
+    fn close_change(seen: &Self::Change, expected: &Self::Change, within: &mut Tolerance) -> bool;
     /// The text of a value.
     #[doc(hidden)]
     fn text(value: &Self::Value, names: &Names) -> String;
@@ -412,6 +419,17 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
+    fn close(seen: &T, expected: &T, within: &mut Tolerance) -> bool {
+        Value::close(seen, expected, within)
+    }
+
+    fn close_change(seen: &Moved<T>, expected: &Moved<T>, within: &mut Tolerance) -> bool {
+        match (seen, expected) {
+            (Moved::Given(seen), Moved::Given(expected)) => Value::close(seen, expected, within),
+            _ => seen == expected,
+        }
+    }
+
     fn text(value: &T, _: &Names) -> String {
         let mut out = String::new();
         value.write_text(&mut out, true);
@@ -471,6 +489,14 @@ impl EntryParts for () {
     }
 
     fn follow<W: EntryParts>(_: &mut Wiring, _: Wire<InPlace<W>>, _: &mut u32) {}
+
+    fn close((): &(), (): &(), _: &mut Tolerance) -> bool {
+        true
+    }
+
+    fn close_change((): &(), (): &(), _: &mut Tolerance) -> bool {
+        true
+    }
 
     fn text((): &(), _: &Names) -> String {
         String::new()
@@ -573,6 +599,16 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
         A::follow(wiring, entry, nth);
         B::follow(wiring, entry, nth);
+    }
+
+    fn close(seen: &Self::Value, expected: &Self::Value, within: &mut Tolerance) -> bool {
+        A::close(&seen.first, &expected.first, within)
+            && B::close(&seen.rest, &expected.rest, within)
+    }
+
+    fn close_change(seen: &Self::Change, expected: &Self::Change, within: &mut Tolerance) -> bool {
+        A::close_change(&seen.first, &expected.first, within)
+            && B::close_change(&seen.rest, &expected.rest, within)
     }
 
     fn text(value: &Self::Value, names: &Names) -> String {
@@ -736,6 +772,16 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         for _ in 0..N {
             P::follow(wiring, entry, nth);
         }
+    }
+
+    fn close(seen: &Self::Value, expected: &Self::Value, within: &mut Tolerance) -> bool {
+        let mut pairs = seen.0.iter().zip(&expected.0);
+        pairs.all(|(seen, expected)| P::close(seen, expected, within))
+    }
+
+    fn close_change(seen: &Self::Change, expected: &Self::Change, within: &mut Tolerance) -> bool {
+        let mut pairs = seen.0.iter().zip(&expected.0);
+        pairs.all(|(seen, expected)| P::close_change(seen, expected, within))
     }
 
     fn text(value: &Self::Value, names: &Names) -> String {

@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
 use hgl_diagnostics::Location;
+use hgl_lower::code::Value;
 use hgl_lower::runs::{
-    Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
+    Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Tolerance, Trace,
 };
 use hgl_lower::simple;
 use hgl_lower::statement::statement_at;
@@ -39,6 +40,16 @@ pub(super) enum TraceUse {
 /// Whether the test works out one of these bounds, which can then fail in it (ERR-1).
 fn computed(given: &[(Field, Operand)]) -> bool {
     given.iter().any(|(_, of)| simple::bound(of).is_none())
+}
+
+/// The trace that a run is compared with (TST-4).
+struct Compared<'a> {
+    cells: &'a [Cell],
+    negated: bool,
+    /// Whether it is the left operand.
+    left: bool,
+    /// The Rust of the comparison's options, `None` with none.
+    within: String,
 }
 
 /// The test that is written.
@@ -108,19 +119,26 @@ impl Writer<'_> {
             TestStatement::Bare => (at, None),
             TestStatement::Compare {
                 left,
+                within,
                 right,
                 negated,
-            } => match (left, right) {
-                (Side::Eval(run), Side::Cells { cells, .. }) => {
-                    (*run, Some((cells.as_slice(), *negated, false)))
-                }
-                (Side::Cells { cells, .. }, Side::Eval(run)) => {
-                    (*run, Some((cells.as_slice(), *negated, true)))
-                }
-                _ => {
-                    return self.decline(at, "a trace comparison without one eval and one literal");
-                }
-            },
+            } => {
+                let (run, cells, left) = match (left, right) {
+                    (Side::Eval(run), Side::Cells { cells, .. }) => (*run, cells, false),
+                    (Side::Cells { cells, .. }, Side::Eval(run)) => (*run, cells, true),
+                    _ => {
+                        let what = "a trace comparison without one eval and one literal";
+                        return self.decline(at, what);
+                    }
+                };
+                let compared = Compared {
+                    cells,
+                    negated: *negated,
+                    left,
+                    within: self.within(test, within, (at, left), statement, depth),
+                };
+                (run, Some(compared))
+            }
             TestStatement::Raises { code, .. } => {
                 let pad = indent(depth);
                 let _ = writeln!(
@@ -187,6 +205,50 @@ impl Writer<'_> {
         }
     }
 
+    /// TST-4, EXPR-13. The options `within` of the comparison at `at`, in the order
+    /// written. The host is given them before it makes the run. Those before the eval,
+    /// where the trace is the `left` operand, fail before it. The failure of any other is
+    /// the host's to report, after the run.
+    fn within(
+        &mut self,
+        test: Test<'_>,
+        within: &[(Tolerance, Value)],
+        (at, left): (Location, bool),
+        statement: usize,
+        depth: usize,
+    ) -> String {
+        if within.is_empty() {
+            return "None".to_owned();
+        }
+        // ERR-1. An option that fails is of this statement.
+        let pad = indent(depth);
+        let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+        let (mut abs, mut rel) = ("0.0".to_owned(), "0.0".to_owned());
+        let mut options = String::new();
+        for (number, (option, value)) in (0..).zip(within) {
+            let (written, nests) = self.code(test, Code::Condition(value), statement, depth);
+            if nests {
+                self.decline(
+                    value.at,
+                    "a trace comparison option that holds a test statement",
+                );
+            }
+            let name = names::temporary(number);
+            let _ = write!(options, "let {name}: f64 = {written}; ");
+            match option {
+                Tolerance::Absolute => abs = name,
+                Tolerance::Relative => rel = name,
+            }
+        }
+        let given = format!(
+            "(|| -> ::std::result::Result<(f64, f64), ::hgl_engine::Fault> {{ {options}Ok(({abs}, {rel})) }})()"
+        );
+        let given = if left { format!("Ok({given}?)") } else { given };
+        self.piece.engine.insert("Place");
+        let at = place(self.lowered, self.module, at);
+        format!("Some(::hgl_test_host::Within {{ given: {given}, at: {at} }})")
+    }
+
     /// TST-3. Ordinary code, by the writer of value functions. It gives back each
     /// statement in it that is the test's own, such as an `eval` in a loop. The flag
     /// says whether there is one.
@@ -226,7 +288,7 @@ impl Writer<'_> {
         test: usize,
         plan: &RunPlan,
         statement: usize,
-        expected: Option<(&[Cell], bool, bool)>,
+        expected: Option<Compared<'_>>,
         depth: usize,
     ) {
         // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
@@ -293,7 +355,12 @@ impl Writer<'_> {
             format!("test.eval::<{result}>({statement}")
         } else {
             let expected = match expected {
-                Some((cells, negated, left)) => {
+                Some(Compared {
+                    cells,
+                    negated,
+                    left,
+                    within,
+                }) => {
                     let cells = match recorded {
                         Some(ty) if let Some(keyed) = Keyed::of(ty) => {
                             self.keyed_cells(cells, (ty, keyed), start)
@@ -308,7 +375,7 @@ impl Writer<'_> {
                         _ => self.cells(cells, start, matches!(recorded, Some(Type::Nullable(_)))),
                     };
                     format!(
-                        "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
+                        "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left}, within: {within} }})"
                     )
                 }
                 None => "None".to_string(),

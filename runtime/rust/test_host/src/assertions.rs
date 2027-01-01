@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use hgl_engine::{Failure, Failures, Fault, Time};
+use hgl_engine::{Failure, Failures, Fault, Place, Time, Tolerance};
 use hgl_value_rules::{temporal::Duration, text::duration_text};
 
 use super::{Cell, Recorded, Running};
@@ -123,25 +123,74 @@ pub struct Expected<'a, C> {
     pub negated: bool,
     /// Whether the trace was written to the left of the eval.
     pub left: bool,
+    /// The options of the comparison, where it has any.
+    pub within: Option<Within>,
+}
+
+/// The options of a comparison, `=={abs: 0.01, rel: 0.1}` (TST-4, NUM-4).
+pub struct Within {
+    /// `abs`, then `rel`, each zero where it is left out. They are evaluated before the
+    /// run. A failure of one written after the eval is kept, for that of the run comes
+    /// first (EXPR-13).
+    pub given: Result<(f64, f64), Fault>,
+    /// The comparison.
+    pub at: Place,
 }
 
 impl<C: Cell> Expected<'_, C> {
+    /// What each number is compared with. An option that failed says so at the
+    /// [end](Self::finish).
+    pub(super) fn tolerance(&self) -> Tolerance {
+        let given = self.within.as_ref().map(|within| &within.given);
+        match given {
+            Some(Ok((abs, rel))) => Tolerance::new(*abs, *rel),
+            _ => Tolerance::default(),
+        }
+    }
+
     /// The first mismatch wins, but the eval must still run to completion.
-    pub(super) fn compare(&mut self, time: Time, value: &C::Of) -> Option<String> {
+    pub(super) fn compare(
+        &mut self,
+        time: Time,
+        value: &C::Of,
+        tolerance: &mut Tolerance,
+    ) -> Option<String> {
         match self.cells.split_first() {
             Some(((at, expected), _)) if *at < time => {
                 Some(self.difference(*at, None, Some(expected)))
             }
             Some(((at, expected), rest)) if *at == time => {
                 self.cells = rest;
-                (!expected.met_by(value))
-                    .then(|| self.difference(time, Some(value), Some(expected)))
+                if expected.met_by(value, tolerance) {
+                    return None;
+                }
+                let mut said = self.difference(time, Some(value), Some(expected));
+                if self.within.is_some()
+                    && let Some((seen, expected)) = tolerance.take_apart()
+                {
+                    let (left, right) = if self.left {
+                        (expected, seen)
+                    } else {
+                        (seen, expected)
+                    };
+                    let within = tolerance.text();
+                    said.push_str(&format!(": {left} and {right} are not within {within}"));
+                }
+                Some(said)
             }
             _ => Some(self.difference(time, Some(value), None)),
         }
     }
 
-    pub(super) fn finish(self, mismatch: Option<String>) -> TestResult {
+    /// The result, once the run has ended. NUM-4: a bad option fails even where there
+    /// was nothing to compare.
+    pub(super) fn finish(mut self, mismatch: Option<String>) -> TestResult {
+        let tolerance = self.tolerance();
+        if let Some(Within { given, at }) = self.within.take() {
+            given?;
+            let checked = tolerance.check();
+            checked.map_err(|bad| Fault::new(bad.code(), at))?;
+        }
         let difference = mismatch.or_else(|| {
             let (time, value) = self.cells.first()?;
             Some(self.difference(*time, None, Some(value)))

@@ -13,6 +13,7 @@ use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out};
 
@@ -112,11 +113,11 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
     }
 
     /// Whether it is what `cell` expects, as [`SetRecord`](super::SetRecord) has it of
-    /// a set.
-    pub fn meets(&self, cell: &EntriesCell<K, P, D>) -> bool {
+    /// a set, each number of an entry `within` the tolerance (TST-4).
+    pub fn meets(&self, cell: &EntriesCell<K, P, D>, within: &mut Tolerance) -> bool {
         match &cell.edit {
-            EntriesEdit::Whole(entries) => self.record.holds(entries),
-            EntriesEdit::Delta(delta) => self.record.changed_by(delta),
+            EntriesEdit::Whole(entries) => self.record.holds(entries, within, P::close),
+            EntriesEdit::Delta(delta) => self.record.changed_by(delta, within, P::close_change),
         }
     }
 
@@ -218,8 +219,8 @@ mod tests {
             "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 9)}), \
              holding {1: m::Quote(bid: 1, ask: 9)}"
         );
-        assert!(seen.meets(&EntriesCell::new(whole(1))));
-        assert!(!seen.meets(&EntriesCell::new(whole(2))));
+        assert!(seen.meets(&EntriesCell::new(whole(1)), &mut Tolerance::default()));
+        assert!(!seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
         let bid = |key| -> EntriesEdit<i64, Quote> {
             EntriesEdit::Delta(DictDelta {
                 updated: vec![(key, change(Moved::Given(2), Moved::Kept))],
@@ -227,15 +228,15 @@ mod tests {
             })
         };
         let seen = published(&mut place, 2, &bid(1));
-        assert!(seen.meets(&EntriesCell::new(bid(1))));
-        assert!(seen.meets(&EntriesCell::new(whole(2))));
+        assert!(seen.meets(&EntriesCell::new(bid(1)), &mut Tolerance::default()));
+        assert!(seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
         assert_eq!(
             EntriesCell::<_, _, Quotes>::new(bid(1)).to_text(),
             "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 2)})"
         );
         let seen = published(&mut place, 3, &bid(5));
         assert!(!seen.to_text().contains("holding"), "{}", seen.to_text());
-        assert!(!seen.meets(&EntriesCell::new(whole(2))));
+        assert!(!seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
     }
 
     /// TYPE-16c, TYPE-16i: a change has the value of a part that it gives, and the place

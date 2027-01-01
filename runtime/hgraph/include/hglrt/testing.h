@@ -111,19 +111,20 @@ void raises(std::string_view code, Block&& block) {
 // ---- Comparing traces (TST-4) ---------------------------------------------
 
 /// `assert left == right` of two traces (TST-4): fails the test where they
-/// differ, saying where they first do and what each has there.
-template <class Left, class Right>
-void expect_same(const Left& left, const Right& right) {
-    if (std::optional<std::string> differs = difference(left, right); differs.has_value()) {
+/// differ, saying where they first do and what each has there. `within` holds
+/// the options written, `tolerance(abs, rel)`.
+template <class Left, class Right, class Within = Exactly>
+void expect_same(const Left& left, const Right& right, Within within = {}) {
+    if (std::optional<std::string> differs = difference(left, right, within); differs.has_value()) {
         throw TraceDifference(*differs);
     }
 }
 
 /// `assert left != right` of two traces (TST-4): fails the test where they
-/// are the same.
-template <class Left, class Right>
-void expect_different(const Left& left, const Right& right) {
-    if (!difference(left, right).has_value()) {
+/// are the same under the same options.
+template <class Left, class Right, class Within = Exactly>
+void expect_different(const Left& left, const Right& right, Within within = {}) {
+    if (!difference(left, right, within).has_value()) {
         throw AssertionFailed("the two traces are the same");
     }
 }

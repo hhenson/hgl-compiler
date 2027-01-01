@@ -641,6 +641,69 @@ test early_input {
     );
 }
 
+/// TST-4, NUM-4, EXPR-13. Each number of the data is within the tolerance, and a mismatch
+/// gives the two and the options. A bad option fails for empty traces as well.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn traces_compare_within_a_tolerance() {
+    let directory = scratch();
+    let file = directory.path().join("tolerance.hgl");
+    let source = r#"module m
+struct Quote { bid: f64, ask: f64 }
+fn third(x: f64) -> f64 => x / 3.0
+fn count(x: i64) -> i64 => x
+fn quote(p: f64) -> Quote { when { return Quote(bid: p - 1.0, ask: p + 1.0) } }
+fn latest(id: str, price: f64) -> dict<str, f64> {
+    inject out
+    when { out[id] = price }
+}
+const fn inverse(x: i64) -> f64 => 1.0 * (12 // x)
+test near {
+    assert eval third([1.0, _, 2.0]) =={abs: 0.01} [0.33, _, 0.67]
+    assert eval third([1.0, _, 2.0]) != [0.33, _, 0.67]
+    assert eval third([1.0, _, 2.0]) !={rel: 1.0} [0.33, 0.0, 0.67]
+    assert [0us: 0.33, 2us: 0.67] =={rel: 0.05} eval third([1.0, _, 2.0])
+    assert eval count([100]) =={abs: inverse(12)} [101]
+}
+test parts {
+    assert eval quote([2.0]) =={abs: 0.5} [Quote(bid: 1.5, ask: 3.0)]
+    assert eval quote([2.0]) =={abs: 0.5} [delta<Quote>(bid: 1.5, ask: 3.0)]
+    assert eval latest(["a", "b"], [1.0, 2.0]) =={abs: 0.5} [
+        {"a": 1.5}, delta<dict<str, f64>>(updated: {"b": 2.5}),
+    ]
+    assert eval latest(["a", "b"], [1.0, 2.0]) !={abs: 9.0} [
+        {"a": 1.0}, delta<dict<str, f64>>(updated: {"c": 2.0}),
+    ]
+}
+test bad {
+    assert raises("numeric.invalid_tolerance") { assert eval third([]) =={abs: -1.0} [] }
+    assert raises("numeric.invalid_tolerance") { assert [] !={rel: -1.0} eval third([]) }
+    assert raises("numeric.division_by_zero") { assert eval third([]) =={abs: inverse(0)} [] }
+}
+test far {
+    assert eval third([1.0]) =={abs: 0.01} [0.5]
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(
+        outcomes[..3],
+        [
+            CaseOutcome::Passed,
+            CaseOutcome::Passed,
+            CaseOutcome::Passed
+        ]
+    );
+    assert_eq!(
+        outcomes[3],
+        CaseOutcome::Difference(format!(
+            "{}:34:5: the traces differ at 0s from the start: the eval has 0.3333333333333333, and \
+             the trace written out has 0.5: 0.3333333333333333 and 0.5 are not within abs: 0.01, rel: 0.0",
+            file.display()
+        ))
+    );
+}
+
 /// TST-4, TST-6, TST-7, TST-9 to TST-11, CRUN-2, CRUN-3.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

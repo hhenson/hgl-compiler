@@ -41,7 +41,7 @@
 
 mod assertions;
 
-pub use assertions::{Expected, TestFailure, TestResult};
+pub use assertions::{Expected, TestFailure, TestResult, Within};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -53,7 +53,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
-    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
+    Place, Plan, Run, RunConfig, Said, Stored, Time, Tolerance, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -89,8 +89,9 @@ pub trait Cell {
     /// The type of a result that it is held to.
     type Of: Recorded;
 
-    /// Whether the publication `seen` is what the cell says.
-    fn met_by(&self, seen: &Self::Of) -> bool;
+    /// Whether the publication `seen` is what the cell says, each number of it `within`
+    /// the tolerance (TST-4).
+    fn met_by(&self, seen: &Self::Of, within: &mut Tolerance) -> bool;
 
     /// The cell as the language writes it.
     fn cell_text(&self) -> String;
@@ -101,14 +102,19 @@ pub trait Cell {
     }
 }
 
-/// A value that publishes whole is its own cell.
+/// Whether a value that holds no number is the one expected.
+fn same<T: PartialEq>(seen: &T, expected: &T, _: &mut Tolerance) -> bool {
+    seen == expected
+}
+
+/// A value that publishes whole is its own cell. `$met` compares two.
 macro_rules! own_cell {
-    ($($ty:ty),*) => {$(
+    ($met:expr; $($ty:ty),*) => {$(
         impl Cell for $ty {
             type Of = Self;
 
-            fn met_by(&self, seen: &Self) -> bool {
-                self == seen
+            fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+                $met(seen, self, within)
             }
 
             fn cell_text(&self) -> String {
@@ -118,6 +124,7 @@ macro_rules! own_cell {
     )*};
 }
 own_cell!(
+    same;
     (),
     hgl_value_rules::compare::CmpResult,
     Member,
@@ -130,18 +137,18 @@ use hgl_engine::collections::{
     SetRecord,
 };
 use hgl_engine::composite::{Described, EntryParts, PartsRecord};
-use hgl_engine::types::{Member, Str};
+use hgl_engine::types::{Member, Str, Value};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
 macro_rules! recorded {
     ($($ty:ty),*) => {$(
-        own_cell!($ty);
+        own_cell!(Value::close; $ty);
         impl Recorded for $ty {
             type Cell = Self;
 
             fn text(&self) -> String {
                 let mut out = String::new();
-                hgl_engine::types::Value::write_text(self, &mut out, true);
+                Value::write_text(self, &mut out, true);
                 out
             }
         }
@@ -186,8 +193,8 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
 impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
     type Of = Self;
 
-    fn met_by(&self, seen: &Self) -> bool {
-        seen.meets(self)
+    fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+        seen.meets(self, within)
     }
 
     fn cell_text(&self) -> String {
@@ -247,8 +254,8 @@ macro_rules! recorded_collection {
         impl<$($of)*> Cell for $edit {
             type Of = $record;
 
-            fn met_by(&self, seen: &Self::Of) -> bool {
-                seen.meets(self)
+            fn met_by(&self, seen: &Self::Of, within: &mut Tolerance) -> bool {
+                seen.meets(self, within)
             }
 
             fn cell_text(&self) -> String {
@@ -263,12 +270,12 @@ macro_rules! recorded_collection {
 }
 recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_engine::Set<K>>);
 recorded_collection!(
-    [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
+    [K: Key, V: Value + Stored + PartialEq]
     DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
 );
 
 recorded_collection!(
-    [V: hgl_engine::types::Value + Stored + PartialEq]
+    [V: Value + Stored + PartialEq]
     ListRecord<V>, ListEdit<V>, record_list::<V>
 );
 
@@ -442,6 +449,9 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let mut mismatch = None;
+        let mut tolerance = expected
+            .as_ref()
+            .map_or_else(Tolerance::default, Expected::tolerance);
         let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
@@ -466,7 +476,7 @@ impl Running<'_> {
                     if mismatch.is_none()
                         && let Some(trace) = &mut expected
                     {
-                        mismatch = trace.compare(time, value);
+                        mismatch = trace.compare(time, value, &mut tolerance);
                     }
                 }
             })

@@ -277,9 +277,10 @@ fn the_first_missing_publication_is_named() {
     let mut trace = Expected {
         cells: &[(1_003_000, false)],
         left: false,
+        within: None,
         negated: false,
     };
-    let mismatch = trace.compare(2_000_000, &true);
+    let mismatch = trace.compare(2_000_000, &true, &mut Tolerance::default());
     assert_eq!(
         trace.finish(mismatch).unwrap_err().to_string(),
         "the traces differ at 1s3ms from the start: the eval has nothing, and the trace written out has false"
@@ -287,11 +288,52 @@ fn the_first_missing_publication_is_named() {
     let trace = Expected {
         cells: &[(0, 0_i64)],
         left: true,
+        within: None,
         negated: false,
     };
     assert_eq!(
         trace.finish(None).unwrap_err().to_string(),
         "the traces differ at 0s from the start: the trace written out has 0, and the eval has nothing"
+    );
+}
+
+/// TST-4, NUM-4. A mismatch of two numbers gives both, in the order of the operands, and
+/// the tolerance. A bad option and one that failed end the test, after the run.
+#[test]
+fn a_tolerance_holds_the_numbers_of_a_trace() {
+    let compared = |expected: f64, left, given| {
+        let mut trace = Expected {
+            cells: &[(0, Some(expected))],
+            negated: false,
+            left,
+            within: Some(Within { given, at: at(7) }),
+        };
+        let mut tolerance = trace.tolerance();
+        let mismatch = trace.compare(0, &Some(1.0), &mut tolerance);
+        trace
+            .finish(mismatch)
+            .map_err(|failure| failure.to_string())
+    };
+    assert_eq!(compared(1.5, false, Ok((0.5, 0.0))), Ok(()));
+    assert_eq!(compared(1.25, true, Ok((0.0, 0.5))), Ok(()));
+    assert_eq!(
+        compared(2.0, false, Ok((0.5, 0.0))).unwrap_err(),
+        "the traces differ at 0s from the start: the eval has 1.0, and the trace written out has 2.0: \
+         1.0 and 2.0 are not within abs: 0.5, rel: 0.0"
+    );
+    assert!(
+        compared(2.0, true, Ok((0.5, 0.0)))
+            .unwrap_err()
+            .ends_with("and the eval has 1.0: 2.0 and 1.0 are not within abs: 0.5, rel: 0.0")
+    );
+    for given in [(-1.0, 0.0), (0.0, f64::NAN)] {
+        let said = compared(1.0, false, Ok(given)).unwrap_err();
+        assert_eq!(said, "demo.hgl:7: numeric.invalid_tolerance");
+    }
+    let failed = Err(Fault::new("demo.bad", at(8)));
+    assert_eq!(
+        compared(1.0, false, failed).unwrap_err(),
+        "demo.hgl:8: demo.bad"
     );
 }
 
@@ -366,6 +408,7 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
             cells: &cells,
             negated: false,
             left: false,
+            within: None,
         };
         test.evaluate::<DictRecord<i64, i64>>(1, None, Some(expected), |wiring| {
             let trace = vec![(0, whole), (1, updated(&[(2, 20)]))];
@@ -444,6 +487,7 @@ fn nullable_and_fixed_results_keep_their_publications() {
                 cells: &cells,
                 negated: false,
                 left: false,
+                within: None,
             };
             test.evaluate::<List>(2, None, Some(expected), |wiring| {
                 let first = wiring.replay(vec![(0, 1)]);

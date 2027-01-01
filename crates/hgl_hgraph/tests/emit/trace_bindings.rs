@@ -390,3 +390,35 @@ test widened {
     assert!(cpp.contains("::testing::replay_items_as<"), "{cpp}");
     assert!(cpp.contains(">(seen_hgl, start_)"), "{cpp}");
 }
+
+/// TST-4, EXPR-13: the options are evaluated between the traces, in the order
+/// written, and one left out is zero. A comparison used as a value has them too.
+#[test]
+fn a_tolerance_is_evaluated_between_the_traces() {
+    let cpp = module(
+        "module m
+fn pass(x: f64) -> f64 => x
+test close {
+    let seen = eval pass([1.0])
+    assert seen =={rel: 0.5, abs: 0.25} [1.0]
+    let near = seen !={abs: 0.25} seen
+}
+",
+    );
+    let places = [
+        "const auto left_0",
+        "const ::hgraph::Float rel_0",
+        "const ::hgraph::Float abs_0",
+        "const auto right_0",
+        "::hglrt::testing::expect_same(left_0",
+        "::hglrt::testing::tolerance(abs_0",
+        ", rel_0",
+        "return !::hglrt::testing::same(left_0",
+        ", 0.0)); }()",
+    ]
+    .map(|part| {
+        cpp.find(part)
+            .unwrap_or_else(|| panic!("no `{part}`\n{cpp}"))
+    });
+    assert!(places.is_sorted(), "{cpp}");
+}

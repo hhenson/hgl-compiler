@@ -1039,6 +1039,37 @@ test nullable {
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
 }
 
+/// TST-4, EXPR-13. The options are evaluated in the order written. One before the eval
+/// fails before the run, and one after it is given to the host as it is.
+#[test]
+fn a_trace_tolerance_is_given_to_the_host() {
+    let (tests, said) = evals(
+        "module m
+fn pass(x: f64) -> f64 => x
+test close {
+    assert eval pass([1.0]) =={rel: 0.5, abs: 0.25} [1.0]
+    assert [1.0] !={abs: 0.25} eval pass([1.0])
+    assert eval pass([1.0]) == [1.0]
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    let options = "(|| -> ::std::result::Result<(f64, f64), ::hgl_engine::Fault> {";
+    for within in [
+        format!(
+            "within: Some(::hgl_test_host::Within {{ given: {options} let temp0: f64 = 0.5; \
+             let temp1: f64 = 0.25; Ok((temp1, temp0)) }})(), at: crate::at(4) }})"
+        ),
+        format!(
+            "within: Some(::hgl_test_host::Within {{ given: Ok({options} \
+             let temp0: f64 = 0.25; Ok((temp0, 0.0)) }})()?), at: crate::at(5) }})"
+        ),
+        "left: false, within: None })".to_owned(),
+    ] {
+        assert!(tests[0].contains(&within), "{within}\n{}", tests[0]);
+    }
+}
+
 /// TST-7, ERR-19: construction fails inside raises, even for literal times.
 #[test]
 fn early_input_fails_during_wiring() {

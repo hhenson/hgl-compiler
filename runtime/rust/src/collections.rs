@@ -21,6 +21,7 @@ use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
 
@@ -243,8 +244,8 @@ pub type DictRecord<K, V> = Record<DictDelta<K, V>, (K, V)>;
 impl<K: Key> SetRecord<K> {
     /// Whether it is what `cell` expects. TST-5: "A cell written as a `delta<T>` is
     /// compared with the delta its tuple holds, and one written as a T with the value
-    /// the result holds".
-    pub fn meets(&self, cell: &SetEdit<K>) -> bool {
+    /// the result holds". A member is exact (TST-4), so no tolerance is asked.
+    pub fn meets(&self, cell: &SetEdit<K>, _: &mut Tolerance) -> bool {
         match cell {
             SetEdit::Whole(members) => {
                 let held = self.held.as_ref();
@@ -262,26 +263,34 @@ impl<K: Key> SetRecord<K> {
 }
 
 /// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
-impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+/// `close` says whether two of them are equal `within` the tolerance (TST-4).
+impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
     /// Whether the dictionary holds these entries, as far as it was asked for them.
-    fn holds(&self, entries: &[(K, V)]) -> bool {
+    fn holds(&self, entries: &[(K, V)], within: &mut Tolerance, close: Close<V>) -> bool {
         let held = self.held.as_ref();
-        held.is_some_and(|held| same_entries(held, entries))
+        held.is_some_and(|held| close_entries(held, entries, within, nested_text, close))
     }
 
     /// Whether it published this change.
-    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
-        same_entries(&self.change.updated, &delta.updated)
-            && same_members(&self.change.removed, &delta.removed)
+    fn changed_by(&self, delta: &DictDelta<K, C>, within: &mut Tolerance, close: Close<C>) -> bool {
+        same_members(&self.change.removed, &delta.removed)
+            && close_entries(
+                &self.change.updated,
+                &delta.updated,
+                within,
+                nested_text,
+                close,
+            )
     }
 }
 
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
-    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
-    pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
+    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set, each
+    /// number of a value `within` the tolerance (TST-4).
+    pub fn meets(&self, cell: &DictEdit<K, V>, within: &mut Tolerance) -> bool {
         match cell {
-            DictEdit::Whole(entries) => self.holds(entries),
-            DictEdit::Delta(delta) => self.changed_by(delta),
+            DictEdit::Whole(entries) => self.holds(entries, within, V::close),
+            DictEdit::Delta(delta) => self.changed_by(delta, within, V::close),
         }
     }
 
@@ -377,6 +386,50 @@ pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]
         entries.iter().map(|(key, value)| (key, value)).collect()
     }
     by_key(one) == by_key(other)
+}
+
+/// How two values of one type are held to each other (TST-4): what was published, what
+/// is expected, and the tolerance of their numbers.
+type Close<V> = fn(&V, &V, &mut Tolerance) -> bool;
+
+/// Whether two dictionaries have the same keys, each with a value that is `close`
+/// (TST-4). Of the values that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key.
+fn close_entries<K: Eq + Hash, V, O: Ord>(
+    seen: &[(K, V)],
+    expected: &[(K, V)],
+    within: &mut Tolerance,
+    order: fn(&K) -> O,
+    close: Close<V>,
+) -> bool {
+    let seen: HashMap<&K, &V> = seen.iter().map(|(key, value)| (key, value)).collect();
+    let expected: HashMap<&K, &V> = expected.iter().map(|(key, value)| (key, value)).collect();
+    if seen.len() != expected.len() || !seen.keys().all(|key| expected.contains_key(key)) {
+        return false;
+    }
+    let mut first = None;
+    for (key, value) in seen {
+        if close(value, expected[key], within) {
+            continue;
+        }
+        let apart = within.take_apart();
+        let place = order(key);
+        if first.as_ref().is_none_or(|(before, _)| place < *before) {
+            first = Some((place, apart));
+        }
+    }
+    let Some((_, apart)) = first else {
+        return true;
+    };
+    within.put_apart(apart);
+    false
+}
+
+/// A key as a dictionary's text has it, by which that text is in order.
+fn nested_text<K: Value>(key: &K) -> String {
+    let mut text = String::new();
+    key.write_text(&mut text, true);
+    text
 }
 
 /// The two values of each key of `one`, in its order: for values that Rust's `==` does
@@ -729,7 +782,10 @@ mod tests {
             out.apply(change(&[(4, 8)], &[5]), AT).unwrap();
             drop(out);
             let seen = Book::observe(In::new(&place, 3), false).unwrap();
-            assert!(seen.meets(&DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5]))));
+            assert!(seen.meets(
+                &DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5])),
+                &mut Tolerance::default()
+            ));
             let updated = counts();
             assert_eq!(updated.walked, 0);
             Book::observe(In::new(&place, 3), true).unwrap();
@@ -808,12 +864,18 @@ mod tests {
             held: Some(vec![(3, 30), (1, 10)]),
         };
         let whole = |entries: &[(i64, i64)]| DictEdit::Whole(entries.to_vec());
-        assert!(seen.meets(&whole(&[(1, 10), (3, 30)])));
-        assert!(!seen.meets(&whole(&[(1, 10)])));
-        assert!(seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[2]))));
-        assert!(!seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[]))));
+        assert!(seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
+        assert!(!seen.meets(&whole(&[(1, 10)]), &mut Tolerance::default()));
+        assert!(seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[2])),
+            &mut Tolerance::default()
+        ));
+        assert!(!seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[])),
+            &mut Tolerance::default()
+        ));
         seen.held = None;
-        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)])));
+        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
         assert_eq!(
             [1, 2].map(|now| Held::At(vec![2, 5]).at(now)),
             [false, true]

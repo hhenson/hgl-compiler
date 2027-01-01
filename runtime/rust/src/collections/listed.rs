@@ -4,12 +4,13 @@
 
 use std::fmt::Write as _;
 
-use super::{changed, dict_literal, holding, same_entries, same_members, set_literal};
+use super::{changed, close_entries, dict_literal, holding, same_members, set_literal};
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::Dict;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out};
 
@@ -109,14 +110,19 @@ impl<V: Stored + Clone> ListRecord<V> {
 
 impl<V: Value + PartialEq> ListRecord<V> {
     /// Whether it is what `cell` expects: a whole value is held to what the list holds,
-    /// and a change to its change (TST-5).
-    pub fn meets(&self, cell: &ListEdit<V>) -> bool {
+    /// and a change to its change (TST-5). Each number of an element is held to the
+    /// one expected `within` the tolerance, and a position and a size exactly (TST-4).
+    pub fn meets(&self, cell: &ListEdit<V>, within: &mut Tolerance) -> bool {
         match cell {
-            ListEdit::Whole(elements) => self.held.as_ref() == Some(elements),
+            ListEdit::Whole(elements) => {
+                let held = self.held.as_ref();
+                held.is_some_and(|held| held.close(elements, within))
+            }
             ListEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
+                let (seen, expected) = (&self.change.updated, &delta.updated);
+                self.change.size_modified == delta.size_modified
                     && same_members(&self.change.removed, &delta.removed)
-                    && self.change.size_modified == delta.size_modified
+                    && close_entries(seen, expected, within, |position| *position, V::close)
             }
         }
     }

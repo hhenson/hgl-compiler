@@ -122,6 +122,7 @@ mod store;
 mod stored;
 #[doc(hidden)]
 pub mod table;
+mod tolerance;
 #[cfg(test)]
 mod trial;
 pub mod types;
@@ -156,6 +157,7 @@ pub use source::{Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Key};
 pub use table::set::Set;
+pub use tolerance::Tolerance;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::Captured;
