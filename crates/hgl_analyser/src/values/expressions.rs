@@ -1238,7 +1238,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
-            return self.pairs(&items, expected, fit, false);
+            return self.pairs(&items, expected, fit, false, [false; 2]);
         }
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
@@ -1324,13 +1324,13 @@ impl<'a> Typer<'a> {
             self.check_inferred_key(&ty, node);
         }
         let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
-        self.pairs(&items, Some(&ty), fit, unexpected)
+        self.pairs(&items, Some(&ty), fit, unexpected, waits)
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
     /// supply. A null already given a nullable place by its own collection
     /// waits for that collection to settle its payload.
-    fn needs_sibling(&self, entry: &Expr) -> bool {
+    pub(super) fn needs_sibling(&self, entry: &Expr) -> bool {
         if whole(&entry.ty) {
             return false;
         }
@@ -1525,6 +1525,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         fit: ExpressionFit,
         unplaced: bool,
+        waiting: [bool; 2],
     ) -> (ExprKind, Type) {
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
@@ -1553,13 +1554,24 @@ impl<'a> Typer<'a> {
                 // EXPR-9, TYPE-14: an incomplete inferred column gives
                 // no context to a null nested inside an entry. A null
                 // entry itself can still take its type from a sibling.
-                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
+                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool, waits: bool| {
                     *has_null |= branch_is_null(part);
+                    // GEN-8, EXPR-9: a pending column supplies an open
+                    // place to a call, just like a pending parameter.
+                    if waits
+                        && !whole(ty)
+                        && !self.env.signature.generics.is_empty()
+                        && super::inference::contextual_result(self.env.program, part)
+                    {
+                        return self.read_waiting_result(part, |typer| {
+                            typer.read_source_with_fit(part, Some(ty), fit)
+                        });
+                    }
                     let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
                     self.read_source_with_fit(part, placed.then_some(ty), fit)
                 };
-                let key = read(&key, key_type, &mut key_null);
-                let value = read(&value, value_type, &mut value_null);
+                let key = read(&key, key_type, &mut key_null, waiting[0]);
+                let value = read(&value, value_type, &mut value_null, waiting[1]);
                 Some(if sides.is_some() {
                     // GEN-7s: a written key type does not make its entries
                     // an instance check when only the entry's type changes.
@@ -1764,7 +1776,7 @@ impl<'a> Typer<'a> {
         if matches!(place, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(place, Some(Type::Set(_)))
         {
-            return self.pairs(&items, place, fit, false);
+            return self.pairs(&items, place, fit, false, [false; 2]);
         }
         let items: Vec<ListEntry> = (items.into_iter())
             .map(|item| ListEntry {

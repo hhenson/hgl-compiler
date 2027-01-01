@@ -674,3 +674,17 @@ const unit_matrix: list<list<i64>> = [
     [1, 0],
     [0, 1]
 ]
+
+# GEN-2, GEN-8, CTRL-13. The first field supplies both branch results.
+struct Reading<T> { value: T }
+const fn reading<T>(value: T) -> Reading<T> => Reading(value: value)
+struct RangePair<T> {
+    low: T
+    high: T
+}
+fn reading_range<T>(const input: T, const flag: bool) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: reading(chosen), high: if flag { reading(2.5) } else { reading(3) })
+    return pair.low.value < pair.high.value
+}
+fn numeric_range() -> bool => reading_range(1, true)

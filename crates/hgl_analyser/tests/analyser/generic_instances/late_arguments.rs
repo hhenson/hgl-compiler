@@ -1788,6 +1788,7 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
 
 /// The struct of two fields and the calls that the cases below read.
 const PLACES: &str = "\
+const fn lost<V, W>(a: V) -> W? => null
 struct Two<V> {
     first: V
     second: V
@@ -1828,6 +1829,61 @@ fn both_readings(cases: &[(&str, &str)]) -> [super::Checked; 2] {
         );
     }
     [super::module(&direct), super::module(&graph)]
+}
+
+/// GEN-2, GEN-8, EXPR-5, EXPR-9, CTRL-13 (#4693, #4695): the
+/// first input supplies the missing result parameter or both arm types.
+/// Check the actual generic bindings, including both arms of the graph.
+#[test]
+fn a_late_place_decides_open_results_and_disagreeing_branches() {
+    for (first, second, name, expected) in [
+        ("chosen", "lost(1)", "lost(", vec!["lost(V) <i64, f64>"]),
+        (
+            "mk(chosen)",
+            "if flag { mk(1.0) } else { mk(2) }",
+            "mk(",
+            vec!["mk(V) <f64>"; 3],
+        ),
+    ] {
+        for expression in [
+            format!("same({first}, {second})"),
+            format!("Two(first: {first}, second: {second})"),
+            format!("{{1: {first}, 2: {second}}}"),
+        ] {
+            let statements = format!("let flag = maybe != null\nlet result_value = {expression}");
+            let [direct, graph] = both_readings(&[("1.5", &statements)]);
+            for checked in [&direct, &graph] {
+                assert_eq!(checked.summary(), NONE, "{expression}\n{}", checked.report);
+            }
+            let instance = instance_called_by(&graph, body(&graph, "run_0"));
+            for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+                let mut calls = super::called(checked, read);
+                calls.retain(|call| call.starts_with(name));
+                assert_eq!(calls, expected, "{expression}");
+            }
+        }
+    }
+}
+
+/// GEN-8, CTRL-13: replay still checks an incompatible generic argument
+/// and a parameter that cannot be inferred from the result.
+#[test]
+fn a_late_place_keeps_independent_errors() {
+    check(
+        "const fn unused<V, W>(a: V) -> V => a",
+        &[
+            (
+                "1.5",
+                "same(chosen, unused(1))",
+                &["type/generic.unresolved"],
+            ),
+            (
+                "1.5",
+                "same(mk(chosen), if true { mk(1.0) } else { mk(\"x\") })",
+                MISMATCH,
+            ),
+        ],
+    );
 }
 
 /// GEN-2, EXPR-5, EXPR-9 (#2977): a generic call in a constructor's field, or
