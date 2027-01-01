@@ -989,6 +989,8 @@ fn readings_do_not_multiply_with_nesting() {
     for (text, level, innermost, rejected) in [
         (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
         (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        // EXPR-33: a key that is a connection makes each level a call.
+        (nesting::LATE_VALUE, "{k: HELD}", "late", None),
         (mapped, map, "d", None),
         (closed, "wrap([HELD])", "1", None),
         // A name that is not defined, and a value that `map` cannot split (MAP-3).
