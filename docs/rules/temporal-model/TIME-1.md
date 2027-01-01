@@ -35,6 +35,8 @@ hgraph: partial
 - So does a guarded child below a dictionary's entry at a key known when compiled,
   `book["a"].bid`, and an entry of a dictionary that is a field, `desk.quotes["a"]` (#2920):
   parts of the entry and other entries with no value do not fail it.
+- A guarded field or position of a dictionary result's entry, `out["c"].x`, `out["c"].q.x` or
+  `out["c"][0]`, reads its own endpoint (#5360, #5262, TIME-7).
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its

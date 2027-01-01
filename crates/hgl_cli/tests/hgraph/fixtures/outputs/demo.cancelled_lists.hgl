@@ -1,6 +1,6 @@
 module demo.cancelled_lists
 
-# eval-run: compiler, 21 tests: one net change of a list that grows, its length among it
+# eval-run: compiler, 22 tests: one net change of a list that grows, its length among it
 # TIME-7, TYPE-16e, END-3 to END-6, ERR-8. The first three tests and the two of a
 # vacant list are for Core (hgl_core#601, hgl_core#639).
 fn change_tail(step: i64) -> list<i64> {
@@ -303,4 +303,25 @@ fn kept_book(cmd: i64, at: i64) -> dict<str, list<i64>> => capture(book, cmd, at
 test a_failed_write_of_a_list_leaves_the_ones_before {
     assert eval kept_book([1, 4], [1]) ==
         [{"k": [1, 2]}, delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 8})})]
+}
+
+# TIME-1, TIME-7: a position of a list in an entry is read alone, with the writes so far,
+# while the one before it has no value.
+fn position_read(x: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        out["c"][1] = 99
+        out["c"][1] = x
+        if valid(out["c"][1]) && !valid(out["c"][0]) { out["d"][0] = out["c"][1] + 1 }
+    }
+}
+test a_handler_reads_a_position_in_an_entry {
+    assert eval position_read([1, 2]) == [
+        delta<dict<str, list<i64>>>(updated: {
+            "c": delta<list<i64>>(updated: {1: 1}), "d": delta<list<i64>>(updated: {0: 2}),
+        }),
+        delta<dict<str, list<i64>>>(updated: {
+            "c": delta<list<i64>>(updated: {1: 2}), "d": delta<list<i64>>(updated: {0: 3}),
+        }),
+    ]
 }

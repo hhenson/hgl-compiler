@@ -19,6 +19,7 @@
 //! | `all_valid(quote)` (TIME-9) | `::hglrt::fn_all_valid(quote)`: every field valid by its own `valid`, an optional one aside |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(out_, value);`: a whole value publishes each field, a delta each field it holds |
 //! | `out.bid = value` in a `when` (TIME-7: "admitted piecewise mutation") | the publication of the field's child, as its form publishes |
+//! | `out.tags = value`, `tags: atomic<list<i64>>?` (TYPE-14) | `::hglrt::give_or_withdraw(value, ...)`: the publication of what `value` holds, or `::hglrt::withdraw_part(out_, {1}, where)` for a null, which leaves the field out |
 //! | `delta_value(quote)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(quote)`: each field that published in the cycle, with its delta |
 //! | `update(quote).bid` in a graph (EXPR-7) | `::hglrt::field_port<0>(port)`, the child's own connection |
 //! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`graphs` writes the statement) |
@@ -70,7 +71,7 @@ use super::graphs::{Printer, WIRING};
 use super::keyed::{id, keyable, keyed_by_set};
 use super::names;
 use super::natives::is_native_value;
-use super::nodes::{Kind, Role};
+use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
@@ -1439,6 +1440,28 @@ impl Family for Structs {
             return true;
         }
         let indent = INDENT.repeat(depth);
+        // TYPE-14: a null leaves such a field out, and is no value of its child.
+        if passed.is_none()
+            && may_be_left_out(emitter, scope, place)
+            && let Some(path) = super::endpoints::constant_path(place)
+        {
+            let written = emitter.expression(scope, value);
+            let held = names::temporary("held", emitter.temporary());
+            let admitted = emitter.admitted_part(&view, &path, &held);
+            let ty = omission_removed(emitter.program, &ty).clone();
+            let published = emitter.temporal_publish(&ty, &view, &admitted, *at);
+            let steps: Vec<String> = path.iter().map(ToString::to_string).collect();
+            let withdrawn = withdrawn(emitter, OUT, &steps, *at);
+            let lib = runtime::NAMESPACE;
+            // END-4, TYPE-16: a field with no value has none to lose, and a growing
+            // list that lost every value keeps its size.
+            text.push_str(&format!(
+                "{indent}::{lib}::give_or_withdraw({written}, \
+                 [&](const auto& {held}) {{ {published} }}, \
+                 [&] {{ if (::{lib}::fn_valid({view})) {{ {withdrawn} }} }});\n"
+            ));
+            return true;
+        }
         let written = match &passed {
             Some(passed) => {
                 let given = names::temporary("given", emitter.temporary());
@@ -1562,6 +1585,33 @@ pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type
         }
         _ => value.ty.clone(),
     }
+}
+
+/// True where `place`, a part of `out`, is a struct's field whose `?` says only
+/// that it may be left out (TYPE-14), so that a null given to it withdraws it. A
+/// window takes an arrival, and a null is one where its V is nullable (TYPE-11).
+pub(super) fn may_be_left_out(emitter: &Emitter, scope: &Scope, place: &Expr) -> bool {
+    declared_child(emitter, scope, place).is_some_and(|declared| {
+        let held = omission_removed(emitter.program, &declared);
+        held != &declared && !matches!(held, Type::RollingWindow { .. })
+    })
+}
+
+/// The C++ that takes the value of the part that `steps`, each a C++ expression,
+/// lead to from the view `root`, for a null written at `at`. It is no
+/// `invalidate`: a later write of the evaluation may give the part a value.
+pub(super) fn withdrawn(
+    emitter: &mut Emitter,
+    root: &str,
+    steps: &[String],
+    at: Location,
+) -> String {
+    format!(
+        "::{}::withdraw_part({root}, {{{}}}, {});",
+        runtime::NAMESPACE,
+        steps.join(", "),
+        emitter.source_location(at)
+    )
 }
 
 /// The operation `operation` on the child of view `view`, of type `ty`, read
