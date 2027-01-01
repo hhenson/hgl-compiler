@@ -23,6 +23,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-4][generics], [GEN-5][generics]).
 - A source identity comparison supplies a Boolean generic argument from
   a named constant and an inline constructor ([GEN-8][generics]).
+- Struct types that take a whole `Quote`, or a value whose type is another
+  parameter, as an argument ([GEN-2][generics], [GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -1022,6 +1024,35 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
     let agreed: VenueTrade<true> = trade_at<NORTH_OPEN>(10)
     assert agreed.lots == 10
+}
+```
+
+A trade's type can hold the whole opening quote, so `opening_cost` reads the
+price from the type and a trade stores only its lots ([GEN-8][generics],
+[UNIT-13][units]). The type of a fee follows the type of the lots: the `2` in
+`FeeTrade<f64, 2>` is `2.0` ([GEN-2][generics], [GEN-13a][generics],
+[EXPR-5][expressions]).
+
+```hgl
+# GEN-8, UNIT-13: a whole quote is part of the trade's type.
+/** A trade done at an opening quote, which its type holds. */
+struct OpeningTrade<const opening: Quote> { lots: i64 }
+
+/** What a trade at an opening quote costs, in minor units. */
+const fn opening_cost<const opening: Quote>(trade: OpeningTrade<opening>) -> i64 =>
+    opening.price.minor * trade.lots
+
+# GEN-2, GEN-13a: the fee has the type that T is given.
+/** Lots that carry a fee for each, in the number type of the lots. */
+struct FeeTrade<T, const fee: T> { lots: T }
+
+/** The fee due on fractional lots. */
+const fn fee_due<const fee: f64>(trade: FeeTrade<f64, fee>) -> f64 => trade.lots * fee
+
+test the_type_of_a_trade_fixes_its_quote_and_its_fee {
+    let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
+    assert opening_cost(trade) == 1500
+    assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
 }
 ```
 
