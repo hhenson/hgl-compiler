@@ -434,6 +434,10 @@ pub struct Program {
     /// itself reads it (CTRL-16). One in a pass may be selected in another
     /// pass, and is then among [`Program::judged_branches`] too.
     pub skipped_branches: Table<HashSet<crate::body::Site>>,
+    /// The functions and tests whose bodies are left unread, in the check of a
+    /// rejection case that cannot change what they say (TST-13). Each has no
+    /// typed body. Empty for every other program.
+    pub left_out: HashSet<OwnerId>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
