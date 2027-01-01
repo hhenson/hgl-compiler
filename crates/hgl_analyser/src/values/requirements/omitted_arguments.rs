@@ -385,11 +385,15 @@ impl Typer<'_> {
                 }
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
-                // A pending view can still bind this slot before a default.
-                if any.iter().any(|term| {
-                    self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, found, index)
-                }) {
+                // A pending view can still bind this slot before a default,
+                // unless it only tests that default (GEN-6f.3).
+                let tested = quantifiers::tests_default(program, declaration, generic);
+                if !tested
+                    && any.iter().any(|term| {
+                        self.witness_can_supply_value(term, generics, index)
+                            && !witnesses.membership_rules_out_binding(term, found, index)
+                    })
+                {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);

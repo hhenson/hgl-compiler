@@ -1,5 +1,5 @@
 //! Tests of the plan of each run's services and of its admission
-//! ([`crate::services`], hgl-compiler#1997). The programs are the
+//! ([`hgl_lower::services`], hgl-compiler#1997). The programs are the
 //! specification's own examples, with the bodies it leaves out written
 //! short.
 
@@ -10,34 +10,23 @@ use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use super::{PASSES, analysed, body, declaration};
-use crate::Lowered;
-use crate::instances::CallableLimits;
-use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
+use crate::support::names::name_core_declarations;
+use crate::support::services::{DESK, LIMITS, LIVE, MARKET, UNMADE, failures, reported, with};
+use crate::{PASSES, analysed, body, declaration};
+use hgl_lower::Lowered;
+use hgl_lower::instances::CallableLimits;
+use hgl_lower::services::{BodyId, ChildKind, Composed, ServicePlan};
 
-pub(super) const LIMITS: CallableLimits = CallableLimits {
-    size: 1000,
-    total: usize::MAX,
-    depth: 64,
-    growth: 4,
-};
-
-pub(super) const MARKET: (&str, &str) =
-    ("market.hgl", include_str!("fixtures/services/market.hgl"));
-pub(super) const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
-pub(super) const DESK: (&str, &str) = (
-    "desk.hgl",
-    include_str!("../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.desk.hgl"),
-);
-const SAME_NAME: &str = include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/services/m.hgl");
+const SAME_NAME: &str =
+    include_str!("../../../../hgl_cli/tests/hgraph/fixtures/full/services/m.hgl");
 const WIRE: (&str, &str) = (
     "wire.hgl",
-    include_str!("../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.wire.hgl"),
+    include_str!("../../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.wire.hgl"),
 );
 
 /// The printed services of `lowered`, each place as its source text.
 fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
-    let all = crate::print::lowered(lowered);
+    let all = hgl_lower::print::lowered(lowered);
     let start = all.find("=== services").expect("a program with services");
     let files: std::collections::HashMap<_, _> = lowered
         .program
@@ -68,51 +57,15 @@ fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
     out
 }
 
-/// Each report of the admission of `files`: its code, its rule, the source
-/// text it is at, and its message.
-pub(super) fn failures(files: &[(&str, &str)]) -> Vec<String> {
-    reported(files, |program, diagnostics| {
-        crate::admit(program, LIMITS, diagnostics);
-    })
-}
-
-/// [`failures`], of the lowering of `files`.
-pub(super) fn reports(files: &[(&str, &str)]) -> Vec<String> {
-    reported(files, |program, diagnostics| {
-        crate::lower(program, LIMITS, PASSES, diagnostics);
-    })
-}
-
-fn reported(files: &[(&str, &str)], stage: impl FnOnce(&Program, &mut Diagnostics)) -> Vec<String> {
-    let (sources, program) = analysed(files);
-    let mut diagnostics = Diagnostics::new();
-    stage(&program, &mut diagnostics);
-    diagnostics
-        .as_slice()
-        .iter()
-        .map(|report| {
-            let at = report.primary;
-            let written = sources.file(at.file).slice(at.span);
-            let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!(
-                "{} {} `{written}`: {}",
-                report.code.as_str(),
-                report.rule.unwrap_or("no rule"),
-                report.message
-            )
-        })
-        .collect()
-}
-
 /// Checks the printed services of `files` against the golden `name`.
 /// `HGL_UPDATE_GOLDENS=1` writes it again.
 fn golden(name: &str, files: &[(&str, &str)]) {
     let (sources, program) = analysed(files);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
-    let printed = super::golden::name_core_declarations(&program, &printed);
+    let printed = name_core_declarations(&program, &printed);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
@@ -126,9 +79,9 @@ fn golden(name: &str, files: &[(&str, &str)]) {
 
 /// Lowers `files`, which pass admission, and gives `check` what it makes.
 fn planned(files: &[(&str, &str)], check: impl FnOnce(&Lowered)) {
-    let program = super::program(files);
+    let program = crate::program(files);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     check(&lowered);
 }
@@ -183,12 +136,6 @@ fn the_plan_of_desk() {
 #[test]
 fn the_plan_of_wire() {
     golden("wire", &[WIRE]);
-}
-
-/// `file` with `from` written as `to`.
-pub(super) fn with(file: (&'static str, &str), from: &str, to: &str) -> (&'static str, String) {
-    assert_eq!(file.1.matches(from).count(), 1, "`{from}` once");
-    (file.0, file.1.replace(from, to))
 }
 
 /// The failures of the application of the model with `from` as `to`.
@@ -463,82 +410,6 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
     assert!(unread("    bind fix", "quotes(s)").is_empty());
 }
 
-/// A module whose `N` and `M` are constants that lowering does not work out.
-/// A graph or an adaptor called with `N` has an instance, which reads it, and
-/// one called with `N + 1` has none (GEN-2, UNIT-13).
-pub(super) const UNMADE: &str = r#"module m
-const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
-const M: i64 = same(3)
-subscribe quotes(symbol: str) -> f64
-subscribe lots<const K: i64>(symbol: str) -> f64
-subscribe second<const K: i64>(symbol: str) -> f64
-channel wire(send: i64) -> i64
-operator score<T>(value: T, s: str) -> f64
-impl fn score(value: i64, s: str) -> f64 => quotes(s)
-fn all(keys: set<str>) -> dict<str, f64> { when { } }
-operator opened<A, R>(value: A) -> R
-impl const fn opened(value: i64) -> i64 => value
-fn summed<T, const K: i64>(value: T) -> f64 requires opened(T) {
-    let sum = opened(value) + opened(value)
-    1.0 * K
-}
-fn negated<T, const K: i64>(value: T) -> f64 requires opened(T) {
-    let less = -opened(value)
-    1.0 * K
-}
-fn send<T>(event: T) { audit(1.0) }
-fn sum<T>(a: T, b: T) -> T {
-    audit(1.0)
-    return a
-}
-const LIVE: bool = false
-fn optional<const K: i64>(s: str) -> f64 => if LIVE { quotes(s) } else { 1.0 * K }
-fn early<const K: i64>(s: str) -> f64 {
-    if !LIVE { return 1.0 * K }
-    return quotes(s)
-}
-fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
-fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
-fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
-fn lot<const K: i64>(s: str) -> f64 => lots<K>(s)
-impl fn score<T>(value: T, s: str) -> f64 => 1.0
-struct Lot { size: f64 }
-publish audit(event: f64)
-impl fn add_(lhs: Lot, rhs: Lot) -> f64 => quotes("a")
-impl fn neg_(value: Lot) -> f64 => quotes("a")
-operator pick<A, R>(value: A) -> R
-impl fn pick(value: i64) -> i64 => value
-impl fn pick<T>(value: T) -> str => "a"
-fn scored<const K: i64>(s: str) -> f64 => score(7, s) * K
-fn chosen<T, const K: i64>(value: T, s: str) -> f64 => score(pick(value), s) * K
-fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
-fn often<const K: i64>(f: fn(str) -> f64, s: str) -> f64 => f(s) * K
-fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)
-fn picked(on: bool, s: str) -> f64 => if on { times<N + 1>(s) } else { 0.0 }
-adaptor fix serves quotes { quotes = all(quotes.keys) }
-adaptor log serves audit { }
-adaptor fix_lots<const K: i64> serves lots<K> { lots = all(lots.keys) }
-adaptor pair<const K: i64> serves lots<K>, second<K> {
-    lots = all(lots.keys)
-    second = all(second.keys)
-}
-adaptor pair_client<const K: i64> serves lots<K>, second<K> {
-    let got = quotes("a")
-    lots = all(lots.keys)
-    second = all(second.keys)
-}
-adaptor fix_second<const K: i64> serves second<K> { second = all(second.keys) }
-adaptor client<const K: i64> serves lots<K> {
-    let got = quotes("a")
-    lots = all(lots.keys)
-}
-adaptor sent<const K: i64> serves lots<K> {
-    let got = wire(7)
-    lots = all(lots.keys)
-}
-"#;
-
 /// The failures of `UNMADE` with `entry` run in a test of `binds`, under
 /// `limits`: the code and the place of each.
 fn unmade_under(limits: CallableLimits, binds: &str, entry: &str) -> Vec<String> {
@@ -547,7 +418,7 @@ fn unmade_under(limits: CallableLimits, binds: &str, entry: &str) -> Vec<String>
          test t {{\n{binds}\n    let seen = eval entry([\"x\"])\n}}\n"
     );
     let failed = reported(&[("m.hgl", &text)], |program, diagnostics| {
-        crate::admit(program, limits, diagnostics);
+        hgl_lower::admit(program, limits, diagnostics);
     });
     let place = |line: &String| match line.split_once("`: ") {
         Some((place, _)) => format!("{place}`"),
@@ -833,7 +704,7 @@ fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
     let (sources, program) = analysed(&[("m.hgl", &text)]);
     let mut diagnostics = Diagnostics::new();
     let limits = CallableLimits { total: 7, ..LIMITS };
-    crate::admit(&program, limits, &mut diagnostics);
+    hgl_lower::admit(&program, limits, &mut diagnostics);
     let [report] = diagnostics.as_slice() else {
         panic!("{diagnostics:?}");
     };
@@ -1644,7 +1515,7 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
                  test t {{\n{bind}    eval entry([])\n}}\n"
             );
             reported(&[("m.hgl", &text)], |program, diagnostics| {
-                crate::admit(program, LIMITS, diagnostics);
+                hgl_lower::admit(program, LIMITS, diagnostics);
             })
         };
         let told = failed("");
@@ -1739,7 +1610,7 @@ fn sum<T>(a: T, b: T) -> T {
 fn dumped(text: &str) -> String {
     let (sources, program) = analysed(&[("m.hgl", text)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     printed(&sources, &lowered)
 }
@@ -1821,7 +1692,7 @@ fn weighs(what: atomic<Shape>) -> f64 => worth(what)
 
     let text = format!("module m\n{choices}");
     planned(&[("m.hgl", &text)], |lowered| {
-        let printed = crate::print::lowered(lowered);
+        let printed = hgl_lower::print::lowered(lowered);
         assert!(!printed.contains("=== services"), "{printed}");
     });
 }
@@ -1911,7 +1782,7 @@ test t {{
 "#
             );
             reported(&[("m.hgl", &text)], |program, diagnostics| {
-                crate::admit(program, LIMITS, diagnostics);
+                hgl_lower::admit(program, LIMITS, diagnostics);
             })
         };
         let failed = check("");

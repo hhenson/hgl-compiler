@@ -2673,3 +2673,34 @@ const fn run_bad() -> i64 => through(1, "x")
         checked.report
     );
 }
+
+/// UNIT-13, GEN-8: a struct constant and its fields written out are one
+/// argument, so a request with each asks for one instance (#5750).
+#[test]
+fn standalone_instantiation_reads_a_struct_constant_as_its_fields() {
+    for (definition, requests, count) in [
+        (
+            "const fn amount<const s: S>() -> i64 => s.a\n",
+            "amount<C>, amount<S(a: 1)>",
+            1,
+        ),
+        (
+            "const fn amount<const s: S>() -> i64 => s.a\n",
+            "amount<C>, amount<S(a: 2)>",
+            2,
+        ),
+        (
+            "const fn amount<T, const s: T>() -> i64 => 1\n",
+            "amount<S, C>, amount<S, S(a: 1)>",
+            1,
+        ),
+    ] {
+        let source = format!(
+            "struct S {{ a: i64 }}\nconst C: S = S(a: 1)\n{definition}instantiate {requests}\n"
+        );
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        let made = &checked.modules()[0].instantiation_requests;
+        assert_eq!(made.len(), count, "{source}{made:?}");
+    }
+}

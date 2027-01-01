@@ -2,8 +2,8 @@
 
 use hgl_analyser::{Scalar, Type};
 
-use crate::canonical::{canonical, canonical_argument};
-use crate::types::{
+use hgl_lower::canonical::{canonical, canonical_argument};
+use hgl_lower::types::{
     ancestors, empty_struct, fields_of, holds_atomic, holds_itself, holds_window, inherited,
     inherits, parent_structs, property_type, read_whole_all_valid, recursive_struct, structs_in,
 };
