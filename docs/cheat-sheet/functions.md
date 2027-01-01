@@ -135,6 +135,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `passed_on(apply_to, f, x)` with `f: const fn(i64) -> i64` | The function can be the caller's own parameter. `give_on(one_more, 2)` returns 3 | none | [FN-17][fn] |
 | `operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>>` | Only the result names the pack. The candidate's `list<tuple<i64, str>>` gives its types | none | [GEN-6d][gen], [GEN-31][gen] |
 | `apply_named(price_gap, ask: 10.5, bid: 10.0)` with `args: ...{Ps for f}` | 0.5: an operator gives each named argument to the input of `price_gap` with that name, in whatever order they are written | none | [FN-8b][fn] |
+| `give_named(price_gap, ask: 10.5, bid: 10.0)`, `give_named(gap, ask: asks[0], bid: 10.0)` | 0.5: a function with `args: ...{Ps}` does the same. In the second, `gap: const fn(bid: f64, ...{Us}) -> f64` takes the one entry of `asks: tuple<...Us>` after its bid | none | [FN-8b][fn], [GEN-7a][gen] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }}` | Each string contributes 1. Other cells contribute 0. `text_cells(4, "west")` returns 1 | none | [FN-19][fn], [TYPE-18][types] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |

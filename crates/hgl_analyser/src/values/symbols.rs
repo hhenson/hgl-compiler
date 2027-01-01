@@ -2684,7 +2684,14 @@ impl<'a> Typer<'a> {
             // GEN-7b, condition 2: each side of an `||` can prove the use.
             let known = selected.len() == 1 && !untold;
             let uses = (operator, &candidates[..], &given[..]);
-            let settled = self.select_by_sides(uses, asked, sets, places, None, (settled, known));
+            let settled = self.select_by_sides(
+                uses,
+                asked,
+                sets,
+                places,
+                None,
+                (settled, known, past_requiring),
+            );
             match settled {
                 Settled::Deferred(ty) => {
                     let ty = if matches!(ty, Type::Unknown) {

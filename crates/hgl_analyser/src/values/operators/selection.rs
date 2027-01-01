@@ -375,7 +375,7 @@ impl<'a> Typer<'a> {
             sets,
             places,
             output.pending_default.as_ref(),
-            (settled, known),
+            (settled, known, past_requiring),
         );
         match settled {
             Settled::Deferred(ty) => {

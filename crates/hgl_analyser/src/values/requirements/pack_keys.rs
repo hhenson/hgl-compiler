@@ -258,15 +258,20 @@ pub(in crate::values) fn declared_at(program: &Program, name: &SourceUse) -> Opt
     }
 }
 
-/// Whether `operand` reads one of the keys that quantifiers bind at `keys`,
+/// Whether `ty` holds one of the keys that quantifiers bind at `keys`, `Tag<k>`,
 /// other than to name a member with it, `Ps[k]`.
+pub(super) fn holds_key(ty: &Type, keys: &[Location]) -> bool {
+    ty.any_part_within(
+        &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),
+        &|constant| constant.value.names_one_of(keys),
+        &|part| !matches!(part, Type::PackMember { .. }),
+    )
+}
+
+/// The same of what `operand` reads.
 fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
     if let Some(written) = program.written_of(operand.owner, operand.used) {
-        return written.ty.any_part_within(
-            &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),
-            &|constant| constant.value.names_one_of(keys),
-            &|part| !matches!(part, Type::PackMember { .. }),
-        );
+        return holds_key(&written.ty, keys);
     }
     walk::references(operand.body(), operand.used).any(|name| {
         matches!(program.binding_of(operand.owner, name),

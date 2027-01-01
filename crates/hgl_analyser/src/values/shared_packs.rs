@@ -995,27 +995,39 @@ impl Typer<'_> {
                     && let Some(source) = sources.iter().find(|s| s.shape.open)
                     && let Some(callback) = source.at
                 {
-                    let values = shared
+                    let mut values: Vec<_> = shared
                         .assigned
                         .iter()
                         .zip(shared.values)
                         .filter(|(entry, _)| entry.slot == Some(slot))
-                        .map(|(entry, value)| {
-                            if let Some(value) = value {
-                                return self
-                                    .deferred_entry_type(&entry.value, value)
-                                    .map_or(Cow::Borrowed(&value.ty), Cow::Owned);
-                            }
-                            // Pack arguments can still be waiting for their place.
-                            if takes_its_type(&entry.value) || !self.may_reread() {
-                                return Cow::Owned(Type::Unknown);
-                            }
-                            let mark = self.mark();
-                            let value = self.read_source(&entry.value, None);
-                            let entry = self.deferred_entry_type(&entry.value, &value);
-                            self.take_back(mark, false);
-                            Cow::Owned(entry.unwrap_or(value.ty))
-                        });
+                        .collect();
+                    // FN-8b: each value stands at the input it names.
+                    if let Some(reflected) = callbacks
+                        .iter()
+                        .find(|reflects| reflects.at == callback)
+                        .and_then(|reflects| reflects.reflected.as_deref())
+                    {
+                        let names = values.iter().map(|(entry, _)| entry.name_text());
+                        let entries = entries_by_name(&reflected.keys, names);
+                        values = in_entry_order(entries, values);
+                    }
+                    let given: Vec<_> = values.iter().map(|(entry, _)| entry.value.at()).collect();
+                    let values = values.into_iter().map(|(entry, value)| {
+                        if let Some(value) = value {
+                            return self
+                                .deferred_entry_type(&entry.value, value)
+                                .map_or(Cow::Borrowed(&value.ty), Cow::Owned);
+                        }
+                        // Pack arguments can still be waiting for their place.
+                        if takes_its_type(&entry.value) || !self.may_reread() {
+                            return Cow::Owned(Type::Unknown);
+                        }
+                        let mark = self.mark();
+                        let value = self.read_source(&entry.value, None);
+                        let entry = self.deferred_entry_type(&entry.value, &value);
+                        self.take_back(mark, false);
+                        Cow::Owned(entry.unwrap_or(value.ty))
+                    });
                     let Some(index) = source.shape.tail_mismatch(values) else {
                         continue;
                     };
@@ -2554,6 +2566,30 @@ pub(super) fn entries_by_name<'n>(
     own.into_iter()
         .filter_map(|entry| entry.or_else(|| free.next()))
         .collect()
+}
+
+/// FN-8b: each argument that the pack parameter at `slot` takes, with its entry
+/// in the pack of these `keys`, as [`entries_by_name`] finds it. `slots` has the
+/// pack parameter of each argument of the call, and `name` its name.
+pub(super) fn entries_at_slot<'n>(
+    keys: &[PackKey],
+    slot: usize,
+    slots: impl Iterator<Item = Option<usize>>,
+    name: impl Fn(usize) -> Option<&'n str>,
+) -> impl Iterator<Item = (usize, usize)> {
+    let taken: Vec<usize> = (slots.enumerate())
+        .filter(|(_, taken_by)| *taken_by == Some(slot))
+        .map(|(argument, _)| argument)
+        .collect();
+    let entries = entries_by_name(keys, taken.iter().map(|&argument| name(argument)));
+    taken.into_iter().zip(entries)
+}
+
+/// FN-8b: `values`, given in the order written, in the order of their `entries`.
+pub(super) fn in_entry_order<T>(entries: Vec<usize>, values: Vec<T>) -> Vec<T> {
+    let mut ordered: Vec<_> = entries.into_iter().zip(values).collect();
+    ordered.sort_by_key(|(entry, _)| *entry);
+    ordered.into_iter().map(|(_, value)| value).collect()
 }
 
 /// The entry of each key, the first where two are the same. It is made once for

@@ -422,13 +422,26 @@ fn linked_values_share_each_trial() {
     judge(
         "const fn ends<A, B, C, D, E>() -> bool\n    \
          requires type(A) == type(E) && type(B) == type(D) && type(C) == type(E) => true\n",
-        &[(
-            "const fn chain<A, B, C, D, E>() -> bool\n    \
+        &[
+            (
+                "const fn chain<A, B, C, D, E>() -> bool\n    \
              requires type(A) == type(B) && type(B) == type(C) && type(C) == type(D) && type(D) == type(E)\n        \
              && type(E) in {i64, f64, str, bool, date, time, datetime}\n    \
              => ends<A, B, C, D, E>()",
-            None,
-        )],
+                None,
+            ),
+            (
+                "const fn listed<A, B, C, D, E>() -> bool\n    \
+                 requires type(A) == type(B) && type(B) == type(C) && type(C) == type(D) && type(D) == type(E)\n        \
+                 && type(A) in {i64, f64, str, bool, date, time, datetime}\n        \
+                 && type(B) in {i64, f64, str, bool, date, time, datetime}\n        \
+                 && type(C) in {i64, f64, str, bool, date, time, datetime}\n        \
+                 && type(D) in {i64, f64, str, bool, date, time, datetime}\n        \
+                 && type(E) in {i64, f64, str, bool, date, time, datetime}\n    \
+                 => ends<A, B, C, D, E>()",
+                None,
+            ),
+        ],
     );
 }
 
@@ -470,48 +483,75 @@ fn alternatives_that_say_nothing_of_a_use_do_not_hide_it() {
     );
 }
 
-/// Checks that a use of `used` after thirteen alternatives that say nothing of
-/// it is refused with `code`, for the limit and not for what is left out.
-fn past_the_limit(used: &str, code: &str) {
-    let names: Vec<_> = (0..13).map(|index| format!("A{index}")).collect();
-    let apart: Vec<_> = (names.iter())
-        .map(|name| format!("({name} in {{i64}} || {name} == str)"))
-        .collect();
-    let (names, apart) = (names.join(", "), apart.join(" && "));
-    let checked = module(&format!(
-        "{used}\nconst fn many<{names}, T>(v: T) -> i64\n    \
-         requires {apart} && (T in {{str}} || T == f64) => used(v)\n"
-    ));
+/// Judges `declaration`: accepted, or refused with `code` for the limit and not
+/// for what its `requires` leaves out.
+fn judge_at_the_limit(declaration: &str, code: Option<&str>) {
+    let checked = module(declaration);
     let found: Vec<_> = (checked.judging())
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(found, [code], "{}", checked.report);
-    assert!(
-        checked
-            .report
-            .contains("combinations of stated requirements was reached"),
+    let wanted: Vec<_> = code.into_iter().collect();
+    assert_eq!(found, wanted, "{}", checked.report);
+    assert_eq!(
+        checked.report.contains("combinations of stated"),
+        code.is_some(),
         "{}",
         checked.report
     );
 }
 
-/// GEN-7c: a call whose proof takes more sides than are tried.
+/// A use of `used` after `count` alternatives that say nothing of it: with the
+/// one that proves it there are `2^(count + 1)` combinations.
+fn after_alternatives(used: &str, count: usize) -> String {
+    let names: Vec<_> = (0..count).map(|index| format!("A{index}")).collect();
+    let apart: Vec<_> = (names.iter())
+        .map(|name| format!("({name} in {{i64}} || {name} == str)"))
+        .collect();
+    let (names, apart) = (names.join(", "), apart.join(" && "));
+    format!(
+        "{used}\nconst fn many<{names}, T>(v: T) -> i64\n    \
+         requires {apart} && (T in {{str}} || T == f64) => used(v)\n"
+    )
+}
+
+/// GEN-7c: a call whose proof takes as many combinations as are tried, 4096, and
+/// one that takes more.
 #[test]
 fn a_call_past_the_limit_of_sides_names_it() {
-    past_the_limit(
-        "const fn used<T>(v: T) -> i64 requires T in {str, f64} => 1",
-        UNMET,
-    );
+    let used = "const fn used<T>(v: T) -> i64 requires T in {str, f64} => 1";
+    judge_at_the_limit(&after_alternatives(used, 11), None);
+    judge_at_the_limit(&after_alternatives(used, 12), Some(UNMET));
 }
 
 /// GEN-7b: the same of a use of an operator.
 #[test]
 fn an_operator_past_the_limit_of_sides_names_it() {
-    past_the_limit(
-        "operator used<T>(v: T) -> i64\nimpl const fn used(v: str) -> i64 => 1\n\
-         impl const fn used(v: f64) -> i64 => 2",
-        NO_CANDIDATE,
-    );
+    let used = "operator used<T>(v: T) -> i64\nimpl const fn used(v: str) -> i64 => 1\n\
+         impl const fn used(v: f64) -> i64 => 2";
+    judge_at_the_limit(&after_alternatives(used, 11), None);
+    judge_at_the_limit(&after_alternatives(used, 12), Some(NO_CANDIDATE));
+}
+
+/// GEN-7b, GEN-10: the same of an entry of a pack, which a second operator's
+/// candidate asks for.
+#[test]
+fn an_entry_past_the_limit_of_sides_names_it() {
+    let entry = |count: usize| {
+        let apart = "(left(T) -> i64 || right(T) -> i64) && ".repeat(count);
+        format!(
+            "operator left<T>(x: T) -> i64\n\
+             operator right<T>(x: T) -> i64\n\
+             operator shown<T>(x: T) -> i64\n\
+             impl const fn shown(x: str) -> i64 => 1\n\
+             operator all_shown<T>(x: T) -> i64\n\
+             impl const fn all_shown<...Ts{{2:*}}>(x: tuple<...Ts>) -> i64\n    \
+             requires each T in types(Ts) {{ shown(T) -> i64 }} => 1\n\
+             const fn many<...Ts{{2:*}}>(x: tuple<...Ts>) -> i64\n    \
+             requires each T in types(Ts) {{ {apart}(T in {{str}} || shown(T) -> i64) }} => all_shown(x)\n"
+        )
+    };
+    judge_at_the_limit(&entry(11), None);
+    judge_at_the_limit(&entry(12), Some(NO_CANDIDATE));
 }
 
 /// GEN-10a, GEN-17: two passes over a pack that is passed on each meet every
@@ -566,6 +606,43 @@ fn two_passes_over_a_pack_do_not_take_the_same_entry() {
             (&outer("by_key(x)"), Some(NO_CANDIDATE)),
             (&outer("with_first(x)"), Some(NO_CANDIDATE)),
             (&outer("zipped(x, x)"), Some(NO_CANDIDATE)),
+        ],
+    );
+}
+
+/// GEN-10a, GEN-17: the key of a pass over a pack that is passed on stands for
+/// the key of each entry. A type that holds it is another type for each, so what
+/// the body states of `Tag<0>` says nothing of the others. Written entries have
+/// keys of their own.
+#[test]
+fn a_type_that_holds_the_key_of_a_pass_is_one_for_each_entry() {
+    judge(
+        "struct Tag<const n: i64> { v: i64 }\n\
+         operator pair<A, B>(a: A, b: B) -> i64\n\
+         operator tagged<X, T>(x: X, y: T) -> i64\n\
+         impl const fn tagged<X, ...Ts{2:*}>(x: X, y: tuple<...Ts>) -> i64\n    \
+         requires each k in arg_keys(Ts) { pair(X, Tag<k>) -> i64 } => 1\n",
+        &[
+            (
+                "const fn bounded<X, ...Us{2:*}>(x: X, y: tuple<...Us>) -> i64\n    \
+                 requires pair(X, Tag<0>) -> i64 && each U in types(Us) { U in {i64, str} } => tagged(x, y)",
+                Some(NO_CANDIDATE),
+            ),
+            (
+                "const fn open<X, ...Us{2:*}>(x: X, y: tuple<...Us>) -> i64\n    \
+                 requires pair(X, Tag<0>) -> i64 => tagged(x, y)",
+                Some(NO_CANDIDATE),
+            ),
+            (
+                "const fn written<X>(x: X, y: tuple<i64, str>) -> i64\n    \
+                 requires pair(X, Tag<0>) -> i64 && pair(X, Tag<1>) -> i64 => tagged(x, y)",
+                None,
+            ),
+            (
+                "const fn short<X>(x: X, y: tuple<i64, str>) -> i64\n    \
+                 requires pair(X, Tag<0>) -> i64 => tagged(x, y)",
+                Some(NO_CANDIDATE),
+            ),
         ],
     );
 }

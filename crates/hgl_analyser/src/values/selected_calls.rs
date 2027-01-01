@@ -1211,7 +1211,9 @@ impl<'a> Typer<'a> {
     /// (GEN-7e). The candidates are read again under one side at a time, and the
     /// type is unknown where the sides give more than one. It stays as it is
     /// `settled` where a side does not prove the use. `known` is whether the
-    /// candidates read without the `requires` have one.
+    /// candidates read without the `requires` have one, and `past_requiring` how
+    /// many requirements had passed a limit before they were read: a rejection
+    /// names a limit passed since (GEN-13).
     pub(super) fn select_by_sides(
         &mut self,
         (operator, candidates, given): (OperatorRef, &[Candidate<'a>], &[Given]),
@@ -1219,10 +1221,16 @@ impl<'a> Typer<'a> {
         sets: (&[Vec<Type>], &[hir::TypePackArgument]),
         places: (Form, Location, Location),
         pending_default: Option<&ReflectedCall>,
-        (settled, known): (Settled, bool),
+        (settled, known, past_requiring): (Settled, bool, u32),
     ) -> Settled {
         let (wanted, _, operator_generics) = asked;
         let name = places.2;
+        let settled = match (settled, self.past_requiring_since(past_requiring, name)) {
+            (Settled::Rejected(report), Some(limit)) => {
+                Settled::Rejected(report.with_note(limit.message))
+            }
+            (settled, _) => settled,
+        };
         let open = match settled {
             Settled::Rejected(_) => true,
             Settled::Elsewhere => !known,

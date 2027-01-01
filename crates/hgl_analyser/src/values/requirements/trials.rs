@@ -306,8 +306,10 @@ impl<'a> Typer<'a> {
                 }
                 // GEN-7c.2: try the value types alongside this ordinary
                 // choice. Cache the domains, never a verdict for another choice.
-                // GEN-13b: then those linked to one another or to a type of it.
-                for linked in [false, true] {
+                // GEN-13b: those linked to one another or to a type of it come
+                // first, as the product of the others takes no account of a link.
+                let mut tried = false;
+                for linked in [true, false] {
                     if self.solver.cycles() != cycles_before
                         || self.solver.past_requiring() != before
                         || self.results.diagnostics.len() != reports
@@ -329,9 +331,13 @@ impl<'a> Typer<'a> {
                         continue;
                     };
                     let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
+                        if tried {
+                            break;
+                        }
                         return Some(Err(()));
                     };
                     remaining = rest;
+                    tried = true;
                     let mark = self.mark();
                     if self.prove_stated_types(
                         callee,

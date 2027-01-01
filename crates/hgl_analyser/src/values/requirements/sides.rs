@@ -44,7 +44,8 @@ pub(in crate::values) enum BySides {
     /// Each one proves it.
     Proved,
     Unproved,
-    /// There are more than [`crate::INSTANCES`] to judge.
+    /// There are more than [`crate::INSTANCES`] combinations of them. A split
+    /// puts two in the place of one.
     PastLimit,
 }
 
@@ -97,18 +98,18 @@ impl<'a> Typer<'a> {
             return BySides::Unproved;
         };
         let mut pending = Vec::from(sides);
-        let mut tried = 0;
+        let mut combinations = pending.len();
         let mut proved = false;
         while let Some(side) = pending.pop() {
-            tried += 1;
-            if tried > crate::INSTANCES {
-                return BySides::PastLimit;
-            }
             match self.under_side(&side, judge) {
                 Judged::Proved => proved = true,
                 Judged::Empty => {}
                 Judged::Open => match self.split(&side, entry.as_ref()) {
-                    Some(sides) => pending.extend(sides),
+                    Some(_) if combinations == crate::INSTANCES => return BySides::PastLimit,
+                    Some(sides) => {
+                        combinations += 1;
+                        pending.extend(sides);
+                    }
                     None => return BySides::Unproved,
                 },
             }
@@ -332,13 +333,9 @@ impl<'a> Typer<'a> {
             condition,
             entries: Vec::new(),
         }];
-        let mut tried = 0;
+        let mut combinations = pending.len();
         let mut proved = false;
         while let Some(side) = pending.pop() {
-            tried += 1;
-            if tried > crate::INSTANCES {
-                return BySides::PastLimit;
-            }
             let listed = self.types_left_for_entry(&side, &entry);
             if listed.as_ref().is_some_and(Vec::is_empty) {
                 continue;
@@ -363,6 +360,10 @@ impl<'a> Typer<'a> {
             if held {
                 proved = true;
             } else if let Some(sides) = self.split_entry(&side, &entry) {
+                if combinations == crate::INSTANCES {
+                    return BySides::PastLimit;
+                }
+                combinations += 1;
                 pending.extend(sides);
             } else {
                 return BySides::Unproved;

@@ -726,12 +726,20 @@ pub(super) struct ConstraintKey<'a> {
 /// GEN-10, GEN-17: whether `read`, the types of a requirement as it is written
 /// inside the quantifiers of `keys`, take one entry at most of each pack that
 /// the caller passes on. A pack's marker stands for any entry of it: two passes
-/// over it, or a pass and `Ts[0]`, read alike but do not take the same one.
+/// over it, or a pass and `Ts[0]`, read alike but do not take the same one. Nor
+/// does the key that a pass has for such an entry stand for the key itself: a
+/// type that holds it, `Tag<k>`, is another type for each entry.
 fn one_entry_of_each(
     read: &[Type],
     keys: &[ConstraintKey<'_>],
     (parameters, packs): (&[GenericParameter], &[hir::TypePackArgument]),
 ) -> bool {
+    let inexact: Vec<_> = (keys.iter().filter(|key| !key.exact))
+        .map(|key| key.at)
+        .collect();
+    if read.iter().any(|ty| pack_keys::holds_key(ty, &inexact)) {
+        return false;
+    }
     let given = |at: Location| {
         let of = |pack: &&hir::TypePackArgument| {
             (parameters.get(pack.parameter)).is_some_and(|parameter| parameter.at == at)
