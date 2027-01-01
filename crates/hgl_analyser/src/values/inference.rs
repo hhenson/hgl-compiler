@@ -1703,21 +1703,16 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-14, TYPE-18: read the value interpretation of a deferred Type
-    /// spelling only after the receiving callable's kind is known.
-    fn contextual_type_arguments(
-        &mut self,
+    /// GEN-14, TYPE-18: only a paired name or a descriptor in a possible
+    /// value slot needs another reading.
+    fn needs_contextual_arguments<'s>(
+        &self,
         given: &CallArguments,
-        signature: &Signature,
-        slots: &[usize],
         sources: &[Option<Written<'_>>],
-    ) -> Option<CallArguments> {
-        // The parameter the written argument at `index` is given to.
-        let generic_at = |index: usize| slots.get(index).map(|&slot| &signature.generics[slot]);
-        // Ordinary calls retain the borrowed records. Only a descriptor
-        // at a value/undetermined slot can need another interpretation.
-        let has_paired = self.env.module.has_paired_default_names();
-        if !given
+        has_paired: bool,
+        generic_at: impl Fn(usize) -> Option<&'s GenericParameter>,
+    ) -> bool {
+        given
             .arguments
             .iter()
             .enumerate()
@@ -1734,7 +1729,21 @@ impl<'a> Typer<'a> {
                             !matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
                         })
             })
-        {
+    }
+
+    /// GEN-14, TYPE-18: read the value interpretation of a deferred Type
+    /// spelling only after the receiving callable's kind is known.
+    fn contextual_type_arguments(
+        &mut self,
+        given: &CallArguments,
+        signature: &Signature,
+        slots: &[usize],
+        sources: &[Option<Written<'_>>],
+    ) -> Option<CallArguments> {
+        // The parameter the written argument at `index` is given to.
+        let generic_at = |index: usize| slots.get(index).map(|&slot| &signature.generics[slot]);
+        let has_paired = self.env.module.has_paired_default_names();
+        if !self.needs_contextual_arguments(given, sources, has_paired, generic_at) {
             return None;
         }
         let map: Vec<_> = slots

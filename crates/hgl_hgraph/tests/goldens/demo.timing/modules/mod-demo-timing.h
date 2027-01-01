@@ -120,6 +120,12 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counting_from_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int first_hgl);
 }  // namespace w_
 
+// bump_count(n: i64) -> i64 (`const fn`), module demo.timing, line 280
+::hgraph::Int bump_count_hgl(::hgraph::Int& n_hgl);
+
+// delay_start(t: datetime) -> duration (`const fn`), module demo.timing, line 295
+::hgraph::TimeDelta delay_start_hgl(::hgraph::DateTime& t_hgl);
+
 namespace w_::i_::repeated_hgl
 {
 // repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 199

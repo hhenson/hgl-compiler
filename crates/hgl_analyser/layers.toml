@@ -126,6 +126,7 @@ results_writers = 1
 "constant/left_out" = 5
 "constant/operator_calls" = 5
 "constant/parts" = 5
+"constant/scalars" = 5
 "constant_terms" = 5
 "known_constants" = 5
 "substitution" = 5
