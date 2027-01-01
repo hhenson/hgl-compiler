@@ -83,8 +83,12 @@ fn each_instance_stands_where_all_that_it_calls_can_be_used() {
     let (output, said) = written(&files);
     assert_eq!(said, [""; 0]);
     assert!(output.tests.iter().all(|test| test.blocked.is_none()));
-    assert!(uses(&output, "desk", "money") && uses(&output, "money", "base"));
-    assert!(!uses(&output, "base", "money") && !uses(&output, "money", "desk"));
+    assert!(uses(&output, "desk", "money") && uses(&output, "desk", "base"));
+    // All that `money` calls of `base` stands in `money`.
+    for (name, used) in [("base", "money"), ("base", "desk"), ("money", "base")] {
+        assert!(!uses(&output, name, used), "{name} uses {used}");
+    }
+    assert!(!uses(&output, "money", "desk"));
     assert!(!uses(&output, "core_", "money") && !uses(&output, "core_", "desk"));
     let (money, desk) = (krate(&output, "money"), krate(&output, "desk"));
     // `smaller` of two `Money` is of `money`, which two modules call.

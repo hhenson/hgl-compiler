@@ -251,10 +251,11 @@ fn an_instance_calls_a_module_that_it_does_not_import() {
     assert!(!uses(&made, "grades", "lower"));
 }
 
-/// UNIT-3: what a module imports counts for the home of an instance, whether what calls it
-/// is written or not: a change of one function moves no other.
+/// A function that is left out makes no crate use another: here one of `grades` that calls
+/// `lower`, and a third that is not written. Where nothing is left out, the instance that
+/// would close the circle stands in `grades`.
 #[test]
-fn a_function_that_is_left_out_moves_no_instance() {
+fn a_function_that_is_left_out_makes_no_circle() {
     let grades = |more: &str| {
         let head = "module grades\nuse lower::{same}\n";
         GRADES.replacen("module grades\n", head, 1) + more
@@ -268,7 +269,7 @@ const fn point() -> Point => Point(x: 1)
 const fn helper() -> bool => same(1, 1) && point().x == 1
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
-    for (more, used) in [(unwritten, false), (helper, true)] {
+    for (more, used) in [(unwritten, true), (helper, false)] {
         let files = [
             ("lower.hgl", LOWER),
             ("grades.hgl", &*grades(more)),
@@ -276,12 +277,8 @@ const fn helper() -> bool => same(1, 1) && point().x == 1
         ];
         let (blocked, made) = crates(&files);
         assert_eq!(blocked, [None, None]);
-        assert!(uses(&made, "client", "grades"));
-        // The crate of `lower` has nothing else, so it is there only for the helper.
-        assert_eq!(made.iter().any(|made| made.name == "lower"), used);
-        if used {
-            assert!(uses(&made, "grades", "lower") && !uses(&made, "lower", "grades"));
-        }
+        assert_eq!(uses(&made, "lower", "grades"), used);
+        assert_eq!(uses(&made, "grades", "lower"), !used);
     }
 }
 

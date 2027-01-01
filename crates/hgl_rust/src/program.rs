@@ -181,9 +181,26 @@ fn write_view(
     let mut found = Found::new();
     let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
-    let in_core = |used: &Used| Some(names.home_of(used)) == core;
-    let mut core_uses = BTreeSet::new();
-    let mut pending = Vec::new();
+    // UNIT-11: core contributes only the functions reached by emitted code, its own tests
+    // among it, also where one stands in the crate of another module.
+    let of_core = |used: &&Used| Some(used.0) == core;
+    let mut core_uses: BTreeSet<&Used> = BTreeSet::new();
+    let mut pending: Vec<&Used> = Vec::new();
+    for (index, made) in written.iter().enumerate() {
+        for (used, piece) in made.names(index).zip(made.each()) {
+            let emitted = used.is_none() || core != Some(index);
+            if emitted && blocked(piece).is_none() {
+                pending.extend(piece.reach.uses.iter().filter(of_core));
+            }
+        }
+    }
+    while let Some(used) = pending.pop() {
+        if core_uses.insert(used)
+            && let Some(piece) = function(used)
+        {
+            pending.extend(piece.reach.uses.iter().filter(of_core));
+        }
+    }
     // SDOC-9, TST-14: the program holds core's tests only where core's source was given.
     // They are cases of the run then, and core that the compiler supplies has none.
     let mut core_tests: Vec<&TestPiece> = Vec::new();
@@ -196,11 +213,13 @@ fn write_view(
         if let Some(run) = &module.run_body {
             diagnostics.emit(unsupported(run.at, "an application's run statement"));
         }
+        let moved = names.moved_to(index);
+        let moved = moved.filter(|used| !of_core(used) || core_uses.contains(used));
         let clear: Vec<&Piece> = made
             .names(index)
             .flatten()
             .filter(|used| core != Some(index) && names.home_of(used) == index)
-            .chain(names.moved_to(index).cloned())
+            .chain(moved.cloned())
             .filter_map(|used| function(&used))
             .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
             .collect();
@@ -211,15 +230,8 @@ fn write_view(
             .zip(&reasons)
             .filter_map(|(test, reason)| reason.is_none().then_some(test))
             .collect();
-        for piece in clear
-            .iter()
-            .copied()
-            .chain(runnable.iter().map(|test| &test.piece))
-        {
-            pending.extend(piece.reach.uses.iter().filter(|used| in_core(used)));
-        }
         if core == Some(index) {
-            // Its crate is written once, when all that reaches it is known.
+            // Its crate is the last.
             core_tests = runnable;
         } else if !clear.is_empty() || !runnable.is_empty() {
             let (file, made) = krate(lowered, &names, index, &clear, &runnable);
@@ -238,15 +250,7 @@ fn write_view(
             output.tests.push(test);
         }
     }
-    // UNIT-11: core contributes only the functions reached by emitted code, its own
-    // tests among it.
-    while let Some(used) = pending.pop() {
-        if core_uses.insert(used)
-            && let Some(piece) = function(used)
-        {
-            pending.extend(piece.reach.uses.iter().filter(|used| in_core(used)));
-        }
-    }
+    core_uses.retain(|used| Some(names.home_of(used)) == core);
     if let Some(core) = core
         && (!core_uses.is_empty() || !core_tests.is_empty())
     {
@@ -339,7 +343,7 @@ fn find_homes(lowered: &Lowered, names: &mut ProgramNames, written: &mut [Pieces
             }
         })
         .collect();
-    let found = homes(imports(program, names.core), &stands);
+    let found = homes(imports(program, names.core), names.core, &stands);
 
     let mut again = BTreeSet::new();
     for (place, (stand, &home)) in stands.iter().zip(&found.of).enumerate() {

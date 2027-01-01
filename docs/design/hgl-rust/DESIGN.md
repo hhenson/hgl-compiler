@@ -65,7 +65,8 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
   Each node instance defines its own Rust piece type. A type of the program is no Rust type, so it ties no instance to a crate.
 - An instance that calls a function of a module that its own crate cannot use stands in the crate of one that can use all
   that it calls (hgl-compiler#5308). Its name there begins with the module that it is of: `core_reduce_...`. What calls it
-  from core goes with it, and nothing else does. Imports decide this, so a change of one function moves no other.
+  from core goes with it, and nothing else does. The calls between modules decide this, and all imports
+  where those leave an instance without a crate.
 - A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
   Where core's own source is given, it also has core's tests, which bring in what they reach.
 

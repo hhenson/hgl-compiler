@@ -216,6 +216,8 @@ const fn listed(x: list<Lot>) -> str => convert<str>(x)
         assert!(text.contains(&expected), "{expected}\n{text}");
     }
     assert_eq!(text.matches("called_at").count(), 2, "{text}");
+    // UNIT-11: nor is an instance of core here that nothing calls.
+    assert!(!text.contains("fn core_"), "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.

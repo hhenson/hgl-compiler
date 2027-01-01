@@ -42,14 +42,34 @@ pub(crate) struct Homes {
     pub(crate) refused: Vec<(usize, usize)>,
 }
 
-/// The home of each of `stands`. `uses` has the modules that each module imports, which
-/// make no circle (UNIT-3), and core for each but core.
+/// The home of each of `stands`. `imports` has the modules that each module imports, which
+/// make no circle (UNIT-3), and the module `core` for each but core.
+///
+/// An import that no call needs holds no instance back from its own module. Where one that
+/// stays so closes the circle for another, every import counts: then the crates use each
+/// other as the modules do, and only functions that call each other can be refused.
+pub(crate) fn homes(imports: Vec<BTreeSet<usize>>, core: Option<usize>, stands: &[Stand]) -> Homes {
+    let mut called = vec![BTreeSet::new(); imports.len()];
+    for stand in stands {
+        called[stand.module].extend(stand.uses.iter().map(|&used| stands[used].module));
+    }
+    for (called, imports) in called.iter_mut().zip(&imports) {
+        // Core is never to use a crate of the program, so each counts as one that uses core.
+        called.extend(core);
+        called.retain(|used| imports.contains(used));
+    }
+    let made = planned(called, stands);
+    if made.refused.is_empty() {
+        return made;
+    }
+    planned(imports, stands)
+}
+
+/// The home of each of `stands`, where the crates use each other as in `uses` at least.
 ///
 /// Those called have theirs first, and those that call each other have theirs together. So
 /// an instance goes with one that it calls and that has left its module, and no other does.
-/// Every import counts, also where no function of it is called: what is written of one
-/// function decides nothing of another's home.
-pub(crate) fn homes(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
+fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
     let mut graph = DiGraph::<(), ()>::new();
     let nodes: Vec<_> = stands.iter().map(|_| graph.add_node(())).collect();
     for (stand, &node) in stands.iter().zip(&nodes) {
@@ -148,7 +168,7 @@ mod tests {
     /// The homes of `stands` in modules that import those at their places in `imports`.
     fn found(imports: &[&[usize]], stands: &[Stand]) -> Homes {
         let imports = imports.iter().map(|of| of.iter().copied().collect());
-        homes(imports.collect(), stands)
+        homes(imports.collect(), Some(0), stands)
     }
 
     /// Core is module 0, and the program module 1. The chain that ends in a function of the
@@ -176,7 +196,7 @@ mod tests {
             let stands = [
                 stand(0, true, &calls),
                 stand(1, false, &[]),
-                stand(2, false, &[]),
+                stand(2, false, &[1]),
             ];
             let made = found(&[&[], &[0], &[0, 1]], &stands);
             assert_eq!(made.of, [2, 1, 2]);
@@ -196,6 +216,24 @@ mod tests {
         ];
         let made = found(&[&[], &[0], &[0]], &stands);
         assert_eq!(made.of, [1, 2, 1, 1]);
+        assert_eq!(made.refused, []);
+    }
+
+    /// Module 2 imports module 1 and calls nothing of it, so an instance of 1 can stay and
+    /// use 2. It leaves only where its crate would be in a circle otherwise: here by the last
+    /// function, of 2, which calls one that has to stand in 1.
+    #[test]
+    fn an_import_that_no_call_needs_moves_an_instance_only_for_another() {
+        let imports: [&[usize]; 3] = [&[], &[0], &[0, 1]];
+        let mut stands = vec![stand(1, true, &[1]), stand(2, false, &[])];
+        assert_eq!(found(&imports, &stands).of, [1, 2]);
+        stands.extend([
+            stand(1, false, &[]),
+            stand(0, true, &[2]),
+            stand(2, false, &[3]),
+        ]);
+        let made = found(&imports, &stands);
+        assert_eq!(made.of, [2, 2, 1, 1, 2]);
         assert_eq!(made.refused, []);
     }
 
