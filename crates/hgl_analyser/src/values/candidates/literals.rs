@@ -818,7 +818,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'_>,
     ) -> bool {
         let program = self.env.program;
-        let (given, bound, packs) = (&*tried.given, &tried.bound[..], &taken.type_packs[..]);
+        let (given, bound, packs) = (&*tried.given, &taken.bound[..], &taken.type_packs[..]);
         let alike = given.iter().zip(bound).all(|(argument, &place)| {
             let ty = parameter_type(&taken.signature, packs, place);
             !argument.by_place || reading.group.reads_alike(program, argument, ty)

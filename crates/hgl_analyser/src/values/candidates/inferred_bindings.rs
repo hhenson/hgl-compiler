@@ -46,6 +46,7 @@ pub(super) fn instance<'s>(
         signature: Cow::Borrowed(signature),
         generics: Vec::new(),
         type_packs: Vec::new(),
+        bound: bound.to_vec(),
         defaulted: Vec::new(),
         failed_option: false,
         nullable_result_fallback: false,
@@ -164,6 +165,7 @@ pub(super) fn instance<'s>(
         .ok()?;
     trial.signature = Cow::Owned(taken);
     trial.generics = resolved;
+    trial.bound = packs::keyed_places(signature, &type_packs, given, bound);
     trial.type_packs = type_packs;
     trial.defaulted = defaulted;
     trial.nullable_result_fallback = nullable_result_fallback;
@@ -431,9 +433,9 @@ pub(super) fn candidate_bindings(
         );
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
-            for (position, (_, (given, read))) in arguments.enumerate() {
+            for (position, (argument, (given, read))) in arguments.enumerate() {
                 if given.by_place && given.explicit.is_none() {
-                    contextual.push((generic, position));
+                    contextual.push((generic, argument));
                 }
                 if !whole(given.ty()) && !given.by_place {
                     return None;
@@ -661,6 +663,15 @@ pub(super) fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
+    // FN-8b: a callback's names can have put the entries in another order.
+    let places = packs::keyed_places(signature, &type_packs, given, bound);
+    let bound = &places[..];
+    let contextual: Vec<(usize, usize)> = (contextual.into_iter())
+        .filter_map(|(generic, argument)| match places[argument] {
+            Place::Pack(_, entry) => Some((generic, entry)),
+            _ => None,
+        })
+        .collect();
     let own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);

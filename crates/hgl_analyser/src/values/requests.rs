@@ -20,7 +20,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
 use super::requirements::{intersect_results, result_sets, trial_arguments};
-use super::shared_packs::with_written_packs;
+use super::shared_packs::{entry_of, with_written_packs};
 use super::slots::Takes;
 use super::unification::{
     already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
@@ -1020,9 +1020,13 @@ impl<'a> Typer<'a> {
                         });
                     // GEN-3, GEN-4, EXPR-5: supply the leading places
                     // before deciding if the public pack is known.
-                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
-                        .map(|ty| self.without_empty_splices_in(ty))
-                        .unwrap_or_else(|| argument.ty().clone());
+                    let ty = super::shared_packs::fixed_input(
+                        &resolved.packs,
+                        generic,
+                        (argument.key.name(), position),
+                    )
+                    .map(|ty| self.without_empty_splices_in(ty))
+                    .unwrap_or_else(|| argument.ty().clone());
                     (key, ty)
                 })
                 .collect();
@@ -1301,9 +1305,9 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let fits = pack
-                    .types
-                    .get(*position)
+                let entry = entry_of(pack, argument.key.name(), *position);
+                let fits = entry
+                    .and_then(|entry| pack.types.get(entry))
                     .is_some_and(|ty| !whole(ty) || self.input_fits(argument, ty, &parameter.name));
                 if !fits {
                     failed.push(public.generics[generic].at);

@@ -13,6 +13,7 @@
 
 use crate::constant::{Fault, Refused, Typed};
 use crate::declared::MemberTypes;
+use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
@@ -2268,7 +2269,13 @@ impl Typer<'_> {
                         .zip(slots)
                         .filter(|(_, slot)| **slot == Some(position))
                         .map(|(value, _)| value);
-                    let count = values.clone().count() as u64;
+                    // FN-8b: each value stands at the input it names.
+                    let names = values.clone().map(|value| value.key.name());
+                    let mut values: Vec<_> = (entries_by_name(&pack.keys, names).into_iter())
+                        .zip(values)
+                        .collect();
+                    values.sort_by_key(|(entry, _)| *entry);
+                    let count = values.len() as u64;
                     // GEN-7a.1: the caller itself must prove the width,
                     // before narrowing by the receiver's template.
                     if count < shape.range.0
@@ -2276,7 +2283,7 @@ impl Typer<'_> {
                         || shape.open
                             && shape
                                 .tail_mismatch(
-                                    values.clone().map(|value| Cow::Borrowed(value.ty())),
+                                    values.iter().map(|(_, value)| Cow::Borrowed(value.ty())),
                                 )
                                 .is_some()
                     {
@@ -2286,9 +2293,11 @@ impl Typer<'_> {
                     // place for the leading values.
                     if pack.forwarded_from.is_some()
                         && values
-                            .zip(&pack.types)
-                            .enumerate()
-                            .any(|(entry, (value, expected))| {
+                            .iter()
+                            .filter_map(|&(entry, value)| {
+                                Some((entry, value, pack.types.get(entry)?))
+                            })
+                            .any(|(entry, value, expected)| {
                                 !self.forwarded_input_admits(
                                     value,
                                     Place::Pack(position, entry),
@@ -2348,8 +2357,12 @@ impl Typer<'_> {
                     .iter_mut()
                     .filter(|values| values.parameter == index && values.reflected.is_none())
                 {
-                    for (ty, expected) in values.types.iter_mut().zip(&pack.types) {
-                        if whole(expected) {
+                    let names = values.keys.iter().map(key_name);
+                    let entries = entries_by_name(&pack.keys, names);
+                    for (ty, entry) in values.types.iter_mut().zip(entries) {
+                        if let Some(expected) = pack.types.get(entry)
+                            && whole(expected)
+                        {
                             *ty = expected.clone();
                         }
                     }
@@ -2376,17 +2389,71 @@ impl Typer<'_> {
     }
 }
 
+/// The name of a pack's entry, where it has one.
+pub(super) fn key_name(key: &PackKey) -> Option<&str> {
+    match key {
+        PackKey::Name(name) => Some(name),
+        PackKey::Position(_) => None,
+    }
+}
+
+/// FN-8b, EXPR-2: the entry in a pack with these `keys` of each argument given
+/// to it, by `names` in the order written. A named argument takes the entry of
+/// its name, whatever its position, and one with no name keeps its position.
+/// A name that no key has takes the next free entry whose key is not a name:
+/// one that is not known yet, or one past the last, which the pack has not.
+pub(super) fn entries_by_name<'n>(
+    keys: &[PackKey],
+    names: impl Iterator<Item = Option<&'n str>>,
+) -> Vec<usize> {
+    let own: Vec<Option<usize>> = names
+        .enumerate()
+        .map(|(position, name)| match name {
+            Some(name) => keys.iter().position(|key| key_name(key) == Some(name)),
+            None => Some(position),
+        })
+        .collect();
+    let taken: HashSet<usize> = own.iter().copied().flatten().collect();
+    let mut free = (0usize..)
+        .filter(|entry| !taken.contains(entry) && keys.get(*entry).and_then(key_name).is_none());
+    // The range has no end, so there is always a next one.
+    own.into_iter()
+        .filter_map(|entry| entry.or_else(|| free.next()))
+        .collect()
+}
+
+/// FN-8b: the entry of `pack` that an argument takes which is given by `name`,
+/// or with none at `position`. `None` where another name has that position.
+pub(super) fn entry_of(
+    pack: &TypePackArgument,
+    name: Option<&str>,
+    position: usize,
+) -> Option<usize> {
+    let Some(name) = name else {
+        return Some(position);
+    };
+    let named = pack.keys.iter().position(|key| key_name(key) == Some(name));
+    named.or_else(|| {
+        let other = pack.keys.get(position).and_then(key_name);
+        other.is_none().then_some(position)
+    })
+}
+
 /// GEN-2, GEN-17: the first forwarding callback to fix this position
-/// decides its type. Values supply only the remaining positions.
+/// decides its type. Values supply only the remaining positions. A value
+/// given by `name` has the type of the input it names (FN-8b).
 pub(super) fn fixed_input(
     prefixes: &[TypePackArgument],
     parameter: usize,
-    position: usize,
+    (name, position): (Option<&str>, usize),
 ) -> Option<&Type> {
     prefixes
         .iter()
         .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
-        .find_map(|pack| pack.types.get(position).filter(|ty| whole(ty)))
+        .find_map(|pack| {
+            let entry = entry_of(pack, name, position)?;
+            pack.types.get(entry).filter(|ty| whole(ty))
+        })
 }
 
 /// The declared tuple slot and the corresponding written argument that

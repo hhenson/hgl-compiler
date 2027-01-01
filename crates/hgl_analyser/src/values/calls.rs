@@ -998,7 +998,15 @@ impl<'a> Typer<'a> {
                 let fixed = written
                     .and_then(|pack| pack.types.get(position))
                     .or_else(|| {
-                        super::shared_packs::fixed_input(&read.read.value_prefixes, index, position)
+                        let name = argument
+                            .pack
+                            .as_ref()
+                            .and_then(super::shared_packs::key_name);
+                        super::shared_packs::fixed_input(
+                            &read.read.value_prefixes,
+                            index,
+                            (name, position),
+                        )
                     });
                 let ty = if let Some(ty) = fixed {
                     ty.clone()
