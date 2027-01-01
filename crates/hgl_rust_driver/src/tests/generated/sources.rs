@@ -58,6 +58,35 @@ fn a_failure_in_a_source_names_its_line() {
     }
 }
 
+/// CAP-2, SOURCE-1, TIME-5: what a source logs in `start`, on each side of a `yield` and in
+/// `stop`. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the same messages.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_source_logs_from_each_hook() {
+    let source = include_str!("../../../tests/goldens/source_log.hgl");
+    let directory = scratch();
+    let keep = directory.path().join("w");
+    shared_runtime::write_to(&keep);
+    let made = Checked::from_source(directory.path(), source);
+    let built = Workspace::open(Some(&keep), &[])
+        .unwrap()
+        .build(&made.output, None, Optimisation::None)
+        .unwrap();
+    let output = std::process::Command::new(built.executable)
+        .arg(directory.path().join("results"))
+        .arg("demo.source_log::told")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "1us warning tells: noted: starts\n\
+         1us warning tells: noted: before the value\n\
+         2us warning tells: noted: after the value\n\
+         2us warning tells: noted: stops\n"
+    );
+}
+
 /// The other places of a source: a loop in a loop, two blocks that bind one name, a list
 /// and a struct that outlive a `yield`, a loop over a dictionary, a loop that binds what
 /// nothing reads, a body that never yields, a window of its values, a source that two

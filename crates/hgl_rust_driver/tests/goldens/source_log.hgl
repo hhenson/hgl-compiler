@@ -1,0 +1,17 @@
+# CAP-2, SOURCE-1, TIME-5: the log of a source, in its hooks and on each side of a `yield`.
+module demo.source_log
+
+fn tells() -> i64 {
+    inject logger
+    start { log_warning(logger, "noted: starts") }
+    {
+        log_warning(logger, "noted: before the value")
+        yield 1us: 1
+        log_warning(logger, "noted: after the value")
+    }
+    stop { log_warning(logger, "noted: stops") }
+}
+
+test told { assert eval tells() == [_, 1] }
+
+# eval-run: compiler, 1 test: the log records of a source, the same on both targets

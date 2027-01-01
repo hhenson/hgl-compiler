@@ -149,6 +149,11 @@ fn kept() -> i64 {
     state seen: any = 1
     { yield 1us: 1 }
 }
+fn opened() -> datetime {
+    inject clock
+    cache at: datetime = clock.evaluation_time
+    { yield 1us: at }
+}
 ",
     );
     assert_eq!(
@@ -158,6 +163,7 @@ fn kept() -> i64 {
             "6: the type `list<i64>` of the result",
             "7: the type `list<i64>` of the setting",
             "9: the `state` cell `seen`",
+            "14: a capability in the first value of a cell",
         ]
     );
 }

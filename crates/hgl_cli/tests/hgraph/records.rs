@@ -479,7 +479,35 @@ fn captures_on_the_sdk() {
 fn sources_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("sources", "", 0);
+        source_log_on_the_sdk();
     }
+}
+
+/// CAP-2, TIME-5. The messages of the generated Rust runner's
+/// `a_source_logs_from_each_hook`, in their order.
+fn source_log_on_the_sdk() {
+    let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
+    let source = fs::read_to_string(golden).unwrap();
+    let root = scratch("records_source_log");
+    let file = write(&root, "source_log.hgl", &source);
+    let kept = root.join("build");
+    let kept_at = argument(&kept);
+    let arguments = ["test", &file, "--target", "hgraph", "--keep", &kept_at];
+    let output = hgl_in(&arguments, &[], &[]);
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    let results = root.join("results");
+    let output = super::formatting::run_test_case(&kept, &results, "demo.source_log", "told");
+    // hgraph's log is on the standard output of a test program. Each line begins with a time.
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(output.status.success(), "{said}");
+    let noted: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once("noted: "))
+        .map(|(_, message)| message.trim_end())
+        .collect();
+    let expected = ["starts", "before the value", "after the value", "stops"];
+    assert_eq!(noted, expected, "{said}");
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's

@@ -138,7 +138,7 @@ integration_test configured {
     );
 }
 
-/// CAP-2, CAP-4, TIME-8, SOURCE-1: what a program logs, and each node's dropped wakes, go to the error
+/// CAP-2, CAP-4, TIME-8: what a program logs, and each node's dropped wakes, go to the error
 /// stream of the executable and not into its results.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -157,18 +157,8 @@ fn logs(x: i64) -> i64 {
         return x
     }
 }
-fn tells() -> i64 {
-    inject logger
-    start { log_warning(logger, \"starts\") }
-    {
-        log_warning(logger, \"before\")
-        yield 1us: 1
-        log_warning(logger, \"after\")
-    }
-}
 test dropped { eval drops(x: [1, 0, 2]) }
 test logged { eval logs(x: [1]) }
-test told { eval tells() }
 ";
     let directory = scratch();
     let checked = Checked::from_source(directory.path(), source);
@@ -180,7 +170,7 @@ test told { eval tells() }
     let results = directory.path().join("results.txt");
     let ran = std::process::Command::new(built.executable)
         .arg(&results)
-        .args(["m::dropped", "m::logged", "m::told"])
+        .args(["m::dropped", "m::logged"])
         .output()
         .unwrap();
     assert!(ran.status.success());
@@ -188,16 +178,10 @@ test told { eval tells() }
         String::from_utf8_lossy(&ran.stderr),
         "1us warning drops: dropped a wake asked for at 0us\n\
          3us info drops: dropped 2 more wakes\n\
-         1us warning logs: a warning record\n\
-         1us warning tells: starts\n\
-         1us warning tells: before\n\
-         2us warning tells: after\n"
+         1us warning logs: a warning record\n"
     );
     let results = fs::read_to_string(results).unwrap();
-    assert_eq!(
-        results,
-        "start 0\npassed 0\nstart 1\npassed 1\nstart 2\npassed 2\n"
-    );
+    assert_eq!(results, "start 0\npassed 0\nstart 1\npassed 1\n");
 }
 
 /// FN-9, CAP-6: the part of the pricing example that seeds a setting from the store.
