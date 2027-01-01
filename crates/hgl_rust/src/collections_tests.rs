@@ -152,6 +152,7 @@ test t {
 
 /// TYPE-9, TIME-1, TIME-9, CTRL-12, COLL-1, COLL-2: an entry that is a struct lies in
 /// the dictionary with a view of each part. A loop reads each entry whole.
+/// TIME-7: returning the entry forwards its change through those views.
 #[test]
 fn a_node_reads_the_parts_of_an_entry() {
     let (text, said) = module(
@@ -173,6 +174,9 @@ fn total(book: dict<str, Quote>) -> f64 {
         return sum
     }
 }
+fn entry(book: dict<str, Quote>, id: str) -> Quote {
+    when all_valid(book[id]) { return book[id] }
+}
 fn second(rows: dict<i64, list<f64, 2>>, i: i64) -> f64 {
     when all_valid(rows[1]) { return rows[1][i] }
 }
@@ -192,6 +196,7 @@ fn second(rows: dict<i64, list<f64, 2>>, i: i64) -> f64 {
             "::hgl_engine::composite::modified(&book.parts(",
             ").first.value().cloned())",
             "::hgl_engine::composite::all_valid(&book.parts(",
+            "::forwarded(&book.parts(",
             "book.child((id.value().cloned())",
             "temp3.has(&temp4)",
             "?.size()).unwrap_or(i64::MAX)",
@@ -380,21 +385,14 @@ test t {
     );
 }
 
-/// What is left is named where it stands: a dictionary of lists that grow, an entry as
-/// the result of a node, and a call that is lifted over a set.
+/// TYPE-10, FN-6. A dictionary of growing lists and a lifted set call
+/// are still declined at their respective sites.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
         "module m
-struct Quote {
-    bid: f64
-    ask: f64
-}
 fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
     when valid(rows[id][0]) { return rows[id][0] }
-}
-fn entry(book: dict<str, Quote>, id: str) -> Quote {
-    when all_valid(book[id]) { return book[id] }
 }
 fn counted(ids: set<str>) -> i64 => len(ids)
 ",
@@ -402,9 +400,8 @@ fn counted(ids: set<str>) -> i64 => len(ids)
     assert_eq!(
         said,
         [
-            "6: the type `dict<str, list<f64>>` of the input `rows`",
-            "10: a part of an input as the result",
-            "12: the lifted call of `len`",
+            "2: the type `dict<str, list<f64>>` of the input `rows`",
+            "5: the lifted call of `len`",
         ]
     );
 }
@@ -466,4 +463,16 @@ test insertion {
         "{}",
         core
     );
+}
+
+/// TST-7, ERR-19: checking an early edit still validates its members.
+#[test]
+fn early_input_cannot_hide_a_computed_set_member() {
+    let (_, said) = module(
+        "module m
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
+",
+    );
+    assert_eq!(said, ["3: a cell of a trace that is no literal"]);
 }

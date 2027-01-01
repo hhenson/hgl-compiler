@@ -1251,8 +1251,8 @@ fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
     for (public, candidate, call) in [
         (
             "<A, B>(x: A, y: B) -> bool",
-            "(x: i64?, y: i64) -> bool => true",
-            "probe(nothing<T>(), \"x\")",
+            "(x: i64, y: i64?) -> bool => true",
+            "probe(\"x\", nothing<T>())",
         ),
         (
             "<A>(x: A) -> bool",
@@ -1315,11 +1315,11 @@ fn a_default_can_use_the_common_fixed_list_in_either_order() {
 #[test]
 fn a_default_needs_a_unique_winner_for_some_operand_type() {
     let tied = "\
-operator probe<A, B, C>(v: A, x: B, y: C) -> bool
-impl const fn probe(v: i64?, x: i64, y: any) -> bool => true
-impl const fn probe(v: i64?, x: any, y: i64) -> bool => true
+operator probe<A, B, C>(x: B, y: C, v: A) -> bool
+impl const fn probe(x: i64, y: any, v: i64?) -> bool => true
+impl const fn probe(x: any, y: i64, v: i64?) -> bool => true
 const fn nothing<U>() -> U? => null
-const fn n<T, const on: bool = true || probe(nothing<T>(), 1, 1)>() -> bool => on
+const fn n<T, const on: bool = true || probe(1, 1, nothing<T>())>() -> bool => on
 ";
     // ERR-9: an omission that matches neither candidate adds no second error.
     for suffix in ["", "const fn missing() -> bool => n<str>()\n"] {
@@ -1329,7 +1329,7 @@ const fn n<T, const on: bool = true || probe(nothing<T>(), 1, 1)>() -> bool => o
         assert_eq!(checked.findings[0].primary, "probe");
     }
 
-    let possible = format!("{tied}impl const fn probe(v: str?, x: i64, y: i64) -> bool => true\n");
+    let possible = format!("{tied}impl const fn probe(x: i64, y: i64, v: str?) -> bool => true\n");
     let good = module(&format!("{possible}const fn good() -> bool => n<str>()\n"));
     assert!(good.findings.is_empty(), "{}", good.report);
     let bad = module(&format!("{possible}const fn bad() -> bool => n<i64>()\n"));
