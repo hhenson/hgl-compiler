@@ -2281,7 +2281,9 @@ fn public_witness_requires_holds(
 
 fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> bool {
     match (&generic.kind, argument) {
-        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown)) => true,
+        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown | Type::Hole)) => {
+            true
+        }
         (GenericKind::Value(_), Argument::Constant(constant)) => {
             matches!(constant.value, ConstantValue::Unknown)
         }
@@ -2640,7 +2642,7 @@ impl<'a> DomainContext<'a> {
         if let Some(index) = self.generic_index(node) {
             return match &self.arguments[index] {
                 Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
-                Argument::Type(Type::Unknown) => Some(Type::Parameter {
+                Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
                     name: self.public.generics[index].name.clone(),
                     at: self.public.generics[index].at,
                 }),

@@ -765,3 +765,274 @@ fn parts_written_before_a_failure_tick_with_the_error() {
     fail(&[]);
     assert_eq!(said(), ["0 3", "1 3", "error", "0 4", "1 4"]);
 }
+
+node! {
+    /// `check` of ERR-8.5: it gives nothing, and fails below zero.
+    Guard, 7, {}, (x: i64) -> (),
+    |_own, _out, _cx| {
+        if x.value().is_some_and(|x| *x < 0) {
+            return Err(Fault::new("test.negative", Self::DESC.at));
+        }
+    }
+    const SINK: bool = true;
+}
+
+/// What the result of `w` holds after each cycle, with a `*` where it ticked.
+fn held(w: Wiring) -> Vec<String> {
+    let mut held = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |_, value: In<'_, i64>| {
+            let tick = if value.modified() { "*" } else { "" };
+            let text = value.value().map_or("-".to_owned(), i64::to_string);
+            held.push(text + tick);
+        },
+    )
+    .unwrap();
+    held
+}
+
+/// The ways in which a part gives the entry that it selects.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Selected,
+    InABranch,
+    /// The branch gives what was selected in the part around it.
+    BeforeABranch,
+    InAnotherPart,
+    BeforeAnotherPart,
+    AfterAnotherPart,
+}
+
+/// ERR-8.5, TIME-10, END-10. `.value` goes on with the entry that the part selected
+/// outside itself: the ticks of that key alone, and its loss. A later entry of the key is
+/// another one. With `restart` each tick of the dictionary starts a part that fails
+/// before it has a value, which leaves that as it is.
+#[test]
+fn an_entry_outside_is_followed_after_the_part_has_ended() {
+    use Way::{
+        AfterAnotherPart, BeforeABranch, BeforeAnotherPart, InABranch, InAnotherPart, Selected,
+    };
+
+    let ways = [
+        Selected,
+        InABranch,
+        BeforeABranch,
+        InAnotherPart,
+        BeforeAnotherPart,
+        AfterAnotherPart,
+    ];
+    for (way, restart) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
+        let mut w = Wiring::new();
+        let x = w.replay(vec![(0, 1), (1, -1)]);
+        let late = w.replay(vec![(0, 1), (2, -1)]);
+        let key = w.replay(vec![(0, 1)]);
+        let on = w.replay(vec![(0, true)]);
+        let book = dict(
+            &mut w,
+            vec![
+                (0, vec![Set(1, 10), Set(2, 20)]),
+                (3, vec![Set(1, 11)]),
+                (4, vec![Set(2, 21)]),
+                (5, vec![Remove(1)]),
+                (6, vec![Set(1, 12)]),
+            ],
+        );
+        let c = w.capture_with_restart(CAP, restart, |p| {
+            // The inner part fails first, and the outer one a cycle later.
+            let fails = if matches!(way, AfterAnotherPart) {
+                late
+            } else {
+                x
+            };
+            let fails = p.outer(fails);
+            p.node::<Guard>((), (fails,));
+            let (book, key) = (p.outer(book), p.outer(key));
+            match way {
+                Selected => p.select(book, key),
+                InABranch => {
+                    let on = p.outer(on);
+                    p.if_then(CAP, on, |b| {
+                        let (book, key) = (b.outer(book), b.outer(key));
+                        b.select(book, key)
+                    })
+                }
+                BeforeABranch => {
+                    let (on, entry) = (p.outer(on), p.select(book, key));
+                    p.if_then(CAP, on, |b| b.outer(entry))
+                }
+                BeforeAnotherPart => {
+                    let entry = p.select(book, key);
+                    p.capture_with_restart(CAP, false, |q| q.outer(entry)).value
+                }
+                InAnotherPart | AfterAnotherPart => {
+                    let x = p.outer(x);
+                    p.capture_with_restart(CAP, false, |q| {
+                        if matches!(way, AfterAnotherPart) {
+                            let x = q.outer(x);
+                            q.node::<Guard>((), (x,));
+                        }
+                        let (book, key) = (q.outer(book), q.outer(key));
+                        q.select(book, key)
+                    })
+                    .value
+                }
+            }
+        });
+        w.result(c.value);
+        let mut expected = vec!["10*", "10", "11*", "11", "-", "-"];
+        if matches!(way, AfterAnotherPart) {
+            expected.insert(2, "10");
+        }
+        assert_eq!(held(w), expected, "{way:?}, restart {restart}");
+    }
+}
+
+/// ERR-8.5, END-4. The same of a connection that the part gives back, which also loses
+/// its value, and of one that ticks as the part fails.
+#[test]
+fn a_returned_argument_is_followed_after_the_part_has_ended() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let price = maybe(
+        &mut w,
+        vec![
+            (0, Some(7)),
+            (1, Some(8)),
+            (2, Some(9)),
+            (3, None),
+            (4, Some(5)),
+        ],
+    );
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let x = p.outer(x);
+        p.node::<Guard>((), (x,));
+        p.outer(price)
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["7*", "8*", "9*", "-", "5*"]);
+}
+
+/// ERR-8.5, TIME-3. An entry that ticks in the cycle of the failure, before which the part
+/// does not come to its selection, is one that `.value` observes already.
+#[test]
+fn an_entry_that_ticks_with_the_failure_is_followed() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let key = w.replay(vec![(0, 1)]);
+    let book = dict(&mut w, vec![(0, vec![Set(1, 10)]), (1, vec![Set(1, 11)])]);
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, book, key) = (p.outer(x), p.outer(book), p.outer(key));
+        p.node::<Guard>((), (x,));
+        p.select(book, key)
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["10*", "11*"]);
+}
+
+/// ERR-8.5. What a node of the part made of an entry was the part's own, and stays.
+#[test]
+fn an_own_endpoint_keeps_its_value() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let key = w.replay(vec![(0, 1)]);
+    let book = dict(&mut w, vec![(0, vec![Set(1, 10)]), (2, vec![Set(1, 11)])]);
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, book, key) = (p.outer(x), p.outer(book), p.outer(key));
+        p.node::<Guard>((), (x,));
+        let entry = p.select(book, key);
+        p.node::<Pass>(1, (entry,))
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["10*", "10", "10"]);
+}
+
+/// ERR-8.5, CTRL-13. The first value of a new part takes over, and what the one before
+/// observed is heard of no more.
+#[test]
+fn a_new_part_with_a_value_takes_over() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1), (3, 1)]);
+    let key = w.replay(vec![(0, 1), (1, 2)]);
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 10), Set(2, 20)]),
+            (2, vec![Set(1, 11)]),
+            (4, vec![Set(1, 12)]),
+            (5, vec![Set(2, 21)]),
+        ],
+    );
+    let c = w.capture(CAP, |p| {
+        let (x, book, key) = (p.outer(x), p.outer(book), p.outer(key));
+        p.node::<Guard>((), (x,));
+        p.select(book, key)
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["10*", "10", "11*", "20*", "20", "21*"]);
+}
+
+/// ERR-8.5, TYPE-5. Each part of a composite follows or stays by where it lies, and wakes
+/// its own reader. It does so through a branch too, whose parts have nodes of their own,
+/// wherever the entry is selected.
+#[test]
+fn each_part_follows_its_own_endpoint() {
+    for (branch, before) in [(false, false), (true, false), (true, true)] {
+        let mut w = Wiring::new();
+        let x = w.replay(vec![(0, 1), (1, -1)]);
+        let y = w.replay(vec![(0, 5), (2, 6)]);
+        let key = w.replay(vec![(0, 1)]);
+        let on = w.replay(vec![(0, true)]);
+        let book = dict(&mut w, vec![(0, vec![Set(1, 10)]), (3, vec![Set(1, 11)])]);
+        let c = w.capture_with_restart(CAP, false, |p| {
+            let (x, y) = (p.outer(x), p.outer(y));
+            let (book, key) = (p.outer(book), p.outer(key));
+            p.node::<Guard>((), (x,));
+            if before {
+                let (on, entry) = (p.outer(on), p.select(book, key));
+                p.if_then(CAP, on, |b| {
+                    let (entry, y) = (b.outer(entry), b.outer(y));
+                    [b.node::<Pass>(1, (y,)), entry, y]
+                })
+            } else if branch {
+                let on = p.outer(on);
+                p.if_then(CAP, on, |b| {
+                    let (book, key, y) = (b.outer(book), b.outer(key), b.outer(y));
+                    [b.node::<Pass>(1, (y,)), b.select(book, key), y]
+                })
+            } else {
+                [p.node::<Pass>(1, (y,)), p.select(book, key), y]
+            }
+        });
+        for (number, part) in c.value.into_iter().enumerate() {
+            tell(&mut w, number as i64, part);
+        }
+        w.result(x);
+        let told = told(w);
+        let expected = ["0 5", "1 10", "2 5", "2 6", "1 11"];
+        assert_eq!(told, expected, "branch {branch}, before {before}");
+    }
+}
+
+/// ERR-8.5, MAP-10, END-3. A dictionary that the part gives back goes on with its entries.
+#[test]
+fn a_returned_dictionary_is_followed_after_the_part_has_ended() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 10), Set(2, 20)]),
+            (2, vec![Set(3, 30)]),
+            (3, vec![Remove(1), Set(2, 21)]),
+        ],
+    );
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, book) = (p.outer(x), p.outer(book));
+        p.node::<Guard>((), (x,));
+        book
+    });
+    w.result(c.value);
+    gives::<Book>(w, &["0 {1: 10, 2: 20}", "2 {3: 30}", "3 {2: 21} -1"]);
+}
