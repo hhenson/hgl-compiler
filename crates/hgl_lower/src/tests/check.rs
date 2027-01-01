@@ -1652,6 +1652,39 @@ fn seen(x: Box<atomic<list<i64>>>) -> Box<atomic<list<i64>>> => unwrap<Box<atomi
     assert_eq!(read.ty.to_string(), "Box<list<i64>>");
 }
 
+/// TYPE-12, TYPE-14, ERR-12: nor has the read that a null test proves (#4168).
+#[test]
+fn a_proved_read_of_an_omission_has_no_nullable_to_take() {
+    use crate::code::{Tested, ValueKind as K};
+    for (ty, held) in [
+        ("atomic<list<i64>>", "list<i64>"),
+        ("Box<atomic<list<i64>>>", "Box<list<i64>>"),
+    ] {
+        let source = format!(
+            "module m
+struct Box<T> {{ value: T }}
+fn keep<V>(x: V?, other: V) -> V {{ when {{ return if x != null {{ x }} else {{ other }} }} }}
+fn seen(x: {ty}) -> {ty} => keep<{ty}>(x, x)
+"
+        );
+        let mut node = checked_node(&source, "keep");
+        let K::If(arms, _) = &hook_value(&mut node, 0).kind else {
+            panic!("expected a choice for {ty}");
+        };
+        assert!(
+            matches!(arms.cond.kind, K::TestNull(_, false, Tested::Present)),
+            "{ty}: {:?}",
+            arms.cond.kind
+        );
+        let mut read = &arms.then;
+        while let K::Do(_, Some(tail), _) = &read.kind {
+            read = tail;
+        }
+        assert!(matches!(read.kind, K::Read(0)), "{ty}: {:?}", read.kind);
+        assert_eq!(read.ty.to_string(), held);
+    }
+}
+
 /// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then
 /// read under the proof, even for a tree with no positions.
 #[test]

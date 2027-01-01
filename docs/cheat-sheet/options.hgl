@@ -20,6 +20,8 @@ const fn first_of(bid: i64?, ask: i64?) -> i64 {
 }
 
 const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
+const fn listed(sizes: list<i64>) -> str => format("{}", sizes)
+fn held(sizes: dict<str, i64>) -> str => format("held {}", sizes)
 
 # MAP-5: a single split supplies the same keys for every literal join.
 fn echo(x: i64) -> i64 => x
@@ -148,6 +150,10 @@ test divisions {
     assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
     assert raises("numeric.division_by_zero") { let bad = div_(a, b, zero: policy()) }
     assert div_(a, 2.0, zero: policy()) == 0.5
+    # NUM-12: floor division of two `i64`, with its default policy written.
+    var n = 7
+    n = n //{zero: .fail} 2
+    assert n == 3
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2
@@ -197,6 +203,8 @@ fn watched(a: i64, beat: bool) -> i64 {
 }
 
 test formats {
+    assert listed([1, 2]) == "[1, 2]"
+    assert eval held(sizes: [{"a": 1}]) == ["held {\"a\": 1}"]
     assert eval partial(a: [1, _], b: [_, 2]) == ["1 <not valid>", "1 2"]
     assert eval dashed(a: [1, _], b: [_, 2]) == ["1 -", "1 2"]
     assert eval marked(a: [1, 3], b: [2, _]) == ["!1 !2", "!3 2"]

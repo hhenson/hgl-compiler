@@ -432,6 +432,26 @@ impl<'a> Values<'a> {
     }
 }
 
+/// `expr` of `body` as value code of its own, with the locals that it can read. Its calls
+/// share no choice and no default with another expression.
+pub(crate) fn isolated(
+    lowered: &crate::Lowered,
+    body: &Body,
+    expr: &Expr,
+) -> (Vec<crate::nodes::Local>, Value) {
+    let copies = Copies::of(lowered.program, body);
+    let pending = Pending::default();
+    let values = Values::settled(
+        lowered.program,
+        body,
+        &lowered.instances,
+        &lowered.operations,
+        &copies,
+        &pending,
+    );
+    (super::locals(body), values.value(expr))
+}
+
 /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
 /// (GEN-5d, TYPE-14), and `argument` a fixed-size one, the list of its
 /// entries that the parameter takes. A generic native declaration can name
@@ -786,6 +806,9 @@ impl Values<'_> {
             };
             // ERR-14: a capture passes the selector and reads no payload.
             value.fails &= !captured;
+            if matches!(pass, Pass::Place { .. }) && self.reads.plans_parts() {
+                value.part = self.place_inside(expr).map(Box::new);
+            }
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
