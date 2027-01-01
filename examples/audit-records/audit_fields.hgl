@@ -1,0 +1,31 @@
+/** An audit row written from a trade, and a check of the columns of a row. */
+module examples.audit_records.audit_fields
+
+struct Trade {
+    symbol: str
+    quantity: i64
+    price: f64
+}
+
+/** Each field of the trade as `name=value;`, in the order declared. */
+export const fn audit_fields(trade: Trade) -> str {
+    var row = ""
+    for name, value in trade { row += name + "=" + format("{}", value) + ";" }
+    return row
+}
+
+/** Whether a row has a cell named `column`. */
+export const fn has_column<...Ts>(column: str, cells: ...{Ts}) -> bool {
+    for key in arg_keys(Ts) {
+        if key == column { return true }
+    }
+    return false
+}
+
+test an_audit_row_has_each_field_of_the_trade {
+    let trade = Trade(symbol: "VOD.L", quantity: 300, price: 2.5)
+    assert audit_fields(trade) == "symbol=VOD.L;quantity=300;price=2.5;"
+    assert has_column("quantity", symbol: "VOD.L", quantity: 300)
+    assert !has_column("venue", symbol: "VOD.L", quantity: 300)
+    assert !has_column("venue")
+}

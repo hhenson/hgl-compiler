@@ -1,0 +1,135 @@
+# A connection as a `signal`, a null question, a proved payload and a property of a
+# connection (TYPE-12, TYPE-14, ERR-12, IDX-8).
+module demo.signals
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn count(tick: signal) -> i64 {
+    state n: i64 = 0
+    when modified(tick) {
+        n += 1
+        return n
+    }
+}
+
+fn beside(x: i64, tick: signal?) -> bool {
+    when modified(x, tick) && valid([]) { return modified(tick) }
+}
+
+fn alive(pulse: i64, tick: signal) -> bool {
+    when modified(pulse) && valid([]) { return valid(tick) }
+}
+
+fn several(ticks: ...signal) -> bool {
+    when { return true }
+}
+
+fn commanded(command: i64) -> i64? {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return null
+        } else {
+            return command
+        }
+    }
+}
+
+fn of_text(beat: str) -> i64 => count(beat)
+fn of_quote(quote: Quote) -> i64 => count(quote)
+fn of_pair(pair: tuple<i64, bool>) -> i64 => count(pair)
+fn of_side(side: bool, bid: i64, ask: i64) -> i64 => count(if side { bid } else { ask })
+fn either(side: bool, a: signal, b: signal) -> i64 => count(if side { a } else { b })
+fn of_choice(side: bool, bid: i64, beat: str) -> i64 => either(side, bid, beat)
+fn in_branch(open: bool, beat: bool) -> i64 {
+    if open { count(beat) }
+}
+fn after_loss(command: i64, pulse: i64) -> bool => alive(pulse, commanded(command))
+fn with_beat(x: i64, beat: str) -> bool => beside(x, beat)
+fn with_none(x: i64) -> bool => beside(x)
+fn of_two(a: i64, b: str) -> bool => several(a, b)
+
+fn told(price: i64, beat: bool) -> str => format{trigger: beat}("at {*}", price)
+fn watched(price: i64, beat: bool) -> i64 {
+    debug_print{trigger: beat}("at {*}", price)
+    return price
+}
+fn beats(beat: i64) -> str => format{trigger: beat, sample: 2}("beat")
+
+fn absent(command: i64) -> bool => commanded(command) == null
+fn there(x: i64?) -> bool => x != null
+fn same(a: i64?, b: i64?) -> bool => a == b
+fn or_thousand(acc: i64, command: i64) -> i64 {
+    let x = commanded(command)
+    return if x == null { acc + 1000 } else { acc + x }
+}
+
+fn month(trade: date) -> i64 => trade.month
+fn minute(at: datetime) -> i64 => at.minute
+
+test ticks_of_each_connection {
+    assert eval of_text(["a", "a", _, "b"]) == [1, 2, _, 3]
+    assert eval of_quote([Quote(bid: 1, ask: 2), delta<Quote>(bid: 3), _, delta<Quote>(ask: 2)]) == [1, 2, _, 3]
+    assert eval of_pair([_, (1, false), (1, false)]) == [_, 1, 2]
+}
+
+test a_selected_connection {
+    assert eval of_side([true, false, false, _, true], [7, _, 9], [8, _, _, 8]) == [1, 2, _, 3, 4]
+    assert eval of_choice([true, false, _, true], [1, _, 2], ["a", _, _]) == [1, 2, _, 3]
+    assert eval in_branch([false, _, true, _], [true, _, _, true]) == [_, _, 1, 2]
+}
+
+test a_signal_loses_its_validity {
+    assert eval after_loss([5, -1, _, 0], [1, 1, 1, 1]) == [true, false, false, true]
+}
+
+test a_signal_beside_an_input {
+    assert eval with_beat([7, _, 8], [_, "beat", _]) == [false, true, false]
+    assert eval with_none([7, _, 8]) == [false, _, false]
+    assert eval of_two([1, _, 2], [_, _, "b"]) == [_, _, true]
+}
+
+test texts_of_a_trigger {
+    assert eval told([1, 2, 3, _], [_, true, _, true]) == [_, "at *2", _, "at 3"]
+    assert eval watched([1, 2, _], [_, true, false]) == [1, 2, _]
+    assert eval beats([1, 2, _, 3, 4]) == [_, "beat", _, _, "beat"]
+}
+
+test null_questions {
+    assert eval absent([_, 5, -1, -1, 7, 0, -1]) == [_, false, true, _, false, true, true]
+    assert eval there([null, 7, _, null]) == [false, true, _, false]
+    assert eval same([_, 1, null], [1, _, _]) == [false, true, false]
+}
+
+test a_proved_payload {
+    assert eval or_thousand([1, 2, 3, 4], [5, -1, 7, 0]) == [6, 1002, 10, 1004]
+}
+
+test properties {
+    assert eval month([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
+    assert eval minute([@1969-12-31T23:59:30Z, @2024-02-29T09:30:00Z]) == [59, 30]
+}
+
+fn seen(month: i64) {
+    state n: i64 = 0
+    when {
+        n += 1
+        write(format("{} {}\n", n, month))
+    }
+}
+# Settled by rule FN-3, with IDX-8: the two reads are one connection, so the two calls are one
+# sink, which writes once in a cycle on both targets (hgl-compiler#5530).
+fn twice(trade: date) -> i64 {
+    seen(trade.month)
+    seen(trade.month)
+    return trade.day
+}
+
+test equal_reads_feed_one_sink {
+    assert eval twice([@2024-02-28, @2024-02-29]) == [28, 29]
+}
