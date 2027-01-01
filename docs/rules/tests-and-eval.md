@@ -92,7 +92,7 @@ hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
 - Compares two recordings of scalars, enums or nullables of them by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
-- A failure and a record write a `date`, a `time` and a `datetime` as its literal. Left: one inside a collection or a composite.
+- A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - Left: tolerances, and two recordings of any other type.
 
 ## TST-5
@@ -376,8 +376,8 @@ hgl-rust: partial
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
 - Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
-  window of scalars is only compared with cells; one of a nullable is given to no
-  `const fn` (#5467); and an `eval` written as an argument.
+  window of scalars or of nullable scalars is only compared with cells; one of a nullable
+  is given to no `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17
 
