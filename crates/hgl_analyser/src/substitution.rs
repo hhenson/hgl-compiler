@@ -781,11 +781,15 @@ fn constant_text(value: &ConstantValue) -> usize {
 /// [`weight`], and where `sizes` also what it leaves out: a list's size, a
 /// window's bounds, a pack member's key and the length of each text and name.
 /// That is how much of a type has to be stored.
-fn weight_with(ty: &Type, sizes: bool, replacements: &[(Location, usize)]) -> usize {
-    if let Type::Parameter { at, .. } = ty
-        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+fn weight_with(ty: &Type, sizes: bool, replacements: &[Replacement]) -> usize {
+    if let Some(given) = replacement_of(ty, replacements) {
+        return given.weight;
+    }
+    if let Type::Keyed(inner, _) = ty
+        && let Some(given) = replacement_of(inner, replacements)
+        && let Some(weight) = given.in_key
     {
-        return *cost;
+        return weight;
     }
     let own = if sizes { 1 + type_text(ty) } else { 1 };
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(own, usize::saturating_add);
@@ -858,11 +862,34 @@ pub(crate) fn argument_weight(argument: &Argument) -> usize {
     argument_weight_with(argument, false, &[])
 }
 
+/// What a parameter stands for in a count, by its weight alone.
+pub(crate) struct Replacement {
+    /// Where the parameter is declared.
+    pub(crate) at: Location,
+    /// What it weighs.
+    pub(crate) weight: usize,
+    /// TYPE-25.7: what it weighs together with a key's parts around it, where
+    /// those stand for all the key parts that it loses outside a key.
+    pub(crate) in_key: Option<usize>,
+}
+
+/// The one of `replacements` that `ty` is replaced by.
+fn replacement_of<'r>(ty: &Type, replacements: &'r [Replacement]) -> Option<&'r Replacement> {
+    match ty {
+        Type::Parameter { at, .. } => replacements.iter().find(|given| given.at == *at),
+        _ => None,
+    }
+}
+
 /// GEN-10: count each parameter occurrence before copying. A replacement
 /// is already resolved, so do not apply the same map inside it again.
-fn replacement_weights(map: &[(Location, &Argument)]) -> Vec<(Location, usize)> {
+fn replacement_weights(map: &[(Location, &Argument)]) -> Vec<Replacement> {
     map.iter()
-        .map(|(at, value)| (*at, argument_weight_with(value, true, &[])))
+        .map(|(at, value)| Replacement {
+            at: *at,
+            weight: argument_weight_with(value, true, &[]),
+            in_key: None,
+        })
         .collect()
 }
 
@@ -877,11 +904,7 @@ pub(crate) fn stored_type_weight(ty: &Type, map: &[(Location, &Argument)]) -> us
 }
 
 /// [`argument_weight`], with `sizes` as [`weight_with`] has it.
-fn argument_weight_with(
-    argument: &Argument,
-    sizes: bool,
-    replacements: &[(Location, usize)],
-) -> usize {
+fn argument_weight_with(argument: &Argument, sizes: bool, replacements: &[Replacement]) -> usize {
     match argument {
         Argument::Type(ty) => weight_with(ty, sizes, replacements),
         Argument::Constant(constant) => {
@@ -907,20 +930,20 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
     projected_constant_weight(value, sizes, &[])
 }
 
-/// [`constant_weight_with`], where a parameter in `replacements` weighs what is
-/// beside it there.
+/// [`constant_weight_with`], where a parameter in `replacements` weighs what it
+/// says.
 pub(crate) fn projected_constant_weight(
     value: &ConstantValue,
     sizes: bool,
-    replacements: &[(Location, usize)],
+    replacements: &[Replacement],
 ) -> usize {
     constant_weight_by(
         value,
         sizes,
         &|ty| weight_with(ty, sizes, replacements),
         &|at| {
-            let given = replacements.iter().find(|(slot, _)| *slot == at);
-            given.map(|(_, cost)| *cost)
+            let given = replacements.iter().find(|given| given.at == at);
+            given.map(|given| given.weight)
         },
     )
 }

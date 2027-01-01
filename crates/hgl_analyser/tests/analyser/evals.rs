@@ -2041,7 +2041,7 @@ fn operand_holes_keep_independent_diagnostics() {
 }
 
 /// TST-4: a block tail can give a trace. Both supported option names are
-/// reserved for the intrinsic, whose tolerance execution is pending.
+/// reserved for the intrinsic.
 #[test]
 fn configured_trace_comparisons_do_not_select_overloads() {
     let checked = common::module(
@@ -2062,13 +2062,56 @@ test options {
         .iter()
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(
-        codes,
-        [
-            "name/argument.unknown",
-            "local:operator/trace.tolerance_unsupported",
-            "local:operator/trace.tolerance_unsupported",
-        ],
+    assert_eq!(codes, ["name/argument.unknown",], "{}", checked.report);
+}
+
+/// TST-4, EXPR-13: the options of a comparison are kept in the order written,
+/// each an `f64`, whichever side is the eval. EXPR-5: a whole number fits one.
+#[test]
+fn trace_comparisons_keep_their_tolerances_in_order() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert seen =={rel: 0.1, abs: 1} [1.0]
+    assert [1.0] !={abs: 0.1} seen
+    assert seen == [1.0]
+    let close = seen =={abs: 0.1} seen
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let mut found = Vec::new();
+    for statement in &body.statements {
+        let (Stmt::Assert {
+            condition: value, ..
+        }
+        | Stmt::Declare {
+            value: Some(value), ..
+        }) = statement
+        else {
+            continue;
+        };
+        if let ExprKind::TraceCompare { within, .. } = &value.kind {
+            let options = within.iter();
+            let options = options.map(|entry| format!("{}: {}", entry.field, entry.value.ty));
+            found.push(options.collect::<Vec<_>>().join(", "));
+        }
+    }
+    assert_eq!(found, ["rel: f64, abs: f64", "abs: f64", "", "abs: f64"]);
+}
+
+/// TST-4: an option is an `f64`.
+#[test]
+fn a_trace_tolerance_of_another_type_is_refused() {
+    let checked = common::module(
+        "fn pass(x: f64) -> f64 => x\ntest t { assert eval pass([1.0]) =={abs: \"a\"} [1.0] }\n",
+    );
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].contains("type/type.mismatch"),
         "{}",
         checked.report
     );

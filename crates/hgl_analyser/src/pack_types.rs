@@ -11,7 +11,7 @@ use crate::declared::{substitute_storage_members, weight};
 use crate::hir::{PackKey, ReflectedInputs, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, TypePart, expand_argument_pattern, for_each_part,
+    EqualConstants, Replacement, Specialization, TypePart, expand_argument_pattern, for_each_part,
     place_pack_keys, projected_constant_weight, substituted_constant_weight,
 };
 use crate::types::{
@@ -49,17 +49,17 @@ thread_local! {
 /// weigh what the projection makes before a given type is copied (GEN-13d).
 #[derive(Default)]
 struct StandIns {
-    /// The marker in each stand-in, a parameter that is declared nowhere, and
-    /// how much of the type it stands for.
-    weights: Vec<(Location, usize)>,
+    /// How much of a type the marker in each stand-in counts for. A marker is
+    /// a parameter that is declared nowhere.
+    weights: Vec<Replacement>,
 }
 
 impl StandIns {
     /// What stands for `ty`, given for the parameter declared at `at`. It keeps
     /// what decides the form that a type around it takes: the wrappers outside,
     /// which can merge with those (TYPE-9, TYPE-14, TYPE-16), and the kind of
-    /// what they hold. It weighs what `ty` does without the key parts that
-    /// `ty` loses outside a key (TYPE-25.7), so inside one it weighs less.
+    /// what they hold. Where `ty` loses key parts outside a key, so does the
+    /// stand-in, and it weighs what `ty` does in either place (TYPE-25.7).
     fn of(&mut self, ty: &Type, at: Location) -> Type {
         match ty {
             Type::Nullable(inner) => Type::Nullable(Box::new(self.of(inner, at))),
@@ -89,20 +89,31 @@ impl StandIns {
                 value: Box::new(self.marker(ty, 2, at)),
                 error: Box::new(Type::Error),
             },
-            _ => Type::Set(Box::new(self.marker(ty, 1, at))),
+            // A list loses the key parts of its element, as a set does not.
+            _ => Type::list(self.marker(ty, 1, at), None),
         }
     }
 
-    /// The marker for `ty` in a stand-in whose other parts weigh `beside`.
+    /// The marker for `ty` in a stand-in whose other parts weigh `beside`. One
+    /// key's parts around it stand for all those that `ty` can lose.
     fn marker(&mut self, ty: &Type, beside: usize, at: Location) -> Type {
         let number = u32::try_from(self.weights.len()).unwrap_or(u32::MAX);
         // No name has an empty span, so no parameter is declared here.
         let at = Location::new(at.file, Span::empty(number));
-        let weighs = weight(ty).saturating_sub(key_parts(ty) + beside);
-        self.weights.push((at, weighs));
-        Type::Parameter {
+        let (in_key, lost) = (weight(ty).saturating_sub(beside), key_parts(ty));
+        self.weights.push(Replacement {
+            at,
+            weight: in_key.saturating_sub(lost),
+            in_key: (lost != 0).then_some(in_key),
+        });
+        let marker = Type::Parameter {
             name: String::new(),
             at,
+        };
+        if lost == 0 {
+            marker
+        } else {
+            Type::Keyed(Box::new(marker), Vec::new())
         }
     }
 

@@ -448,6 +448,45 @@ mod tests {
                 assert!(fits || MEMBER_COPIES.get() == 0);
             }
         }
+        // TYPE-25.7: a key keeps the key parts inside it, and no other place.
+        let bond = Type::Named {
+            widths: None,
+            name: "Bond".to_string(),
+            module: 0,
+            declaration: 1,
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        };
+        let parts = Type::Tuple(vec![
+            Type::Keyed(Box::new(bond), vec![".id".to_string()]);
+            2_400
+        ]);
+        let types = [TypePackArgument::positional(0, vec![parts.clone()])];
+        let keys = PackTypes::new(&generics, &types);
+        let given = Argument::Type(parts);
+        let arguments = [(at(0), &given)];
+        let keyed = Bindings::of(&arguments).with_packs(&keys);
+        let set = |ty| Type::Set(Box::new(ty));
+        for written in [parameter(0), member(ConstantValue::Int(0))] {
+            for (ty, count, fits) in [
+                (set(written.clone()), 2, true),
+                (set(written.clone()), 3, false),
+                (set(written.clone()), 4, false),
+                (written.clone(), 4, true),
+                (written.clone(), 5, false),
+                (
+                    Type::Tuple(vec![set(written.clone()), written.clone()]),
+                    1,
+                    true,
+                ),
+                (Type::Tuple(vec![set(written.clone()), written]), 2, false),
+            ] {
+                MEMBER_COPIES.set(0);
+                let listed = ConstantValue::List(vec![held(ty); count]);
+                assert_eq!(keyed.apply_constant(&listed).is_ok(), fits);
+                assert!(fits || MEMBER_COPIES.get() == 0);
+            }
+        }
         // `tuple<...tuple<Ps[N]>>`, once for each of four types.
         let pattern = Type::Tuple(vec![member(value(2))]);
         let spread = Type::Expansion {

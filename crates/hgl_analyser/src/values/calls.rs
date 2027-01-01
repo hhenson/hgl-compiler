@@ -1063,7 +1063,6 @@ impl<'a> Typer<'a> {
         // ERR-9: a rejection already reported here must not be diagnosed
         // again, by the graph when its pack settles or by the instance of
         // a callback and the inputs a pack keeps for it.
-        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
         let open_pack = self.modes.graph() && generics.iter().any(is_pack);
         if (packs.pending || open_pack || !type_packs.is_empty())
             && (read.faulty

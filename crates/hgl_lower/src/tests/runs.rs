@@ -499,8 +499,8 @@ integration_test nested {
     assert!(matches!(found.as_slice(), [
         _, _,
         TestStatement::Let { local, value: Some(Side::Eval(_)) },
-        TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
-    ] if local == read));
+        TestStatement::Compare { left: Side::Local(read), within, right: Side::Cells { .. }, negated: false }
+    ] if local == read && within.is_empty()));
 }
 
 /// TST-3, EXPR-3: each ordinary statement of a test, in a `raises` too, has the
