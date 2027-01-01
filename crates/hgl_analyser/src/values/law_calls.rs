@@ -482,12 +482,31 @@ impl Typer<'_> {
         condition: &SourceUse,
         argument: &dyn Fn(usize) -> Option<&'g Given>,
     ) -> Vec<(Site, Option<bool>)> {
+        self.adverse_laws(candidate, signature, condition, &|typer, parameter, law| {
+            let Some(given) = argument(parameter) else {
+                return (None, false);
+            };
+            let answer = typer.argument_law(law, given);
+            let missing = answer.is_none() && given.function_parameter().is_some();
+            (answer, missing)
+        })
+    }
+
+    /// [`Self::operator_laws`] by what `argument` says of a law of the function
+    /// given for a parameter: its answer, and whether it is a law of the body's
+    /// own parameter that the body does not state.
+    pub(super) fn adverse_laws(
+        &self,
+        candidate: (usize, usize),
+        signature: &Signature,
+        condition: &SourceUse,
+        argument: &dyn Fn(&Typer<'_>, usize, Law) -> (Option<bool>, bool),
+    ) -> Vec<(Site, Option<bool>)> {
         let unstated = std::cell::RefCell::new(Vec::new());
         let mut laws = verdicts(condition, &|node| {
             self.law_answer(candidate, signature, node, &|typer, parameter, law| {
-                let given = argument(parameter)?;
-                let answer = typer.argument_law(law, given);
-                if answer.is_none() && given.function_parameter().is_some() {
+                let (answer, missing) = argument(typer, parameter, law);
+                if missing {
                     unstated.borrow_mut().push(node.site());
                 }
                 answer

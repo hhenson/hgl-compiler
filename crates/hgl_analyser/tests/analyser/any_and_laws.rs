@@ -1505,6 +1505,131 @@ fn a_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
 }
 
 #[test]
+fn an_operator_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
+    // GEN-7b, GEN-18b conditions 1 to 3, FN-19b (#2431): no call of `relay` is
+    // needed. Which candidate takes the entries still waits for one.
+    let source = |kind: &str, public: &str, candidates: &[&str], stated: &str| {
+        let shape =
+            format!("<R, ...Ps, ...As>(f: {kind}(...{{Ps}}) -> R, args: ...{{As for f}}) -> R");
+        let requires = |asked: &str| match asked {
+            "" => String::new(),
+            _ => format!(" requires {asked}"),
+        };
+        let candidates: String = (candidates.iter())
+            .map(|asked| format!("impl {kind} red{shape}{} => f(...args)\n", requires(asked)))
+            .collect();
+        format!(
+            "{LAWS}operator red{shape}{}\n{candidates}{kind} relay{shape}{} => red(f, ...args)\n",
+            requires(public),
+            requires(stated)
+        )
+    };
+    let (law, not) = ("associative(f)", "!associative(f)");
+    for (kind, public, candidates, stated) in [
+        ("const fn", "", &[law][..], ""),
+        ("fn", "", &[law], ""),
+        ("const fn", "", &[not], ""),
+        // Between them they take every function, and neither takes every one.
+        ("const fn", "", &[law, not], ""),
+        ("const fn", "", &[law], not),
+        ("const fn", "", &[law], "commutative(f)"),
+        // GEN-3: the operator asks it of every call.
+        ("const fn", law, &[""], ""),
+    ] {
+        let source = source(kind, public, candidates, stated);
+        let line = source.lines().count();
+        let rejected = check(&[("m.hgl", &source)]);
+        assert_eq!(
+            codes(&rejected),
+            ["operator/operator.no_candidate"],
+            "{source}: {}",
+            rejected.report
+        );
+        assert!(
+            rejected.summary()[0].starts_with(&format!("m.hgl:{line}:")),
+            "{source}: {}",
+            rejected.report
+        );
+    }
+    for (kind, public, candidates, stated) in [
+        ("const fn", "", &[law][..], law),
+        ("fn", "", &[law], law),
+        ("const fn", "", &[not], not),
+        ("const fn", "", &[law, not], law),
+        ("const fn", law, &[""], law),
+        // GEN-7b condition 2: one candidate takes every function.
+        ("const fn", "", &[law, ""], ""),
+        ("const fn", "", &["associative(f) || !associative(f)"], ""),
+        ("const fn", "", &["associative(f) || R == i64"], "R == i64"),
+        // Each type that the body lists has a candidate.
+        (
+            "const fn",
+            "",
+            &["associative(f) || R == i64", "associative(f) || R == f64"],
+            "R in {i64, f64}",
+        ),
+    ] {
+        let source = source(kind, public, candidates, stated);
+        let accepted = check(&[("m.hgl", &source)]);
+        assert!(!accepted.rejected, "{source}: {}", accepted.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_leaves_no_law_to_its_default() {
+    // GEN-18b condition 5, GEN-18a condition 3 (#2431): also where a candidate
+    // takes every value of the parameter, and for each form of the spread.
+    let source = |asked: &str, stated: &str, call: &str| {
+        let head = "const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool";
+        format!(
+            "{LAWS}operator tell<T, {head}\n\
+             impl const fn tell<T, {head}{asked} => law\n\
+             const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool{stated} => {call}\n"
+        )
+    };
+    let (whole, computed) = ("...xs)", "...{for k in arg_keys(Ts): xs[k]})");
+    let (law, not) = (" requires associative(f)", " requires !associative(f)");
+    for spread in [whole, computed] {
+        let call = format!("tell(f, a, {spread}");
+        let rejected = check(&[("m.hgl", &source("", "", &call))]);
+        let no_candidate = ["operator/operator.no_candidate"];
+        assert_eq!(
+            codes(&rejected),
+            no_candidate,
+            "{call}: {}",
+            rejected.report
+        );
+        assert!(
+            rejected.report.contains("state the law or its absence"),
+            "{call}: {}",
+            rejected.report
+        );
+        // The body states the law, and the candidate asks the other answer.
+        let rejected = check(&[("m.hgl", &source(" requires law", not, &call))]);
+        assert_eq!(
+            codes(&rejected),
+            no_candidate,
+            "{call}: {}",
+            rejected.report
+        );
+        for (asked, stated, head) in [
+            ("", law, "tell("),
+            ("", not, "tell("),
+            (" requires law", law, "tell("),
+            (" requires !law", not, "tell("),
+            // The call gives the parameter itself.
+            ("", "", "tell{law: false}("),
+            (" requires law", not, "tell{law: true}("),
+            (" requires law", not, "tell<T, true>("),
+        ] {
+            let source = source(asked, stated, &format!("{head}f, a, {spread}"));
+            let accepted = check(&[("m.hgl", &source)]);
+            assert!(!accepted.rejected, "{source}: {}", accepted.report);
+        }
+    }
+}
+
+#[test]
 fn a_generic_the_call_leaves_out_does_not_hide_what_else_is_required() {
     // GEN-2d, GEN-7c, FN-18: `need` has a generic with a default beside the
     // pack, and each conjunct is judged by what it names.

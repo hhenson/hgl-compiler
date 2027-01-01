@@ -273,6 +273,21 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
+# GEN-7b, GEN-18b: the only candidate asks a law, so the body states it.
+operator regrouped<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+impl const fn regrouped<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => f(...args)
+
+const fn regroup_stated<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => regrouped(f, ...args)
+
+const fn regroup_unstated<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R {
+    # expect-error(operator, "operator.no_candidate")
+    return regrouped(f, ...args)
+}
+
+test an_operator_takes_a_stated_law_with_the_pack { assert regroup_stated(add_<i64>, 2, 3) == 5 }
+
 # GEN-7c, GEN-18b: the second alternative suffices.
 const fn apply_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)

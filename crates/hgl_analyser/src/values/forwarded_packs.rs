@@ -1,8 +1,10 @@
 //! The calls of a body that forward a pack (FN-19): which of them wait for
 //! an instance, and what they pass to it. `pack_entries` expands the spreads
 //! into entries; `arguments` and `operators` place them. What a callee requires
-//! of a call that waits is judged by [`pending_requires`].
+//! of a call that waits is judged by [`pending_requires`], and what the
+//! candidates of an operator ask of its functions by [`pending_operators`].
 
+mod pending_operators;
 mod pending_requires;
 mod witnesses;
 
