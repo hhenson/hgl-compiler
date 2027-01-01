@@ -1645,7 +1645,7 @@ fn an_unrefined_box_of_an_atomic_has_no_nullable_take() {
     let mut node = checked_node(
         r#"module m
 struct Box<T> { value: T }
-fn unwrap<V>(x: V?) -> V { when { return x } }
+fn unwrap<V>(x: V?) -> V requires V in struct { when all_valid(x) { return x } }
 fn seen(x: Box<atomic<list<i64>>>) -> Box<atomic<list<i64>>> => unwrap<Box<atomic<list<i64>>>>(x)
 "#,
         "unwrap",
@@ -1659,14 +1659,20 @@ fn seen(x: Box<atomic<list<i64>>>) -> Box<atomic<list<i64>>> => unwrap<Box<atomi
 #[test]
 fn a_proved_read_of_an_omission_has_no_nullable_to_take() {
     use crate::code::{Tested, ValueKind as K};
-    for (ty, held) in [
-        ("atomic<list<i64>>", "list<i64>"),
-        ("Box<atomic<list<i64>>>", "Box<list<i64>>"),
+    // TIME-1, GEN-7q: a struct is read whole where it is all valid.
+    for (ty, held, bound, guard) in [
+        ("atomic<list<i64>>", "list<i64>", "", ""),
+        (
+            "Box<atomic<list<i64>>>",
+            "Box<list<i64>>",
+            "requires V in struct",
+            "all_valid(other) && all_valid(x)",
+        ),
     ] {
         let source = format!(
             "module m
 struct Box<T> {{ value: T }}
-fn keep<V>(x: V?, other: V) -> V {{ when {{ return if x != null {{ x }} else {{ other }} }} }}
+fn keep<V>(other: V, x: V?) -> V {bound} {{ when {guard} {{ return if x != null {{ x }} else {{ other }} }} }}
 fn seen(x: {ty}) -> {ty} => keep<{ty}>(x, x)
 "
         );
@@ -1683,7 +1689,7 @@ fn seen(x: {ty}) -> {ty} => keep<{ty}>(x, x)
         while let K::Do(_, Some(tail), _) = &read.kind {
             read = tail;
         }
-        assert!(matches!(read.kind, K::Read(0)), "{ty}: {:?}", read.kind);
+        assert!(matches!(read.kind, K::Read(1)), "{ty}: {:?}", read.kind);
         assert_eq!(read.ty.to_string(), held);
     }
 }

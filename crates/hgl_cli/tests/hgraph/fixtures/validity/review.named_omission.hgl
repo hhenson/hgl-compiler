@@ -16,8 +16,10 @@ fn recent(x: i64) -> Recent => Recent(prices: keep(x))
 fn present<V>(v: V?) -> bool { when valid([]) { return valid(v) && v != null } }
 fn absent<V>(v: V?) -> bool { when valid(v) { return v == null } }
 # TIME-1, TIME-3: a struct is read whole where it is all valid.
-fn unwrap<V>(v: V?) -> V { when { return v } }
-fn kept<V>(v: V?, other: V) -> V { when { return if v != null { v } else { other } } }
+fn unwrap<V>(v: V?) -> V requires V in struct { when all_valid(v) { return v } }
+fn kept<V>(other: V, v: V?) -> V requires V in struct {
+    when all_valid(other) && all_valid(v) { return if v != null { v } else { other } }
+}
 
 fn box_present(x: i64) -> bool => present<Box<atomic<list<i64>>>>(boxed(x))
 fn box_absent(x: i64) -> bool => absent<Box<atomic<list<i64>>>>(boxed(x))
@@ -25,7 +27,7 @@ fn recent_present(x: i64) -> bool => present<Recent>(recent(x))
 fn box_unwrapped(x: i64) -> atomic<list<i64>> =>
     unwrap<Box<atomic<list<i64>>>>(boxed(x)).value
 fn box_kept(x: i64) -> atomic<list<i64>> =>
-    kept<Box<atomic<list<i64>>>>(boxed(x), boxed(x + 5)).value
+    kept<Box<atomic<list<i64>>>>(boxed(x + 5), boxed(x)).value
 
 test a_box_of_an_atomic_is_present {
     assert eval box_present([1, 2]) == [true, true]

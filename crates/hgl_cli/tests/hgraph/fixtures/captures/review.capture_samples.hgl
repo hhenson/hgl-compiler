@@ -307,17 +307,17 @@ fn bool_gate(value: bool, step: i64) -> bool {
 
 fn branch_plain(value: i64, step: i64) -> bool {
     let window = keep(value)
-    let sampled = if step > 0 { no_arrival(window, step) } else { false }
-    return bool_gate(sampled, step)
+    let inside = if step > 0 { no_arrival(window, step) } else { false }
+    return bool_gate(inside, step)
 }
 
 fn branch_inner(value: i64, step: i64) -> bool {
     let window = keep(value)
-    let sampled = if step > 0 {
+    let inside = if step > 0 {
         let inner = capture(no_arrival, window, step)
         inner.value
     } else { false }
-    return bool_gate(sampled, step)
+    return bool_gate(inside, step)
 }
 
 fn restarted_plain(value: i64, step: i64) -> bool {
