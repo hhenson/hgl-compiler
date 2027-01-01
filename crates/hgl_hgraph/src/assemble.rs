@@ -461,9 +461,16 @@ pub(crate) fn output(
                 .collect();
             reached_layouts(written, roots, &registrations)
         };
-        let hidden = hidden
+        // A layout defined here is a consumer already: read it once.
+        let consumed: BTreeSet<_> = defined
             .iter()
-            .map(|used| &written[used.0].declarations[used.1])
+            .filter(|(used, testing, _)| !testing && used.2.is_none())
+            .map(|(used, _, _)| (used.0, used.1))
+            .collect();
+        let hidden: BTreeSet<_> = hidden.iter().map(|used| (used.0, used.1)).collect();
+        let hidden = hidden
+            .difference(&consumed)
+            .map(|&(module, declaration)| &written[module].declarations[declaration])
             .filter(|piece| piece.layout.is_some());
         let mut leaf_roots = BTreeSet::new();
         let leaves = applied_leaves(

@@ -19,6 +19,7 @@ use crate::composites::{ERROR, OUTCOME, failure_type, together};
 use crate::graphs::{MEMBER, STR};
 use crate::natives::{self, Native};
 use crate::program::place;
+use crate::reasons;
 
 use super::capabilities::Capability;
 use super::repr::Repr;
@@ -469,7 +470,8 @@ impl<'a> Writer<'a> {
                 .raises
                 .filter(|read| read.unsettled(self.gives_result))
             {
-                return self.missing(read.at, crate::reasons::RAISING_DEFAULT.text);
+                self.decline_for(read.at, &reasons::RAISING_DEFAULT);
+                return String::new();
             }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
@@ -484,9 +486,7 @@ impl<'a> Writer<'a> {
         let noted = self
             .piece
             .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted
-            .map_err(|reason| self.decline(at, reason.text))
-            .is_ok()
+        noted.map_err(|reason| self.decline_for(at, reason)).is_ok()
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a

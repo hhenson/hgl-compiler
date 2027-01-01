@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::module;
+use crate::tests::{module, written_with_reasons};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -398,15 +398,18 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
 /// it is refused at its call. A `write` of the text is not.
 #[test]
 fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
-    let (_, said) = module(
-        r#"module m
+    let source = r#"module m
 struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
 const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
-"#,
-    );
+"#;
+    let (_, said) = written_with_reasons(&[("m.hgl", source)]);
+    let name = Some("CORE_CALLS_BACK");
     let refused = "a core specialization that calls back into the program";
-    assert_eq!(said, [format!("4: {refused}"), format!("5: {refused}")]);
+    assert_eq!(
+        said,
+        [4, 5].map(|line| (name, format!("{line}: {refused}")))
+    );
 }

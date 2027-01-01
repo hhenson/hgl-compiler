@@ -3,9 +3,10 @@
 # edits (changed-runtime-tests) in NAME, and packs it as NAME.tar.gz (#5317). The flow is that
 # of `runtime-plain` in recipe.toml. The step sets the compiler and its environment.
 # A landing group compiles and runs no test: the build of each member did (#5426). A command in
-# tests.toml has no `if`, so its archive holds one CTest entry, which says so.
+# tests.toml has no `if`, so its archive holds one CTest entry, which says so. Only the whole
+# subject that the lander writes names a group: a single change can begin with the same words.
 set -eu
-if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+if git log -1 --format=%s | grep -Eq '^Batch: merge #[0-9]+ at [0-9a-f]{40}$'; then
   pack="$HGL_AI_BUILD_DIR/$1.pack"
   rm -rf "$pack"
   mkdir -p "$pack/runtime"

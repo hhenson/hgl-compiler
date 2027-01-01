@@ -631,7 +631,7 @@ on = ["pull-request"]
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
-if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+if git log -1 --format=%s | grep -Eq '^Batch: merge #[0-9]+ at [0-9a-f]{40}$'; then
     note="$HGL_AI_BUILD_DIR/pr-group"
     mkdir -p "$note"
     printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"

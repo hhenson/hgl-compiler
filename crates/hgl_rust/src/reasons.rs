@@ -2,7 +2,8 @@
 //!
 //! A site refuses with one of them through `Writer::decline_for`, and the report carries the
 //! name with the text ([`hgl_lower::reasons::Reason::report`]). `graphs.rs` refuses so. Its
-//! submodules and `nodes` still give free text.
+//! submodules and `nodes` still give free text, except where `nodes` refuses for a
+//! reason listed here.
 
 // A text has one `{}` at most, which the site's detail fills (`Reason::form`).
 hgl_lower::refusal_catalogue! {

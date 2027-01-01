@@ -295,15 +295,24 @@ fn a_landing_group_packs_no_runtime_test() {
             .output()
             .unwrap()
     };
-    let output = run("Runtime: a change");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(!build.exists());
+    let commit = "e0ee926890444e62729fccfce1b5fa2576100904";
+    for single in [
+        "Runtime: a change",
+        "Batch: merge #12 follow-up",
+        "Batch: merge #12",
+        "Batch: merge #12 at last",
+        &format!("Batch: merge #12 at {commit} follow-up"),
+    ] {
+        let output = run(single);
+        assert!(!output.status.success(), "{single}: {output:?}");
+        assert!(!build.exists(), "{single}");
+    }
 
     // What an interrupted build of a single change left is not packed.
     let left = build.join("cpp-changed.pack/runtime");
     std::fs::create_dir_all(&left).unwrap();
     std::fs::write(left.join("hglrt_tests"), "left").unwrap();
-    let output = run("Batch: merge #1");
+    let output = run(&format!("Batch: merge #1 at {commit}"));
     assert!(output.status.success(), "{output:?}");
     let listed = Command::new("tar")
         .arg("-tzf")
