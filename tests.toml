@@ -92,10 +92,59 @@ needs = ["tool:tar"]
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
 # activation of the recipe that supplies the comparison base.
+# The engine's own tests are named one by one, as in `inert` of recipe.toml: a new one
+# is unknown to the planner and starts every eligible step (#5141).
 [[step]]
 name = "test-changed"
 on = ["workflow-dispatch"]
-paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
+paths = [
+    "crates/*/src/**", "crates/*/tests/**",
+    "runtime/rust/alloc_count/**", "runtime/rust/benches/**", "runtime/rust/io/**",
+    "runtime/rust/net/**", "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**",
+    "runtime/rust/src/**", "runtime/rust/test_host/**", "runtime/rust/tests/common/**",
+    "runtime/rust/tests/counts.rs",
+    "runtime/rust/tests/counts/activity.rs",
+    "runtime/rust/tests/counts/alarms.rs",
+    "runtime/rust/tests/counts/branches.rs",
+    "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/reduce.rs",
+    "runtime/rust/tests/graph/activity.rs",
+    "runtime/rust/tests/graph/branch_parts.rs",
+    "runtime/rust/tests/graph/branches.rs",
+    "runtime/rust/tests/graph/capture.rs",
+    "runtime/rust/tests/graph/composites.rs",
+    "runtime/rust/tests/graph/drivers.rs",
+    "runtime/rust/tests/graph/ending.rs",
+    "runtime/rust/tests/graph/given.rs",
+    "runtime/rust/tests/graph/hooks.rs",
+    "runtime/rust/tests/graph/keys.rs",
+    "runtime/rust/tests/graph/main.rs",
+    "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/map_forms.rs",
+    "runtime/rust/tests/graph/maps.rs",
+    "runtime/rust/tests/graph/mesh.rs",
+    "runtime/rust/tests/graph/misuse.rs",
+    "runtime/rust/tests/graph/nodes.rs",
+    "runtime/rust/tests/graph/order.rs",
+    "runtime/rust/tests/graph/panics.rs",
+    "runtime/rust/tests/graph/programs.rs",
+    "runtime/rust/tests/graph/reduce.rs",
+    "runtime/rust/tests/graph/reduce_graphs.rs",
+    "runtime/rust/tests/graph/refs.rs",
+    "runtime/rust/tests/graph/rewalk.rs",
+    "runtime/rust/tests/graph/selections.rs",
+    "runtime/rust/tests/graph/sources.rs",
+    "runtime/rust/tests/graph/timed.rs",
+    "runtime/rust/tests/graph/timers.rs",
+    "runtime/rust/tests/graph/traces.rs",
+    "runtime/rust/tests/graph/unused.rs",
+    "runtime/rust/tests/graph/waits.rs",
+    "runtime/rust/tests/graph/waking.rs",
+    "runtime/rust/tests/graph/windows.rs",
+    "runtime/rust/tests/stored.rs",
+    "runtime/rust/tests/types.rs",
+    "runtime/rust/tests/window.rs",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed changed"
 parallel_safe = true
 memory_per_job_mib = 448
@@ -761,7 +810,54 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "pr-test-changed"
 on = ["pull-request"]
-paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
+paths = [
+    "crates/*/src/**", "crates/*/tests/**",
+    "runtime/rust/alloc_count/**", "runtime/rust/benches/**", "runtime/rust/io/**",
+    "runtime/rust/net/**", "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**",
+    "runtime/rust/src/**", "runtime/rust/test_host/**", "runtime/rust/tests/common/**",
+    "runtime/rust/tests/counts.rs",
+    "runtime/rust/tests/counts/activity.rs",
+    "runtime/rust/tests/counts/alarms.rs",
+    "runtime/rust/tests/counts/branches.rs",
+    "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/reduce.rs",
+    "runtime/rust/tests/graph/activity.rs",
+    "runtime/rust/tests/graph/branch_parts.rs",
+    "runtime/rust/tests/graph/branches.rs",
+    "runtime/rust/tests/graph/capture.rs",
+    "runtime/rust/tests/graph/composites.rs",
+    "runtime/rust/tests/graph/drivers.rs",
+    "runtime/rust/tests/graph/ending.rs",
+    "runtime/rust/tests/graph/given.rs",
+    "runtime/rust/tests/graph/hooks.rs",
+    "runtime/rust/tests/graph/keys.rs",
+    "runtime/rust/tests/graph/main.rs",
+    "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/map_forms.rs",
+    "runtime/rust/tests/graph/maps.rs",
+    "runtime/rust/tests/graph/mesh.rs",
+    "runtime/rust/tests/graph/misuse.rs",
+    "runtime/rust/tests/graph/nodes.rs",
+    "runtime/rust/tests/graph/order.rs",
+    "runtime/rust/tests/graph/panics.rs",
+    "runtime/rust/tests/graph/programs.rs",
+    "runtime/rust/tests/graph/reduce.rs",
+    "runtime/rust/tests/graph/reduce_graphs.rs",
+    "runtime/rust/tests/graph/refs.rs",
+    "runtime/rust/tests/graph/rewalk.rs",
+    "runtime/rust/tests/graph/selections.rs",
+    "runtime/rust/tests/graph/sources.rs",
+    "runtime/rust/tests/graph/timed.rs",
+    "runtime/rust/tests/graph/timers.rs",
+    "runtime/rust/tests/graph/traces.rs",
+    "runtime/rust/tests/graph/unused.rs",
+    "runtime/rust/tests/graph/waits.rs",
+    "runtime/rust/tests/graph/waking.rs",
+    "runtime/rust/tests/graph/windows.rs",
+    "runtime/rust/tests/stored.rs",
+    "runtime/rust/tests/types.rs",
+    "runtime/rust/tests/window.rs",
+]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request changed"
 parallel_safe = true
 memory_per_job_mib = 448

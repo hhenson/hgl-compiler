@@ -399,10 +399,16 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
     let known: Vec<_> = filters.map(Filter::new).collect();
     let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
+    let changed = Filter::new(&step(&tests, "test-changed")["paths"]);
     for path in tree.files("runtime/rust") {
         assert!(
             gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
             "{path} is known to the planner but does not start the native gates"
+        );
+        // #5418: an edited test of the engine runs before it lands.
+        assert!(
+            !path.ends_with(".rs") || changed.has(&path) || !is_known(&path),
+            "{path} is known to the planner but does not start `test-changed`"
         );
     }
     for path in [
