@@ -352,6 +352,9 @@ pub struct Values<'a> {
     pub locals: &'a [Local],
     /// Reader-specific checks (ERR-15).
     pub reads: &'a dyn Reads,
+    /// TIME-9a.3. The names that a loop binds to a child with no whole value.
+    /// Only a target that writes typed loops says which.
+    pub shown: &'a [LocalId],
     /// TIME-3. The enclosing handler selects modified([]).
     pub selected_empty: bool,
     /// What a call is bound with.
@@ -364,6 +367,7 @@ impl Lower<'_> {
             program: self.program,
             locals: &self.body.locals,
             reads: self,
+            shown: &[],
             selected_empty: self.selected_empty,
             calls: Calls {
                 copies: self.copies,

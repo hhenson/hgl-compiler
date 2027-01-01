@@ -135,6 +135,10 @@ struct Listing {
     venue: str
     line: i64
 }
+const fn listings(first: str, second: str) -> i64 {
+    let listed: set<Listing> = {Listing(venue: first, line: 1), Listing(line: 1, venue: second)}
+    return len(listed)
+}
 test keys_with_parts {
     var held: dict<tuple<str, i64>, i64> = {("a", 1): 10, ("a", 2): 20}
     held[("a", 1)] = 11
@@ -144,8 +148,8 @@ test keys_with_parts {
     assert !has(held, ("b", 2))
     let sides: dict<Side, i64> = {Side.buy: 1, Side.sell: 2}
     assert sides[Side.sell] == 2
-    let listed: set<Listing> = {Listing(venue: "x", line: 1), Listing(line: 1, venue: "x")}
-    assert len(listed) == 1
+    assert listings("x", "x") == 1
+    assert listings("x", "y") == 2
 }
 
 # eval-run: compiler, 6 tests: changes of sets, dictionaries and lists, and calls lifted over them, by one record for both targets

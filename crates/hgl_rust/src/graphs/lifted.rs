@@ -284,7 +284,7 @@ impl Writer<'_> {
             // FN-11, FN-12. A set or a dictionary is given once it is valid.
             if let Some(admit) = admission
                 && let Some((endpoint, read)) =
-                    self.collection_port(slot, types[slot], &admit.input, in_place)
+                    self.collection_port(slot, types[slot], admit, in_place)
             {
                 if admit.fallback.is_some() || !input.reads.is_empty() || admit.entries.is_some() {
                     self.decline(at, format!("the reader of `{name}`"));

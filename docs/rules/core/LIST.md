@@ -32,3 +32,8 @@ hgraph: done
 
 - Uses a mutable place for list natives and uses retained copies where needed to
   preserve their earlier values (FN-13).
+
+hgl-rust: partial
+
+- `append` and `extend` change the local itself. A value taken from it before is a
+  copy of its own (#5199). A place inside a local remains unsupported.

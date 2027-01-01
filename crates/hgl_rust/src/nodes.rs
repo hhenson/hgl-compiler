@@ -317,14 +317,12 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
 /// `assert` in a loop say, at a depth.
 type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
 
-/// EXPR-18. The part that a compound assignment updates. Its index or key is held in
-/// `temp2`.
+/// EXPR-18. The part that a compound assignment updates (`changes`).
 struct Updated {
-    local: LocalId,
     /// Where the value of the assignment reads it.
     at: Location,
-    /// The Rust that reads it, where more than one step leads to it (`changes`).
-    read: Option<String>,
+    /// The Rust that reads it. Its indices and keys are held in temporaries.
+    read: String,
 }
 
 /// The Rust of a node's `state` and `cache` cells, the fields of its piece.

@@ -12,7 +12,7 @@
 use hgl_analyser::Type;
 use hgl_diagnostics::Location;
 use hgl_lower::operations::OperationId;
-use hgl_lower::wire::Lifted;
+use hgl_lower::wire::{Admits, Lifted};
 
 use super::{Ports, Writer};
 use crate::collections::{Entries, Keyed};
@@ -22,17 +22,19 @@ use crate::nodes::ordinary_type;
 impl Writer<'_> {
     /// The Rust type of the connection of the set or the dictionary `input`, and what the
     /// node reads of its port `slot` for a parameter of the type `taken`: an `Option`, with
-    /// nothing while the call is held back. `None` for any other connection.
+    /// nothing while the call is held back. Lowering's `admit` says what holds it back (FN-11).
+    /// `None` for any other connection.
     pub(super) fn collection_port(
         &self,
         slot: usize,
         taken: &Type,
-        input: &Type,
+        admit: &Admits,
         in_place: bool,
     ) -> Option<(String, String)> {
         let program = self.lowered.program;
+        let input = &admit.input;
         let port = format!("p{slot}");
-        if let Some(keyed) = Keyed::of(input) {
+        if let Some(keyed) = Keyed::of(input).filter(|_| !admit.holds_back) {
             let each = match keyed {
                 Keyed::Set(_) => "members",
                 Keyed::Dict(..) => "entries",
@@ -46,10 +48,11 @@ impl Writer<'_> {
             };
             return Some((keyed.endpoint(), read));
         }
-        let entries = Entries::of(program, input)?;
-        // FN-11, LIFT-11. An entry that is there in part holds the call back.
+        // FN-11, LIFT-11. Lowering says that an entry which is there in part holds the call
+        // back. Without that a read of it would have to fail, which is not written.
+        let entries = Entries::of(program, input).filter(|_| admit.holds_back)?;
         let read = if in_place {
-            format!("{port}.value().filter(|_| {port}.wholes().is_some())")
+            format!("{port}.value().filter(|_| {port}.all_whole())")
         } else if taken == input && ordinary_type(program, taken) == Some(entries.value()) {
             format!("{port}.wholes()")
         } else {
@@ -94,7 +97,7 @@ impl Writer<'_> {
             Type::Set(key) | Type::Dict { key, .. } => &**key,
             _ => return None,
         };
-        let (endpoint, _) = self.collection_port(0, held, held, true)?;
+        let (endpoint, _) = self.collection_port(0, held, admit, true)?;
         let types: &[&Type] = if length { &[held] } else { &[held, key] };
         let Some(ports) = self.ports_as(lifted, name, types, true) else {
             return Some(String::new());

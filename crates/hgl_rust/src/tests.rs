@@ -544,7 +544,8 @@ test ordinary {
     for part in [
         "        test.reach(1);\n        let input0_: i64 = 1_i64;\n",
         "        let mut sizes: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::from([1_i64, 2_i64]);",
-        "sizes.get_mut(temp5)",
+        "let temp3 = &mut sizes;",
+        "::hgl_engine::collections::element_mut(temp3, temp10)",
         "{ let Some(_graph) = wiring.enter_graph(crate::at(8)) else { return; }; crate::input(wiring, input0_) };",
         "        for size in (sizes.clone()) {\n            test.evaluate::<i64>(5, None, ",
         "cells: &[(0, size)]",

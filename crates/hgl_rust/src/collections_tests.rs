@@ -492,7 +492,7 @@ fn quoted(book: dict<str, Quote>) -> bool => has(book, \"VOD\")
             "if let Some(p0) = p0.value() {",
             "out.write(i64::try_from(p0.size()).unwrap_or(i64::MAX));",
             "out.write(p0.has(&p1));",
-            "let Some(p0) = p0.value().filter(|_| p0.wholes().is_some())",
+            "let Some(p0) = p0.value().filter(|_| p0.all_whole())",
             "out.write(p0.has(&settings.p1.clone()));",
         ],
     );

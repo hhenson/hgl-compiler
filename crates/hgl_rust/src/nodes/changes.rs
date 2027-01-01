@@ -1,6 +1,6 @@
 //! Rust for what value code changes in place: the collection that a native takes as a `var`
-//! (LIST-1, LIST-2, COLL-4, COLL-8), and a part of a local that several steps, a field or a
-//! position of a tuple lead to (EXPR-3, EXPR-18). Beside them, what it reads of a change
+//! (LIST-1, LIST-2, COLL-4, COLL-8), and a part of a local that is assigned
+//! (EXPR-3, EXPR-18). Beside them, what it reads of a change
 //! (TYPE-16c) and the keys of a dictionary (SET-1).
 //!
 //! The place is looked up after all that the statement evaluates (FN-15). Each step borrows
@@ -161,11 +161,12 @@ impl Writer<'_> {
             .then_some(self.locals[local].as_str())
     }
 
-    /// EXPR-3, EXPR-18. An assignment to a part of a local that a field, a position of a
-    /// tuple or several steps lead to. Each index and key is evaluated once, then the value,
+    /// EXPR-3, EXPR-18, GEN-20a. An assignment to a part of a local, which one step or
+    /// several lead to: a field, a position or a key. Each index and key is evaluated once, then the value,
     /// and then the place is looked up. The entry of a key that is not there is added where
     /// it is assigned whole, and fails the step where only a part of it is (ERR-6).
-    pub(super) fn set_deep(
+    /// The last of `to` is where a compound assignment reads the place in its value.
+    pub(super) fn set_part(
         &mut self,
         (local, path, updates): (LocalId, &[Step], Option<Location>),
         value: &Value,
@@ -202,11 +203,13 @@ impl Writer<'_> {
             let _ = writeln!(text, "{tab}let temp{number}: {} = {from};", ty.text());
         }
         // EXPR-18. The value of a compound assignment reads the part that it updates.
-        let read = updates.map(|_| {
-            let way = self.way_to(local, &ways, false, at).join(" ");
-            format!("{{ {way} temp3.clone() }}")
+        let updated = updates.map(|read_at| {
+            let way = self.way_to(local, &ways, false, read_at).join(" ");
+            Updated {
+                at: read_at,
+                read: format!("{{ {way} temp3.clone() }}"),
+            }
         });
-        let updated = updates.map(|at| Updated { local, at, read });
         // The value can hold another assignment, which has its own part.
         let around = std::mem::replace(&mut self.updated, updated);
         let value = self.fitted(value, Some(&held), depth + 1);
@@ -225,6 +228,12 @@ impl Writer<'_> {
         }
         let _ = write!(text, "{tab}{write}\n{outer}}}\n");
         text
+    }
+
+    /// EXPR-18. The read of the part that a compound assignment updates.
+    pub(super) fn updated_part(&mut self) -> String {
+        let updated = self.updated.take();
+        updated.expect("the caller found the part").read
     }
 
     /// The statements that borrow the part of `local` that `ways` lead to as `temp3`.

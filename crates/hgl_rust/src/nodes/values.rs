@@ -556,7 +556,7 @@ impl Writer<'_> {
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
             {
-                self.updated_part(at)
+                self.updated_part()
             }
             K::Element(of) => self.element(of, value, depth),
             K::Typed(_)

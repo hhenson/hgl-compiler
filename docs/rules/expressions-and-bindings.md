@@ -108,8 +108,8 @@ hgl-rust: partial
 - A `var` of a node's hook and what assigns it (#4543).
 - An assignment, plain or compound, to an element of a list or an entry of a
   dictionary, in a local of a value function or a test (#4682).
-- Left: a field, a tuple position or a nested place of a local, a place of a
-  node's local, and other value types.
+- The same of a field, a tuple position and a nested place, and in a node's local (#5199).
+- Left: a place that goes through a nullable, and other value types.
 
 ## EXPR-4
 
