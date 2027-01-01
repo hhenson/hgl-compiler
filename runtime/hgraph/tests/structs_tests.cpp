@@ -1057,7 +1057,8 @@ struct RestoreFields {
 TEST_CASE("every field that a lent call restores is cleared, also where it fails (TIME-7, END-11, FN-15)") {
     fields_restored = 0;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<RestoreFields>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        // Without a reader the graph has no use for the writer, and leaves it out.
+        hgraph::wire<WatchQuote>(wiring, hgraph::wire<RestoreFields>(wiring, replayed(wiring, Dense<i64>{0, 1})));
     });
     CHECK(fields_restored == 2);
 }
