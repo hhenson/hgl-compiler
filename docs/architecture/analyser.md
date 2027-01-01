@@ -1053,6 +1053,20 @@ reported. A reused reading spends none of the construct's allowance of
 rereads (`reading.limit`). So a callback holding another such call is
 read once for each level, not twice (#821, #1039).
 
+An anonymous function given to a reflected pack takes the input types it
+does not write from the call's arguments, by the same evidence that types a
+bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
+They complete the template before the body is read, so a kept reading goes
+by them. Each complete choice of types is held to the `requires` before the
+choices are compared. After the first one refused, the conjuncts that can be
+tested with one reading alone prune the search (`PartTest::of`). One prunes
+nothing where it asks a law or an operator, nests a view or a quantifier, or
+visits anything but `arg_keys` of the arguments. There only the construct's
+allowance, which each later step spends, bounds the search (EXPR-5). An
+operator reads the function under each candidate. One whose `requires` is
+false of those types, or whose alternatives are ambiguous (GEN-34.7), is
+left out first, without reading the body.
+
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that
 every candidate gives, a comparison or `wrap<T>(values: T) -> i64`, is
@@ -1527,7 +1541,7 @@ instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-Whether the program checks does not depend on the command's limits;
+What the analyser reports does not depend on the command's limits;
 a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.

@@ -8,7 +8,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
-use super::service_plans::LIMITS;
+use super::support::services::LIMITS;
 use super::{PASSES, body, declaration, on_sized_stack, program};
 use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
