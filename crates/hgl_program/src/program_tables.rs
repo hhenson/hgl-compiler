@@ -676,6 +676,9 @@ pub enum Comparison {
 /// An operator, with the candidates in view.
 type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
 
+/// Declarations, each by its module and its position there.
+type Declared = Arc<[(usize, usize)]>;
+
 /// The selections of [`ConstantComparisons`] for types of one key.
 type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
 
@@ -692,7 +695,7 @@ pub struct ConstantComparisons {
     /// Whether a view has a candidate outside core for an operator.
     declared: RefCell<HashMap<Comparing, bool>>,
     /// The candidates of `compare_` outside core, in every view.
-    outside: RefCell<Option<Arc<[(usize, usize)]>>>,
+    outside: RefCell<Option<Declared>>,
     /// The types of the scalars being compared, one inside another.
     comparing: RefCell<Vec<Type>>,
 }
@@ -705,13 +708,10 @@ impl ConstantComparisons {
 
     /// The candidates of `compare_` that the program declares outside core, by
     /// module and declaration, which `find` looks for the first time.
-    pub fn outside_core(
-        &self,
-        find: impl FnOnce() -> Vec<(usize, usize)>,
-    ) -> Arc<[(usize, usize)]> {
+    pub fn outside_core(&self, find: impl FnOnce() -> Vec<(usize, usize)>) -> Declared {
         let kept = self.outside.borrow().clone();
         kept.unwrap_or_else(|| {
-            let found: Arc<[_]> = find().into();
+            let found: Declared = find().into();
             if self.settled {
                 *self.outside.borrow_mut() = Some(found.clone());
             }
