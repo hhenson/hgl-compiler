@@ -27,6 +27,7 @@ mod order;
 mod panics;
 mod programs;
 mod reduce;
+mod reduce_graphs;
 mod refs;
 mod rewalk;
 mod selections;

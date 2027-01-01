@@ -119,8 +119,7 @@ impl Lower<'_> {
                 if let ExprKind::Call { callee, .. } = &value.kind
                     && let Ok(super::Target::Operation(id)) =
                         super::Target::of(self.calls.operations, callee)
-                    && id.get().var_parameters.is_some()
-                    && id.get().result.is_none() =>
+                    && id.get().changes_place() =>
             {
                 Some(K::Do {
                     value: self.values().value(value),
@@ -166,6 +165,21 @@ impl Lower<'_> {
             value,
             updates: operator.is_some().then_some(place.at),
         })
+    }
+
+    /// CTRL-17, EXPR-16. What a loop over `sequence` evaluates before its first pass.
+    pub(crate) fn over(&self, sequence: &Expr) -> Over {
+        let values = self.values();
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => Over::Range {
+                from: Box::new(values.value(lower)),
+                to: Box::new(values.value(upper)),
+            },
+            _ => Over::Values {
+                value: Box::new(values.value(sequence)),
+                temporary: !self.refers(self.program, &self.body.locals, sequence),
+            },
+        }
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
@@ -226,25 +240,13 @@ impl Lower<'_> {
                 body,
                 ..
             } => {
-                let (over, bind) = match &sequence.kind {
-                    ExprKind::Range { lower, upper } => (
-                        Over::Range {
-                            from: Box::new(values.value(lower)),
-                            to: Box::new(values.value(upper)),
-                        },
-                        Bind::Own,
-                    ),
-                    _ => (
-                        Over::Values {
-                            value: Box::new(values.value(sequence)),
-                            temporary: !self.refers(self.program, &self.body.locals, sequence),
-                        },
-                        if names.iter().any(|&id| self.copies.copied(id)) {
-                            Bind::Copy
-                        } else {
-                            Bind::Refer
-                        },
-                    ),
+                let over = self.over(sequence);
+                let bind = match over {
+                    Over::Range { .. } => Bind::Own,
+                    Over::Values { .. } if names.iter().any(|&id| self.copies.copied(id)) => {
+                        Bind::Copy
+                    }
+                    Over::Values { .. } => Bind::Refer,
                 };
                 K::For {
                     binds: names.iter().map(|&id| (id, bind)).collect(),
