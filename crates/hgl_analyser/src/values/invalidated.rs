@@ -729,6 +729,16 @@ impl Handler<'_> {
             if matches!(not_null(place), Type::Delta(_)) {
                 return true;
             }
+            // TYPE-14: a null leaves a field out where its `?` says only that it
+            // may be, and gives it no value. A window takes a null as an arrival
+            // (TYPE-11).
+            let declared = place.omission_removed();
+            if declared != place
+                && !matches!(declared, Type::RollingWindow { .. })
+                && null_or_nullable(value)
+            {
+                return false;
+            }
             return match (&value.kind, not_null(&value.ty)) {
                 (ExprKind::Delta { arguments }, Type::Delta(of)) => {
                     self.delta_gives(arguments, of, held)

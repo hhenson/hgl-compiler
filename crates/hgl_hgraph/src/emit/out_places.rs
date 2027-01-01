@@ -10,6 +10,7 @@
 //! | A position of a list, `out[i]` | `::hglrt::out_position(view, i)`: counted from the end when negative, and one past the end of a list that grows extends it, as a delta that sets it does (TYPE-16) |
 //! | An entry of a dictionary, `out[key]` | `::hglrt::out_entry(view, key)`, added where the dictionary has not the key |
 //! | The value, a whole one or a delta (TIME-7) | the publication the part's own form writes (`forms`) |
+//! | A null for a field that may be left out (TYPE-14) | `::hglrt::withdraw_part`, from `out` or from the entry that holds the field; no list is extended for it |
 //! | An input passed on (TIME-7) | the same inside `::hglrt::passed_on` (`passed`), which runs it where the input has a delta |
 //!
 //! In a node that can also invalidate `out` or a part of it, the write fails
@@ -28,7 +29,7 @@ use super::endpoints::declared_child;
 use super::names;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
-use super::structs::child_type;
+use super::structs::{child_type, may_be_left_out, withdrawn};
 use super::values::INDENT;
 use crate::runtime;
 
@@ -45,6 +46,10 @@ struct Part {
     /// The view of each nullable with children on the way to it, the outermost
     /// first: its null goes once the write gives V a value (TIME-9).
     nullables: Vec<String>,
+    /// How the library reaches the part to take its value (`withdraw_part`): the
+    /// view of `out`, or of the innermost dictionary entry on the path, and the
+    /// field or the position, as C++ gives it, at each step from there.
+    from: (String, Vec<String>),
 }
 
 /// Where a part stands in `out`, by which a write of it is held against the
@@ -193,10 +198,11 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
             view: view.clone(),
             reach: Reach::Known {
                 path: Vec::new(),
-                probe: view,
+                probe: view.clone(),
                 grows: false,
             },
             nullables: Vec::new(),
+            from: (view, Vec::new()),
         });
     }
     let lib = runtime::NAMESPACE;
@@ -211,12 +217,14 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 mut nullables,
+                from,
             } = part(emitter, scope, base)?;
             nullables.push(view.clone());
             Some(Part {
                 view: format!("::{lib}::held_view({view})"),
                 reach: reach.held(lib),
                 nullables,
+                from,
             })
         }
         ExprKind::Field { base, member } => {
@@ -231,13 +239,16 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 nullables,
+                mut from,
             } = part(emitter, scope, base)?;
             let view = format!("::{lib}::child<{member}>({view})");
             let reach = reach.field(*member, lib);
+            from.1.push(member.to_string());
             Some(Part {
                 view,
                 reach,
                 nullables,
+                from,
             })
         }
         ExprKind::Index { base, index } => {
@@ -246,6 +257,7 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 nullables,
+                mut from,
             } = part(emitter, scope, base)?;
             match parent {
                 Type::Tuple(_) => {
@@ -254,10 +266,12 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     };
                     let view = format!("::{lib}::child<{position}>({view})");
                     let reach = reach.tuple(position, lib);
+                    from.1.push(position.to_string());
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
                     })
                 }
                 Type::List { size, .. } => {
@@ -267,20 +281,24 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     let index = held(emitter, scope, "index", index);
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
                     let reach = reach.list(step, size.is_none(), &index, &at, lib);
+                    from.1.push(index);
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
                     })
                 }
                 Type::Dict { .. } => {
                     let key = held(emitter, scope, "key", index);
                     let reach = reach.entry();
                     let view = format!("::{lib}::out_entry({view}, {key})");
+                    let from = (view.clone(), Vec::new());
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
                     })
                 }
                 _ => None,
@@ -323,6 +341,7 @@ pub(super) fn assignment(
         view,
         reach,
         nullables,
+        from: (root, steps),
     }) = part(emitter, scope, place)
     else {
         return false;
@@ -339,16 +358,28 @@ pub(super) fn assignment(
         None => emitter.expression(scope, value),
     };
     let outer = INDENT.repeat(depth);
-    let given = names::temporary("given", emitter.temporary());
+    let mut given = names::temporary("given", emitter.temporary());
     // TIME-7: an input passed on that received nothing writes nothing, so all
     // that follows stands inside.
-    let depth = if let Some(passed) = &passed {
+    let mut depth = if let Some(passed) = &passed {
         text.push_str(&format!("{outer}{}\n", passed.opened(&given)));
         depth + 1
     } else {
         text.push_str(&format!("{outer}const auto& {given} = {written};\n"));
         depth
     };
+    // TYPE-14: a null leaves such a field out. What follows writes what the value
+    // holds, and does not run for a null: it adds no position.
+    let withdraws = passed.is_none() && may_be_left_out(emitter, scope, place);
+    if withdraws {
+        let held = names::temporary("held", emitter.temporary());
+        text.push_str(&format!(
+            "{outer}::{}::give_or_withdraw({given}, [&](const auto& {held}) {{\n",
+            runtime::NAMESPACE
+        ));
+        given = held;
+        depth += 1;
+    }
     let target = names::temporary("place", emitter.temporary());
     let indent = INDENT.repeat(depth);
     // Empty where the node invalidates nothing, or writes nothing else.
@@ -398,6 +429,10 @@ pub(super) fn assignment(
     for nullable in nullables.iter().rev() {
         let lib = runtime::NAMESPACE;
         text.push_str(&format!("{indent}::{lib}::settle_null({nullable});\n"));
+    }
+    if withdraws {
+        let withdrawn = withdrawn(emitter, &root, &steps, at);
+        text.push_str(&format!("{outer}}}, [&] {{ {withdrawn} }});\n"));
     }
     if passed.is_some() {
         text.push_str(&format!("{outer}}});\n"));
