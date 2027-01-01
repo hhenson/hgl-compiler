@@ -4357,7 +4357,8 @@ impl Typer<'_> {
         reports.iter().any(is_two_types)
     }
 
-    fn report_without_context(
+    /// ERR-9: retain selected diagnostics from a read without an expected type.
+    pub(super) fn report_without_context(
         &mut self,
         node: &SourceUse,
         from: usize,

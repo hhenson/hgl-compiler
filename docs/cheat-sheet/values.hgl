@@ -249,6 +249,12 @@ test an_empty_literal_beside_nested_collections {
     assert maybe_levels(false)
 }
 
+# EXPR-9, TYPE-14: the nullable tuple position supplies the block's place.
+test a_null_block_in_a_list_of_tuples {
+    let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]
+    assert rows[0][1] == null
+}
+
 # GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
 const fn arrival<T>(change: delta<T>) -> delta<T> => change
 

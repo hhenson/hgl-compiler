@@ -514,8 +514,7 @@ impl<'a> Typer<'a> {
                 .then_some(Refused::Fails)
                 .or_else(|| self.not_constant(&read, value.view(), expected))
             {
-                let report = why.report(value.at(), &format!("`{}`", name.text));
-                self.results.diagnostics.emit(report);
+                self.report_named_failure(&value, expected, why, &format!("`{}`", name.text));
             }
             self.warn_constant_brackets(value.view(), expected);
             found[index] = Some(Argument::Constant(Constant {
@@ -540,10 +539,14 @@ impl<'a> Typer<'a> {
         constant: &Constant,
         (signature, slot): (&Signature, usize),
     ) -> bool {
-        if matches!(
-            constant.value,
-            ConstantValue::Unknown | ConstantValue::Unevaluated
-        ) {
+        // GEN-7l, EXPR-9: substitution reduces a repeated collection to
+        // Unevaluated. Read the original braces to recover the pair, even
+        // inside a call whose result does not use the collection (EXPR-2).
+        if matches!(constant.value, ConstantValue::Unknown)
+            || matches!(constant.value, ConstantValue::Unevaluated)
+                && (self.env.instance().is_empty()
+                    || !crate::constant::contains_braces(node.body(), node.used))
+        {
             return true;
         }
         // GEN-13: a parameter written without a type, which nothing in the
@@ -561,7 +564,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let reported = self.results.diagnostics.len();
-        let value = self.read_source(&node, Some(&ty));
+        let value = self.read_generic_argument(&node, &ty);
         if ty != Type::Unknown {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
@@ -742,7 +745,7 @@ impl<'a> Typer<'a> {
             } else {
                 &Type::Unknown
             };
-            let value = self.read_source(node, Some(context));
+            let value = self.read_generic_argument(node, context);
             for ty in &patterns {
                 infer(ty, &value.ty, generics, found);
             }
@@ -2014,13 +2017,13 @@ impl<'a> Typer<'a> {
                             && let Some(node) = sources[position]
                         {
                             let slot = (signature, slots[position]);
-                            self.report_unvalued_argument(node, constant, slot, *at);
-                        }
-                        if let Argument::Constant(constant) = argument
-                            && let Some(node) = sources[position]
-                        {
-                            let slot = (signature, slots[position]);
-                            faulty |= !self.computed_argument_fits(node, constant, slot);
+                            // ERR-9: a specific fault in the expression takes
+                            // precedence over a general evaluation failure.
+                            if self.computed_argument_fits(node, constant, slot) {
+                                self.report_unvalued_argument(node, constant, slot, *at);
+                            } else {
+                                faulty = true;
+                            }
                         }
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {
