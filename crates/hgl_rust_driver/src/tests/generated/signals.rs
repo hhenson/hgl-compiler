@@ -12,7 +12,7 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn signals_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/signals.hgl"),
-        include_str!("../../../tests/goldens/signals.txt"),
+        include_str!("../../../tests/goldens/signals/signals.hgl"),
+        include_str!("../../../tests/goldens/signals/signals.txt"),
     );
 }

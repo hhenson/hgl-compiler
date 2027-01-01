@@ -174,6 +174,22 @@ fn ran_selected(
     (status.unwrap(), fs::read_to_string(&record).unwrap())
 }
 
+/// Builds `made` in `workspace` and runs its test `name` alone, which passes. Gives what the
+/// process wrote to its streams. Its results lie beside the workspace.
+fn streams_of(made: &Checked, workspace: &Path, name: &str) -> std::process::Output {
+    let built = Workspace::open(Some(workspace), &[])
+        .unwrap()
+        .build(&made.output, None, Optimisation::None)
+        .unwrap();
+    let output = std::process::Command::new(built.executable)
+        .arg(workspace.with_file_name("results"))
+        .arg(name)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
+}
+
 /// The record of `files`, whose tests all pass: see [`ran`].
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     passed(ran(directory, files))
