@@ -2158,7 +2158,7 @@ fn reflected_arguments<'a>(
     };
     let at = node.at();
     let mut select = |check| {
-        select_readings(&choices, |trial, complete| {
+        select_readings(&choices, |trial, step| {
             let trial_result = evidence.map_or_else(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
@@ -2193,12 +2193,14 @@ fn reflected_arguments<'a>(
             let Some((operator, candidates, written)) =
                 operator_trial.filter(|_| check != ReflectedTrial::TypesOnly)
             else {
-                return true;
+                // EXPR-5: with no candidate to try, a step costs something
+                // only once the search goes back.
+                return !step.again || typer.may_reread();
             };
             if !typer.may_reread() {
                 return false;
             }
-            if !complete {
+            if !step.whole_call {
                 return true;
             }
             let (mut given, _) = reflected_operands(

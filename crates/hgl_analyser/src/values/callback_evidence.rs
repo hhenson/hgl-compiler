@@ -25,7 +25,7 @@ use hgl_diagnostics::{Category, Location};
 use super::Candidate;
 use super::Typer;
 use super::dependent_packs::{
-    PackTypes, bind, dependent_slot, pack_exclusions, reflected_argument,
+    PackTypes, bind, dependent_slot, pack_exclusions, reads_names, reflected_argument,
 };
 use super::inference::{mentions, partial_bindings, reference_equations, unknown_argument};
 use super::operands::generic_default;
@@ -49,7 +49,7 @@ pub(super) struct CallbackEvidence {
     enclosing_bindings: Vec<EnclosingBindings>,
 }
 
-/// A declaration whose `requires` relates a callback to its arguments, with
+/// A declaration whose `requires` a callback's inputs have to satisfy, with
 /// what is known of its generics before the callback is read.
 struct Receiver {
     declaration: (usize, usize),
@@ -449,30 +449,34 @@ impl CallbackEvidence {
                 .generics
                 .iter()
                 .position(|generic| generic.at == target.at);
-            if let Some(target_index) = target_index
-                && !rules.is_empty()
-            {
-                evidence
-                    .witnesses
-                    .extend(offered.iter().filter_map(|offer| {
-                        let set = (offer.0.predicate() == Some(Predicate::Membership))
-                            .then(|| offer.0.predicate_pair())
-                            .flatten()
-                            .map(|(_, set)| set);
-                        let named = own
-                            .iter()
-                            .copied()
-                            .filter(|&at| {
-                                set.as_ref().is_none_or(|set| {
-                                    super::quantifiers::every_alternative_names(program, set, at)
+            if let Some(target_index) = target_index {
+                if !rules.is_empty() {
+                    evidence
+                        .witnesses
+                        .extend(offered.iter().filter_map(|offer| {
+                            let set = (offer.0.predicate() == Some(Predicate::Membership))
+                                .then(|| offer.0.predicate_pair())
+                                .flatten()
+                                .map(|(_, set)| set);
+                            let named = own
+                                .iter()
+                                .copied()
+                                .filter(|&at| {
+                                    set.as_ref().is_none_or(|set| {
+                                        super::quantifiers::every_alternative_names(
+                                            program, set, at,
+                                        )
+                                    })
                                 })
+                                .collect();
+                            Some(Witness {
+                                rule: read(offer)?,
+                                named,
                             })
-                            .collect();
-                        Some(Witness {
-                            rule: read(offer)?,
-                            named,
-                        })
-                    }));
+                        }));
+                }
+                // GEN-34.3: an operator and its candidate each state a
+                // `requires`, and a choice has to satisfy both.
                 evidence.receivers.push(Receiver {
                     declaration: (module, declaration),
                     generics: signature.generics.clone(),
@@ -1101,11 +1105,23 @@ fn shared_bindings_agree(readings: &[Option<&MemberReading<'_>>]) -> bool {
     true
 }
 
+/// One step of a search through the readings of a call's arguments.
+#[derive(Clone, Copy)]
+pub(super) struct SearchStep {
+    /// Whether each argument has its reading now.
+    pub(super) whole_call: bool,
+    /// Whether an earlier branch failed or an earlier trial was complete.
+    /// The steps up to there are at most one for each argument. The number
+    /// of those after it can double with each argument, so they spend the
+    /// construct's allowance (EXPR-5).
+    pub(super) again: bool,
+}
+
 /// Choose a unique best compatible reading of the complete call (GEN-3).
 /// A trial never commits generic bindings to a later trial.
 pub(super) fn select_readings<'a>(
     choices: &'a [Vec<MemberReading<'a>>],
-    mut compatible: impl FnMut(&[Option<&MemberReading<'a>>], bool) -> bool,
+    mut compatible: impl FnMut(&[Option<&MemberReading<'a>>], SearchStep) -> bool,
 ) -> Result<Vec<&'a MemberReading<'a>>, ReadingFailure> {
     let variable: Vec<_> = choices
         .iter()
@@ -1120,7 +1136,11 @@ pub(super) fn select_readings<'a>(
             _ => None,
         })
         .collect();
-    if !shared_bindings_agree(&readings) || !compatible(&readings, false) {
+    let first_step = SearchStep {
+        whole_call: false,
+        again: false,
+    };
+    if !shared_bindings_agree(&readings) || !compatible(&readings, first_step) {
         return Err(ReadingFailure::NoMatch);
     }
     let mut best: Vec<Vec<usize>> = Vec::new();
@@ -1128,6 +1148,7 @@ pub(super) fn select_readings<'a>(
     if search_readings(
         &variable,
         &mut compatible,
+        &mut false,
         &mut readings,
         &mut trial,
         &mut best,
@@ -1192,9 +1213,14 @@ enum PartTest {
 }
 
 impl PartTest {
-    /// `None` for a conjunct that asks a law or an operator, or that visits
-    /// anything but the arguments of the pack `source`.
-    fn of(program: &Program, part: &SourceUse, source: Location) -> Option<Self> {
+    /// `None` for a conjunct that asks a law or an operator, that nests a view
+    /// or a quantifier in another, or that visits the fields of a struct.
+    /// `source` is the pack of the arguments and `target` the callback's.
+    fn of(
+        program: &Program,
+        part: &SourceUse,
+        (source, target): (Location, Location),
+    ) -> Option<Self> {
         let plain = |node: &SourceUse, views: bool| {
             !node.operations().any(|inner| {
                 let view = pack_view(inner.clone()).is_some();
@@ -1216,8 +1242,13 @@ impl PartTest {
                 program.binding_of(pack.owner, pack.used),
                 Some(Binding::Local { at, .. }) if *at == source
             );
-        if !over_arguments || !plain(&term.iteration_body()?, false) {
+        let body = term.iteration_body()?;
+        if !plain(&body, false) {
             return None;
+        }
+        let key = Location::new(part.at().file, term.quantifier_name()?.span);
+        if !over_arguments || reads_other_entries(program, &body, key, [source, target]) {
+            return Some(Self::Whole);
         }
         Some(if (mode == CollectionMode::Any) == negated {
             Self::EachArgument
@@ -1225,6 +1256,32 @@ impl PartTest {
             Self::SomeArgument
         })
     }
+}
+
+/// Whether a type in `body`, which a quantifier repeats for each `key` of a
+/// pack, reads more of one of `packs` than its entry at that key: the whole
+/// pack, as `tuple<...Ps>` does (GEN-10), or the entry at another key, as
+/// `Ps["x"]` does (GEN-17).
+fn reads_other_entries(
+    program: &Program,
+    body: &SourceUse,
+    bound: Location,
+    packs: [Location; 2],
+) -> bool {
+    let other = |part: &Type| match part {
+        // A pack's own name is a part of a type only where it is spread.
+        Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => packs.contains(at),
+        Type::PackMember { pack, key, .. } => {
+            packs.contains(pack)
+                && !matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound)
+        }
+        part => packs.iter().any(|&pack| reads_names(part, pack)),
+    };
+    body.operations().any(|node| {
+        program
+            .written_of(node.owner, node.used)
+            .is_some_and(|written| written.ty.any_part(&other, &|_| false))
+    })
 }
 
 /// Why the known types cannot choose a reading (GEN-3).
@@ -1246,9 +1303,13 @@ fn distinct_bindings(
         .any(|((_, options), (&one, &two))| !options[one].same_binding(&options[two]))
 }
 
+/// Tries each reading of the arguments from `trial` on. `again` becomes true
+/// with the first branch that fails and the first complete trial
+/// ([`SearchStep::again`]). True where the call is known to be ambiguous.
 fn search_readings<'a>(
     choices: &[(usize, &'a [MemberReading<'a>])],
-    compatible: &mut impl FnMut(&[Option<&MemberReading<'a>>], bool) -> bool,
+    compatible: &mut impl FnMut(&[Option<&MemberReading<'a>>], SearchStep) -> bool,
+    again: &mut bool,
     readings: &mut [Option<&'a MemberReading<'a>>],
     trial: &mut Vec<usize>,
     best: &mut Vec<Vec<usize>>,
@@ -1262,10 +1323,14 @@ fn search_readings<'a>(
         )
     };
     if trial.len() == choices.len() {
+        let step = SearchStep {
+            whole_call: true,
+            again: std::mem::replace(again, true),
+        };
         if best
             .iter()
             .any(|other| compare(other, trial) == Specific::More)
-            || !compatible(readings, true)
+            || !compatible(readings, step)
         {
             return false;
         }
@@ -1304,11 +1369,13 @@ fn search_readings<'a>(
                     })
         });
         readings[position] = Some(option);
-        if !dominated
-            && shared_bindings_agree(readings)
-            && compatible(readings, false)
-            && search_readings(choices, compatible, readings, trial, best)
-        {
+        let step = SearchStep {
+            whole_call: false,
+            again: *again,
+        };
+        let open = !dominated && shared_bindings_agree(readings) && compatible(readings, step);
+        *again |= !open;
+        if open && search_readings(choices, compatible, again, readings, trial, best) {
             return true;
         }
         trial.pop();
@@ -1665,11 +1732,12 @@ impl<'a> Typer<'a> {
         let variable = choices.iter().any(|options| options.len() > 1);
         let mut possible: Option<PossibleReadings> = None;
         let (mut tried, mut stopped) = (false, false);
-        let selected = select_readings(&choices, |trial, whole_call| {
-            // EXPR-5: the first complete trial is part of reading the
-            // candidate. Each step after it spends the allowance, and the
-            // search ends with that.
-            stopped = stopped || tried && !self.may_reread();
+        let selected = select_readings(&choices, |trial, step| {
+            // EXPR-5: the way to the first complete trial is part of reading
+            // the candidate. Each step after that trial, or after a branch
+            // that failed before it, spends the allowance, and the search
+            // ends with that.
+            stopped = stopped || step.again && !self.may_reread();
             if stopped
                 || possible
                     .as_ref()
@@ -1677,7 +1745,7 @@ impl<'a> Typer<'a> {
             {
                 return false;
             }
-            if !whole_call {
+            if !step.whole_call {
                 return true;
             }
             tried = true;
@@ -1685,7 +1753,7 @@ impl<'a> Typer<'a> {
                 (evidence, &resolved),
                 trial,
                 (&complete(trial), function.at()),
-                supplied,
+                (supplied, inputs.law_inputs),
             );
             // Most calls take their first trial. Where it is refused, what no
             // trial can satisfy is found once, for all the others.
@@ -1700,7 +1768,18 @@ impl<'a> Typer<'a> {
         }
         let (readings, refused) = match selected {
             Ok(readings) => (readings, false),
-            Err(ReadingFailure::NoMatch) => (select_readings(&choices, |_, _| true).ok()?, true),
+            // Only shared bindings refused a reading, as they would again.
+            Err(ReadingFailure::NoMatch) if !tried => return None,
+            Err(ReadingFailure::NoMatch) => {
+                let best = select_readings(&choices, |_, step| {
+                    stopped = stopped || step.again && !self.may_reread();
+                    !stopped
+                });
+                if stopped {
+                    return None;
+                }
+                (best.ok()?, true)
+            }
             Err(ReadingFailure::Ambiguous) => return None,
         };
         if let Some(inferred) = inputs.inferred {
@@ -1712,14 +1791,15 @@ impl<'a> Typer<'a> {
 
     /// GEN-3, GEN-34.3: whether a receiver's `requires` is false whatever
     /// its callback gives, where an anonymous function has the inputs of
-    /// `completed` by the readings of `trial`. What is not known yet refuses
-    /// nothing.
+    /// `completed` by the readings of `trial`. `law_inputs` are the other
+    /// functions of the call whose laws it asks (GEN-18). What is not known
+    /// yet refuses nothing.
     fn refuses_inputs(
         &mut self,
         (evidence, resolved): (&CallbackEvidence, &[Supplied]),
         trial: &[Option<&MemberReading<'_>>],
         (completed, at): (&FunctionType, Location),
-        supplied: &[(Option<&str>, &Expr)],
+        (supplied, law_inputs): (&[(Option<&str>, &Expr)], &[CallbackLawInput]),
     ) -> bool {
         let function = FunctionType {
             named_pack: None,
@@ -1753,7 +1833,7 @@ impl<'a> Typer<'a> {
                 known: receiver.known(resolved, trial.iter().flatten().copied()),
                 defaulted: receiver.defaulted.clone(),
             };
-            requirement.admits(self, &callback, supplied, &[]) == Some(false)
+            requirement.admits(self, &callback, supplied, law_inputs) == Some(false)
         })
     }
 
@@ -1761,6 +1841,7 @@ impl<'a> Typer<'a> {
     /// first trial was refused (GEN-34.3). `each arg in arg_keys(As) { .. }`
     /// tests one argument at a time, so an argument that fails it fails in
     /// every trial, and an `any` holds only with an argument it holds of.
+    /// Another conjunct is read with both packs whole.
     /// `inputs` has the arguments and the callback's own inputs, `Unknown`
     /// where their types are still to be found.
     fn possible_readings(
@@ -1797,9 +1878,12 @@ impl<'a> Typer<'a> {
                 &|part| part.predicate() != Some(Predicate::And),
                 &mut parts,
             );
-            let source = receiver.generics[receiver.source].at;
+            let packs = (
+                receiver.generics[receiver.source].at,
+                receiver.generics[receiver.target].at,
+            );
             for part in parts {
-                let Some(test) = PartTest::of(program, &part, source) else {
+                let Some(test) = PartTest::of(program, &part, packs) else {
                     continue;
                 };
                 let mut holds = possible.readings.clone();

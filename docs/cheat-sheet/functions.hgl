@@ -38,6 +38,8 @@ impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As f
 const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, args: ...{As for f}) -> i64 => 1
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
+# FN-17, GEN-34: the argument gives `n` its type.
+const fn one_more_by_argument(lots: i64) -> i64 => applied(fn(n) => n + 1, lots)
 
 # GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
 operator mark_missing<T>(value: T?) -> i64
@@ -100,6 +102,7 @@ test a_function_written_in_place {
     # With the result open, transform(fn(n) => ([], n), lots) rejects at [].
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4
+    assert one_more_by_argument(3) == 4
 }
 
 # FN-1, FN-17: a callback holds no `state`, `cache` or hook, of either kind.

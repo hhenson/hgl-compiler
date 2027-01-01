@@ -1823,7 +1823,7 @@ impl<'a> Typer<'a> {
                         template.result.clone_from(&reading.template.result);
                     }
                     let mut law_inputs = Vec::new();
-                    if source.ungrouped().reference() {
+                    if anonymous || source.ungrouped().reference() {
                         if let Some(public_slot) = given.key.public_parameter(public) {
                             law_inputs.extend(typer.callback_law_inputs(
                                 (operator.module, operator.declaration, public),

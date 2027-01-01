@@ -1058,11 +1058,16 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. Each complete choice of types is held to the `requires` before the
-choices are compared. After the first one refused, the conjuncts that can be
-tested with one reading alone prune the search (`PartTest::of`). One prunes
-nothing where it asks a law or an operator, nests a view or a quantifier, or
-visits anything but `arg_keys` of the arguments. There only the construct's
-allowance, which each later step spends, bounds the search (EXPR-5). An
+choices are compared, an operator's own and its candidate's alike. After the
+first one refused, each conjunct is tested with one reading at a time and
+prunes the search (`PartTest::of`). An `each` or an `any` over `arg_keys` of
+the arguments is given that argument's entries alone. Any other conjunct, and
+one that reads more of a pack, as `tuple<...Ps>` does, has both packs whole,
+with the types still to be chosen unknown. One prunes nothing where it asks a
+law or an operator, nests a view or a quantifier in another, or visits the
+fields of a struct. What bounds every search is the construct's allowance:
+each step after the first branch that failed, or after the first complete
+choice, spends some of it (`SearchStep::again`, EXPR-5). An
 operator reads the function under each candidate. One whose `requires` is
 false of those types, or whose alternatives are ambiguous (GEN-34.7), is
 left out first, without reading the body.
