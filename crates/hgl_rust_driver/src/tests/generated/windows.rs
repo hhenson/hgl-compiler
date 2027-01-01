@@ -63,6 +63,16 @@ fn a_window_in_a_part_takes_and_gives_arrivals() {
     record(scratch().path(), &[("parts.hgl", PARTS)]);
 }
 
+/// TST-14, TIME-1, TYPE-9, TYPE-11. The program of the test before this one checks, and the
+/// target writes it. Each window that is read as a child has its guard.
+#[test]
+fn a_window_in_a_part_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, PARTS).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
 /// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by
 /// each member and a window sampled by a member joining on an exit.
 #[test]
@@ -146,6 +156,7 @@ test arrivals {
 }
 ";
 
+/// What `a_window_in_a_part_takes_and_gives_arrivals` runs.
 const PARTS: &str = "module parts
 struct Recent { prices: rolling_window<i64, 3, 1> }
 struct Kept { recent: Recent }
@@ -192,7 +203,7 @@ fn into_maybe(price: i64?) -> Maybe {
     inject out
     when { out.prices = price }
 }
-fn from_maybe(m: Maybe) -> rolling_window<i64?, 3, 1> { when { return m.prices } }
+fn from_maybe(m: Maybe) -> rolling_window<i64?, 3, 1> { when valid(m.prices) { return m.prices } }
 fn through_maybe(price: i64?) -> rolling_window<i64?, 3, 1> => from_maybe(into_maybe(price))
 test a_null_that_arrived {
     assert eval through_maybe([4, null, 5]) == [4, null, 5]
@@ -204,7 +215,7 @@ fn into_sides(side: Side?) -> Sides {
     inject out
     when { out.sides = side }
 }
-fn from_sides(s: Sides) -> rolling_window<Side?, 3, 1> { when { return s.sides } }
+fn from_sides(s: Sides) -> rolling_window<Side?, 3, 1> { when valid(s.sides) { return s.sides } }
 fn through_sides(side: Side?) -> rolling_window<Side?, 3, 1> => from_sides(into_sides(side))
 test a_member_that_arrived {
     assert eval through_sides([Side.buy, null, Side.sell]) == [Side.buy, null, Side.sell]
@@ -221,7 +232,7 @@ fn aged_field(a: Aged) -> i64 {
         return 0
     }
 }
-fn from_aged(a: Aged) -> rolling_window<i64, 2us, 0us> { when { return a.prices } }
+fn from_aged(a: Aged) -> rolling_window<i64, 2us, 0us> { when valid(a.prices) { return a.prices } }
 fn ages(price: i64) -> i64 => aged_field(age(price))
 fn through_ages(price: i64) -> rolling_window<i64, 2us, 0us> => from_aged(age(price))
 test a_field_of_a_duration {

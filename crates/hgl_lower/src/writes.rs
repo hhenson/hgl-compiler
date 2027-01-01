@@ -3,13 +3,15 @@
 //! Part of lowering.
 
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
+    Argument, BinaryOperator, Callee, EndpointOperation, Expr, ExprKind, Node, Stmt,
+    walk_statement_nodes,
 };
+use hgl_analyser::{Detail, Program, Type};
 
 use crate::endpoints::constant_path;
 
-/// How many output actions (writes, or `invalidate` of `out` or of a part of it)
-/// a path makes. We only need to distinguish these.
+/// How many output actions (writes, calls that take `out` or a part of it to write,
+/// or `invalidate` of either) a path makes. We only need to distinguish these.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Count {
     Zero,
@@ -32,7 +34,9 @@ impl Count {
 
 /// The result whose actions are counted.
 #[derive(Clone, Copy)]
-struct Out {
+struct Out<'a> {
+    /// Says which parameters of a call are outputs ([`lent_outputs`]).
+    program: &'a Program,
     local: usize,
     /// True where the handlers write parts of it that no two writes share, and
     /// invalidate nothing: `out.bid = 1` and `out.ask = 2`. However many of those a
@@ -82,6 +86,48 @@ impl Writes {
     }
 }
 
+/// An endpoint that a call gives to a `var` `endpoint<T>` parameter.
+#[derive(Clone, Copy)]
+pub struct LentOutput<'a> {
+    /// The local it is, or is a part of.
+    pub local: usize,
+    /// The part, where it is not the whole.
+    pub part: Option<&'a Expr>,
+}
+
+/// The endpoints that the call of `callee` gives to its `var` `endpoint<T>`
+/// parameters (FN-15), which only a native declares. The native may write each
+/// (TIME-7), and nothing but its signature says so.
+pub fn lent_outputs<'a>(
+    program: &Program,
+    callee: &Callee,
+    arguments: &'a [Argument],
+) -> impl Iterator<Item = LentOutput<'a>> {
+    let signature = callee.declaration().and_then(|(module, declaration)| {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        }
+    });
+    arguments.iter().filter_map(move |argument| {
+        let parameter = signature?.parameters.get(argument.parameter?)?;
+        if !parameter.var || !matches!(parameter.ty, Type::Endpoint(_)) {
+            return None;
+        }
+        match &argument.value.kind {
+            ExprKind::EndpointOf(local) => Some(LentOutput {
+                local: *local,
+                part: None,
+            }),
+            ExprKind::ChildEndpointOf(child) => Some(LentOutput {
+                local: child.place_root().local_read()?,
+                part: Some(child),
+            }),
+            _ => None,
+        }
+    })
+}
+
 fn loop_writes(iteration: Writes) -> Writes {
     let repeats = iteration
         .continuing
@@ -96,7 +142,7 @@ fn loop_writes(iteration: Writes) -> Writes {
     }
 }
 
-fn expression_writes(value: &Expr, out: Out) -> Writes {
+fn expression_writes(value: &Expr, out: Out<'_>) -> Writes {
     match &value.kind {
         ExprKind::Endpoint {
             operation: EndpointOperation::Invalidate,
@@ -226,11 +272,24 @@ fn expression_writes(value: &Expr, out: Out) -> Writes {
             })
         }
         ExprKind::Call {
-            arguments, text, ..
+            callee,
+            arguments,
+            text,
+            ..
         } => {
-            let called = arguments.iter().fold(Writes::NONE, |writes, argument| {
+            let given = arguments.iter().fold(Writes::NONE, |writes, argument| {
                 writes.followed_by(expression_writes(&argument.value, out))
             });
+            // FN-15, EXPR-2: the native writes once every argument is evaluated.
+            let called = lent_outputs(out.program, callee, arguments)
+                .filter(|lent| lent.local == out.local)
+                .fold(given, |writes, lent| {
+                    writes.followed_by(if lent.part.is_some() && out.apart {
+                        Writes::PART
+                    } else {
+                        Writes::ONE
+                    })
+                });
             text.as_ref().map_or(called, |formatted| {
                 formatted
                     .conversions
@@ -284,7 +343,7 @@ fn expression_writes(value: &Expr, out: Out) -> Writes {
     }
 }
 
-fn statement_writes(statements: &[Stmt], out: Out) -> Writes {
+fn statement_writes(statements: &[Stmt], out: Out<'_>) -> Writes {
     statements.iter().fold(Writes::NONE, |writes, statement| {
         let next = match statement {
             Stmt::Assign { local, value, .. } if *local == out.local => {
@@ -363,10 +422,11 @@ fn statement_writes(statements: &[Stmt], out: Out) -> Writes {
     })
 }
 
-/// Whether the parts of `out` that the handlers `selected` write stand apart
+/// Whether the parts of `out` that the handlers `selected` write, or give a native
+/// to write (FN-15), stand apart
 /// ([`Out::apart`]): each is named by fields and by positions known when compiled,
 /// and none is another or within another.
-fn parts_apart(selected: &[(&[Stmt], Vec<&Expr>)], out: usize) -> bool {
+fn parts_apart(program: &Program, selected: &[(&[Stmt], Vec<&Expr>)], out: usize) -> bool {
     let mut places: Vec<Option<Vec<usize>>> = Vec::new();
     let mut invalidates = false;
     let mut look = |node: Node<'_>| match node {
@@ -376,6 +436,17 @@ fn parts_apart(selected: &[(&[Stmt], Vec<&Expr>)], out: usize) -> bool {
             places.push(constant_path(place));
         }
         Node::Expression(value) => {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &value.kind
+            {
+                places.extend(
+                    lent_outputs(program, callee, arguments)
+                        .filter(|lent| lent.local == out)
+                        .filter_map(|lent| lent.part)
+                        .map(constant_path),
+                );
+            }
             invalidates |= match &value.kind {
                 ExprKind::Endpoint {
                     operation: EndpointOperation::Invalidate,
@@ -413,9 +484,10 @@ fn parts_apart(selected: &[(&[Stmt], Vec<&Expr>)], out: usize) -> bool {
 /// selected handlers' bodies and runtime condition conjuncts in order. A failed
 /// conjunct skips the rest of its handler, and a return ends the path through
 /// the evaluation. A read of `out` counts nothing and sees the writes held so
-/// far, and so does a native that borrows it: no `var` parameter is an
-/// `endpoint<T>` (FN-15), so none writes it (TIME-9).
+/// far, and so does a native that borrows it (TIME-9). One that takes it, or a part
+/// of it, as a `var` `endpoint<T>` may write it, and counts as a write (FN-15).
 pub fn stages_writes<'a>(
+    program: &Program,
     selected: impl IntoIterator<Item = (&'a [Stmt], impl IntoIterator<Item = &'a Expr>)>,
     out: usize,
 ) -> bool {
@@ -424,8 +496,9 @@ pub fn stages_writes<'a>(
         .map(|(body, conditions)| (body, conditions.into_iter().collect()))
         .collect();
     let out = Out {
+        program,
         local: out,
-        apart: parts_apart(&selected, out),
+        apart: parts_apart(program, &selected, out),
     };
     let mut writes = Writes::NONE;
     for (body, conditions) in selected {

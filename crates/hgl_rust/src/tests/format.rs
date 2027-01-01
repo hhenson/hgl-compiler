@@ -260,37 +260,18 @@ fn two(x: Two) -> str => format(\"{}\", x)
     assert_ne!(keys[0], keys[1]);
 }
 
+/// Two structs of one name, lists and tuples of them, and a node with a late argument. The
+/// driver's `generated` builds and runs the same files.
+const A: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/a.hgl");
+const B: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/b.hgl");
+const M: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/m.hgl");
+const LATE: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/late.hgl");
+
 /// FN-3, FMT-6: nor do two structs of one name share a node where a list or a tuple
 /// holds them, as the key has the module of each.
 #[test]
 fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
-    let (output, said) = written(&[
-        (
-            "a.hgl",
-            r#"module a
-export struct Item { val: i64 }
-impl const fn convert(value: Item) -> str => format("Item(val: {})", value.val)
-"#,
-        ),
-        (
-            "b.hgl",
-            r#"module b
-export struct Item { qty: i64 }
-impl const fn convert(value: Item) -> str => format("Item(qty: {})", value.qty)
-"#,
-        ),
-        (
-            "m.hgl",
-            r#"module m
-use a as first
-use b as second
-fn list_a(x: i64) -> str => format("{}", [first::Item(val: x)])
-fn list_b(x: i64) -> str => format("{}", [second::Item(qty: x)])
-fn tuple_a(x: i64) -> str => format("{}", (first::Item(val: x), x))
-fn tuple_b(x: i64) -> str => format("{}", (second::Item(qty: x), x))
-"#,
-        ),
-    ]);
+    let (output, said) = written(&[("a.hgl", A), ("b.hgl", B), ("m.hgl", M)]);
     assert_eq!(said, [""; 0]);
     let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
     let keys = keys_in(&text);
@@ -305,20 +286,7 @@ fn tuple_b(x: i64) -> str => format("{}", (second::Item(qty: x), x))
 /// ask whether the result was invalidated.
 #[test]
 fn a_late_argument_asks_whether_the_result_is_cleared() {
-    let (text, said) = module(
-        r#"module m
-fn shown(x: i64) -> str {
-    inject out
-    when {
-        if x < 0 {
-            invalidate(out)
-            return
-        }
-        return format("{}{}{}{}{}{}", 1, 2, 3, 4, 5, if x == 0 { return "zero" } else { "pos" })
-    }
-}
-"#,
-    );
+    let (text, said) = module(LATE);
     assert_eq!(said, [""; 0]);
     let (_, last) = text.split_once("let temp7: i64 = ").unwrap();
     assert!(last.contains("if _cleared.get()"), "{text}");

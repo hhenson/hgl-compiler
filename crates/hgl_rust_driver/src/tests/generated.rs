@@ -335,6 +335,8 @@ fn the_record_fixtures_are_written_whole() {
     });
     files.sort();
     assert!(!files.is_empty());
+    files.push(goldens.join("captures/captures.hgl"));
+    files.push(goldens.join("format/format.hgl"));
     files.push(goldens.join("temporal_records/temporal_records.hgl"));
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(
@@ -411,8 +413,8 @@ fn record_fixtures_match_hgraph() {
         (
             "format.hgl",
             "desk.text",
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.hgl"),
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.txt"),
         ),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
@@ -611,45 +613,24 @@ fn any_name_compiles_and_nothing_is_warned_of() {
 }
 
 /// Two structs of one name in two modules, and a node that can publish inside the last of
-/// six arguments, where it asks whether its result was invalidated.
-const SHARED_NAMES: [(&str, &str); 3] = [
+/// six arguments, where it asks whether its result was invalidated. `tests/format.rs` of
+/// `hgl_rust` reads the code written for the same files.
+const SHARED_NAMES: [(&str, &str); 4] = [
     (
         "a.hgl",
-        r#"module a
-export struct Item { val: i64 }
-impl const fn convert(value: Item) -> str => format("Item(val: {})", value.val)
-"#,
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/a.hgl"),
     ),
     (
         "b.hgl",
-        r#"module b
-export struct Item { qty: i64 }
-impl const fn convert(value: Item) -> str => format("Item(qty: {})", value.qty)
-"#,
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/b.hgl"),
     ),
     (
         "m.hgl",
-        r#"module m
-use a as first
-use b as second
-fn both(x: i64) -> str {
-    let left = format("{}", [first::Item(val: x)])
-    let right = format("{}", [second::Item(qty: x)])
-    return left + right
-}
-test each_has_its_own_text { assert eval both([7]) == ["[Item(val: 7)][Item(qty: 7)]"] }
-fn shown(x: i64) -> str {
-    inject out
-    when {
-        if x < 0 {
-            invalidate(out)
-            return
-        }
-        return format("{}{}{}{}{}{}", 1, 2, 3, 4, 5, if x == 0 { return "zero" } else { "pos" })
-    }
-}
-test a_late_argument_publishes { assert eval shown([1, 0]) == ["12345pos", "zero"] }
-"#,
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/m.hgl"),
+    ),
+    (
+        "late.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/late.hgl"),
     ),
 ];
 

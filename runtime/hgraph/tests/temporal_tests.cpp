@@ -711,3 +711,109 @@ TEST_CASE("a zoned datetime's text keeps non-zero offset seconds and omits zero 
     CHECK(text_of(hglrt::zoned_datetime_literal(instant, 19800, "Asia/Kolkata")) ==
           "@2026-09-03T14:00:00+05:30[Asia/Kolkata]");
 }
+
+TEST_CASE("a time of day is made from the time since midnight (TYPE-2)") {
+    CHECK(hglrt::fn_time_after_midnight(0us) == hgraph::time_of_day(0, 0));
+    CHECK(hglrt::fn_time_after_midnight(9h + 30min + 5s + 7us) == hgraph::time_of_day(9, 30, 5, 7));
+    CHECK(hglrt::fn_time_after_midnight(24h - 1us) == hgraph::time_of_day(23, 59, 59, 999'999));
+}
+
+TEST_CASE("an instant is read in a zone, and gives its parts back (TYPE-2, LEX-12)") {
+    const hglrt::timezone london{"Europe/London"};
+    const hglrt::timezone new_york{"America/New_York"};
+    const auto at = [](hglrt::datetime instant, const hglrt::timezone& zone) {
+        return text_of(hglrt::fn_zoned_at(instant, zone));
+    };
+    // 01:30 comes twice in London on 25 October 2026: at each of two instants.
+    const hglrt::datetime october = sys_days{year{2026} / 10 / 25};
+    CHECK(at(october + 30min, london) == "@2026-10-25T01:30:00+01:00[Europe/London]");
+    CHECK(at(october + 1h + 30min, london) == "@2026-10-25T01:30:00+00:00[Europe/London]");
+    // The clocks go from 00:59 to 02:00 on 29 March 2026.
+    const hglrt::datetime march = sys_days{year{2026} / 3 / 29};
+    CHECK(at(march + 1h - 1us, london) == "@2026-03-29T00:59:59.999999+00:00[Europe/London]");
+    CHECK(at(march + 1h, london) == "@2026-03-29T02:00:00+01:00[Europe/London]");
+    // New York went from -04:56:02 to -05:00 at 17:00 UTC.
+    const hglrt::datetime november = sys_days{year{1883} / 11 / 18};
+    CHECK(at(november + 17h - 1s, new_york) == "@1883-11-18T12:03:57-04:56:02[America/New_York]");
+    CHECK(at(november + 17h, new_york) == "@1883-11-18T12:00:00-05:00[America/New_York]");
+
+    const hglrt::zoned_datetime value = hglrt::fn_zoned_at(october + 30min + 7us, london);
+    CHECK(hglrt::fn_zoned_instant(value) == october + 30min + 7us);
+    CHECK(hglrt::fn_zoned_zone(value) == london);
+    // An alias keeps its own name.
+    CHECK(hglrt::fn_timezone_name(hglrt::fn_zoned_zone(hglrt::fn_zoned_at(october, hglrt::timezone{"GB"}))) ==
+          "GB");
+}
+
+TEST_CASE("a local time is placed in a zone by LEX-12's rule, with no warning") {
+    const hglrt::timezone london{"Europe/London"};
+    const auto placed = [](hglrt::civil_datetime local, const hglrt::timezone& zone) {
+        return text_of(hglrt::fn_zoned_from_local(local, zone));
+    };
+    CHECK(placed(clock_at(2026, 9, 3, 9, 30), london) == "@2026-09-03T09:30:00+01:00[Europe/London]");
+    CHECK(warned([&] {
+              // The first of two.
+              CHECK(placed(clock_at(2026, 10, 25, 1, 30), london) ==
+                    "@2026-10-25T01:30:00+01:00[Europe/London]");
+              CHECK(placed(clock_at(2026, 10, 25, 2, 0), london) ==
+                    "@2026-10-25T02:00:00+00:00[Europe/London]");
+              // Moved on by the gap, not to its end.
+              CHECK(placed(clock_at(2026, 3, 29, 1, 0), london) ==
+                    "@2026-03-29T02:00:00+01:00[Europe/London]");
+              CHECK(placed(clock_at(2026, 3, 29, 1, 30), london) ==
+                    "@2026-03-29T02:30:00+01:00[Europe/London]");
+              CHECK(placed(clock_at(1883, 11, 18, 12, 1), hglrt::timezone{"America/New_York"}) ==
+                    "@1883-11-18T12:01:00-04:56:02[America/New_York]");
+          }).empty());
+}
+
+TEST_CASE(
+    "a conversion in a zone fails for an absent zone and outside the years 1 to 9999 (LEX-12, TYPE-2)") {
+    const hglrt::timezone absent{"Nowhere/Atlantis"};
+    const std::string message = "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue";
+    CHECK(unresolved_zone([&] { (void)hglrt::fn_zoned_at(first_instant, absent); }) == message);
+    CHECK(unresolved_zone([&] { (void)hglrt::fn_zoned_from_local(clock_at(2026, 9, 3, 9, 30), absent); }) ==
+          message);
+
+    const hglrt::timezone utc{"UTC"};
+    const hglrt::timezone tokyo{"Asia/Tokyo"};
+    const hglrt::timezone new_york{"America/New_York"};
+    const hglrt::civil_datetime first = civil(year{1} / 1 / 1);
+    const hglrt::civil_datetime last{year{9999} / 12 / 31, hgraph::time_of_day(23, 59, 59, 999'999)};
+    CHECK(hglrt::fn_zoned_at(first_instant, utc).civil() == first);
+    CHECK(hglrt::fn_zoned_at(last_instant, utc).civil() == last);
+    CHECK(hglrt::fn_zoned_from_local(first, utc).instant() == first_instant);
+    CHECK(hglrt::fn_zoned_from_local(last, utc).instant() == last_instant);
+    // The wall clock is in the year 0, and in the year 10000.
+    CHECK(code_raised([&] { (void)hglrt::fn_zoned_at(first_instant, new_york); }) == "numeric.out_of_range");
+    CHECK(code_raised([&] { (void)hglrt::fn_zoned_at(last_instant, tokyo); }) == "numeric.out_of_range");
+    // And so is the instant.
+    CHECK(code_raised([&] { (void)hglrt::fn_zoned_from_local(first, tokyo); }) == "numeric.out_of_range");
+    CHECK(code_raised([&] { (void)hglrt::fn_zoned_from_local(last, new_york); }) == "numeric.out_of_range");
+}
+
+TEST_CASE("a zone is found by its name, or the name is refused as data (LEX-12, OPS-8)") {
+    for (const std::string name : {"Europe/London", "GB", "UTC", "Etc/GMT+1"}) {
+        const hglrt::result<hglrt::timezone> zone = hglrt::fn_timezone_named(name);
+        REQUIRE(zone.has_value());
+        CHECK(hglrt::fn_timezone_name(*zone) == name);
+    }
+    const auto refused = [](const std::string& name) {
+        const hglrt::result<hglrt::timezone> zone = hglrt::fn_timezone_named(name);
+        REQUIRE_FALSE(zone.has_value());
+        CHECK(zone.error().code == "convert.invalid");
+        return zone.error().message;
+    };
+    CHECK(refused("Nowhere/Atlantis") ==
+          "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue");
+    for (const std::string& name :
+         {std::string{}, std::string{"/Europe"}, std::string{"Europe/"}, std::string{"Europe//London"},
+          std::string{"."}, std::string{"../UTC"}, std::string{"Europe/./London"},
+          std::string{"Europe London"}, std::string{"UTC\0", 4}, std::string{"Z\xC3\xBCrich"},
+          std::string(256, 'a')}) {
+        CHECK(refused(name) == "`" + name + "` is not the name of a zone");
+    }
+    // 255 bytes have the form, and name no zone.
+    const std::string longest(255, 'a');
+    CHECK(refused(longest) == "the zone `" + longest + "` is not in the run provider's zone catalogue");
+}

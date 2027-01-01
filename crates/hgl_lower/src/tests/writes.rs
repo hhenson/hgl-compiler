@@ -39,7 +39,7 @@ fn stages_each<const N: usize>(source: &str, names: [&str; N]) -> [bool; N] {
             let when = handler.typed(body);
             (when.body, when.conditions)
         });
-        stages_writes(selected, out)
+        stages_writes(&program, selected, out)
     })
 }
 
@@ -223,6 +223,56 @@ fn reads_of_out_and_writes_of_its_entries_are_counted() {
     for (name, body, _) in cases {
         source.push_str(&format!(
             "fn {name}(step: i64) -> dict<i64, i64> {{\n    inject out\n    when {{ {body} }}\n}}\n"
+        ));
+    }
+    let staged = stages_each(&source, cases.map(|(name, ..)| name));
+    for ((name, _, expected), staged) in cases.into_iter().zip(staged) {
+        assert_eq!(staged, expected, "{name}");
+    }
+}
+
+/// FN-15, TIME-7: a native that takes `out`, or a part of it, as a `var` endpoint
+/// may write it, so the call counts as a write of that place.
+#[test]
+fn an_output_lent_to_a_native_counts_as_a_write() {
+    let cases = [
+        ("alone", "set_row(out, step)", false),
+        (
+            "after_a_write",
+            "out = Row(a: 1, b: 2)\nset_row(out, step)",
+            true,
+        ),
+        (
+            "after_a_clear",
+            "if step > 1 { invalidate(out) }\nset_row(out, step)",
+            true,
+        ),
+        ("twice", "set_row(out, step)\nset_row(out, step)", true),
+        ("in_a_loop", "for x in [1, 2] { set_row(out, x) }", true),
+        (
+            "a_part_and_the_whole",
+            "out.a = 1\nset_row(out, step)",
+            true,
+        ),
+        ("two_parts", "out.a = 1\nset_price(out.b, step)", false),
+        ("a_part_twice", "out.a = 1\nset_price(out.a, step)", true),
+        (
+            "a_part_lent_twice",
+            "set_price(out.a, 1)\nset_price(out.a, step)",
+            true,
+        ),
+        // TIME-9: one that is not `var` only reads what it borrows.
+        ("borrowed", "out.a = 1\nlet _seen = peek(out.a)", false),
+    ];
+    let mut source = "module m\n\
+        struct Row {\n    a: i64\n    b: i64\n}\n\
+        native const fn set_row(var target: endpoint<Row>, v: i64)\n\
+        native const fn set_price(var target: endpoint<i64>, v: i64)\n\
+        native const fn peek(input: endpoint<i64>) -> bool\n"
+        .to_string();
+    for (name, body, _) in cases {
+        source.push_str(&format!(
+            "fn {name}(step: i64) -> Row {{\n    inject out\n    when {{ {body} }}\n}}\n"
         ));
     }
     let staged = stages_each(&source, cases.map(|(name, ..)| name));
