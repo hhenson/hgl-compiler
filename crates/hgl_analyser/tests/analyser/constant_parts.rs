@@ -2282,27 +2282,31 @@ struct F<const X: f64> { w: i64 }
 }
 
 /// OPS-14, OPS-2 (#5324): an entry that a comparison of struct constants
-/// selects is taken in an instance only where their fields tell the
-/// comparison. Two that hold an abstract struct can differ in what its parent
-/// does not say, and the entry is then left unread, also within an operation
+/// selects is taken in an instance only where their type tells the comparison.
+/// The entry of two that hold an abstract struct is left unread. Arithmetic over
+/// it compares the structs that they hold, and not the parent's fields alone
 /// (#5543).
 #[test]
 fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
     let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
-    for ((ty, given, other, instances), argument) in [
-        ("Point", "Point(x: 1)", "Point(x: 2)", 1),
+    for (ty, given, other, selected) in [
+        (
+            "Point",
+            "Point(x: 1)",
+            "Point(x: 2)",
+            ["20", "21"].as_slice(),
+        ),
         (
             "Holds",
             "Holds(s: Round(area: 1.0, radius: 2.0))",
             "Holds(s: Square(area: 1.0, side: 2.0))",
-            0,
+            ["21"].as_slice(),
         ),
-    ]
-    .into_iter()
-    .flat_map(|case| [(case, entry.to_string()), (case, format!("({entry} + 1)"))])
-    {
-        let checked = module(&format!(
-            "struct Point {{ x: i64 }}\n\
+    ] {
+        let mut values = Vec::new();
+        for argument in [entry.to_string(), format!("({entry} + 1)")] {
+            let checked = module(&format!(
+                "struct Point {{ x: i64 }}\n\
              abstract struct Shape {{ area: f64 }}\n\
              struct Round : Shape {{ radius: f64 }}\n\
              struct Square : Shape {{ side: f64 }}\n\
@@ -2314,34 +2318,47 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
              const fn step<const at: {ty}>() -> i64 =>\n    \
              counted<{argument}>()\n\
              const fn called() -> i64 => step<GIVEN>()\n"
-        ));
-        assert_eq!(
-            specializations(&checked, "counted").len(),
-            instances,
-            "{ty} {argument}\n{}",
-            checked.report
-        );
+            ));
+            values.extend(specializations(&checked, "counted").into_iter().map(|id| {
+                let given = &checked.program.instance(id).key().generics[0];
+                given.text().unwrap().to_string()
+            }));
+        }
+        assert_eq!(values, selected, "{ty}");
     }
 }
 
 /// OPS-2, OPS-14 (#5543): a struct held in a field of its own type is compared by
-/// its `compare_`, which the fields contradict here. One held through an `any`, a
-/// `T?` or a dictionary's value is not told, and arithmetic over the entry does
-/// not select one by the fields.
+/// its `compare_`, which the fields contradict here. The type of one held through
+/// a `T?` or a dictionary's value does not tell, so the entry is left unread, and
+/// arithmetic over it asks that `compare_` too. One in an `any` is not told.
 #[test]
 fn an_operation_does_not_compare_a_held_struct_by_its_fields() {
     let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
     for (ty, [given, other], selected) in [
-        ("Cell", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], true),
-        ("any", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], false),
-        ("Cell?", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], false),
+        (
+            "Cell",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [true, true],
+        ),
+        (
+            "any",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [false, false],
+        ),
+        (
+            "Cell?",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [false, true],
+        ),
         (
             "dict<str, Cell>",
             ["{\"a\": Cell(n: 1, m: 1)}", "{\"a\": Cell(n: 1, m: 2)}"],
-            false,
+            [false, true],
         ),
     ] {
-        for (argument, value) in [(entry.to_string(), "10"), (format!("({entry} + 1)"), "11")] {
+        let arguments = [(entry.to_string(), "10"), (format!("({entry} + 1)"), "11")];
+        for ((argument, value), selected) in arguments.into_iter().zip(selected) {
             let checked = module(&format!(
                 "struct Cell {{\n    n: i64\n    m: i64\n}}\n\
                  impl const fn compare_(a: Cell, b: Cell) -> CmpResult =>\n    \

@@ -1408,7 +1408,8 @@ fn a_tests_candidate_does_not_change_a_struct_default() {
 /// GEN-2d.8, TST-1 (#5543): so has one that compares two struct constants,
 /// which are compared once their fields are read, also where another default
 /// names it, before or after it, where the two are parameters that it names,
-/// and within a list. An argument that the test writes sees the test's candidate.
+/// and within a list, beside a comparison of two scalars too. An argument that
+/// the test writes sees the test's candidate.
 #[test]
 fn a_tests_compare_does_not_change_a_struct_default() {
     let shared = concat!(
@@ -1425,6 +1426,9 @@ fn a_tests_compare_does_not_change_a_struct_default() {
         "struct L<const b: bool = (A == B), const xs: list<bool> = [b]> { v: i64 }\n",
         "struct M<const xs: list<bool> = [A == B]> { v: i64 }\n",
         "struct V<const xs: list<bool>> { v: i64 }\n",
+        // GEN-5: what the declaration sees for two scalars is read at once.
+        "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater\n",
+        "struct Mix<const xs: list<bool> = [A == B, 1 < 2]> { v: i64 }\n",
     );
     let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
     for (ty, given, findings) in [
@@ -1452,6 +1456,11 @@ fn a_tests_compare_does_not_change_a_struct_default() {
         ("M", "M(v: 1)", 0),
         ("M<[false]>", "M(v: 1)", 0),
         ("M<[true]>", "M(v: 1)", 1),
+        ("Mix<[false, false]>", "Mix(v: 1)", 0),
+        ("Mix<[true, false]>", "Mix(v: 1)", 1),
+        ("Mix", "Mix(v: 1)", 0),
+        ("Mix", "Mix<[false, false]>(v: 1)", 0),
+        ("Mix", "Mix<[true, false]>(v: 1)", 1),
         ("V<[(A == B)]>", "V<[true]>(v: 1)", 0),
         ("V<[true]>", "V<[(A == B)]>(v: 1)", 0),
         ("V<[(A == B)]>", "V<[(A == B)]>(v: 1)", 0),

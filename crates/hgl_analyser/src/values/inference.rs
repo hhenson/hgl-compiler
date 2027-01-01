@@ -562,6 +562,7 @@ impl<'a> Typer<'a> {
                                 );
                                 constant.value = ConstantValue::Unknown;
                             }
+                            self.normalize_default(&default, &mut constant, &expected);
                             found[index] = Some(Argument::Constant(constant));
                             changed = true;
                         }
@@ -613,7 +614,8 @@ impl<'a> Typer<'a> {
             return Some(NoDefault::Fails);
         }
         let given = crate::constant::given_to(&own, found);
-        let known = (self.env.program, &self.constants);
+        let apart = (self.constants).of_default(self.env.program, default.owner);
+        let known = (self.env.program, apart.as_ref().unwrap_or(&self.constants));
         crate::constant::default_failure(
             &constant.value,
             &given,
@@ -1366,24 +1368,28 @@ impl<'a> Typer<'a> {
                                     self.results
                                         .diagnostics
                                         .emit(crate::constant::Refused::Fails.report(*at, &place));
-                                } else if crate::constant::unselected(&read.value) {
-                                    // GEN-8c, OPS-12: core's order would be
-                                    // a guess.
+                                }
+                                // GEN-8c, OPS-12: core's answer would be a guess.
+                                // Every `compare_` that can be evaluated here is
+                                // typed by now (`comparison_helpers`).
+                                let unsettled = crate::constant::unsettled_comparison(
+                                    &read.value,
+                                    self.env.program,
+                                    &self.constants,
+                                );
+                                if unsettled {
                                     faulty = true;
-                                    let place = format!("`{}`", generic.name);
                                     let why = crate::constant::Refused::NoConstant(
-                                        "this compiler does not work out the `compare_` it selects",
+                                        "this compiler does not work out its value",
                                     );
+                                    let place = format!("`{}`", generic.name);
                                     self.results.diagnostics.emit(why.report(*at, &place));
                                 }
-                                let value = match (sources[position], &generic.kind) {
-                                    (Some(node), GenericKind::Value(expected)) => self
-                                        .normalize_struct_argument(
-                                            node,
-                                            read.value,
-                                            Some(expected),
-                                        ),
-                                    _ => read.value,
+                                // What has been reported says nothing more (ERR-9).
+                                let value = if unsettled {
+                                    ConstantValue::Unknown
+                                } else {
+                                    read.value
                                 };
                                 Argument::Constant(Constant {
                                     text: constant.text.clone(),
@@ -1407,7 +1413,39 @@ impl<'a> Typer<'a> {
                 rejected = true;
             }
         }
+        self.give_struct_fields(generics, &mut found);
         (!rejected).then_some((found, faulty))
+    }
+
+    /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
+    /// name its fields, where its parameter is of a struct type with what
+    /// `found` has for the other parameters: the `s` of `<T, const s: T>`.
+    pub(super) fn give_struct_fields(
+        &self,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        for (index, generic) in generics.iter().enumerate() {
+            let (GenericKind::Value(declared), Some(Argument::Constant(constant))) =
+                (&generic.kind, &found[index])
+            else {
+                continue;
+            };
+            if !matches!(constant.value, ConstantValue::Named { .. }) {
+                continue;
+            }
+            let fields = crate::constant::struct_argument(
+                &constant.value,
+                &generic_value_place(declared, &own, found),
+                self.env.program,
+                &self.constants,
+            );
+            if let (Some(fields), Some(Argument::Constant(constant))) = (fields, &mut found[index])
+            {
+                constant.value = fields;
+            }
+        }
     }
 
     /// GEN-8: "The value a call gives a generic value parameter is a
@@ -4698,13 +4736,7 @@ pub(super) fn defaulted_argument(
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
     let program = typer.env.program;
-    let declaring = (declaration.owner)
-        .filter(|_| declaration.kind == DeclarationKind::Struct)
-        .and_then(|owner| program.module_of(owner));
-    let apart = declaring.and_then(|module| {
-        let view = crate::TestCandidateScope::of(program, module, declaration.test_only);
-        typer.constants.apart_in(view)
-    });
+    let apart = (declaration.owner).and_then(|owner| typer.constants.of_default(program, owner));
     constant.value = program.specialize_constant(
         Some(crate::values::part_equalities::compare_constants),
         apart.as_ref().unwrap_or(&typer.constants),

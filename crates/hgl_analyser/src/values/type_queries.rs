@@ -1585,7 +1585,11 @@ impl<'a> Typer<'a> {
         let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)
-                    && !crate::constant::unselected(&value)
+                    && !crate::constant::unsettled_comparison(
+                        &value,
+                        self.env.program,
+                        &self.constants,
+                    )
                     && !crate::constant::has_deferred_type_query(&value) =>
             {
                 return value;

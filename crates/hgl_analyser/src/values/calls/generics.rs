@@ -337,6 +337,7 @@ impl<'a> Typer<'a> {
                 found,
             );
         }
+        self.give_struct_fields(generics, found);
     }
 
     /// Checks what was inferred against the arguments and the place it
