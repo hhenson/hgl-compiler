@@ -60,6 +60,7 @@ use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::native_collection_callback;
 use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
@@ -71,8 +72,8 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::call_inputs::{
-    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
-    native_collection_callback, ordered_list_reduction, runtime_arguments,
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, ordered_list_reduction,
+    runtime_arguments,
 };
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,

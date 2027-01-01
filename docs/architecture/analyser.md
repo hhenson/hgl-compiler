@@ -532,7 +532,15 @@ alone (`values/application_views.rs`).
 A parameter default is read again where a call in a testing run's view
 leaves it out (`DefaultInputs::test_candidates`): it is part of the
 function a test calls (TST-1). A module constant and a field default have
-one value in every view.
+one value in a program. Where the modules' tests reach one that selects
+otherwise without an application, the modules alone are one more program,
+which has those tests (`unlike_released`, `pipeline::Apart`). What is in
+error only there, and no test evaluates, is left out of it: `cycles::Needed`
+follows the typed tests to the candidates they select and the defaults they
+leave out. A production build makes that reading for its reports alone. Where
+programs are read apart, the store keys of the modules' tests are compared with
+those of each application, each with the types of its own reading
+(`ReadKeys::check_tests`, TIME-12).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -595,7 +603,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
-| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order, after one of the modules alone where their tests need it. Each starts from the unbound store with just its own application header, or none | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -1269,7 +1277,8 @@ together would show nothing of each: what one of them conflicts with can go away
 with any of the others. Its function is to the rest of the program what the item
 of a rejection case is (TST-13). So the bodies that it neither reaches nor
 changes are left unread, and all are read where a store key may have another
-type (TIME-12, `rejection_cases`).
+type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
+leaves none unread: what a module's test needs is in the test's own body.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

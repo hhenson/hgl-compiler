@@ -39,7 +39,7 @@ use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together,
+    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together, wire_type,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -94,6 +94,34 @@ pub(super) fn struct_of(ty: &Type) -> Option<&Type> {
     matches!(ty, Type::Named { kind: named, .. } if *named == kind).then_some(ty)
 }
 
+/// TYPE-9, TYPE-11. Whether a window is a part of a connection of `ty`, at any depth. A
+/// window by itself is none.
+pub(super) fn holds_window(program: &Program, ty: &Type) -> bool {
+    fn part(program: &Program, ty: &Type, seen: &mut HashSet<String>) -> bool {
+        matches!(ty, Type::RollingWindow { .. }) || within(program, ty, seen)
+    }
+    fn within(program: &Program, ty: &Type, seen: &mut HashSet<String>) -> bool {
+        match ty {
+            Type::Nullable(of) => within(program, of, seen),
+            Type::List { element: of, .. } | Type::Dict { value: of, .. } => {
+                part(program, of, seen)
+            }
+            Type::Tuple(positions) => positions.iter().any(|ty| part(program, ty, seen)),
+            // Each struct is asked once: one can hold itself (TYPE-6).
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                seen.insert(identity(program, ty))
+                    && fields_of(program, ty)
+                        .is_some_and(|fields| fields.iter().any(|(_, ty)| part(program, ty, seen)))
+            }
+            _ => false,
+        }
+    }
+    within(program, ty, &mut HashSet::new())
+}
+
 /// Why no connection of the struct at `declaration` is written, if none is: its first
 /// field of another type. Of a generic one each application is asked where it stands
 /// ([`first_uncarried`]), and there is nothing to say of the declaration.
@@ -135,7 +163,7 @@ fn uncarried_field<'f>(
     seen: &mut HashSet<String>,
 ) -> Option<String> {
     fields.find_map(|(field, ty)| match ty {
-        ty if leaf_type(ty).is_some() => None,
+        ty if wire_type(program, ty).is_some() => None,
         Type::Named {
             kind: NamedKind::Struct,
             ..
@@ -197,7 +225,7 @@ impl Writer<'_> {
     /// The connection of the field `name` of `whole`, of the type `ty`, which is no struct.
     /// That of an absent struct never ticks (TIME-9).
     fn field(&self, whole: &str, name: &str, ty: &Type) -> String {
-        if let Some(leaf) = leaf_type(ty) {
+        if let Some(leaf) = wire_type(self.lowered.program, ty) {
             return format!("{whole}.field_or_silent::<{leaf}>({name:?}, wiring)");
         }
         // `carries` declines a struct with a field of any other type.
@@ -501,7 +529,7 @@ impl Writer<'_> {
         };
         // What lies there is in the form of the whole, and a connection of it has its own.
         let ty = program.equality_field_type(&ty);
-        let shape = Shape::of(program, &ty);
+        let shape = Shape::whole(program, &ty);
         let (to, form) = atomic_type(program, &ty)
             .or_else(|| Some((leaf_type(&ty)?, held)))
             .ok_or("this part of an `atomic`")?;
@@ -1629,6 +1657,7 @@ pub(super) fn silent_wires(shape: &Shape) -> String {
         Shape::Leaf(_) | Shape::Nullable(_) => {
             format!("wiring.replay::<{}>(vec![])", shape.value())
         }
+        Shape::Rolling(window, _) => format!("wiring.silent::<{}>()", window.text()),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
         // The length is written, as a `default` that no value reaches drops what it
         // returns, and then nothing else says it.
