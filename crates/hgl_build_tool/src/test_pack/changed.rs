@@ -310,6 +310,24 @@ impl Hunk {
             self.start <= last && first < self.start + self.count
         }
     }
+
+    /// The tokens that it removed right before the line, if it did.
+    fn removed_before(&self, line: usize) -> Option<Vec<TokenTree>> {
+        let next = self.start + self.count.max(1);
+        (next == line).then(|| self.removed_tokens())
+    }
+
+    /// The tokens that it removed right after the line, if it did.
+    fn removed_after(&self, line: usize) -> Option<Vec<TokenTree>> {
+        let next = line + usize::from(self.count != 0);
+        (self.start == next).then(|| self.removed_tokens())
+    }
+
+    /// None for lines that are no whole tokens, as a part of a long literal.
+    fn removed_tokens(&self) -> Vec<TokenTree> {
+        let tokens = self.removed.parse::<TokenStream>();
+        tokens.map_or_else(|_| Vec::new(), |tokens| tokens.into_iter().collect())
+    }
 }
 
 pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
@@ -358,7 +376,7 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             .map_or(item.sig.fn_token.span, |attr| attr.pound_token.span);
         let start = start.start().line;
         let end = item.block.brace_token.span.close().end().line;
-        self.take(&item.sig.ident, start, end);
+        self.take(&item.sig.ident, start, end, false);
         visit::visit_item_fn(self, item);
     }
 
@@ -379,10 +397,39 @@ struct Row {
     last: usize,
 }
 
+/// Whether a token right after a body in braces starts another row.
+fn starts_row(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(name) => name != "else",
+        TokenTree::Punct(sign) => sign.as_char() == '#',
+        TokenTree::Group(_) | TokenTree::Literal(_) => false,
+    }
+}
+
+/// Whether the tokens end with an attribute, which is of what follows them.
+fn end_with_attribute(tokens: &[TokenTree]) -> bool {
+    matches!(tokens, [.., TokenTree::Punct(sign), TokenTree::Group(group)]
+        if sign.as_char() == '#' && group.delimiter() == Delimiter::Bracket)
+}
+
 impl EditedFunctions<'_> {
-    /// Take the name where the change edits a line from `first` to `last`.
-    fn take(&mut self, name: &Ident, first: usize, last: usize) {
-        if self.hunks.iter().any(|hunk| hunk.changes(first, last)) {
+    /// Take the name where the change edits a line from `first` to `last`. What
+    /// it deletes right before them counts if that ends with an attribute. What it
+    /// deletes right after them counts if they end with a body in braces,
+    /// `after_body`, and it starts no other row.
+    fn take(&mut self, name: &Ident, first: usize, last: usize, after_body: bool) {
+        let edited = self.hunks.iter().any(|hunk| {
+            let attribute = || {
+                let removed = hunk.removed_before(first);
+                removed.is_some_and(|tokens| end_with_attribute(&tokens))
+            };
+            let argument = || {
+                let removed = hunk.removed_after(last).unwrap_or_default();
+                removed.first().is_some_and(|token| !starts_row(token))
+            };
+            hunk.changes(first, last) || attribute() || (after_body && argument())
+        });
+        if edited {
             let edited = self.starts.entry(name.span().start().line).or_default();
             edited.insert(name.to_string());
         }
@@ -398,13 +445,8 @@ impl EditedFunctions<'_> {
         let mut row = Row::default();
         let mut after_body = false;
         for token in tokens {
-            let starts_row = match &token {
-                TokenTree::Ident(name) => name != "else",
-                TokenTree::Punct(sign) => sign.as_char() == '#',
-                TokenTree::Group(_) | TokenTree::Literal(_) => false,
-            };
-            if after_body && starts_row {
-                self.take_row(std::mem::take(&mut row));
+            if after_body && starts_row(&token) {
+                self.take_row(std::mem::take(&mut row), true);
             }
             let span = token.span();
             row.first = row.first.or(Some(span.start().line));
@@ -417,7 +459,7 @@ impl EditedFunctions<'_> {
                 }
                 TokenTree::Ident(name) => row.names.push(name),
                 TokenTree::Punct(sign) if sign.as_char() == ';' => {
-                    self.take_row(std::mem::take(&mut row));
+                    self.take_row(std::mem::take(&mut row), false);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -425,12 +467,13 @@ impl EditedFunctions<'_> {
         if !after_body {
             row.last = close;
         }
-        self.take_row(row);
+        self.take_row(row, after_body);
     }
 
-    fn take_row(&mut self, row: Row) {
+    fn take_row(&mut self, row: Row, after_body: bool) {
         for name in &row.names {
-            self.take(name, row.first.unwrap_or(row.last), row.last);
+            let first = row.first.unwrap_or(row.last);
+            self.take(name, first, row.last, after_body);
         }
     }
 }
@@ -1468,6 +1511,50 @@ mod tests {
                 assert_eq!(found, name == edited, "{name}: {hunk}");
             }
         }
+        Ok(())
+    }
+
+    /// #5943: text deleted at the edge of a test is of the test, or of another one.
+    #[test]
+    fn a_deletion_beside_a_test_is_an_edit_where_it_was_of_the_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "#[test]\nfn plain() {\n}\nignored_case!(price, {\n    check(1);\n}\n);\n\
+             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n}\n",
+        )?;
+        let tests = [(2, "plain"), (4, "price"), (9, "first"), (11, "second")];
+        for (hunk, edited) in [
+            // An attribute, a whole test and a comment before a function.
+            ("@@ -1 +0,0 @@\n-#[should_panic]\n", "plain"),
+            ("@@ -1,2 +0,0 @@\n-#[test]\n-fn gone() {}\n", ""),
+            ("@@ -1 +0,0 @@\n-// A note.\n", ""),
+            // What stood between a body and the closing delimiter.
+            ("@@ -7 +6,0 @@\n-    , 2\n", "price"),
+            ("@@ -7,2 +6,0 @@\n-    // Twice.\n-    , 2\n", "price"),
+            ("@@ -7 +6,0 @@\n-    // A note.\n", ""),
+            // The same between two rows, and the attribute of the later one.
+            ("@@ -11 +10,0 @@\n-    => 2\n", "first"),
+            ("@@ -11 +10,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -11 +10,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -13 +12,0 @@\n-    fn gone() {}\n", ""),
+        ] {
+            let file = ChangedFile {
+                hunks: hunks(hunk.as_bytes())?,
+                ..ChangedFile::default()
+            };
+            for (line, name) in tests {
+                let found = file.edits_function(&path, line)?;
+                assert_eq!(found, name == edited, "{name}: {hunk}");
+            }
+        }
+        // The deleted argument left an empty line.
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -7 +7 @@\n-    , 2\n+\n")?,
+            ..ChangedFile::default()
+        };
+        assert!(file.edits_function(&path, 4)?);
         Ok(())
     }
 

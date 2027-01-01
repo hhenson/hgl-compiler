@@ -1079,9 +1079,18 @@ impl Workspace {
 /// start of the rest, without the command `ninja` prints after the name. An
 /// error can stand far below the notes of the templates that led to it, so
 /// its line comes before them. `form` is that of Ninja's status lines.
+///
+/// Ninja names a failed step right after the step's status line. A tool can
+/// print such lines too, as a command to try again, also in a step that passed.
+/// So the place counts, except in a form whose lines are not known here.
 fn first_failure(printed: &str, form: &str) -> String {
     let lines: Vec<&str> = printed.lines().collect();
+    let is_status = |at: usize| progress::is_status(lines[at], form);
+    let form_known = (0..lines.len()).any(is_status);
     let names_step = |at: usize| {
+        if form_known && at > 0 && !is_status(at - 1) {
+            return false;
+        }
         let command = lines.get(at + 1);
         command.is_some_and(|command| is_failed_step(lines[at], command))
     };
@@ -1090,11 +1099,7 @@ fn first_failure(printed: &str, form: &str) -> String {
     };
     // The step's output ends where `ninja` names another step or stops.
     let (errors, rest): (Vec<&str>, Vec<&str>) = (head + 2..lines.len())
-        .take_while(|&at| {
-            !lines[at].starts_with("ninja: ")
-                && !progress::is_status(lines[at], form)
-                && !names_step(at)
-        })
+        .take_while(|&at| !lines[at].starts_with("ninja: ") && !is_status(at) && !names_step(at))
         .map(|at| lines[at])
         .partition(|line| line.contains("error:"));
     let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
@@ -1107,7 +1112,7 @@ fn first_failure(printed: &str, form: &str) -> String {
 /// from version 1.13 on the exit code as `[code=1] `, and the step's output. The
 /// step's command is on the line after it, and each rule of [`ninja_file`] gives
 /// it that output with `-o`. A tool can begin a line with `FAILED:` too, also
-/// right after the status line of a step that passed, but has no such command.
+/// right after the status line of a step that passed, but seldom with a command.
 fn is_failed_step(line: &str, command: &str) -> bool {
     let Some(named) = line.strip_prefix("FAILED: ") else {
         return false;
@@ -1552,6 +1557,7 @@ mod tests {
             "a.cpp:1: warning: of several lines\nFAILED: optional check",
             "FAILED: optional check",
             "FAILED: optional check\na.cpp:1: note: of the check",
+            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
         ] {
             let passed = format!("[1/2] compile a.cpp\n{warning}\n");
             let printed = format!(
@@ -1567,6 +1573,19 @@ mod tests {
             let stopped = format!("{passed}ninja: error: no input");
             assert_eq!(first_failure(&stopped, progress::DEFAULT), stopped);
         }
+    }
+
+    /// #5943: the caller's form can have several lines, so that none is known as
+    /// a status line. The step is then named by its output alone.
+    #[test]
+    fn a_failed_step_is_found_after_an_unknown_status_line() {
+        let printed = "step 1\nof 1: compile a.cpp\nFAILED: [code=1] obj/a.o\n\
+                       g++ -c a.cpp -o obj/a.o\na.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        assert_eq!(
+            first_failure(printed, "step %f\nof %t: "),
+            "FAILED: [code=1] obj/a.o\na.cpp:1:1: error: oops"
+        );
     }
 
     /// Ninja before version 1.13 prints no exit code. It quotes a path in the
