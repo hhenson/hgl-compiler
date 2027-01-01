@@ -78,9 +78,10 @@ impl Writer<'_> {
         let result = function.result.as_ref();
         let result = result.map(|ty| self.lifted_result(ty, at, &mut ports));
         let result = result.as_deref();
+        // The crate and the name in it tell one function from another.
         let key = format!(
             "{}:{}:{}",
-            id.0,
+            self.names.home(id, instance),
             self.names.function(id, instance),
             ports.shape
         );
@@ -95,14 +96,8 @@ impl Writer<'_> {
             let result_text = self.piece.expression(body);
             return self.adapt(ports, name, &key, at, result, &result_text);
         }
-        if !self.may_call(id.0, at) {
-            return String::new();
-        }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
+        self.piece
+            .uses((id.0, id.1, function.of.instance.clone()), at);
         let path = self.names.path(self.module, id, instance);
         // ERR-17.3, ERR-17.5. A false `expect` fails at the lifted call.
         let placed = nodes::called_at(function, &place(self.lowered, self.module, at));
@@ -170,7 +165,7 @@ impl Writer<'_> {
             .chars()
             .zip(&types)
             .filter(|&(port, ty)| port == 'c' || super::scalar_type(ty).is_none())
-            .map(|(_, ty)| super::texts::named(ty))
+            .map(|(_, ty)| super::texts::named(self.lowered.program, ty))
             .collect();
         let key = format!(
             "format:{:?}:{}:{}:{}",
@@ -269,7 +264,7 @@ impl Writer<'_> {
             return Some(String::new());
         };
         // FN-3. The name of the enum says what the places and the numbers mean.
-        let (of, to) = (super::texts::named(ty), row.result?);
+        let (of, to) = (super::texts::named(program, ty), row.result?);
         let key = format!("convert:{of}:{to}:{}", ports.shape);
         Some(self.adapt(ports, row.name, &key, lifted.at, Some(&given), &made))
     }

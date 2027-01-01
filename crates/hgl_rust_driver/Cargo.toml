@@ -22,9 +22,14 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+# What a generated graph runs on (tests/printed_once.rs, tests/listed_enums.rs). The driver itself does not use them.
+hgl_engine = { path = "../../runtime/rust" }
+hgl_test_host = { path = "../../runtime/rust/test_host" }
+hgl_value_rules.workspace = true
 hgl_test_paths.workspace = true
 hgl_parser.workspace = true
 toml.workspace = true
+walkdir.workspace = true
 
 [lints]
 workspace = true

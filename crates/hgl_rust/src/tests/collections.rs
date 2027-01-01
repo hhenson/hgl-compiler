@@ -137,14 +137,14 @@ fn shown(x: i64) -> i64 {
     holds(
         &text,
         &[
-            "let temp7 = ::std::cell::Cell::new(false);",
-            "let _ = { temp7.set(true); temp0.invalidate() };",
-            "if temp7.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
+            "let _cleared = ::std::cell::Cell::new(false);",
+            "let _ = { _cleared.set(true); temp0.invalidate() };",
+            "if _cleared.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
         ],
     );
     let (text, said) = module("module m\nfn same(x: i64) -> i64 { when { return x } }\n");
     assert_eq!(said, [""; 0]);
-    assert!(!text.contains("temp7"), "{text}");
+    assert!(!text.contains("_cleared"), "{text}");
 }
 
 /// TIME-10, IDX-6, TST-5: a graph follows the entry of a key, and a cell is a whole

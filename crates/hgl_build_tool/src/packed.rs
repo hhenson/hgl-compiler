@@ -120,6 +120,8 @@ struct GateFiles {
     timings: tempfile::TempDir,
     store: Option<tempfile::TempDir>,
     survey: Option<tempfile::NamedTempFile>,
+    #[cfg(unix)]
+    earlier: Option<objects::reuse::Earlier>,
 }
 
 /// Run each group in the selected plan. A standalone SDK harness has the full grant.
@@ -145,6 +147,12 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         timings: tempfile::tempdir()?,
         store: share.then(tempfile::tempdir).transpose()?,
         survey: survey.then(tempfile::NamedTempFile::new).transpose()?,
+        #[cfg(unix)]
+        earlier: if share {
+            objects::reuse::Earlier::open(io::stdout().lock())?
+        } else {
+            None
+        },
     };
     let clock = Instant::now();
     let start = timing::now();
@@ -191,6 +199,12 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     {
         objects::report(survey.path(), io::stdout().lock())?;
     }
+    #[cfg(unix)]
+    if let Some(earlier) = &files.earlier
+        && matches!(result, Ok(0))
+    {
+        earlier.save(io::stdout().lock())?;
+    }
     timing::report(files.timings.path(), start, wall, io::stdout().lock())?;
     result
 }
@@ -200,6 +214,17 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
 pub(crate) fn shares_objects() -> bool {
     env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
         && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0")
+}
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
+/// No test packs on Windows, as for [`children`].
+#[cfg(not(unix))]
+fn link(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
@@ -230,8 +255,14 @@ impl Step<'_> {
             files,
         } = *self;
         let hgl = root.join("target/debug/hgl");
-        let core = root.join("spec/hgl_core");
         let work = tempfile::tempdir()?;
+        // The generated C++ names its sources as the command line does. So
+        // Core is given by a relative path, which is the same in each run
+        // (#5595), and the command keeps a working directory of its own.
+        let core = Path::new("hgl_core");
+        if !matches!(job, Job::Harness(_)) {
+            link(&root.join("spec/hgl_core"), &work.path().join(core))?;
+        }
         let cases = work.path().join("cases.json");
         let mut command = match job {
             Job::Harness(mode) => {
@@ -260,7 +291,7 @@ impl Step<'_> {
                     .current_dir(work.path())
                     .arg("check-core")
                     .arg(&hgl)
-                    .arg(&core);
+                    .arg(core);
                 if let Some(module) = module {
                     command.args(["--only-suite", module]);
                 }
@@ -284,6 +315,8 @@ impl Step<'_> {
             .env_remove("HGL_PACKED_CXX")
             .env_remove("HGL_PACKED_OBJECTS")
             .env_remove("HGL_PACKED_OBJECT_SURVEY");
+        #[cfg(unix)]
+        objects::reuse::offer(&mut command, files.earlier.as_ref(), root, work.path())?;
         if let Some(survey) = &files.survey {
             command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
         }
@@ -321,9 +354,17 @@ impl Step<'_> {
         if matches!(job, Job::Docs) {
             // A failed command may leave no usable report. It still finished,
             // so allow the tester to retry just the documentation.
-            let docs =
-                || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-            match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
+            let docs = || -> Result<Vec<CaseResult>> {
+                let mut results: Vec<CaseResult> = serde_json::from_slice(&fs::read(cases)?)?;
+                // The command's own directory is not that of this process.
+                for result in &mut results {
+                    let file = &mut result.site.place.file;
+                    *file = work.path().join(&*file).to_string_lossy().into_owned();
+                }
+                Ok(results)
+            };
+            let directory = work.path().join(core).join("hgl");
+            match docs().and_then(|results| report_docs(&directory, &results, &mut out)) {
                 Ok(ok) => passed &= ok,
                 Err(error) => {
                     writeln!(out, "error: Core documentation: {error}")?;
@@ -456,6 +497,24 @@ fn split_steps_cover_the_packed_gate() {
         groups.sort();
         assert_eq!(groups, expected, "{platform} gate groups");
     }
+}
+
+/// #5595: the gates that share objects on Linux take those of earlier runs.
+/// The name is the one that `packed/objects/reuse.rs` reads.
+#[test]
+fn the_linux_gates_take_kept_objects() {
+    let steps = TesterSteps::read();
+    let mut taking: Vec<_> = steps
+        .0
+        .iter()
+        .filter_map(|step| {
+            let directory = step.get("env")?.get("HGL_SDK_KEPT_OBJECTS")?;
+            assert_eq!(directory.as_str(), Some("${HGL_AI_REUSE_DIR}"));
+            step["name"].as_str()
+        })
+        .collect();
+    taking.sort_unstable();
+    assert_eq!(taking, ["gate-core", "gate-sdk"]);
 }
 
 /// #4532: the integration programs run beside the end of the SDK half. They
@@ -659,12 +718,8 @@ fn documentation_reports_must_include_every_example() -> Result<()> {
     let cases: Vec<_> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
-            .map(|(kind, place)| CaseResult {
-                site: hgl_runner::CaseSite {
-                    module: "demo".into(),
-                    name: format!("example-{}", place.line),
-                    place,
-                },
+            .map(|(kind, site)| CaseResult {
+                site,
                 kind,
                 outcome: Status::Passed,
                 reason: None,

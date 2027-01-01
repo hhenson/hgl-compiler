@@ -8,6 +8,7 @@ use std::any::Any;
 
 use crate::failure::{Failure, Failures, Phase, caught};
 use crate::flow::{Flow, Job};
+use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -128,6 +129,37 @@ pub(crate) fn walk(
     frame: &mut FrameMut<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        plan.records.call(seq, Job::Run(frame, cx))
+    })
+}
+
+/// The same for a member of a mesh whose result `node` gives: `kept` gets the
+/// value that goes (CTRL-13). A walk of its own, so that no other one asks.
+pub(crate) fn walk_keeping(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'_>,
+    (node, kept): (u32, &Kept),
+) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        let job = if seq == node {
+            Job::Keep(frame, cx, kept)
+        } else {
+            Job::Run(frame, cx)
+        };
+        plan.records.call(seq, job)
+    })
+}
+
+/// The walk, with what evaluates a node. Each caller gets code of its own.
+#[inline]
+fn walk_by<'p, 'r>(
+    plan: &'p Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'r>,
+    run: impl for<'a> Fn(u32, FrameMut<'a>, &'a mut Cx<'r>) -> Flow<'p>,
+) -> Result<Walked, Box<Failure>> {
     let walked = caught(|| {
         while let Some(seq) = plan.levels.take(frame.due()) {
             // For a hint that the node needs, and for the report of a panic.
@@ -137,10 +169,9 @@ pub(crate) fn walk(
                 plan.levels.add(frame.due(), seq);
                 return Ok(Walked::Waits);
             }
-            #[cfg(test)]
-            crate::trial::count(|counts| counts.nodes += 1);
+            cx.count(|work| work.evaluated += 1);
             cx.parts = None;
-            match plan.records.call(seq, Job::Run(frame.again(), cx)) {
+            match run(seq, frame.again(), &mut *cx) {
                 Flow::Idle => {}
                 Flow::Ran(readers) => {
                     let due = frame.due();

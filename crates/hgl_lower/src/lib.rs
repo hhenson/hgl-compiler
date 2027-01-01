@@ -284,11 +284,7 @@ pub fn lower<'a>(
 fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
     let mut local = Diagnostics::new();
     let result = plan(&mut local);
-    for report in local.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
+    diagnostics.extend(local.as_slice().iter().cloned());
     result
 }
 
@@ -359,5 +355,9 @@ pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagno
     }
 }
 
+/// The unit tests share files with `tests/lower/`, which name this crate as
+/// another crate does.
+#[cfg(test)]
+extern crate self as hgl_lower;
 #[cfg(test)]
 mod tests;

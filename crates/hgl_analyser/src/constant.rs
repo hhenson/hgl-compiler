@@ -79,6 +79,7 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -98,7 +99,7 @@ mod parts;
 mod refusals;
 mod scalars;
 pub(crate) use comparisons::{
-    awaits_selection, compared_in, compared_read, compares_in_scope, fold_instance_operation,
+    awaits_instance, compared_in, compared_read, compares_in_scope, fold_instance_operation,
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
@@ -107,7 +108,9 @@ pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
     skipped_in_argument,
 };
-pub(crate) use given::{default_failure, fails_when_given, given_to, unvalued_when_given};
+pub(crate) use given::{
+    default_failure, fails_beside_repeats, fails_when_given, given_to, unvalued_when_given,
+};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::{declared_result, may_compare};
@@ -166,6 +169,10 @@ pub(crate) use crate::program_tables::{
 pub(crate) struct Constants {
     /// TST-1, UNIT-14: a projection without a caller cannot select equality.
     defer_comparisons: bool,
+    /// TST-1, GEN-7: set while a type is settled, which can hold comparisons
+    /// of several declarations: each of two collections is then selected in
+    /// the view of the one that wrote it ([`with_type`]).
+    by_origin: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -217,6 +224,15 @@ impl Constants {
     pub(crate) fn unscoped() -> Self {
         Self {
             defer_comparisons: true,
+            ..Self::default()
+        }
+    }
+
+    /// What settles the comparisons in a type, each of two collections as the
+    /// declaration that wrote it sees the candidates (TST-1, GEN-7).
+    pub(crate) fn by_origin() -> Self {
+        Self {
+            by_origin: true,
             ..Self::default()
         }
     }
@@ -305,7 +321,8 @@ pub(crate) enum Fault {
     Mismatch(Option<Box<Type>>),
     /// It names a member its enum does not have (TYPE-7): what it names,
     /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    NoMember(String),
+    /// And the name alone, where it is one.
+    NoMember(String, Option<String>),
     /// It is `.member` where no enum is expected (TYPE-7: "With no enum
     /// type expected, `.member` rejects").
     NoEnum,
@@ -584,12 +601,16 @@ impl Fault {
                     "EXPR-5",
                 )
             }
-            Fault::NoMember(what) => crate::error(
+            Fault::NoMember(what, name) => crate::error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
                 format!("`{expected}` has no member {what}"),
                 "TYPE-7",
+            )
+            .seeking(
+                name.as_deref().unwrap_or_default(),
+                name.as_ref().and_then(|_| among_members(expected)),
             ),
             Fault::NoEnum => crate::error(
                 Category::Type,
@@ -929,7 +950,7 @@ pub(crate) fn typed(
 }
 
 /// EXPR-9: find literals by their aggregate term, including inside call arguments.
-fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+pub(crate) fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
     walk::reached(body, [root]).into_iter().any(|part| {
         matches!(
             body.term(part.term),
@@ -1111,7 +1132,7 @@ pub(crate) fn fit(
         // `{,}` says no type of its members; an empty constant has its own.
         (ConstantValue::Set(values, _), Type::Set(element))
             if values.is_empty()
-                && !matches!(&read.ty, Some(Type::Set(own)) if **own != Type::Unknown) =>
+                && !matches!(&read.ty, Some(Type::Set(own)) if !own.is_untold()) =>
         {
             let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
             Typed::of(value, Some(expected.clone()))
@@ -1469,7 +1490,7 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
 pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 
@@ -1970,7 +1991,10 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let read = name(key, scope)?;
     let pass_key = is_pack_key(key, scope);
     if !read.ty().map_or(pass_key, |ty| {
-        matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+        matches!(
+            ty,
+            Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+        )
     }) {
         // Leave the key diagnostic to the expression checker.
         return Err(Fault::NotConstant);
@@ -2904,7 +2928,7 @@ pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<C
 fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<ConstantValue, Fault> {
     match members(program, of) {
         Some(members) if !members.iter().any(|member| member.name == name) => {
-            Err(Fault::NoMember(format!("`{name}`")))
+            Err(Fault::NoMember(format!("`{name}`"), Some(name.to_string())))
         }
         Some(_) => Ok(member_of(enum_of(program, of), name)),
         None => Ok(ConstantValue::Unevaluated),
@@ -3039,12 +3063,12 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
             members
                 .iter()
                 .find(|member| member.value == Some(number))
-                .ok_or_else(|| Fault::NoMember(format!("numbered {number}")))?
+                .ok_or_else(|| Fault::NoMember(format!("numbered {number}"), None))?
         }
         ConstantValue::Str(name) => members
             .iter()
             .find(|member| member.name == name)
-            .ok_or_else(|| Fault::NoMember(format!("named `{name}`")))?,
+            .ok_or_else(|| Fault::NoMember(format!("named `{name}`"), Some(name.clone())))?,
         // Of a generic value parameter: which member is known once it
         // is given a value.
         given @ (ConstantValue::Parameter { .. }
@@ -3968,8 +3992,9 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         });
     }
     if compares && let Some([of_left, of_right]) = operand_types(equality, &left, &right, scope) {
-        left.value = with_type(of_left, left.value);
-        right.value = with_type(of_right, right.value);
+        let tests = tests_of(scope.program, at.owner);
+        left.value = with_type(of_left, left.value, tests);
+        right.value = with_type(of_right, right.value, tests);
     }
     // EXPR-6, GEN-7l: an instance decides whether this operand is evaluated, so
     // its failure is held until then.
@@ -4112,25 +4137,52 @@ fn compared_by_type(
 /// a `Type` and a tuple as its values. A `null` beside a `Type` is a
 /// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
 /// Parameters in both are given their arguments as in any other list.
-fn with_type(ty: Type, value: ConstantValue) -> ConstantValue {
+/// TST-1: where a test of the module at `tests` wrote it, that is beside the
+/// value, `[type, (value, module)]`: an instance settles a type far from the
+/// declaration that wrote it ([`settled_in_type`]).
+fn with_type(ty: Type, value: ConstantValue, tests: Option<usize>) -> ConstantValue {
+    let module = tests.and_then(|module| i64::try_from(module).ok());
     ConstantValue::List(vec![
         ConstantValue::Type(Box::new(ty)),
-        ConstantValue::Tuple(vec![value]),
+        ConstantValue::Tuple(
+            std::iter::once(value)
+                .chain(module.map(ConstantValue::Int))
+                .collect(),
+        ),
     ])
+}
+
+/// TST-1: the position of the module of `owner` where that is a test's
+/// statements or what a test declares. `None` for the module's own code.
+fn tests_of(program: &Program, owner: OwnerId) -> Option<usize> {
+    let module = program.module_of(owner)?;
+    let declared = (module.declarations.iter())
+        .any(|declared| declared.test_only && declared.owner == Some(owner));
+    if !declared && !module.tests.iter().any(|test| test.owner == owner) {
+        return None;
+    }
+    (program.modules.iter()).position(|other| std::ptr::eq(other, module))
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
 fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
+    held_operand(operand).map(|(ty, value, _)| (ty, value))
+}
+
+/// The declared type and the value of an operand that [`with_type`] made, and
+/// the module whose test wrote it.
+fn held_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue, Option<usize>)> {
     let ConstantValue::List(parts) = operand else {
         return None;
     };
     let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
         return None;
     };
-    let [value] = held.as_slice() else {
-        return None;
-    };
-    Some((ty, value))
+    match held.as_slice() {
+        [value] => Some((ty, value, None)),
+        [value, ConstantValue::Int(module)] => Some((ty, value, usize::try_from(*module).ok())),
+        _ => None,
+    }
 }
 
 /// `read`, an operation that core's operators do not take. A candidate that a
@@ -4400,7 +4452,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let value = match equated_as_written(left, right, scope)? {
+    let value = match equated_as_written((left, None), (right, None), scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4408,7 +4460,10 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             let held = combined(operator, &left, &right);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
-        Ok((left, right)) => combined(operator, &left.value, &right.value),
+        Ok((of_left, of_right)) => {
+            let tests = tests_of(scope.program, left.0);
+            equal_parts(of_left, of_right, tests, scope)
+        }
         Err(settled) => settled.value,
     };
     match value {
@@ -4417,16 +4472,55 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// GEN-3, OPS-12: [`equal`] of two operands that no scalar's candidate
+/// decides. A struct, or a collection that a declared candidate may take a
+/// part of, is compared by what its scope selects, as `left == right` is.
+/// `tests` is the module whose test wrote the two ([`tests_of`]).
+fn equal_parts(
+    mut left: Typed,
+    mut right: Typed,
+    tests: Option<usize>,
+    scope: &Scope,
+) -> ConstantValue {
+    let required = compares_required_boxes(&left, &right);
+    let ty = (left.ty.clone())
+        .filter(|ty| !unknown(ty))
+        .or_else(|| given_type(scope.program, &left.value));
+    if let Some([of_left, of_right]) = operand_types(true, &left, &right, scope) {
+        left.value = with_type(of_left, left.value, tests);
+        right.value = with_type(of_right, right.value, tests);
+    }
+    let held = combined(BinaryOperator::Equal, &left.value, &right.value);
+    if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {
+        return held;
+    }
+    let held = match required {
+        true => held.with_required_boxes(),
+        false => held,
+    };
+    let compared = || compared_in(Typed::scalar(held, Scalar::Bool), scope).value;
+    match ty {
+        // A candidate's own `requires` may compare two of the type again.
+        Some(ty) if !matches!(ty, Type::Scalar(_)) => (scope.program.comparisons)
+            .compare_once(&ty, compared)
+            .unwrap_or(ConstantValue::Unevaluated),
+        _ => compared(),
+    }
+}
+
+/// An operand of `==`, and the type that its place expects where it has one.
+pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |used| {
+    let read = |(used, expected): Expecting| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
+        Some((node, value(node, expected, scope).ok()?))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -4441,8 +4535,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;
@@ -5177,7 +5271,7 @@ fn constructed<'m>(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::struct_argument;
+pub(crate) use parts::{inherits, struct_argument};
 
 // ---- Giving parameters values ----
 

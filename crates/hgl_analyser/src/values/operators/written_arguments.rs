@@ -3,6 +3,8 @@
 //! during typing (EXPR-2, EXPR-5, GEN-8).
 
 use super::*;
+use crate::near_names::among_call;
+use hgl_diagnostics::Section;
 
 impl<'a> Typer<'a> {
     /// The arguments of an operator's call as they are written, each
@@ -37,6 +39,7 @@ impl<'a> Typer<'a> {
         let mut names = HashSet::new();
         let mut filled = HashSet::new();
         let mut arguments = Vec::new();
+        let reported = self.results.diagnostics.len();
         let fixed = public.positional_parameters().count();
         let has_named_pack = public
             .parameters
@@ -199,17 +202,28 @@ impl<'a> Typer<'a> {
                         !(options.configuration.contains(text) && !brace)
                     };
                 if !known && !captured {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        at,
-                        format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
-                        if brace || options.configuration.contains(text) {
-                            "FN-18"
-                        } else {
-                            "EXPR-2"
-                        },
-                    ));
+                    // After the function a name is one of the function's.
+                    let section = if brace {
+                        Section::Braces
+                    } else {
+                        Section::Arguments
+                    };
+                    let among = (brace || !function_given)
+                        .then(|| among_call(&callee.text, None, (list.owner, list.used), section));
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            at,
+                            format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
+                            if brace || options.configuration.contains(text) {
+                                "FN-18"
+                            } else {
+                                "EXPR-2"
+                            },
+                        )
+                        .seeking(text, among),
+                    );
                 } else {
                     let callback_name = captured && dependent.is_some();
                     duplicate |= !names.insert((callback_name, text.to_string()));
@@ -249,6 +263,13 @@ impl<'a> Typer<'a> {
                 entry
             });
             arguments.push((key, value, forwarded));
+        }
+        if !before_spread && self.results.diagnostics.len() != reported {
+            let forwarded = arguments.iter().filter(|(_, _, value)| value.is_some());
+            let names: Vec<String> = forwarded
+                .filter_map(|(key, ..)| key.name().map(String::from))
+                .collect();
+            self.note_forwarded(reported, list, names);
         }
         // UNIT-8: a `null` that leaves its input out has taken its place,
         // as it does in a function's call (`assign`). Every key is a name or
@@ -325,6 +346,7 @@ impl<'a> Typer<'a> {
         written: impl Iterator<Item = (&'s Key, &'s crate::values::SourceUse)>,
         found: &mut [Option<Argument>],
     ) -> bool {
+        let program = self.env.program;
         let mut said = false;
         let mut pending: Vec<_> = written
             .filter_map(|(key, node)| Some((key.generic_parameter(signature)?, node)))
@@ -334,11 +356,10 @@ impl<'a> Typer<'a> {
             // another argument's type, including a list's length. If all
             // remaining entries wait on each other, use ordinary recovery.
             let next = pending.iter().position(|&(index, _)| {
-                let GenericKind::Value(ty) = &signature.generics[index].kind else {
-                    return true;
-                };
+                let types = callable_value_patterns(program, signature, index);
                 !pending.iter().any(|&(other, _)| {
-                    found[other].is_none() && mentions(ty, &[signature.generics[other].at])
+                    let other_at = [signature.generics[other].at];
+                    found[other].is_none() && types.iter().any(|ty| mentions(ty, &other_at))
                 })
             });
             let (index, node) = pending.remove(next.unwrap_or(0));
@@ -355,19 +376,19 @@ impl<'a> Typer<'a> {
             }
             // GEN-8c, GEN-13: a written type can determine the type of
             // a named generic value before it is read as a constant.
-            let expected = match &generic.kind {
-                GenericKind::Value(ty) if mentions_any(ty) => {
+            // GEN-13a: so can a struct in the signature that it is given to.
+            let expected = match callable_value_pattern(program, signature, index) {
+                Some(ty) if mentions_any(&ty) => {
                     let bindings: Vec<_> = signature
                         .generics
                         .iter()
                         .zip(&*found)
                         .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
                         .collect();
-                    let ty = substitute_within(ty, &bindings);
+                    let ty = substitute_within(&ty, &bindings);
                     (whole(&ty) && !names_parameter(&ty)).then_some(ty)
                 }
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
+                expected => expected,
             };
             let expected = expected.as_ref();
             self.remember_type_queries_in(node);

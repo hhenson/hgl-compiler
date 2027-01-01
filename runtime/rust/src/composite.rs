@@ -24,7 +24,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Side, Spot, Stamped, Stored};
+use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, NEVER, Out, Stamp, Time, Write};
@@ -33,10 +33,12 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 mod entries;
 mod forms;
 mod rolled;
+mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
 pub use rolled::Rolled;
+pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -188,8 +190,11 @@ impl<P: SnapshotParts> Out<'_, InPlace<P>> {
     /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
     /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
-        self.save_part(|old, whole, part| old.0.snapshot_part(whole.inside().parts(), part));
-        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
+        let whole = self.inside_saving_parts(
+            |old| InPlace(old.0.snapshot_parts()),
+            |old, whole, part| old.0.snapshot_part(whole.inside().parts(), part),
+        );
+        &mut whole.0
     }
 }
 
@@ -929,12 +934,28 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
         }
     }
 
-    /// Whether the publication meets the written expectation.
-    pub fn meets(&self, expected: &Self) -> bool {
-        if expected.change.is_some() {
-            self.change == expected.change
+    /// The publication without the whole value: all that a comparison of two recordings
+    /// reads (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+            valid: self.valid.clone(),
+            names: PhantomData,
+        }
+    }
+
+    /// Whether the publication meets the written expectation, each number `within`
+    /// the tolerance (TST-4).
+    pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
+        if let Some(change) = &expected.change {
+            let seen = self.change.as_ref();
+            seen.is_some_and(|seen| P::close_change(seen, change, D::NAMES, within))
+        } else if let Some(held) = &expected.held {
+            let seen = self.held.as_ref();
+            seen.is_some_and(|seen| seen.near(held, D::NAMES, within))
         } else {
-            self.held == expected.held
+            self.held.is_none()
         }
     }
 

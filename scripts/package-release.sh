@@ -369,8 +369,11 @@ CARGO_ENCODED_RUSTFLAGS="$cargo_remaps" CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --locked --release --package hgl_cli --target "$target" \
     --target-dir "$cargo_target" --jobs "$jobs"
 cp -- "$cargo_target/$target/release/hgl" "$bundle/bin/hgl"
+# The rules are part of the program: it explains one with no source beside it.
+(cd / && "$bundle/bin/hgl" explain EXPR-5 >/dev/null) || fail "the packaged hgl explains no rule"
 cp -- LICENSE "$bundle/licenses/hgl-compiler.txt"
 cp -- spec/hgl_core/LICENSE "$bundle/licenses/hgl-core.txt"
+cp -- spec/hgl_spec/LICENSE "$bundle/licenses/hgl-spec.txt"
 cp -- runtime/hgraph/third_party/abseil/LICENSE "$bundle/licenses/abseil.txt"
 cp -- crates/hgl_doc/vendor/katex/LICENSE "$bundle/licenses/katex.txt"
 cp -- crates/hgl_doc/vendor/mermaid/LICENSE "$bundle/licenses/mermaid.txt"

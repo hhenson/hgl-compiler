@@ -267,7 +267,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
+pub(crate) use operator_defaults::{InheritedDefault, OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;
@@ -1528,15 +1528,20 @@ pub(crate) fn applied_bind(
         applications: &calls,
         selecting: &selecting,
     };
-    let before = diagnostics.len();
     let env = Env {
         body: bind_kind(bind),
         ..Env::new(program, unit, &declared, &empty, found)
     };
-    let mut body = Typer::read(env, found.selecting, diagnostics)
-        .bind_statement_for(Some(generics), unit.store_body.as_ref())?;
+    // A sink of its own says whether this reading is refused: the caller's
+    // does not grow by a report that it has already (ERR-9).
+    let mut reports = Diagnostics::new();
+    let body = Typer::read(env, found.selecting, &mut reports)
+        .bind_statement_for(Some(generics), unit.store_body.as_ref());
+    let accepted = reports.is_empty();
+    diagnostics.absorb(reports);
+    let mut body = body.filter(|_| accepted)?;
     lifting::record(program, &mut body, false);
-    (diagnostics.len() == before).then_some(body)
+    Some(body)
 }
 
 /// Gives `read` the environment, the tables and the signature that

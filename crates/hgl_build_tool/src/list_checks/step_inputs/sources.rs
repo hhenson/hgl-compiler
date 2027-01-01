@@ -349,10 +349,18 @@ impl File<'_, '_> {
         }
     }
 
-    /// Take the file that `fixture!` names, which is one literal.
+    /// Take the file that `fixture!` names, which is one literal. A macro of a
+    /// crate's own can have the same name and take more, in a syntax of its
+    /// own, so what follows the literal is read token by token.
     fn fixture(&mut self, tokens: TokenStream) {
         let shown = tokens.to_string();
-        let file = first_text(tokens).and_then(|name| resolve("", &name));
+        let mut rest = tokens.into_iter();
+        let file = match rest.next() {
+            Some(TokenTree::Literal(name)) => syn::parse_str::<syn::LitStr>(&name.to_string())
+                .ok()
+                .and_then(|name| resolve("", &name.value())),
+            _ => None,
+        };
         let Some(file) = file else {
             panic!(
                 "{}: cannot tell what {FIXTURE}!({shown}) reads. Give it a literal.",
@@ -360,6 +368,7 @@ impl File<'_, '_> {
             );
         };
         self.walk.inputs.insert(file);
+        self.tokens(rest.collect());
     }
 
     /// A macro may supply the filename after a fixed directory in concat!.
@@ -677,6 +686,16 @@ impl File<'_, '_> {
                     self.visit_path_parts(argument);
                 }
             }
+            // `env!` takes a message after the variable, which a macro can make.
+            Expr::Macro(read) => {
+                let tokens = read.mac.tokens.clone();
+                let arguments = List::<Expr>::parse_terminated.parse2(tokens);
+                for argument in arguments.iter().flatten() {
+                    if text_of(argument).is_none() {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -814,9 +833,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             _ => None,
         };
         if let (Some(name), Some(place)) = (&name, place) {
-            if self.walk.reads_from.is_some()
-                && let Some(init) = &local.init
-            {
+            if let Some(init) = &local.init {
                 self.visit_path_parts(&init.expr);
             }
             self.places.insert(name.clone(), place);
@@ -844,12 +861,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && let Some(place) = self.place(expression)
         {
             self.open(&place);
-            if self.walk.reads_from.is_some() {
-                self.visit_path_parts(expression);
-            } else if let Expr::MethodCall(call) = expression {
-                let made = call.args.iter().filter(|given| text_of(given).is_none());
-                made.for_each(|given| self.visit_expr(given));
-            }
+            self.visit_path_parts(expression);
             return;
         }
         visit::visit_expr(self, expression);

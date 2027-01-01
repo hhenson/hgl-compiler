@@ -31,8 +31,9 @@ pub const ENGINE: Carried = Carried {
     name: "hgl_engine",
     directory: "runtime/engine",
     uses: &[VALUE_RULES.name],
-    // #3580: the table benchmark's counters are off in generated programs.
-    features: &["table-reads"],
+    // #3580, #5623: the table benchmark's counters and those of a run's work are
+    // off in generated programs.
+    features: &["table-reads", "work-counts"],
 };
 
 /// The host of a program's tests.

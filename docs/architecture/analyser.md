@@ -254,8 +254,10 @@ worked out, `generic.argument_constant`.
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
 (ERR-9), and what holds it is still checked. A type still to be
-inferred is `Hole`, of which nothing has been reported. Nothing makes one
-yet.
+inferred is `Hole`, of which nothing has been reported. `values/inference`
+writes one where nothing has decided a generic parameter or a part of a
+place yet, and a reader that can meet one takes the two the same way
+(`Type::is_untold`).
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.
@@ -718,7 +720,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-15 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -1053,6 +1055,20 @@ reported. A reused reading spends none of the construct's allowance of
 rereads (`reading.limit`). So a callback holding another such call is
 read once for each level, not twice (#821, #1039).
 
+An anonymous function given to a reflected pack takes the input types it
+does not write from the call's arguments, by the same evidence that types a
+bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
+They complete the template before the body is read, so a kept reading goes
+by them. Each complete choice of types is held to the `requires` before the
+choices are compared. After the first one refused, the conjuncts that can be
+tested with one reading alone prune the search (`PartTest::of`). One prunes
+nothing where it asks a law or an operator, nests a view or a quantifier, or
+visits anything but `arg_keys` of the arguments. There only the construct's
+allowance, which each later step spends, bounds the search (EXPR-5). An
+operator reads the function under each candidate. One whose `requires` is
+false of those types, or whose alternatives are ambiguous (GEN-34.7), is
+left out first, without reading the body.
+
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that
 every candidate gives, a comparison or `wrap<T>(values: T) -> i64`, is
@@ -1263,21 +1279,11 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
-`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
-the other reading, a bare `return` and the label `case default:`, and the
-builder lists each such `return` in its owner (`label_returns`). Where an
-accepted program has one, `return_labels` has the builder make the store in
-which that `return` ends before the name, and has the passes read it. Only the
-file that holds it is built again. An accepted reading is warned of
-(`switch.return_value`).
-
-Each `return` is judged alone, with the others as they stand. Several ended
-together would show nothing of each: what one of them conflicts with can go away
-with any of the others. Its function is to the rest of the program what the item
-of a rejection case is (TST-13). So the bodies that it neither reaches nor
-changes are left unread, and all are read where a store key may have another
-type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
-leaves none unread: what a module's test needs is in the test's own body.
+`return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
+each `return` that takes a name with a label behind it on the same line in its
+owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
+The form of the line alone decides, so nothing is analysed for it, and a
+program that is read once for each application (UNIT-14) is asked once.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
@@ -1532,12 +1538,12 @@ forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
 (`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
-then makes, under the target's copy, depth and growth limits, every
+then makes, under the command's copy, depth and growth limits, every
 instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-Whether the program checks does not depend on the target's limits;
+What the analyser reports does not depend on the command's limits;
 a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.
@@ -1546,7 +1552,7 @@ For FN-17, the pass forecasts copied targets, statements, expressions
 and locals before making an instance. Queued requests share the callable
 arguments in the checked code. The pass reads their keys before checking
 the remaining budget and copies the arguments only for a new instance
-that fits. Both targets allow 200,000 nodes
+that fits. By default a command allows 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it
@@ -1755,7 +1761,10 @@ declaration, import alias or local takes such a name (UNIT-12).
 
 A name that nothing binds is rejected, `name.unknown` (UNIT-10): a
 local, a parameter, a generic parameter, a declaration, an import and
-the prelude are all there is to bind one. An `impl` of an operator that
+the prelude are all there is to bind one. The report of an unknown name
+notes the one that was probably meant, where just one is near. A pass says
+only what could stand there; `near_names` looks for it once the reports are
+final, with a fixed allowance for the whole analysis. An `impl` of an operator that
 nothing declares is `impl.unknown_operator` (GEN-4). Over core's own
 source and its conformance cases there is none. Core declares the public
 endpoint functions. The analyser recognises endpoint forms such as the

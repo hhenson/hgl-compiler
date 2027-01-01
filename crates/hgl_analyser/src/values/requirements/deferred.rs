@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::constant::{Fault, Refused};
-use crate::values::sizes::{PassSize, WindowSizeKind};
-use crate::values::type_queries::{InstanceQueries, outermost_type_queries};
+use crate::values::sizes::{GivenSizes, PassSize, WindowSizeKind, pass_fault, written_sizes};
+use crate::values::type_queries::{InstanceQueries, QueryPass, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
 fn deferred_size(size: &Constant) -> bool {
@@ -39,8 +39,17 @@ impl<'a> Typer<'a> {
             Some(Detail::Struct(read)) => Some(read),
             _ => None,
         };
+        // GEN-2d: a struct named bare in a body reads its defaults in their
+        // owner's scope, just as a field or a signature does.
+        let arguments = crate::values::type_queries::applied_defaults(
+            self.env.program,
+            (read, name),
+            arguments,
+            Some(&mut *self.results.diagnostics),
+            &mut QueryPass::default(),
+        );
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-        for argument in arguments {
+        for argument in arguments.iter() {
             let next = match argument {
                 Argument::Type(inner) => {
                     Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -65,24 +74,12 @@ impl<'a> Typer<'a> {
                         }
                         None => (None, None),
                     };
-                    let value = if let ConstantValue::DeferredDefaultQuery(default) = constant.value
-                    {
-                        crate::values::type_queries::applied_default(
-                            self.env.program,
-                            default,
-                            &map,
-                            expected.as_ref(),
-                            place.as_deref(),
-                            self.results.diagnostics,
-                        )
-                    } else {
-                        self.resolve_deferred_value(
-                            at,
-                            &constant.value,
-                            expected.as_ref(),
-                            place.as_deref(),
-                        )
-                    };
+                    let value = self.resolve_deferred_value(
+                        at,
+                        &constant.value,
+                        expected.as_ref(),
+                        place.as_deref(),
+                    );
                     Argument::Constant(Constant {
                         text: constant.text.clone(),
                         value,
@@ -118,10 +115,8 @@ impl<'a> Typer<'a> {
                 ConstantValue::Unevaluated
             }
             PassSize::Refused(report) => {
-                // A pass can have the fault of another one (ERR-9).
-                if !self.results.diagnostics.as_slice().contains(&report) {
-                    self.results.diagnostics.emit(*report);
-                }
+                // ERR-9: `emit` drops the equal fault of another pass.
+                self.results.diagnostics.emit(*report);
                 ConstantValue::Unknown
             }
         };
@@ -142,7 +137,8 @@ impl<'a> Typer<'a> {
         let ConstantValue::DeferredTypeQuery(at) = *size else {
             return PassSize::Constant;
         };
-        let Some((_, _, node)) = self.env.program.declared_query(at) else {
+        // TYPE-10: a test has such sizes too, and is no declaration.
+        let Some(node) = self.env.program.deferred_source(at) else {
             return PassSize::Constant;
         };
         let mut queries = Vec::new();
@@ -187,27 +183,51 @@ impl<'a> Typer<'a> {
         Some(error(Category::Type, code, at, message, rule))
     }
 
-    /// CTRL-16, TYPE-10, TYPE-11: holds `resolved`, a list or a window, to the
-    /// rules of the sizes that this pass gives it, those `given` says. `live` has
-    /// the kinds of a window's sizes that stay live.
+    /// CTRL-16, TYPE-10, TYPE-11: holds `resolved`, a list or a window written
+    /// at `at`, to the rules of the sizes that this pass gives it: those of
+    /// `sizes`, as they were before it, that are open. `live` has the kinds of a
+    /// window's sizes that stay live.
     fn check_pass_sizes(
         &mut self,
         at: Location,
         resolved: &Type,
-        given: (bool, bool),
-        live: (Option<WindowSizeKind>, Option<WindowSizeKind>),
+        sizes: [Option<&Constant>; 2],
+        live: [Option<WindowSizeKind>; 2],
     ) {
+        if self.flow.field_passes().is_empty() {
+            return;
+        }
+        let given = sizes.map(|size| size.is_some_and(deferred_size));
+        let program = self.env.program;
+        let operands = (sizes.into_iter().flatten())
+            .find_map(|size| match size.value {
+                ConstantValue::DeferredTypeQuery(open) => {
+                    written_sizes(program, &program.deferred_source(open)?)
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
         // ERR-9: outside an instance the check of the written type reports
         // live sizes of two kinds.
         let live = if self.env.instance().is_empty() {
-            (None, None)
+            [None, None]
         } else {
             live
         };
-        if !self.flow.field_passes().is_empty()
-            && let Some(report) = crate::values::sizes::pass_fault(at, resolved, given, live)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        // TYPE-11: a size that no pass gives has the kind of its type, also
+        // where this compiler does not work its value out.
+        let kinds = [0usize, 1].map(|slot| {
+            live[slot].or_else(|| {
+                let size = operands[slot].filter(|_| !given[slot])?;
+                self.constant_size_kind(size)
+            })
+        });
+        let sizes = GivenSizes {
+            given,
+            kinds,
+            places: operands.map(|size| size.map_or(at, |size| size.at())),
+        };
+        if let Some(report) = pass_fault(resolved, &sizes) {
             self.results.diagnostics.emit(report);
         }
     }
@@ -241,13 +261,13 @@ impl<'a> Typer<'a> {
             Type::List { element, size } => {
                 let integer = Type::Scalar(crate::types::Scalar::I64);
                 let element = Box::new(self.resolve_deferred_in_type_inner(at, element));
-                let given = size.as_ref().is_some_and(deferred_size);
+                let open = [size.as_ref(), None];
                 let size = size.as_ref().map(|size| {
                     self.resolve_size(at, size, Some(&integer), "a list's size")
                         .0
                 });
                 let resolved = Type::List { element, size };
-                self.check_pass_sizes(at, &resolved, (given, false), (None, None));
+                self.check_pass_sizes(at, &resolved, open, [None, None]);
                 resolved
             }
             Type::RollingWindow {
@@ -256,10 +276,7 @@ impl<'a> Typer<'a> {
                 minimum,
             } => {
                 let value = Box::new(self.resolve_deferred_in_type_inner(at, value));
-                let given = (
-                    deferred_size(maximum),
-                    minimum.as_ref().is_some_and(deferred_size),
-                );
+                let open = [Some(maximum), minimum.as_ref()];
                 let (maximum, live_maximum) =
                     self.resolve_size(at, maximum, None, "a window's size");
                 let mut live_minimum = None;
@@ -278,7 +295,7 @@ impl<'a> Typer<'a> {
                     maximum,
                     minimum,
                 };
-                self.check_pass_sizes(at, &resolved, given, (live_maximum, live_minimum));
+                self.check_pass_sizes(at, &resolved, open, [live_maximum, live_minimum]);
                 resolved
             }
             Type::PackMember {
