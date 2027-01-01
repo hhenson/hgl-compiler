@@ -578,7 +578,7 @@ impl Writer<'_> {
         };
         let (module, declaration) = node.of.declaration;
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
-        name.starts_with("_format_on_")
+        name == "format" || name.starts_with("_format_on_")
     }
 
     /// FN-3. The fields of the key that two equal calls share, where a setting is a text

@@ -266,24 +266,29 @@ pub(crate) fn unsettled_comparison(
 /// a constant that has none here, as where a generic call computes it. It is
 /// then made when the program runs. Not so where an operand may be or hold a
 /// struct, or where a program declares a candidate that may take it: what is
-/// held does not say which one the scope selects (GEN-5, TST-1).
+/// held does not say which one the scope selects (GEN-5, TST-1). One of two
+/// `any` is marked as that, so an equality of two `any?` does not count
+/// ([`ConstantValue::with_required_boxes`], TYPE-8).
 fn waits_for_a_constant(
     operands: [&ConstantValue; 2],
     program: &Program,
     constants: &Constants,
 ) -> bool {
-    let waits = operands.map(|operand| unvalued_operand(operand, program, constants));
+    let required = operands.iter().all(|side| side.marked_box().is_some());
+    let waits = operands.map(|operand| unvalued_operand(operand, required, program, constants));
     matches!(waits, [Some(left), Some(right)] if left || right)
 }
 
 /// Whether the operand names a constant with no value here. `None` where more
 /// than its value may decide a comparison of it ([`waits_for_a_constant`]).
+/// `required` says that the comparison is one of two `any`.
 fn unvalued_operand(
     operand: &ConstantValue,
+    required: bool,
     program: &Program,
     constants: &Constants,
 ) -> Option<bool> {
-    let of = |operand: &ConstantValue| unvalued_operand(operand, program, constants);
+    let of = |operand: &ConstantValue| unvalued_operand(operand, required, program, constants);
     if typed_operand(operand).is_some() {
         return None;
     }
@@ -310,7 +315,12 @@ fn unvalued_operand(
             // The other operand can be of another type.
             let declared = [[&ty, &Type::Unknown], [&Type::Unknown, &ty]]
                 .into_iter()
-                .any(|pair| operator_calls::may_compare(program, true, pair, view.candidates()));
+                .any(|pair| match required {
+                    true => {
+                        operator_calls::may_compare_required_boxes(program, pair, view.candidates())
+                    }
+                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }
         _ => (!has_comparison_operand(operand)).then_some(false),
