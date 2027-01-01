@@ -2446,7 +2446,8 @@ fn graph_instances_resolve_members_of_deferred_bases() {
 
 /// CTRL-16 and TYPE-14: in a pack key loop's pass, an `if` on the key
 /// with no selected arm and no `else` is `null`. In an inferred field it
-/// has the field's type, written directly or as a block's tail (#1645).
+/// has the field's type, written directly or as a block's tail (#1645), and
+/// so has the null at that tail (#1751).
 #[test]
 fn inferred_struct_fields_type_an_unselected_pack_pass_branch() {
     for field in [
@@ -2484,17 +2485,18 @@ fn ordinary() -> Side => through(1, a: 1, b: 2)"#
         walk_statements(&instance.body().statements, &mut |value: &Expr| {
             if let ExprKind::Construct { arguments, .. } = &value.kind {
                 let field = &arguments[0].value;
-                let null = matches!(
-                    block_tail(field).kind,
-                    ExprKind::Literal(hgl_analyser::hir::Value::Null)
-                );
-                fields.push((field.ty.to_string(), null));
+                let tail = block_tail(field);
+                let null = matches!(tail.kind, ExprKind::Literal(hgl_analyser::hir::Value::Null));
+                fields.push((field.ty.to_string(), tail.ty.to_string(), null));
             }
         });
         // The pass for `a` selects `.buy`; the pass for `b` has no arm.
         assert_eq!(
             fields,
-            [("Side".to_string(), false), ("Side?".to_string(), true)],
+            [
+                ("Side".to_string(), "Side".to_string(), false),
+                ("Side?".to_string(), "Side?".to_string(), true),
+            ],
             "{field}"
         );
     }
