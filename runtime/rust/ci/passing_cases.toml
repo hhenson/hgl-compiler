@@ -1153,11 +1153,16 @@ passing = [
 ]
 
 # Cases whose written trace is not the one the pinned specification gives, each under
-# the issue that corrects it in core. Such a case fails by its trace, and one that no
-# longer does fails the check until it is taken off.
-[differences]
-# TIME-7. The node returns an input as it is, which passes on the delta alone. The case
-# expects the whole value. The list of the hgraph target has it too.
-"hgl_core#726" = [
-    "conformance.runtime::a_whole_dictionary_distinguishes_unset_and_partial_entries",
-]
+# the issue that corrects it in core. Such a case fails by its trace, at the time `at`
+# after the start, where the eval has `actual` and the trace `expected`. Any other
+# difference fails the check. So does a case that passes, until it is moved to `passing`,
+# and one that no longer runs.
+#
+# TIME-7. The node returns an input as it is, which passes on the delta alone. At 1us the
+# input has none, as an entry given no part is no change. The case expects the whole value.
+# It ends there: what it asserts next, a failed whole read, is none of a node that passes
+# an input on (TIME-1b.6). The driver's `a_dictionary_is_passed_on_by_its_change` holds
+# this node to its changes, and one that copies the input to both assertions. The list of
+# the hgraph target has the case too.
+[differences."hgl_core#726"]
+"conformance.runtime::a_whole_dictionary_distinguishes_unset_and_partial_entries" = { at = "1us", actual = "nothing", expected = '{"ready": (7, 8)}' }
