@@ -154,22 +154,42 @@ fn an_entry_is_admitted_at_its_dictionary_before_it_is_added() {
     }
 }
 
-/// END-11: a position that only the run gives, an index from the end of a list
-/// that grows among them, is looked at once the write is made.
+/// TIME-7, END-11: a position that only the run gives, an index from the end of
+/// a list that grows among them, is looked at before the write, so a refused one
+/// publishes nothing and extends no list (#3160).
 #[test]
-fn a_position_of_the_run_is_looked_at_once_written() {
-    for (result, taken, place, value) in [
-        ("list<i64, 2>", "out[0]", "out[i]", "5"),
-        ("list<i64>", "out[0]", "out[-1]", "5"),
-        ("list<Quote, 2>", "out[0].ask", "out[i].ask", "5.0"),
-        ("Wide", "out.ask", "out.books[i][\"a\"]", "5"),
+fn a_position_of_the_run_is_admitted_before_the_write() {
+    // The number of positions that the run gives, and what follows the last.
+    for (result, taken, place, value, run, rest) in [
+        ("list<i64, 2>", "out[0]", "out[i]", "5", 1, "}"),
+        ("list<i64>", "out[0]", "out[i]", "5", 1, "}"),
+        ("list<i64>", "out[0]", "out[-1]", "5", 1, "}"),
+        (
+            "list<Quote, 2>",
+            "out[0].ask",
+            "out[i].ask",
+            "5.0",
+            1,
+            ", 1}",
+        ),
+        ("list<list<i64>>", "out[0]", "out[i][-1]", "5", 2, "}"),
+        ("Wide", "out.ask", "out.rows[i]", "5", 1, "}"),
+        // An entry is held against its dictionary.
+        ("Wide", "out.ask", "out.books[i][\"a\"]", "5", 1, "}"),
     ] {
         let body = format!("        invalidate({taken})\n        {place} = {value}");
         let unit = unit(&node(result, &body));
-        let lent = unit.find("invalidated_.lend(out_, [&] {");
+        let admitted = unit.find("invalidated_.admit(::hglrt::child");
         let placed = unit.find("auto place_");
-        assert!(lent.is_some() && lent < placed, "{place}:\n{unit}");
-        assert!(!unit.contains("invalidated_.admit"), "{unit}");
+        assert!(admitted.is_some() && admitted < placed, "{place}:\n{unit}");
+        // The whole check, which a location may spread over several lines.
+        let check = &unit[admitted.expect("the check")..placed.expect("the place")];
+        assert_eq!(check.matches("::hglrt::list_place(").count(), run, "{unit}");
+        let end = format!("){rest}, given_");
+        assert!(check.contains(&end), "{place}:\n{unit}");
+        assert!(!check.contains("out_position("), "{place}:\n{unit}");
+        assert_eq!(unit.matches("invalidated_.admit").count(), 1, "{unit}");
+        assert!(!unit.contains("invalidated_.lend("), "{unit}");
     }
 }
 

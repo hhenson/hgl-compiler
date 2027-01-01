@@ -63,16 +63,15 @@ fn short(const early: bool) -> i64 {
     );
 }
 
-/// SOURCE-1, SOURCE-4, TYPE-14: a nullable `state` of a source is a field of the machine, which
-/// a later stage tests.
+/// SOURCE-1, SOURCE-4: a nullable `let` is a field where it outlives a `yield`, and is made
+/// again in each pass of a loop.
 #[test]
-fn a_source_keeps_a_nullable_state() {
+fn a_nullable_local_is_made_in_each_pass() {
     let (text, said) = module(
         "module m
 fn passes() -> bool {
-    state last: i64? = null
     for i in 0..<2 {
-        if i == 1 { last = 7 }
+        let last: i64? = if i == 0 { 7 } else { null }
         yield 1us: false
         yield 1us: last == null
     }
@@ -80,8 +79,10 @@ fn passes() -> bool {
 ",
     );
     assert_eq!(said, [""; 0]);
-    assert!(text.contains("last: ::std::option::Option<i64>,"), "{text}");
-    assert!(text.contains("self.last = Some(7_i64);"), "{text}");
+    // A block can stand over several lines.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("self.last = (if "), "{text}");
+    assert!(text.contains("Some({ 7_i64 })"), "{text}");
 }
 
 /// Each form that a source does not have yet is named where it stands.

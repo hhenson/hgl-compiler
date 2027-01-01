@@ -337,8 +337,10 @@ impl Writer<'_> {
                 ordered.push((slot, input, from, "()".to_owned(), Some(endpoint)));
                 continue;
             }
-            if any
-                && let Some(admit) = admission
+            // FN-12. A value function is given one with parts once it can be read whole. A call
+            // that needs only its length or its entries can be made before that.
+            if let Some(admit) = admission
+                && (any || !(in_place || stream || admit.structure_only))
                 && let Some(whole) = self.whole_input(types[slot], admit, (slot, at))
                 && input.reads.is_empty()
             {

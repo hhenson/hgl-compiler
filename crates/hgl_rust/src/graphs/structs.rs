@@ -11,34 +11,36 @@
 //! built, so a parameter of an abstract parent keeps the leaf's fields, and a
 //! cast or a presence check is a Rust condition there. It makes no node.
 //!
-//! A struct is carried where each field is a scalar or such a struct. A node gets
-//! the wires of its fields ([`given_apart`]), and what a node gives is put
-//! together from its parts ([`put_together`]). A tuple or a fixed list has no leaf
-//! to keep, so it is a Rust value of wires (`composites`). A part of an `atomic` is
-//! read by a node, at each publication of the whole (TYPE-9). No value function is
-//! lifted over one of these yet.
+//! A struct is carried where each field is a scalar, an enum, the nullable of one, or
+//! such a struct, or a tuple or a fixed list of those. A node gets the wires of its
+//! fields ([`given_apart`]), and what a node gives is put together from its parts
+//! ([`put_together`]). A tuple or a fixed list has no leaf to keep, so it is a Rust value
+//! of wires (`composites`), also as a field of a `StructWire`. A struct in one is its
+//! wires too, and a `StructWire` again where it is read. A part of an `atomic` is
+//! read by a node, at each publication of the whole (TYPE-9).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{Cell, Expr};
-use hgl_analyser::{Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, ConstantValue, Detail, NamedKind, PartEqualities, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::selection::{Form, Key};
-use hgl_lower::simple::{self, Leaf, Leaves, Simple};
-use hgl_lower::types::{ancestors, field_of, fields_of};
+use hgl_lower::simple::{self, Leaf, Leaves, Simple, Written};
+use hgl_lower::types::{applied_ancestors, field_of, fields_of, fixed_list_size, recursive_struct};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
 use super::test_body::{TraceUse, timed};
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, listed, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, listed, nested};
 use crate::composites::{
-    self, PATH, Shape, nullable_keyed, nullable_scalar, nullable_shape, or_null, together,
+    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_keyed, nullable_scalar,
+    nullable_shape, or_null, together,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -92,41 +94,59 @@ pub(super) fn struct_of(ty: &Type) -> Option<&Type> {
     matches!(ty, Type::Named { kind: named, .. } if *named == kind).then_some(ty)
 }
 
-/// Why a connection of the struct at `declaration` is not written, if it is
-/// not: its generic parameters, or the first field of another type.
+/// Why no connection of the struct at `declaration` is written, if none is: its first
+/// field of another type. Of a generic one each application is asked where it stands
+/// ([`first_uncarried`]), and there is nothing to say of the declaration.
 pub(crate) fn uncarried(program: &Program, declaration: (usize, usize)) -> Option<String> {
-    first_uncarried(program, declaration, &mut HashSet::new())
-}
-
-/// [`uncarried`] of a struct that is not among those `seen`, each asked once.
-fn first_uncarried(
-    program: &Program,
-    declaration: (usize, usize),
-    seen: &mut HashSet<(usize, usize)>,
-) -> Option<String> {
-    if !seen.insert(declaration) {
-        return None;
-    }
     let (module, index) = declaration;
     let name = &program.modules[module].declarations[index].name;
     let Detail::Struct(read) = &program.modules[module].details[index] else {
         return Some(format!("the struct `{name}`"));
     };
     if !read.generics.is_empty() {
-        return Some(format!("the generic struct `{name}`"));
+        return None;
     }
-    read.members.iter().find_map(|member| match &member.ty {
+    let endless = hgl_lower::types::holds_itself(program, declaration);
+    let fields = read.members.iter().map(|member| (&member.name, &member.ty));
+    uncarried_field(program, name, endless, fields, &mut HashSet::new())
+}
+
+/// Why a connection of `ty`, a struct with its arguments in place, is not written, if it is
+/// not. Each struct is asked once: `seen` has those that were.
+fn first_uncarried(program: &Program, ty: &Type, seen: &mut HashSet<String>) -> Option<String> {
+    if !seen.insert(identity(program, ty)) {
+        return None;
+    }
+    let Some(fields) = fields_of(program, ty) else {
+        return Some(format!("the struct `{ty}`"));
+    };
+    let fields = fields.iter().map(|(field, ty)| (&field.name, ty));
+    let endless = recursive_struct(program, ty);
+    uncarried_field(program, &ty.to_string(), endless, fields, seen)
+}
+
+/// The first of the `fields` of the struct `name` whose connection is not written.
+/// `endless` says that the struct holds itself (TYPE-6).
+fn uncarried_field<'f>(
+    program: &Program,
+    name: &str,
+    endless: bool,
+    mut fields: impl Iterator<Item = (&'f String, &'f Type)>,
+    seen: &mut HashSet<String>,
+) -> Option<String> {
+    fields.find_map(|(field, ty)| match ty {
+        ty if leaf_type(ty).is_some() => None,
         Type::Named {
-            module,
-            declaration,
             kind: NamedKind::Struct,
             ..
-        } => first_uncarried(program, (*module, *declaration), seen),
-        ty if scalar_type(ty).is_some() => None,
-        ty => Some(format!(
-            "the field `{}: {ty}` of the struct `{name}`",
-            member.name
-        )),
+        } if endless => Some(format!("the struct `{name}`, which holds itself")),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => first_uncarried(program, ty, seen),
+        // The wires of a position do not say which struct it is, so none is abstract.
+        ty if Shape::of(program, ty).is_some() => None,
+        ty => Some(format!("the field `{field}: {ty}` of the struct `{name}`")),
     })
 }
 
@@ -140,14 +160,7 @@ pub(crate) fn given_apart(
     (name, ty, at): (&str, &Type, Location),
 ) -> Piece {
     let mut writer = Writer::new(lowered, names, module);
-    let text = if struct_of(ty).is_some() {
-        let silent = writer.silent_struct(ty, at);
-        let fields = writer.apart("whole", ty);
-        format!("{{ let whole = {name}.or_silent(|| {silent}); {fields} }}")
-    } else {
-        name.to_owned()
-    };
-    writer.piece.text = text;
+    writer.piece.text = writer.wires_of(name.to_owned(), ty, at);
     writer.piece
 }
 
@@ -178,15 +191,48 @@ impl Writer<'_> {
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
-            .map(|(field, ty)| match scalar_type(&ty) {
-                Some(leaf) => format!(
-                    "{whole}.field_or_silent::<{leaf}>({:?}, wiring)",
-                    field.name
-                ),
-                None => self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty),
+            .map(|(field, ty)| {
+                if struct_of(&ty).is_some() {
+                    self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty)
+                } else {
+                    self.field(whole, &field.name, &ty)
+                }
             })
             .collect();
         together(fields.into_iter())
+    }
+
+    /// The connection of the field `name` of `whole`, of the type `ty`, which is no struct.
+    /// That of an absent struct never ticks (TIME-9).
+    fn field(&self, whole: &str, name: &str, ty: &Type) -> String {
+        if let Some(leaf) = leaf_type(ty) {
+            return format!("{whole}.field_or_silent::<{leaf}>({name:?}, wiring)");
+        }
+        // `carries` declines a struct with a field of any other type.
+        let shape = Shape::of(self.lowered.program, ty);
+        let silent = shape.as_ref().map(silent_wires).unwrap_or_default();
+        format!("{whole}.parts({name:?}, || {silent})")
+    }
+
+    /// The connection `from` of `ty` as the wires of its parts, where it is a struct. Any
+    /// other is that already. A struct that is not there has fields that never tick.
+    pub(super) fn wires_of(&mut self, from: String, ty: &Type, at: Location) -> String {
+        if struct_of(ty).is_none() {
+            return from;
+        }
+        let silent = self.silent_struct(ty, at);
+        let fields = self.apart("whole", ty);
+        format!("{{ let whole = {from}.or_silent(|| {silent}); {fields} }}")
+    }
+
+    /// The position at `place` of a tuple or a list, of the type `ty`, as a connection. Of a
+    /// struct there are its wires.
+    fn position(&mut self, place: String, ty: &Type, at: Location) -> String {
+        if struct_of(ty).is_none() {
+            return place;
+        }
+        let whole = self.joined("whole", ty, at);
+        format!("{{ let whole = &{place}; {whole} }}")
     }
 
     /// The other way: a struct from the wires `parts`. A composite of another
@@ -211,15 +257,10 @@ impl Writer<'_> {
 
     /// Declines, at `at`, a struct whose connection is not written.
     pub(super) fn carries(&mut self, ty: &Type, at: Location) {
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
+        if !matches!(ty, Type::Named { .. }) {
             return self.decline(at, format!("the type `{ty}`"));
-        };
-        if let Some(what) = uncarried(self.lowered.program, (*module, *declaration)) {
+        }
+        if let Some(what) = first_uncarried(self.lowered.program, ty, &mut HashSet::new()) {
             self.decline(at, what);
         }
     }
@@ -228,18 +269,9 @@ impl Writer<'_> {
     fn struct_type(&mut self, ty: &Type, at: Location) -> String {
         self.carries(ty, at);
         let program = self.lowered.program;
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return String::new();
-        };
-        let above = ancestors(program, (*module, *declaration));
-        let parents: Vec<_> = above
-            .iter()
-            .map(|parent| identity(program, parent))
+        // TYPE-3. Each parent has the arguments that `ty` gives it.
+        let parents: Vec<_> = applied_ancestors(program, ty)
+            .map(|parent| identity(program, &parent))
             .collect();
         format!(
             "&::hgl_engine::StructType {{ name: {:?}, open: {}, parents: &{parents:?} }}",
@@ -299,22 +331,21 @@ impl Writer<'_> {
                 Selector::Member {
                     save_parent: false,
                     index,
-                    ty,
+                    ..
                 } if struct_of(parent) == Some(parent) => {
+                    self.carries(parent, at);
                     let of = self.taken(of, at);
                     let name = self.member(parent, *index);
-                    return Ok(match struct_of(ty) {
-                        Some(_) => format!("{of}.struct_field({name:?})"),
-                        None => format!(
-                            "{of}.field_or_silent::<{}>({name:?}, wiring)",
-                            self.scalar(ty, at)
-                        ),
+                    let ty = self.part_type(parent, *index);
+                    return Ok(match ty.as_ref().filter(|ty| struct_of(ty).is_none()) {
+                        Some(ty) => self.field(&of, &name, ty),
+                        None => format!("{of}.struct_field({name:?})"),
                     });
                 }
                 // TIME-10, IDX-6: whichever entry the key has. A tick of another entry
                 // wakes no reader of this one.
                 Selector::Followed {
-                    by: Follow::Key,
+                    by: Follow::Key(_),
                     key,
                     ..
                 } if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) => {
@@ -325,7 +356,7 @@ impl Writer<'_> {
                 // TYPE-9, TIME-1: a connection for each part of the entry, which ticks
                 // as that part does.
                 Selector::Followed {
-                    by: Follow::Key,
+                    by: Follow::Key(_),
                     key,
                     ..
                 } if let Some(value) = Entries::held(self.lowered.program, parent) => {
@@ -342,7 +373,7 @@ impl Writer<'_> {
                 return self.made(ty, parts, at);
             }
             Wired::Made { ty, parts, .. } if Shape::of(self.lowered.program, ty).is_some() => {
-                return self.made_of_wires(parts, at);
+                return self.made_of_wires(ty, parts, at);
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
@@ -371,11 +402,10 @@ impl Writer<'_> {
         at: Location,
     ) -> Result<String, &'static str> {
         const PART: &str = "a part of a connection";
-        let (whole, atomic) = match parent {
-            Type::Atomic(whole) => (&**whole, true),
-            parent => (parent, false),
-        };
-        let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
+        if let Type::Atomic(whole) = parent {
+            return self.atomic_part(whole, of, by, at);
+        }
+        let shape = Shape::of(self.lowered.program, parent).ok_or(PART)?;
         // Rust follows references for field access and indexing (EXPR-7).
         let mut base = || match of {
             Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
@@ -387,25 +417,18 @@ impl Writer<'_> {
                 index,
                 ..
             } => {
-                let Shape::Members(members) = &shape else {
+                if !matches!(shape, Shape::Members(_)) {
                     return Err(PART);
-                };
-                let place = composites::member(*index);
-                let part = members.get(*index).ok_or(PART)?;
-                let of = base();
-                if !atomic {
-                    return Ok(of + &place);
                 }
-                let Shape::Leaf(leaf) = part else {
-                    return Err("a part of an `atomic` that has parts itself");
-                };
-                Ok(self.part_node(&of, &shape.value(), (place.as_str(), *leaf), at))
+                let place = base() + &composites::member(*index);
+                let ty = self.part_type(parent, *index).ok_or(PART)?;
+                Ok(self.position(place, &ty, at))
             }
             Selector::At {
                 save_parent: false,
                 index,
-            } if !atomic => {
-                let Shape::List(_, length) = shape else {
+            } => {
+                let (Shape::List(_, length), Type::List { element, .. }) = (shape, parent) else {
                     return Err(PART);
                 };
                 let index = match index.simple() {
@@ -413,19 +436,130 @@ impl Writer<'_> {
                     // FN-3, CTRL-15: a value of the graph, such as the name of a loop.
                     Some(Simple::Local(local)) => {
                         let of = base();
-                        return Ok(self.part_at(&of, length, local, at));
+                        let place = self.part_at(&of, length, local, at);
+                        return Ok(self.position(place, element, at));
                     }
                     _ => return Err("a part of a connection at an index that is no literal"),
                 };
-                let length = i64::try_from(length).map_err(|_| PART)?;
-                let place = if index < 0 { index + length } else { index };
-                if !(0..length).contains(&place) {
-                    return Err("a part of a connection at an index outside the list");
-                }
-                Ok(format!("{}[{place}]", base()))
+                let place = format!("{}[{}]", base(), placed(length, index)?);
+                Ok(self.position(place, element, at))
             }
             _ => Err(PART),
         }
+    }
+
+    /// TYPE-9: a part of the value that the connection `of` publishes, an `atomic` of
+    /// `whole`, by a node that gives it at each publication of that. Two reads of one part
+    /// are one node (FN-3). A field that has parts itself is an `atomic` again. An element of
+    /// a list has the type that the list names (EXPR-7): one with parts is a connection for
+    /// each of them, and the whole that is written publishes each (TIME-7).
+    fn atomic_part(
+        &mut self,
+        whole: &Type,
+        of: &Result<Operand, hgl_lower::wire::Unwritten>,
+        by: &Selector,
+        at: Location,
+    ) -> Result<String, &'static str> {
+        const PART: &str = "a part of an `atomic`";
+        let program = self.lowered.program;
+        let (from, held) = atomic_type(program, whole).ok_or(PART)?;
+        // The way to the part in the value `whole`, that as Rust, its type there, and that of
+        // its connection.
+        let (way, lies, ty, given) = match (by, whole) {
+            (
+                Selector::Member {
+                    save_parent: false,
+                    index,
+                    ty: given,
+                },
+                _,
+            ) => {
+                let ty = self.part_type(whole, *index).ok_or(PART)?;
+                let way = composites::member(*index);
+                let lies = format!("whole{way}.clone()");
+                (way, lies, ty, given)
+            }
+            (
+                Selector::At {
+                    save_parent: false,
+                    index,
+                },
+                Type::List { element, size },
+            ) => {
+                let Some(Simple::Int(index)) = index.simple() else {
+                    return Err("a part of an `atomic` at an index that is no literal");
+                };
+                let row = if held == Held::Engine { ".0" } else { "" };
+                let (way, lies) = if let Some(length) = length(size.as_ref()) {
+                    let way = format!("{row}[{}]", placed(length, index)?);
+                    let lies = format!("whole{way}.clone()");
+                    (way, lies)
+                } else {
+                    // EXPR-7. Each publication has a length of its own.
+                    let fault = format!(
+                        "Fault::new(\"value.index_out_of_range\", {})",
+                        place_of(self, at)
+                    );
+                    let lies = format!(
+                        "{{ let nth = {PATH}::place_of(whole.len(), {index}).ok_or_else(|| {fault})?; \
+                         whole[nth].clone() }}"
+                    );
+                    (format!("[{index}]"), lies)
+                };
+                (way, lies, (**element).clone(), &**element)
+            }
+            _ => return Err(PART),
+        };
+        // What lies there is in the form of the whole, and a connection of it has its own.
+        let ty = program.equality_field_type(&ty);
+        let shape = Shape::of(program, &ty);
+        let (to, form) = atomic_type(program, &ty)
+            .or_else(|| Some((leaf_type(&ty)?, held)))
+            .ok_or("this part of an `atomic`")?;
+        // One connection, or one for each part.
+        let apart = match (given.omission_removed(), &shape) {
+            (Type::Atomic(_), _) => None,
+            (given, _) if leaf_type(given).is_some() => None,
+            (_, Some(shape)) => Some(format!("{PATH}::InPlace<{}>", shape.places())),
+            _ => return Err("this part of an `atomic`"),
+        };
+        let value = if form == held || shape.is_none() {
+            lies
+        } else {
+            let plain = crate::nodes::ordinary_type(program, &ty).ok_or(PART)?;
+            format!("{PATH}::engine::<{to}, {plain}>({lies})")
+        };
+        let of = match of {
+            Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
+            _ => self.taken(of, at),
+        };
+        let parts = apart.is_some();
+        let (to, value, key) = match apart {
+            Some(places) => {
+                let value = format!("{PATH}::InPlace::of({value})");
+                (places, value, format!("parts{way}"))
+            }
+            None => (to, value, format!("part{way}")),
+        };
+        let part = self.projection(
+            &of,
+            &Projection {
+                name: "Part",
+                from: &from,
+                to: &to,
+                value: &value,
+                lost: "out.invalidate()",
+                key: &key,
+            },
+            at,
+        );
+        if !parts {
+            return Ok(part);
+        }
+        let whole = self.joined("parts", &ty, at);
+        Ok(format!(
+            "{{ let part = {part}; let parts = wiring.parts(part); {whole} }}"
+        ))
     }
 
     /// EXPR-3, EXPR-7: the element of `of`, a list of `length` connections, at the index
@@ -437,29 +571,6 @@ impl Writer<'_> {
             "{of}[match {PATH}::place_of({length}, {index}) {{ Some(place) => place, None => {{ \
              wiring.fail(::hgl_engine::Fault::new(\"value.index_out_of_range\", {at})); {} }} }}]",
             self.abort
-        )
-    }
-
-    /// TYPE-9: the node that publishes a part of the connection `of` at each
-    /// publication of the whole. Two reads of one part are one node (FN-3).
-    fn part_node(
-        &mut self,
-        of: &str,
-        whole: &str,
-        (place, leaf): (&str, &str),
-        at: Location,
-    ) -> String {
-        self.projection(
-            of,
-            &Projection {
-                name: "Part",
-                from: whole,
-                to: leaf,
-                value: &format!("whole{place}.clone()"),
-                lost: "out.invalidate()",
-                key: &format!("part{place}"),
-            },
-            at,
         )
     }
 
@@ -502,12 +613,20 @@ impl Writer<'_> {
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
     /// name, so where it is written changes nothing.
-    fn made_of_wires(&mut self, parts: &Parts, at: Location) -> Result<String, &'static str> {
+    fn made_of_wires(
+        &mut self,
+        ty: &Type,
+        parts: &Parts,
+        at: Location,
+    ) -> Result<String, &'static str> {
         match parts {
             Parts::Members(members) => {
                 let mut wires = vec![String::new(); members.len()];
                 for member in members {
-                    let from = self.taken(&member.from, at);
+                    let mut from = self.taken(&member.from, at);
+                    if let Some(ty) = self.part_type(ty, member.index) {
+                        from = self.wires_of(from, &ty, at);
+                    }
                     *wires
                         .get_mut(member.index)
                         .ok_or("a connection made of parts")? = from;
@@ -515,8 +634,12 @@ impl Writer<'_> {
                 Ok(together(wires.into_iter()))
             }
             Parts::Entries(entries) => {
-                let entries: Vec<_> = entries.iter().map(|from| self.taken(from, at)).collect();
-                Ok(format!("[{}]", entries.join(", ")))
+                let element = self.part_type(ty, 0).unwrap_or(Type::Unknown);
+                let entries = entries.iter().map(|from| {
+                    let from = self.taken(from, at);
+                    self.wires_of(from, &element, at)
+                });
+                Ok(format!("[{}]", entries.collect::<Vec<_>>().join(", ")))
             }
             _ => Err("a write of a part of a connection"),
         }
@@ -560,6 +683,12 @@ impl Writer<'_> {
                 for member in members {
                     let from = self.taken(&member.from, at);
                     let name = self.member(ty, member.index);
+                    // A list that the graph has by reference is copied (FN-3).
+                    let from = if from.starts_with('*') {
+                        format!("({from})")
+                    } else {
+                        from
+                    };
                     let _ = write!(fields, "({name:?}, {from}.into()), ");
                 }
                 Ok(format!("{WIRE}::new({struct_type}, [{fields}])"))
@@ -820,7 +949,7 @@ impl Writer<'_> {
                 published.entry(path).or_default().push((time, leaf));
             }
         }
-        self.replayed(ty, at, &mut Vec::new(), &published)
+        self.replayed((ty, at), &mut Vec::new(), &published, false)
     }
 
     /// TYPE-9, TYPE-16g. The trace of the nullable of the struct `held`. At a null each part
@@ -953,7 +1082,7 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         at: Location,
-        names: &mut HashMap<(usize, usize), usize>,
+        names: &mut HashMap<String, usize>,
         made: &mut String,
     ) -> String {
         let struct_type = self.struct_type(ty, at);
@@ -962,14 +1091,8 @@ impl Writer<'_> {
         }
         let mut fields = String::new();
         for (field, ty) in fields_of(self.lowered.program, ty).unwrap_or_default() {
-            let from = if let Type::Named {
-                module,
-                declaration,
-                kind: NamedKind::Struct,
-                ..
-            } = &ty
-            {
-                let held = (*module, *declaration);
+            let from = if struct_of(&ty).is_some() {
+                let held = identity(self.lowered.program, &ty);
                 let name = if let Some(name) = names.get(&held) {
                     *name
                 } else {
@@ -997,20 +1120,93 @@ impl Writer<'_> {
         start: i64,
     ) -> String {
         let ty = self.port(&replayed.ty, replayed.at);
+        let Trace::Cells(cells) = &replayed.trace else {
+            self.decline(replayed.at, "a trace that is not written out");
+            return String::new();
+        };
         let mut written = String::new();
-        for PartCell {
-            time, leaves, at, ..
-        } in self.replay_cells(replayed, whole, start)
-        {
-            let leaves = leaves.into_iter().collect();
-            match self.plain(whole, &mut Vec::new(), &leaves, at) {
-                Some(text) => {
-                    let _ = write!(written, "({time}, {text}), ");
-                }
-                None => self.decline(at, NO_LITERAL),
-            }
+        for (time, text) in self.atomic_cells(cells, whole, start) {
+            let _ = write!(written, "({time}, {text}), ");
         }
         format!("wiring.replay::<{ty}>(vec![{written}])")
+    }
+
+    /// The values that the cells of a trace of an `atomic` of `whole` publish, each with
+    /// its time.
+    fn atomic_cells(&mut self, cells: &[Cell], whole: &Type, start: i64) -> Vec<(i64, String)> {
+        let program = self.lowered.program;
+        let held = atomic_type(program, whole).map_or(Held::Ordinary, |(_, held)| held);
+        self.each_cell(
+            cells,
+            start,
+            |value| simple::written(program, whole, value),
+            |writer, value, _| writer.written_out(&value, held),
+        )
+    }
+
+    /// TST-4. What a test expects of an `atomic` of `whole`.
+    pub(super) fn expected_atomic(&mut self, cells: &[Cell], whole: &Type, start: i64) -> String {
+        let cells = self.atomic_cells(cells, whole, start);
+        let cells = cells
+            .iter()
+            .map(|(time, value)| format!("({time}, {PATH}::AtomicRecord::new({value}))"));
+        cells.collect::<Vec<_>>().join(", ")
+    }
+
+    /// The Rust type of what a test records of an `atomic` of `whole` (TST-16). `None`
+    /// where a part of it has no text here.
+    pub(super) fn atomic_record(&mut self, whole: &Type) -> Option<String> {
+        let (value, _) = atomic_type(self.lowered.program, whole)?;
+        if !told(self.lowered.program, whole) {
+            return None;
+        }
+        let name = self.describe(whole);
+        Some(format!("{PATH}::AtomicRecord<{value}, {name}>"))
+    }
+
+    /// COLL-7. Declines, at `at`, a set or a dictionary `of` that is written out, where the
+    /// engine cannot find two equal members or keys of it.
+    fn found_by_hash(&mut self, of: &Type, at: Location) {
+        if !hashed(of) {
+            self.decline(at, format!("a `{of}` written out in a trace"));
+        }
+    }
+
+    /// The Rust of `value` in the form `held`.
+    fn written_out(&mut self, value: &Written, held: Held) -> String {
+        match value {
+            Written::Scalar(value) => self.held_literal(value),
+            Written::Null => "None".to_owned(),
+            Written::Present(value) => format!("Some({})", self.written_out(value, held)),
+            Written::Members(parts) => {
+                let parts = parts.iter().map(|part| self.written_out(part, held));
+                together(parts.collect::<Vec<_>>().into_iter())
+            }
+            Written::Elements(parts) => {
+                let parts = parts.iter().map(|part| self.written_out(part, held));
+                let parts = parts.collect::<Vec<_>>().join(", ");
+                match held {
+                    Held::Engine => format!("{PATH}::Row([{parts}])"),
+                    Held::Ordinary => format!("::std::vec![{parts}]"),
+                }
+            }
+            // COLL-7. Each member and each key once.
+            Written::Set { of, at, members } => {
+                self.found_by_hash(of, *at);
+                let members = members.iter().map(|part| self.written_out(part, held));
+                let members = members.collect::<Vec<_>>().join(", ");
+                format!("{COLLECTIONS}::set(::std::vec![{members}])")
+            }
+            Written::Dict { of, at, entries } => {
+                self.found_by_hash(of, *at);
+                let entries = entries.iter().map(|(key, value)| {
+                    let key = self.written_out(key, held);
+                    format!("({key}, {})", self.written_out(value, held))
+                });
+                let entries = entries.collect::<Vec<_>>().join(", ");
+                format!("{COLLECTIONS}::dict(::std::vec![{entries}])")
+            }
+        }
     }
 
     /// The plain value of the composite `ty` whose `leaves` those are, where `path`
@@ -1025,7 +1221,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
-            let part = if scalar_type(&ty).is_some() {
+            let part = if leaf_type(&ty).is_some() {
                 let leaf = leaves.get(path)?;
                 self.leaf(leaf, at)
             } else {
@@ -1114,7 +1310,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
-            let part = if scalar_type(&ty).is_none() {
+            let part = if leaf_type(&ty).is_none() {
                 self.moved(&ty, path, leaves, at)
             } else if let Some(leaf) = leaves.get(path) {
                 let leaf = self.leaf(leaf, at);
@@ -1193,7 +1389,9 @@ impl Writer<'_> {
     /// The names in the text of a value of `ty`, for the engine.
     fn names_of(&self, ty: &Type) -> String {
         let (kind, parts) = match ty {
-            _ if scalar_type(ty).is_some() => ("Scalar", Vec::new()),
+            _ if leaf_type(ty).is_some() => ("Scalar", Vec::new()),
+            // TYPE-9. Within an ordinary value, whose text is that of what it holds.
+            Type::Nullable(of) | Type::Atomic(of) => return self.names_of(of),
             Type::Tuple(_) => {
                 let positions = self.parts_of(ty).into_iter();
                 (
@@ -1202,6 +1400,11 @@ impl Writer<'_> {
                 )
             }
             Type::List { element, .. } => ("List", vec![(String::new(), (**element).clone())]),
+            Type::Set(member) => ("Set", vec![(String::new(), (**member).clone())]),
+            Type::Dict { key, value } => {
+                let parts = [key, value].map(|ty| (String::new(), (**ty).clone()));
+                ("Dict", parts.to_vec())
+            }
             _ => ("Struct", self.parts_of(ty)),
         };
         let parts = parts.into_iter();
@@ -1221,20 +1424,41 @@ impl Writer<'_> {
             Type::Named {
                 module,
                 declaration,
-                kind: NamedKind::Struct,
+                kind: NamedKind::Struct | NamedKind::Enum,
+                arguments,
                 ..
             } => {
                 let unit = &self.lowered.program.modules[*module];
-                format!("{}::{}", unit.path, unit.declarations[*declaration].name)
+                let declared = &unit.declarations[*declaration];
+                let name = unit.qualified_declaration_name(&declared.name, declared.test_owner);
+                if arguments.is_empty() {
+                    return name;
+                }
+                // TYPE-3. Each argument as it is written, a type with its module.
+                let arguments = arguments.iter().map(|argument| match argument {
+                    Argument::Type(ty) => self.recorded_name(ty),
+                    argument => argument.to_string(),
+                });
+                format!("{name}<{}>", arguments.collect::<Vec<_>>().join(", "))
+            }
+            Type::Nullable(of) => format!("{}?", self.recorded_name(of)),
+            Type::Atomic(of) => format!("atomic<{}>", self.recorded_name(of)),
+            Type::Set(member) => format!("set<{}>", self.recorded_name(member)),
+            Type::Dict { key, value } => {
+                let [key, value] = [key, value].map(|ty| self.recorded_name(ty));
+                format!("dict<{key}, {value}>")
             }
             Type::Tuple(positions) => {
                 let positions = positions.iter();
                 let positions: Vec<_> = positions.map(|ty| self.recorded_name(ty)).collect();
                 format!("tuple<{}>", positions.join(", "))
             }
-            Type::List { element, .. } => {
-                let length = self.parts_of(ty).len();
-                format!("list<{}, {length}>", self.recorded_name(element))
+            Type::List { element, size } => {
+                let element = self.recorded_name(element);
+                match length(size.as_ref()) {
+                    Some(length) => format!("list<{element}, {length}>"),
+                    None => format!("list<{element}>"),
+                }
             }
             ty => ty.to_string(),
         }
@@ -1267,27 +1491,46 @@ impl Writer<'_> {
         }
     }
 
+    /// The type of the field or the position at `place` of `ty`.
+    fn part_type(&self, ty: &Type, place: usize) -> Option<Type> {
+        match ty {
+            Type::Tuple(positions) => positions.get(place).cloned(),
+            Type::List { element, .. } => Some((**element).clone()),
+            ty => {
+                let fields = fields_of(self.lowered.program, ty)?;
+                fields.into_iter().nth(place).map(|(_, ty)| ty)
+            }
+        }
+    }
+
     /// A literal of a trace.
     fn leaf(&mut self, leaf: &Leaf<'_>, at: Location) -> String {
         match leaf {
             Leaf::Simple(value) => self.value(Some(*value), at),
             Leaf::Text(text) => format!("{text:?}.into()"),
+            Leaf::Written(value) => self.held_literal(value),
+            Leaf::Nullable(value) => self.nullable_cell(value),
+            Leaf::LeftOut => "None".to_owned(),
         }
     }
 
-    /// The replay of the composite `ty`, to which `path` leads in the trace's.
+    /// The replay of the composite `ty`, to which `path` leads in the trace's. `position` says
+    /// that it lies in a tuple or a list, where a struct is its wires.
     fn replayed(
         &mut self,
-        ty: &Type,
-        at: Location,
+        (ty, at): (&Type, Location),
         path: &mut Vec<String>,
         published: &Columns<'_>,
+        position: bool,
     ) -> String {
         // Paths with the same prefix are adjacent in the ordered map.
         let first = published.range(path.clone()..).next();
-        let structure = struct_of(ty).is_some();
+        let structure = struct_of(ty).is_some() && !position;
         if !first.is_some_and(|(of, _)| of.starts_with(path)) {
-            return if structure {
+            let shape = Shape::of(self.lowered.program, ty).filter(|_| position);
+            return if let Some(shape) = shape {
+                silent_wires(&shape)
+            } else if structure {
                 self.silent_struct(ty, at)
             } else {
                 self.silent(ty, at)
@@ -1304,9 +1547,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name.clone());
-            let from = if scalar_type(&ty).is_none() {
-                self.replayed(&ty, at, path, published)
-            } else {
+            let from = if let Some(leaf) = leaf_type(&ty) {
                 let mut cells = Vec::new();
                 if let Some(column) = published.get(path) {
                     for (time, leaf) in column {
@@ -1314,16 +1555,17 @@ impl Writer<'_> {
                         cells.push(format!("({time}, {value})"));
                     }
                 }
-                let leaf = self.scalar(&ty, at);
                 format!("wiring.replay::<{leaf}>(vec![{}])", cells.join(", "))
+            } else {
+                self.replayed((&ty, at), path, published, !structure)
             };
             path.pop();
             parts.push((name, from));
         }
         let wires = parts.iter().map(|(_, from)| from.clone());
         match ty {
-            Type::Tuple(_) => together(wires),
             Type::List { .. } => format!("[{}]", wires.collect::<Vec<_>>().join(", ")),
+            _ if !structure => together(wires),
             _ => {
                 let mut fields = String::new();
                 for (name, from) in &parts {
@@ -1332,6 +1574,41 @@ impl Writer<'_> {
                 format!("{WIRE}::new({struct_type}, [{fields}])")
             }
         }
+    }
+}
+
+/// The length of a list with this size, where its type has one.
+fn length(size: Option<&hgl_analyser::Constant>) -> Option<usize> {
+    match &fixed_list_size(size)?.value {
+        ConstantValue::Int(length) => usize::try_from(*length).ok(),
+        _ => None,
+    }
+}
+
+/// EXPR-7. The place of `index` in a list of this length, from its end where that is below
+/// zero.
+fn placed(length: usize, index: i64) -> Result<usize, &'static str> {
+    let length = i64::try_from(length).unwrap_or(i64::MAX);
+    let place = if index < 0 { index + length } else { index };
+    let place = Some(place).filter(|place| (0..length).contains(place));
+    let place = place.and_then(|place| usize::try_from(place).ok());
+    place.ok_or("a part of a connection at an index outside the list")
+}
+
+/// Whether the text of an ordinary value of `ty` is written here. A `bytes` has none of its
+/// own yet.
+fn told(program: &Program, ty: &Type) -> bool {
+    let of = |ty: &Type| told(program, ty);
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Set(inner) => of(inner),
+        Type::List { element, .. } => of(element),
+        Type::Dict { key, value } => of(key) && of(value),
+        Type::Tuple(positions) => positions.iter().all(of),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => fields_of(program, ty).is_some_and(|fields| fields.iter().all(|(_, field)| of(field))),
+        ty => leaf_type(ty).is_some_and(|name| name != super::CMP),
     }
 }
 
@@ -1376,7 +1653,9 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 /// TIME-9: the wires of a composite whose parts never tick.
 pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
-        Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
+        Shape::Leaf(_) | Shape::Nullable(_) => {
+            format!("wiring.replay::<{}>(vec![])", shape.value())
+        }
         Shape::Members(members) => together(members.iter().map(silent_wires)),
         // The length is written, as a `default` that no value reaches drops what it
         // returns, and then nothing else says it.

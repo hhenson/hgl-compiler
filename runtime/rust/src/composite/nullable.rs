@@ -87,7 +87,7 @@ pub fn read_or_null<P: EntryParts>(
 
 /// `all_valid(input)` (TIME-9): a null is all valid.
 pub fn all_valid_or_null<V: Seen>(views: &Both<In<'_, bool>, V>) -> bool {
-    In::valid(views.first) || views.rest.all_valid()
+    In::valid(views.first) || super::all_valid(&views.rest)
 }
 
 /// TST-5, TST-16. The [`PartsRecord`] of a nullable: a null, or what its V published.
@@ -175,6 +175,7 @@ mod tests {
     use crate::common::composites::{Quote, quote};
     use crate::composite::InPlace;
     use crate::memory::Stamped;
+    use crate::piece::Cx;
     use crate::views::{Out, Time};
 
     /// What a reader finds after `change` at `now`: whether it is modified, holds a null,
@@ -184,7 +185,7 @@ mod tests {
         now: Time,
         change: NullChange<Quote>,
     ) -> (bool, Option<bool>, bool, bool) {
-        Out::new(place, now).change_parts(change);
+        Out::new(place, now).change_parts(change, &mut Cx::ending(now));
         let whole = In::new(place, now);
         let views = OrNull::<Quote>::views(Some(&place.inside().0), whole);
         (
@@ -217,6 +218,30 @@ mod tests {
         let nothing = present::<Quote>(Both::default());
         assert_eq!(seen(place, 6, nothing), (false, None, false, false));
     }
+
+    /// TIME-9: a part that is optional is not asked, but the whole is not all valid before it
+    /// holds a null or a V.
+    #[test]
+    fn nothing_is_not_all_valid() {
+        type Note = Both<Leaf<Option<i64>>, ()>;
+        let mut place = Stamped::never(InPlace::<OrNull<Note>>::default());
+        let mut asked = |now, change: Option<NullChange<Note>>| {
+            if let Some(change) = change {
+                Out::new(&mut place, now).change_parts(change, &mut Cx::ending(now));
+            }
+            let views = OrNull::<Note>::views(Some(&place.inside().0), In::new(&place, now));
+            (all_valid_or_null(&views), is_null(&views))
+        };
+        assert_eq!(asked(1, None), (false, None));
+        assert_eq!(asked(2, Some(null::<Note>())), (true, Some(true)));
+        let note = Both {
+            first: None,
+            rest: (),
+        };
+        let given = given_or_null::<Note>(Some(note));
+        assert_eq!(asked(3, Some(given)), (true, Some(false)));
+    }
+
     /// What the output holds: nothing, a null, or its bid and its ask.
     type Held = (Option<bool>, Option<i64>, Option<i64>);
 
@@ -228,7 +253,8 @@ mod tests {
     ) -> Held {
         let whole = In::new(input, now);
         let views = OrNull::<Quote>::views(Some(&input.inside().0), whole);
-        Out::new(output, now).change_parts(forwarded_or_null::<Quote>(&views));
+        Out::new(output, now)
+            .change_parts(forwarded_or_null::<Quote>(&views), &mut Cx::ending(now));
         let whole = In::new(output, now);
         let views = OrNull::<Quote>::views(Some(&output.inside().0), whole);
         let [bid, ask] = [views.rest.first, views.rest.rest.first];

@@ -31,7 +31,7 @@ lowering: partial
 
 hgraph: partial
 
-- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `demo.passed_windows`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233).
@@ -54,7 +54,14 @@ hgraph: partial
   are made: each place is written once.
 - A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
   This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
-- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where an evaluation can hold the entry's writes (#4702, #5198): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, of a part of an entry, and of an entry that is or holds a growing list or a window (#2026).
+- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1).
+- Where the evaluation can hold the writes, a read of `out["a"]` or `out["a"]["b"]`
+  sees the latest write or retained entry (#4702, #5198). A missing or removed key
+  fails with `value.unset_read`.
+- A field of such an entry sees the writes so far, including a delta, or its retained
+  value even with a sibling unset (#5360, `demo.out_entry_fields`).
+- Left: reads of a list result's element, `out[0]`, and of a dictionary entry
+  that is or holds a growing list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
@@ -138,6 +145,9 @@ hgl-rust: partial
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that
   writes `out` still selects from the list read before that write (EXPR-2, #4524).
+- A window input passed on, by its name or by a `let` of it, gives its arrival to the result. A wake with no
+  arrival, as where a value only leaves it, writes nothing (TYPE-11, #5252).
+  Left: a window that is a field or an entry, as no connection of a struct or a dictionary holds one (#5316).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

@@ -8,7 +8,9 @@ analyser: done
 
 analyser: partial
 
-- The candidate is admitted where the value operations it requires exist for the operands' one type, asked of T for a `T?` (GEN-16). It converts nothing.
+- The candidate requires the value operations for the operands' common type.
+  For `T?`, `atomic<T>` or `atomic<T?>` it asks for them on `T` (GEN-16).
+  It converts nothing.
 - Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## TADD-3

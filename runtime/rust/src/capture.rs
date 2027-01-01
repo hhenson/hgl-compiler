@@ -22,7 +22,11 @@ pub(crate) struct Host<V: BranchResult> {
     pub(crate) plan: Plan,
     pub(crate) result: Option<V::Links>,
     pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
+    /// How many readers the error has.
     pub(crate) errors: usize,
+    /// Whether the readers of each part of the value have a list of their own, before
+    /// that of the error: see `part_readers` of the plan.
+    pub(crate) grouped: bool,
     pub(crate) splitters: usize,
 }
 
@@ -188,7 +192,7 @@ impl<V: BranchResult> Host<V> {
         } else if news != News::None {
             cx.record(self.at.link(), news);
         }
-        let mut first = self.errors;
+        let mut failed = false;
         match walked {
             Ok(Walked::Waits) => return Flow::Waits,
             Ok(Walked::Done) => state.wakes.pending = self.next(part),
@@ -204,20 +208,38 @@ impl<V: BranchResult> Host<V> {
                 error.mesh_result(&host, self.at.second());
                 error.write(CapturedError::caught(failure, now));
                 cx.record(self.at.second(), News::Value);
-                first = 0;
+                failed = true;
             }
         }
         state.wakes.after(now + 1, cx);
+        match self.hearing(readers, news, failed) {
+            [] => Flow::Idle,
+            heard => Flow::Ran(heard),
+        }
+    }
+
+    /// ERR-8, TIME-3. The readers of the value that hear such news, and those of the
+    /// error where the part `failed`.
+    fn hearing<'p>(&self, readers: &'p [u32], news: News, failed: bool) -> &'p [u32] {
+        if self.grouped {
+            // The list of the error has two numbers before its readers, and is left out
+            // where it has none. Parts have no keys.
+            let errors = readers.len() - self.errors;
+            let values = if self.errors == 0 { errors } else { errors - 2 };
+            return match (news, failed) {
+                (News::None | News::Keys, false) => &[],
+                (News::None | News::Keys, true) => &readers[errors..],
+                (News::Value, false) => &readers[..values],
+                (News::Value, true) => readers,
+            };
+        }
+        let first = if failed { 0 } else { self.errors };
         let end = match news {
             News::None => self.errors,
             News::Keys => self.errors + self.splitters,
             News::Value => readers.len(),
         };
-        if end == first {
-            Flow::Idle
-        } else {
-            Flow::Ran(&readers[first..end])
-        }
+        &readers[first..end]
     }
 }
 

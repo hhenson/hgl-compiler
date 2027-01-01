@@ -108,7 +108,9 @@ impl Writer<'_> {
                 self.null_views(local)
             )
         };
-        Some(self.take(read, "value.unset_read", at))
+        let read = self.take(read, "value.unset_read", at);
+        // TYPE-10. A list in a struct has another form in value code.
+        Some(self.to_ordinary(&self.bindings[local].ty, read))
     }
 
     /// TIME-9. The statement that fails a read of the part `of` of a nullable where that
@@ -215,12 +217,14 @@ impl Writer<'_> {
             let change = self.entry_change(shape, held, depth);
             format!("{PATH}::present::<{places}>({change})")
         } else {
-            let ty = self.node.and_then(|node| node.output.as_ref());
-            let Some(repr) = ty.and_then(|output| self.repr(&output.ty)) else {
+            let output = self.node.and_then(|node| node.output.as_ref());
+            let form = output.and_then(|output| Some((&output.ty, self.repr(&output.ty)?)));
+            let Some((ty, repr)) = form else {
                 let what = format!("a value of the type `{}` as the result", value.ty);
                 return self.missing(value.at, what);
             };
             let from = self.fitted(value, Some(&repr), depth);
+            let from = self.to_engine(ty, from);
             format!("{PATH}::given_or_null::<{places}>({from})")
         };
         let (tab, site) = (indent(depth), place(self.lowered, self.module, at));

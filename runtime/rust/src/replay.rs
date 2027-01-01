@@ -39,13 +39,13 @@ impl<T> Cells<T> {
 /// whole, and an edit of a set or a dictionary changes what is there (CEVAL-2).
 /// It is `pub` only because [`Collection`] names it.
 pub trait Publishes<T>: Stored {
-    /// Publishes it.
+    /// Publishes it. An output with parts tells `cx` which of them changed (TIME-3).
     #[doc(hidden)]
-    fn publish(&self, out: &mut Out<'_, T>, at: Place) -> Result<(), Fault>;
+    fn publish(&self, out: &mut Out<'_, T>, at: Place, cx: &mut Cx<'_>) -> Result<(), Fault>;
 }
 
 impl<T: Stored + Clone> Publishes<T> for T {
-    fn publish(&self, out: &mut Out<'_, T>, _: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, T>, _: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         out.write(self.clone());
         Ok(())
     }
@@ -108,7 +108,7 @@ impl<T: Stored + Default, C: Publishes<T>> Piece for Replay<T, C> {
         // It may be walked again at one time, and then nothing is due.
         if self.wakes.delivered() {
             let (time, value) = &cells.0[self.next];
-            value.publish(out, Self::DESC.at)?;
+            value.publish(out, Self::DESC.at, cx)?;
             self.next += 1;
             self.wake_after(cells, cx.now(), *time);
         }
@@ -135,8 +135,13 @@ registered! {
 }
 
 impl<P: EntryParts> Publishes<InPlace<P>> for PartsEdit<P> {
-    fn publish(&self, out: &mut Out<'_, InPlace<P>>, _: Place) -> Result<(), Fault> {
-        out.change_parts(self.0.clone());
+    fn publish(
+        &self,
+        out: &mut Out<'_, InPlace<P>>,
+        _: Place,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.change_parts(self.0.clone(), cx);
         Ok(())
     }
 }
@@ -216,6 +221,7 @@ impl<T: Stored + Clone, const MAX: usize, const MIN: usize>
         &self,
         out: &mut Out<'_, crate::window::CountWindow<T, MAX, MIN>>,
         _: Place,
+        _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         out.arrive(self.clone());
         Ok(())

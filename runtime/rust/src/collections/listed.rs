@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use super::{changed, dict_literal, holding, same_entries, same_members, set_literal};
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::Dict;
@@ -62,7 +62,12 @@ registered! {
 }
 
 impl<V: Stored + Clone> Publishes<Dict<i64, V>> for ListEdit<V> {
-    fn publish(&self, out: &mut Out<'_, Dict<i64, V>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<i64, V>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(elements) => out.replace_positions(elements.clone(), at),
             Self::Delta(delta) => out.apply_positions(delta.clone(), at),
@@ -179,7 +184,8 @@ mod tests {
     };
 
     fn cycle(list: &mut Stamped<Dict<i64, i64>>, now: Time, edit: &ListEdit<i64>) -> String {
-        edit.publish(&mut Evaluation::new(list, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(list, now), AT, &mut Cx::ending(now))
+            .unwrap();
         let record = ListRecord::observe(In::new(list, now), true);
         record.map_or_else(String::new, |record| record.to_text())
     }

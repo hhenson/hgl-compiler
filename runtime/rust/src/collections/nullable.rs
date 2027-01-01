@@ -11,7 +11,7 @@
 
 use super::{DictRecord, ListRecord, Record, SetRecord, holding};
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
@@ -107,10 +107,10 @@ registered! {
 }
 
 impl<T: Nullable, E: Publishes<T>> Publishes<T> for NullEdit<E> {
-    fn publish(&self, out: &mut Out<'_, T>, at: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, T>, at: Place, cx: &mut Cx<'_>) -> Result<(), Fault> {
         match self {
             Self::Null => out.publish_null(at),
-            Self::Held(edit) => out.publish_present(|out| edit.publish(out, at)),
+            Self::Held(edit) => out.publish_present(|out| edit.publish(out, at, cx)),
         }
     }
 }
@@ -258,7 +258,8 @@ mod tests {
         now: Time,
         edit: &NullEdit<E>,
     ) -> String {
-        edit.publish(&mut Evaluation::new(place, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(place, now), AT, &mut Cx::ending(now))
+            .unwrap();
         let record = NullRecord::<R>::observe(In::new(place, now), true);
         record.map_or_else(String::new, |record| record.to_text())
     }
@@ -311,7 +312,7 @@ mod tests {
     ) -> (bool, Option<bool>) {
         let mut out = Evaluation::new(place, now);
         for edit in edits {
-            edit.publish(&mut out, AT).unwrap();
+            edit.publish(&mut out, AT, &mut Cx::ending(now)).unwrap();
         }
         drop(out);
         let view = In::new(place, now);
@@ -356,7 +357,8 @@ mod tests {
         };
         let mut out = Evaluation::new(&mut list, 2);
         out.publish_null(AT).unwrap();
-        let refused = NullEdit::Held(ListEdit::Delta(before)).publish(&mut out, AT);
+        let refused =
+            NullEdit::Held(ListEdit::Delta(before)).publish(&mut out, AT, &mut Cx::ending(2));
         assert_eq!(refused.unwrap_err().code, "value.index_out_of_range");
         drop(out);
         let view = In::new(&list, 2);

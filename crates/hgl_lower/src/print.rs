@@ -881,7 +881,7 @@ impl<'a> Printer<'a> {
                 let by = match by {
                     Follow::Position => "position".to_string(),
                     Follow::Offset(ty) => format!("offset {}", self.ty(ty)),
-                    Follow::Key => "key".to_string(),
+                    Follow::Key(_) => "key".to_string(),
                 };
                 format!("followed {by} {} {}", self.result(line, key), at(*from))
             }

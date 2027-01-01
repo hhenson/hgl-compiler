@@ -17,13 +17,12 @@ use std::marker::PhantomData;
 use super::parts::Nth;
 use super::{PartWires, Wire, Wiring};
 use crate::branch::Single;
-use crate::composite::{EntryParts, Group, InPlace};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{In, Out, Stamped, Stored};
-use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, WithKeys};
+use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, Published, WithKeys};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
-use crate::types::Value;
 use crate::views::Edited;
 
 /// A node of this file, for reports.
@@ -74,7 +73,7 @@ impl Wiring {
     }
 
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
-    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Value>(
+    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
         entry: Wire<InPlace<P>>,
         nth: u32,
@@ -142,7 +141,7 @@ registered! {
     [P: EntryParts, T: Stored] OwnLeaf<P, T> { Self(of) }
 }
 
-impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
+impl<P: EntryParts, T: Stored + Default + Clone> Piece for OwnLeaf<P, T> {
     const DESC: &'static NodeDesc = &desc("entry part");
     type Consts = Nth;
     type In = (ByLeaf<P>,);
@@ -180,7 +179,8 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
     }
 }
 
-/// The parts of a member's result as one output ([`Wiring::owned_parts`]).
+/// The parts of a member's result as one output ([`Wiring::owned_parts`]). It publishes
+/// those alone that were published or lost on this walk (TIME-3).
 struct Gathered<P>(PhantomData<fn(P) -> P>);
 
 registered! {
@@ -190,7 +190,7 @@ registered! {
 impl<P: EntryParts> Piece for Gathered<P> {
     const DESC: &'static NodeDesc = &desc("result");
     type Consts = ();
-    type In = (Group<P>,);
+    type In = (Published<P>,);
     type Out = InPlace<P>;
 
     fn init((): &()) -> Result<Self, Fault> {
@@ -200,11 +200,11 @@ impl<P: EntryParts> Piece for Gathered<P> {
     fn run(
         &mut self,
         (): &(),
-        (parts,): (P::Views<'_>,),
+        (change,): (P::Change,),
         out: &mut Out<'_, InPlace<P>>,
-        _: &mut Cx<'_>,
+        cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        out.change_parts(P::moved(&parts));
+        out.change_parts(change, cx);
         Ok(())
     }
 }

@@ -1,0 +1,25 @@
+module demo.library_enums
+
+# TYPE-7: each enum of core that the runtime library declares. The C++ names
+# the library's, `::hglrt::ByteOrder`, as the type and for the member.
+const fn byte_order() -> ByteOrder => .little
+const fn closed_ends() -> ClosedEnds => .both
+const fn outcome() -> CmpResult => .greater
+const fn invalid_policy() -> InvalidPolicy => .fail
+const fn log_level() -> LogLevel => .warning
+const fn rounding() -> Rounding => .half_even
+const fn stream() -> Stream => .err
+const fn zero_policy() -> ZeroPolicy => .nan
+const fn status() -> channel_status => .connected
+
+test each_enum_is_the_librarys {
+    assert convert<str>(byte_order()) == "little"
+    assert convert<str>(closed_ends()) == "both"
+    assert convert<str>(outcome()) == "greater"
+    assert convert<str>(invalid_policy()) == "fail"
+    assert convert<str>(log_level()) == "warning"
+    assert convert<str>(rounding()) == "half_even"
+    assert convert<str>(stream()) == "err"
+    assert convert<str>(zero_policy()) == "nan"
+    assert convert<str>(status()) == "connected"
+}

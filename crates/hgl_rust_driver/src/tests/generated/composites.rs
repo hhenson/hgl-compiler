@@ -66,6 +66,38 @@ test a_position { assert eval published([[1], null, [2]]) == [true, false, true]
     record(directory.path(), &[("m.hgl", source)]);
 }
 
+/// TYPE-9, TYPE-10, TYPE-14, TIME-9: the nullable of a struct that holds a list and a nullable,
+/// written, read whole and by its parts.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_nullable_struct_holds_a_list_and_a_nullable() {
+    let source = "module m
+struct Book {
+    levels: list<i64, 2>
+    note: str?
+}
+fn made(x: i64) -> Book? {
+    when {
+        if x < 0 { return null }
+        return Book(levels: [x, x + 1], note: null)
+    }
+}
+const fn second(book: Book) -> i64 => book.levels[1]
+fn depth(book: Book?) -> i64 {
+    when all_valid(book) { if book == null { return -1 } else { return second(book) } }
+}
+fn bare(book: Book?) -> bool { when all_valid(book) { if book != null { return book.note == null } } }
+fn deep(x: i64) -> i64 => depth(made(x))
+fn noted(x: i64) -> bool => bare(made(x))
+test a_book {
+    assert eval deep([1, -1, 3]) == [2, -1, 4]
+    assert eval noted([1, -1, 3]) == [true, _, true]
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
@@ -129,6 +161,22 @@ test runs {
          eval 34\ncell 0 5\ncell 1 8\nended\n\
          eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
     );
+}
+
+/// TYPE-3, TYPE-5, TYPE-9, CTRL-7, ERR-8, TIME-9a: a struct with a field of each kind as the
+/// result of a branch and of a `capture`, as an entry of a dictionary, and cast from its
+/// generic parent; a list of structs; and two applications of one struct in one graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn fields_of_each_kind_go_everywhere() {
+    // The check of changed fixtures reads this file, so what the analyser says of it is seen
+    // before the program is built.
+    let source = include_str!("../../../tests/goldens/composite_fields/composite_fields.hgl");
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 8]);
 }
 
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a

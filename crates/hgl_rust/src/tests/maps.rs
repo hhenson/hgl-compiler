@@ -68,6 +68,20 @@ fn a_function_written_in_place_takes_what_it_captures() {
     );
 }
 
+/// FN-14, CTRL-7: a branch in such a function brings a captured `let` into its own wiring.
+#[test]
+fn a_branch_in_a_function_written_in_place_brings_a_captured_let() {
+    let (text, said) = written(
+        "fn offset(xs: dict<str, i64>, c: bool, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    return map(fn(x: i64) => if c { x } else { x + k }, xs)
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["fn anonymous0(", "let k = wiring.outer(k);"]);
+}
+
 /// MAP-5: all literal joins take the same keys from one split dictionary.
 #[test]
 fn one_split_uses_its_own_keys_for_every_literal_join() {

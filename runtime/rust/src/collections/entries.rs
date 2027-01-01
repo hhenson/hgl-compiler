@@ -8,8 +8,8 @@
 use std::marker::PhantomData;
 
 use super::{DictDelta, Record, changed, dict_literal, holding, members_text, sorted};
-use crate::composite::{Described, EntryParts, InPlace, Moved, Names};
-use crate::piece::{Fault, Place};
+use crate::composite::{Described, EntryParts, InPlace, Moved, Names, Told};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
@@ -32,7 +32,12 @@ registered! {
 }
 
 impl<K: Key, P: EntryParts> Publishes<Dict<K, InPlace<P>>> for EntriesEdit<K, P> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, InPlace<P>>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, InPlace<P>>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace_wholes(entries.clone(), at),
             Self::Delta(delta) => out.change(delta.clone(), at),
@@ -140,7 +145,7 @@ fn entry_text<K: Value>(key: &K, entry: &str) -> String {
 
 fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Value)], names: &Names) -> String {
     let entries = entries.iter();
-    let texts = entries.map(|(key, whole)| entry_text(key, &P::text(whole, names)));
+    let texts = entries.map(|(key, whole)| entry_text(key, &whole.told(names)));
     dict_literal(&sorted(texts.collect()))
 }
 
@@ -200,7 +205,8 @@ mod tests {
     }
 
     fn published(place: &mut Stamped<Book>, now: Time, edit: &EntriesEdit<i64, Quote>) -> Seen {
-        edit.publish(&mut Evaluation::new(place, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(place, now), AT, &mut Cx::ending(now))
+            .unwrap();
         Seen::observe(In::new(place, now), true).expect("it ticked")
     }
 
@@ -285,7 +291,7 @@ mod tests {
             ),
             given("delta<tuple<i64, i64>>()")
         );
-        assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
+        assert_eq!(quote(1, 2).told(&pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),
             given("delta<tuple<i64, i64>>(updated: (null, 2), removed: {0,})")
@@ -296,10 +302,7 @@ mod tests {
             kind: Kind::List,
             parts: &[("", NUMBER)],
         };
-        assert_eq!(
-            <Three as EntryParts>::text(&Row([1, 2, 3]), &list),
-            "[1, 2, 3]"
-        );
+        assert_eq!(Row([1_i64, 2, 3]).told(&list), "[1, 2, 3]");
         assert_eq!(
             <Three as EntryParts>::change_text(
                 &Row([Moved::Kept, Moved::Given(5), Moved::Lost]),

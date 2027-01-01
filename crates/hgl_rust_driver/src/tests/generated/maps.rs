@@ -245,6 +245,17 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     );
 }
 
+/// FN-14, CTRL-7: a branch in a function given to `map` or `reduce` takes a `let` of the
+/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_branch_takes_a_captured_let() {
+    let source =
+        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    let directory = scratch();
+    record(directory.path(), &[("review.branch_lets.hgl", source)]);
+}
+
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
 /// a source that counts (SOURCE-1), a division that `capture` takes (ERR-7) and the change of a
 /// list that grows (TYPE-16e).

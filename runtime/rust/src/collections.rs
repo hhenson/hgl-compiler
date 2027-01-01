@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
@@ -198,7 +198,7 @@ registered! {
 }
 
 impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
-    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         match self {
             Self::Whole(members) => out.replace(members.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),
@@ -207,7 +207,12 @@ impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
 }
 
 impl<K: Key, V: Stored + Clone> Publishes<Dict<K, V>> for DictEdit<K, V> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, V>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, V>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace(entries.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),
@@ -411,7 +416,7 @@ pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
 }
 
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn sorted(mut texts: Vec<String>) -> Vec<String> {
+pub(crate) fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
     texts
 }

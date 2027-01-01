@@ -27,7 +27,7 @@
 //! graph that a `map` gives and another one splits. A node and a trace have no form for
 //! one yet, nor is there one for a set or a growing list of anything but scalars.
 
-use hgl_analyser::{Program, Type};
+use hgl_analyser::{Program, Scalar, Type};
 
 use crate::composites::{self, Shape};
 use crate::graphs::{CMP, scalar_type};
@@ -165,6 +165,15 @@ fn gap(element: &str) -> &'static str {
 /// the engine's own, as an `Option`.
 pub(crate) fn listed_length(held: &str, element: &str) -> String {
     format!("{held}.listed_length({})", element == "f64")
+}
+
+/// COLL-7. Whether the engine can find two equal members or keys of a set or a dictionary of
+/// the type `ty` that is written out. It has no hash of an `f64`.
+pub(crate) fn hashed(ty: &Type) -> bool {
+    match ty {
+        Type::Set(key) | Type::Dict { key, .. } => **key != Type::Scalar(Scalar::F64),
+        _ => false,
+    }
 }
 
 /// TYPE-10. The Rust type of an element of `ty`, where that is a list of scalars that
