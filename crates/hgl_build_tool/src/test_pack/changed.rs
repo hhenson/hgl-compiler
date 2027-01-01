@@ -27,7 +27,10 @@ mod runner;
 
 pub(super) use crate_tests::case_limit;
 
-const LIMIT: Duration = Duration::from_secs(180);
+/// The limit of the step, within the ten minutes of `tests.toml`. It chooses no
+/// tests: the plan does that by count, and a planned test that the limit stops
+/// fails the step (#5598).
+const LIMIT: Duration = Duration::from_secs(480);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
@@ -40,6 +43,9 @@ enum Plan {
         cases: Vec<PlannedCase>,
         deferred_harnesses: Vec<String>,
         unexamined_harnesses: usize,
+        /// How many tests of changed crates the count left out.
+        #[serde(default)]
+        beyond_count: usize,
     },
 }
 
@@ -71,7 +77,7 @@ enum Group {
     /// Another test of a changed file.
     File,
     /// A test of the crate whose source changed (#5287), with its distance
-    /// from the change. It runs only in the time that the others leave.
+    /// from the change. It runs after the others, up to a count of tests.
     Crate(usize),
 }
 
@@ -602,6 +608,7 @@ fn pack_cases_for_diff(
     let changed = plan.partition_point(|case| case.group <= Group::File);
     let of_crates = plan.len() - changed;
     plan.truncate(changed.saturating_add(crate_limit));
+    let beyond_count = changed + of_crates - plan.len();
     println!(
         "Packed {changed} changed Rust test cases and {} of {of_crates} others of the changed crates in {:.2?}",
         plan.len() - changed,
@@ -612,6 +619,7 @@ fn pack_cases_for_diff(
         cases: plan,
         deferred_harnesses,
         unexamined_harnesses,
+        beyond_count,
     }
     .write(tree)
 }
@@ -824,33 +832,41 @@ fn record_stopped(
     })
 }
 
-/// Run exact cases from the plan and report the cases deferred at the deadline.
+/// Run exact cases from the plan. The step fails where there is no base, where
+/// a program's tests are not known, and where a planned case has no result.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
-    let plan = match Plan::read(&root.join("tree"))? {
+    let (plan, unlisted) = match Plan::read(&root.join("tree"))? {
         Plan::NoBase => {
-            println!("no base given: the change's own tests were not run");
-            return Ok(0);
+            return Err("no base given: the change's own tests were not run".into());
         }
         Plan::Compared {
             cases,
             deferred_harnesses,
             unexamined_harnesses,
+            beyond_count,
         } => {
             for harness in &deferred_harnesses {
-                println!("{harness}: its tests were not listed before the discovery deadline");
+                println!(
+                    "error: {harness}: its tests were not listed before the discovery deadline"
+                );
             }
             if unexamined_harnesses != 0 {
                 println!(
-                    "Discovery budget exhausted with {unexamined_harnesses} test programs unexamined"
+                    "error: discovery budget exhausted with {unexamined_harnesses} test programs unexamined"
                 );
             }
+            if beyond_count != 0 {
+                println!("Left out by count: {beyond_count} tests of the changed crates");
+            }
+            let unlisted = !deferred_harnesses.is_empty() || unexamined_harnesses != 0;
             if cases.is_empty() {
-                if deferred_harnesses.is_empty() && unexamined_harnesses == 0 {
+                if !unlisted {
                     println!("No changed Rust tests");
                 }
-                return Ok(0);
+                return Ok(u8::from(unlisted));
             }
-            cases
+            // The known cases still run, so that their failures show too.
+            (cases, unlisted)
         }
     };
     let jobs = step_jobs()?;
@@ -889,7 +905,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         start.elapsed()
     );
     write_deferred_edits(io::stdout(), &deferred_edits)?;
-    Ok(u8::from(failed))
+    Ok(u8::from(failed || unlisted))
 }
 
 /// Count and name the edited tests that the deadline left without a result.
@@ -1191,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_without_a_base_writes_a_skip_plan() -> Result<()> {
+    fn a_build_without_a_base_fails_the_step_with_its_reason() -> Result<()> {
         let root = tempfile::tempdir()?;
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
@@ -1203,7 +1219,32 @@ mod tests {
         pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
         assert_eq!(super::super::fixtures::run(&tree)?, 0);
-        assert_eq!(run(root.path(), &pack)?, 0);
+        let error = run(root.path(), &pack).unwrap_err().to_string();
+        assert!(error.starts_with("no base given"), "{error}");
+        Ok(())
+    }
+
+    /// #5598: a program whose tests are not known can hold a changed one.
+    #[test]
+    fn a_program_that_was_not_listed_fails_the_step() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        for (deferred, unexamined_harnesses, code) in [
+            (None, 0, 0),
+            (Some("sample".to_owned()), 0, 1),
+            (None, 1, 1),
+        ] {
+            Plan::Compared {
+                cases: Vec::new(),
+                deferred_harnesses: deferred.into_iter().collect(),
+                unexamined_harnesses,
+                beyond_count: 0,
+            }
+            .write(&tree)?;
+            assert_eq!(run(root.path(), &pack)?, code);
+        }
         Ok(())
     }
 
@@ -1224,6 +1265,7 @@ mod tests {
                 cases: Vec::new(),
                 deferred_harnesses: Vec::new(),
                 unexamined_harnesses: 0,
+                beyond_count: 0,
             }
         );
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -1279,7 +1321,8 @@ mod tests {
                 "test_pack::changed::fixture_second::new_case",
             ],
         );
-        assert!(!failed);
+        // The third case has no result.
+        assert!(failed);
         assert!(deferred_edits.is_empty());
 
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
@@ -1290,7 +1333,7 @@ mod tests {
             runner::run_cases(&cases, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
                 Ok(false.then_some(ran))
             })?;
-        assert!(!failed);
+        assert!(failed);
         assert_eq!(
             deferred_edits,
             [
@@ -1320,13 +1363,19 @@ mod tests {
         let plan = |paths: &[u8], limit| {
             let files = changed_files(paths, &source, |_| Ok(b"@@ -0,0 +1,6 @@\n".to_vec()))?;
             pack_cases_for_diff(&tree, &source, &pack, paths, &files, limit)?;
-            let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
+            let Plan::Compared {
+                cases,
+                beyond_count,
+                ..
+            } = Plan::read(&tree)?
+            else {
                 panic!("expected a compared plan");
             };
-            Ok::<_, Box<dyn std::error::Error>>(cases)
+            Ok::<_, Box<dyn std::error::Error>>((cases, beyond_count))
         };
         let changed = b"crates/hgl_build_tool/src/release/audit/paths.rs\0";
-        let all = plan(changed, usize::MAX)?;
+        let (all, left_out) = plan(changed, usize::MAX)?;
+        assert_eq!(left_out, 0);
         assert!(all.iter().all(|case| matches!(case.group, Group::Crate(_))));
         let near = |prefix: &str| {
             let (first, rest) =
@@ -1344,14 +1393,16 @@ mod tests {
                 .any(|case| case.name.ends_with("fixture::ignored"))
         );
 
-        assert_eq!(plan(changed, 3)?, all[..3]);
-        assert!(plan(changed, 0)?.is_empty());
+        let (nearest, left_out) = plan(changed, 3)?;
+        assert_eq!(nearest, all[..3]);
+        assert_eq!(left_out, all.len() - 3);
+        assert!(plan(changed, 0)?.0.is_empty());
 
         let edited = b"crates/hgl_build_tool/src/test_pack/changed/fixture_second.rs\0";
-        let tests_alone = plan(edited, 0)?;
+        let (tests_alone, _) = plan(edited, 0)?;
         assert_eq!(tests_alone.len(), 1);
-        assert_eq!(plan(edited, usize::MAX)?, tests_alone);
-        let both = plan(&[changed.as_slice(), edited].concat(), 2)?;
+        assert_eq!(plan(edited, usize::MAX)?.0, tests_alone);
+        let (both, _) = plan(&[changed.as_slice(), edited].concat(), 2)?;
         assert_eq!(both[..1], tests_alone);
         assert_eq!(both[1..], all[..2]);
         Ok(())
