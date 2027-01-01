@@ -1679,7 +1679,8 @@ impl Program {
     /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
     pub fn close_instances(&self) {
         let mut set = self.instance_set.borrow_mut();
-        let before = set.analysed.replace(set.instances.len());
+        let made = set.instances.len();
+        let before = set.analysed.replace(made);
         self.note_undo(|| {
             move |program: &Program| program.instance_set.borrow_mut().analysed = before
         });
