@@ -137,8 +137,8 @@ pub(crate) struct State<K> {
     walking: bool,
     /// Whether the result may have changed since step 4 ran.
     changed: bool,
-    /// Whether a dictionary ever had a value or a key. Before that the result
-    /// is not valid.
+    /// Whether this host has seen a value or key in a qualifying split.
+    /// Before that the result is not valid.
     begun: bool,
     /// Which dictionaries were there at the last turn.
     there: [bool; MOST_SPLITS],
@@ -565,7 +565,10 @@ impl<K: Key> Template<K> {
     fn gather_split(&self, turn: &mut Turn<'_, K>, split: usize) {
         // MAP-5. Without the first there is no set of keys to join to.
         let counts = self.join != Join::Left || split == 0;
-        if counts && !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
+        if counts
+            && !turn.own.begun
+            && turn.found[split].is_some_and(|dict| dict.has_value_or_keys())
+        {
             turn.own.begun = true;
             turn.own.changed = true;
         }

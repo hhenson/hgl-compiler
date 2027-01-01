@@ -3,6 +3,29 @@
 
 use super::*;
 
+/// END-4, CTRL-13, MAP-5, MAP-10. Run the SDK fixtures with the Rust target too.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn maps_wait_for_a_dictionary_on_both_targets() {
+    record(
+        scratch().path(),
+        &[
+            (
+                "demo.map_after_loss.hgl",
+                include_str!(
+                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
+                ),
+            ),
+            (
+                "demo.map_before_publication.hgl",
+                include_str!(
+                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
+                ),
+            ),
+        ],
+    );
+}
+
 /// The generated file of `module m`.
 const MODULE: &str = "crates/m/src/lib.rs";
 
