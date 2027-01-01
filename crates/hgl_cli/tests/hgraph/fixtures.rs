@@ -1,7 +1,7 @@
 //! Run whole directories of HGL tests on the native SDK. Each directory
 //! is one program, including its library modules and rejection cases.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use hgl_driver::case_results::CaseResult;
@@ -16,25 +16,108 @@ use super::{argument, hgl_in, scratch, sdk_named, text, write};
 /// and runs that file's cases alone, with the whole folder still its program.
 /// The packed runner sets it for a fixture that a change edits (#4478).
 const FILE: &str = "HGL_FIXTURE_FILE";
+/// Several selected paths, encoded with the platform path-list separator.
+const FILES: &str = "HGL_FIXTURE_FILES";
+/// Where the packed runner receives indices requiring individual harnesses.
+const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
 
 /// Run every case of the program in `root`.
 pub(super) fn run(root: &Path, integration: bool) {
     if sdk_named() {
-        run_cases(root, integration, None);
+        run_cases(root, integration, &[], &[]);
     }
 }
 
-/// Run a suite's folder, or the one file of it that [`FILE`] names.
+/// Run a suite's folder, or the files selected by the changed-fixture check.
 fn run_suite(root: &Path, integration: bool) {
-    let file = std::env::var_os(FILE).map(|file| root.join(file));
-    if sdk_named() {
-        run_cases(root, integration, file.as_deref());
+    if !sdk_named() {
+        return;
     }
+    if let Some(files) = std::env::var_os(FILES) {
+        let files: Vec<_> = std::env::split_paths(&files)
+            .map(|file| root.join(file))
+            .collect();
+        let paths: Vec<_> = files.iter().map(|file| file.as_path()).collect();
+        let isolated = std::env::var_os(ISOLATED).expect("batch isolation report path");
+        run_selected(root, integration, &paths, Path::new(&isolated));
+    } else if let Some(file) = std::env::var_os(FILE) {
+        let file = root.join(file);
+        run_file(root, integration, &file);
+    } else {
+        run_cases(root, integration, &[], &[]);
+    }
+}
+
+fn run_file(root: &Path, integration: bool, file: &Path) {
+    let names = test_names(root, file, integration);
+    run_cases(root, integration, &[file], &names);
+}
+
+/// TST-14, TST-17: list once, then run the union of the unambiguous names.
+/// Report isolated files before running the eligible prefix. The pack
+/// dispatches the remaining work starting with the first isolated file.
+fn run_selected(
+    root: &Path,
+    integration: bool,
+    paths: &[&Path],
+    isolated: &Path,
+) -> Vec<CaseResult> {
+    let names = list_cases(root, paths, integration).map_or_else(
+        |_| vec![None; paths.len()],
+        |rows| batch_names(paths, &rows),
+    );
+    let separate: Vec<_> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, names)| names.is_none().then_some(index))
+        .collect();
+    let prefix = separate.first().copied().unwrap_or(paths.len());
+    // Publish atomically so a deadline cannot expose a truncated report.
+    let mut report = tempfile::NamedTempFile::new_in(isolated.parent().unwrap()).unwrap();
+    serde_json::to_writer(report.as_file_mut(), &separate).unwrap();
+    report.persist_noclobber(isolated).unwrap();
+    if prefix == 0 {
+        Vec::new()
+    } else {
+        let union: Vec<_> = names.into_iter().take(prefix).flatten().flatten().collect();
+        run_cases(root, integration, &paths[..prefix], &union)
+    }
+}
+
+/// Find files whose listing has unique name selectors for every row.
+/// A declaration rejection uses its location instead of a test identity.
+fn batch_names(paths: &[&Path], rows: &[CaseResult]) -> Vec<Option<Vec<String>>> {
+    let mut counts = HashMap::new();
+    for row in rows {
+        *counts.entry(identity(row)).or_insert(0) += 1;
+    }
+    paths
+        .iter()
+        .map(|file| {
+            let shown = file.to_string_lossy();
+            let rejections = rejection_names(file);
+            let names = rows
+                .iter()
+                .filter(|row| row.site.place.file == shown)
+                .map(|row| {
+                    let name = identity(row);
+                    (counts[&name] == 1
+                        && (row.kind == CaseKind::Executable || rejections.contains(&name)))
+                    .then_some(name)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (!names.is_empty()).then_some(names)
+        })
+        .collect()
+}
+
+fn identity(case: &CaseResult) -> String {
+    format!("{}::{}", case.site.module, case.site.name)
 }
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one
 /// omitted entirely from an otherwise successful run.
-fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
+fn run_cases(root: &Path, integration: bool, only: &[&Path], names: &[String]) -> Vec<CaseResult> {
     let scratch = tempfile::tempdir().unwrap();
     let report = scratch.path().join("results.json");
     let mut args = vec![
@@ -48,13 +131,12 @@ fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
     if integration {
         args.push("--integration".to_owned());
     }
-    if let Some(file) = only {
+    for file in only {
         args.extend(["--test-path".to_owned(), argument(file)]);
-        // The path alone selects what runs. The names also keep the
-        // folder's other tests out of the native build.
-        for name in test_names(root, file, integration) {
-            args.extend(["--test".to_owned(), name]);
-        }
+    }
+    // The names keep the other files' tests out of the native build.
+    for name in names {
+        args.extend(["--test".to_owned(), name.clone()]);
     }
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let output = hgl_in(&args, &[], &[]);
@@ -64,7 +146,7 @@ fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &report, Suite::Native { integration }, only);
+    check_results(root, &report, Suite::Native { integration }, only)
 }
 
 /// What `--test` calls each case of `file` that a run of its suite selects:
@@ -72,39 +154,46 @@ fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
 /// examples. A declaration's expected error has no such name, and the path
 /// alone selects it.
 fn test_names(root: &Path, file: &Path, integration: bool) -> Vec<String> {
-    let listing = tempfile::tempdir().unwrap();
-    let report = listing.path().join("cases.json");
-    let (root, shown, json) = (argument(root), argument(file), argument(&report));
-    let mut args = vec!["test", &root, "--test-path", &shown];
-    args.extend(["--results-json", &json]);
-    if integration {
-        args.push("--integration");
-    }
-    // Without a target this lists the cases and builds nothing.
-    let output = hgl_in(&args, &[], &[]);
-    let rows = std::fs::read(&report).unwrap_or_else(|_| {
-        panic!("{}{}", text(&output.stdout), text(&output.stderr));
-    });
-    let cases: Vec<CaseResult> = serde_json::from_slice(&rows).unwrap();
+    let cases = list_cases(root, &[file], integration).unwrap_or_else(|error| panic!("{error}"));
+    let rejections = rejection_names(file);
+    cases
+        .iter()
+        .map(|case| (case.kind, identity(case)))
+        .filter(|(kind, name)| *kind == CaseKind::Executable || rejections.contains(name))
+        .map(|(_, name)| name)
+        .collect()
+}
+
+fn rejection_names(file: &Path) -> HashSet<String> {
     let parsed = parse_program_as_written(
         &[SourcePath::given(file.to_owned())],
         Default::default(),
         true,
     )
     .unwrap();
-    let rejections: HashSet<_> =
-        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
-            .into_iter()
-            .collect();
-    cases
+    hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
         .into_iter()
-        .map(|case| {
-            let name = format!("{}::{}", case.site.module, case.site.name);
-            (case.kind, name)
-        })
-        .filter(|(kind, name)| *kind == CaseKind::Executable || rejections.contains(name))
-        .map(|(_, name)| name)
         .collect()
+}
+
+/// List just the selected cases without building for the SDK. Rejection
+/// cases can fail this command and still have a complete listing.
+fn list_cases(root: &Path, paths: &[&Path], integration: bool) -> Result<Vec<CaseResult>, String> {
+    let listing = tempfile::tempdir().unwrap();
+    let report = listing.path().join("cases.json");
+    let (root, json) = (argument(root), argument(&report));
+    let files: Vec<_> = paths.iter().map(|path| argument(path)).collect();
+    let mut args = vec!["test", &root, "--results-json", &json];
+    for file in &files {
+        args.extend(["--test-path", file]);
+    }
+    if integration {
+        args.push("--integration");
+    }
+    let output = hgl_in(&args, &[], &[]);
+    let rows = std::fs::read(&report)
+        .map_err(|_| format!("{}{}", text(&output.stdout), text(&output.stderr)))?;
+    serde_json::from_slice(&rows).map_err(|error| error.to_string())
 }
 
 /// TST-14, TST-17, SDOC-9: the names of one file's cases, as its suite
@@ -186,7 +275,48 @@ fn a_fixture_runs_with_its_companions_and_without_their_cases() {
             "}\n",
         ),
     );
-    run_cases(&root, false, Some(Path::new(&file)));
+    run_file(&root, false, Path::new(&file));
+}
+
+/// TST-13 to TST-15: compare native execution results with the same
+/// executable cases run together and independently.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn batched_fixtures_match_their_single_runs() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("fixture-batch");
+    write(
+        &root,
+        "library.hgl",
+        "module demo.library\nexport const fn answer() -> i64 => 42\n",
+    );
+    let fixtures: Vec<_> = ["one", "two"].iter().map(|module| {
+        write(&root, &format!("{module}.hgl"), &format!(
+            "module demo.{module}\nuse demo.library::{{answer}}\ntest passes {{ assert answer() == 42 }}\n"
+        ))
+    }).collect();
+    let paths: Vec<_> = fixtures.iter().map(Path::new).collect();
+    let report = tempfile::tempdir().unwrap();
+    let isolated = report.path().join("isolated.json");
+    let batched = run_selected(&root, false, &paths, &isolated);
+    assert_eq!(batched.len(), 2);
+    assert_eq!(std::fs::read_to_string(isolated).unwrap(), "[]");
+    let singles = paths
+        .iter()
+        .flat_map(|file| {
+            let names = test_names(&root, file, false);
+            run_cases(&root, false, &[*file], &names)
+        })
+        .collect();
+    let rows = |cases: Vec<CaseResult>| {
+        cases
+            .into_iter()
+            .map(|row| ((row.kind, row.site.place), row.outcome))
+            .collect::<HashMap<_, _>>()
+    };
+    assert_eq!(rows(batched), rows(singles));
 }
 
 // Each folder has its own libtest name so the SDK pool can schedule
