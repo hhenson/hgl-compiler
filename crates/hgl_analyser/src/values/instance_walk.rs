@@ -15,6 +15,7 @@ use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::tables::BranchTables;
 use crate::values::type_queries::InstanceQueries;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -28,13 +29,14 @@ use super::law_calls::{LexicalLaws, callback_law, function_laws};
 use super::part_equalities::compared_by_parts;
 use super::requirements::branch_types::{self, InstanceBranches};
 use super::requirements::instances::{
-    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceRoot, Made, MakingPath,
-    PACK_GROWTH, PackShape, Parent, RepeatedCall, answered_in, applied_in, applies_arguments,
-    argument_fails, body_already_reported, computed, contains_location, emit_instance_report,
-    emit_label_report, given_in, has_generic_value_label, instance_key, made_arguments,
-    made_inputs, make_call, name_other_routes, packs_pass_on, passes_on, past_pack_growth_limit,
-    past_the_limit, place_packs, project_members, rejected_instance, report_instance_result_uses,
-    spread_call, substitution_exceeded,
+    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceFault, InstanceRoot,
+    Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ReportMark,
+    ToldPaths, answered_in, applied_in, applies_arguments, argument_fails, body_already_reported,
+    computed, contains_location, emit_instance_report, emit_label_report, given_in,
+    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call,
+    name_other_routes, packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit,
+    place_packs, project_members, rejected_instance, report_instance_result_uses, spread_call,
+    substitution_exceeded,
 };
 use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, rejected_call, required,
@@ -380,7 +382,8 @@ fn walk_instances(
         read,
     };
     let mut reports = WalkReports {
-        told: HashMap::new(),
+        told: HashSet::new(),
+        faults: Vec::new(),
         rejected_calls: InstanceCallRejections::default(),
         store_keys,
         diagnostics,
@@ -888,8 +891,9 @@ struct WalkReports<'a> {
     /// not told again for it: a call found inside a forwarding instance
     /// starts a walk of its own that its root's walk can repeat. So each
     /// instance a walk follows carries the root's calls not yet told it.
-    /// Each has the place of the call by which that walk came to the instance.
-    told: HashMap<(InstanceKey, Location), Location>,
+    told: HashSet<(InstanceKey, Location)>,
+    /// The instances that are reported, for the other routes to each (GEN-7p).
+    faults: Vec<InstanceFault>,
     /// The rejected calls, told after the last walk.
     rejected_calls: InstanceCallRejections,
     store_keys: StoreKeys<'a>,
@@ -905,17 +909,30 @@ struct RootWalk<'a> {
     /// Every call that makes the root.
     all_calls: &'a [InstanceRoot],
     /// Each instance this one makes followed once, by what it is: its
-    /// callee and its arguments, the root's own among them, with the place of
-    /// the call by which the walk came to it.
-    seen: HashMap<InstanceKey, Location>,
+    /// callee and its arguments, the root's own among them.
+    seen: HashSet<InstanceKey>,
     /// The other calls that make an instance already followed (GEN-7p).
     repeated: Vec<RepeatedCall>,
     waiting: std::collections::VecDeque<Waiting>,
     parents: Vec<Parent>,
     /// The pack shape of each of `parents` (GEN-13).
     shapes: Vec<PackShape>,
+    /// The instance of each of `parents`. An omitted default has none.
+    keys: Vec<Option<InstanceKey>>,
     /// How many instances of each declaration this one has made.
     followed: HashMap<(usize, usize), usize>,
+}
+
+impl RootWalk<'_> {
+    /// The routes of the walk beside the first to each instance (GEN-7p).
+    fn other_routes(&self) -> OtherRoutes<'_> {
+        OtherRoutes {
+            roots: self.all_calls,
+            parents: &self.parents,
+            keys: &self.keys,
+            repeated: &self.repeated,
+        }
+    }
 }
 
 /// One instance on the walk, and the root's calls it is judged for.
@@ -928,6 +945,10 @@ struct Visit<'a> {
     root_calls: &'a [InstanceRoot],
     /// Where each of `root_calls` is.
     from: &'a [Location],
+    /// What it is ([`instance_key`]).
+    key: &'a InstanceKey,
+    /// The paths its reports are given.
+    told: &'a RefCell<ToldPaths>,
 }
 
 /// One instance with its arguments in place, as its steps read it.
@@ -951,7 +972,7 @@ struct Placement<'a> {
 /// The calls among `calls`, places in `all_calls`, not yet told the
 /// instance of `key`.
 fn untold(
-    told: &HashMap<(InstanceKey, Location), Location>,
+    told: &HashSet<(InstanceKey, Location)>,
     key: &InstanceKey,
     calls: &[usize],
     all_calls: &[InstanceRoot],
@@ -959,7 +980,7 @@ fn untold(
     calls
         .iter()
         .copied()
-        .filter(|&call| !told.contains_key(&(key.clone(), all_calls[call].at)))
+        .filter(|&call| !told.contains(&(key.clone(), all_calls[call].at)))
         .collect::<Vec<_>>()
 }
 
@@ -1080,22 +1101,39 @@ impl InstanceWalk<'_> {
         }
         let mut walk = RootWalk {
             all_calls,
-            seen: HashMap::from([(root_key, root.at)]),
+            seen: HashSet::from([root_key]),
             repeated: Vec::new(),
             waiting: std::collections::VecDeque::from([(root, None, root_untold)]),
             parents: Vec::new(),
             shapes: Vec::new(),
+            keys: Vec::new(),
             followed: HashMap::new(),
         };
+        let mut before = ReportMark::at(all_calls, reports.diagnostics);
         while let Some(next) = walk.waiting.pop_front() {
-            if self.judge_instance(&mut walk, next, reports).is_break() {
+            let (parent, making) = (next.1, next.2.clone());
+            let told = RefCell::default();
+            let ended = self.judge_instance(&mut walk, next, &told, reports);
+            let told: ToldPaths = told.into_inner();
+            if !told.is_empty() {
+                let routes = walk.other_routes();
+                let callers: Vec<_> = (parent.into_iter())
+                    .flat_map(|parent| routes.keys_out(parent).cloned())
+                    .collect();
+                let roots: Vec<_> = making.iter().map(|&root| &all_calls[root]).collect();
+                let faults =
+                    InstanceFault::of(told, &callers, &roots, &before, reports.diagnostics);
+                reports.faults.extend(faults);
+                before = ReportMark::at(all_calls, reports.diagnostics);
+            }
+            if ended.is_break() {
                 break;
             }
         }
-        let (repeated, parents) = (&walk.repeated[..], &walk.parents[..]);
         name_other_routes(
             self.program,
-            (all_calls, parents, repeated),
+            &walk.other_routes(),
+            &mut reports.faults,
             &mut reports.rejected_calls,
             reports.diagnostics,
         );
@@ -1107,6 +1145,7 @@ impl InstanceWalk<'_> {
         &self,
         walk: &mut RootWalk<'_>,
         (made, parent, making): Waiting,
+        told: &RefCell<ToldPaths>,
         reports: &mut WalkReports<'_>,
     ) -> ControlFlow<()> {
         let program = self.program;
@@ -1121,11 +1160,9 @@ impl InstanceWalk<'_> {
             .collect();
         let from: Vec<_> = root_calls.iter().map(|call| call.at).collect();
         let key = instance_key(program, &made);
-        reports.told.extend(from.iter().map(|&at| {
-            // Each root call makes the root's instance at its own place.
-            let made_at = if parent.is_some() { made.at } else { at };
-            ((key.clone(), at), made_at)
-        }));
+        reports
+            .told
+            .extend(from.iter().map(|&at| (key.clone(), at)));
         let count = walk.followed.entry(made.callee).or_insert(0);
         *count += 1;
         if *count > INSTANCES {
@@ -1156,6 +1193,7 @@ impl InstanceWalk<'_> {
             from: &root_calls,
             parent,
             parents: &walk.parents,
+            told,
         };
         if chain.rejects_names(program, &generics, reports.diagnostics) {
             return ControlFlow::Continue(());
@@ -1243,6 +1281,8 @@ impl InstanceWalk<'_> {
             making: &making,
             root_calls: &root_calls,
             from: &from,
+            key: &key,
+            told,
         };
         if self.follow_calls(walk, visit, calls, reports) || exhausted {
             past_the_limit(&from, made.callee, program, reports.diagnostics);
@@ -1435,7 +1475,12 @@ impl InstanceWalk<'_> {
             );
         }
         if (rechecks.told || rechecks.resultless) && !rechecks.graph && !recheck_endpoints {
-            let paths = chain.paths(program, chain.from);
+            // A path is asked for only where there is something to report.
+            let paths = if body_reports.is_empty() {
+                Vec::new()
+            } else {
+                chain.paths(program, chain.from)
+            };
             for report in body_reports.as_slice() {
                 if rechecks.told && body_already_reported(diagnostics, report) {
                     continue;
@@ -1818,6 +1863,8 @@ impl InstanceWalk<'_> {
             making,
             root_calls,
             from,
+            key: made_key,
+            told,
         } = visit;
         let mut exhausted = false;
         let mut link = None;
@@ -1881,6 +1928,7 @@ impl InstanceWalk<'_> {
                     from: root_calls,
                     parent,
                     parents: &walk.parents,
+                    told,
                 };
                 if chain.rejects_application(
                     &mut typer,
@@ -1903,21 +1951,26 @@ impl InstanceWalk<'_> {
             program.record_call_fit(key.clone(), rejected);
             // GEN-7p: a call that makes an instance already followed for a
             // root call is another route to it, which its reports name too.
-            let followed = walk.seen.get(&key).copied();
-            let (mut child_calls, mut known) = (Vec::new(), Vec::new());
-            for &root in making {
-                let told = (reports.told).get(&(key.clone(), walk.all_calls[root].at));
-                match told.copied().or(followed) {
-                    Some(first) => known.push((root, first)),
-                    None => child_calls.push(root),
-                }
-            }
-            if child_calls.is_empty() && known.is_empty() {
+            if making.is_empty() {
                 continue;
             }
+            let child_calls = if walk.seen.contains(&key) {
+                Vec::new()
+            } else {
+                untold(&reports.told, &key, making, walk.all_calls)
+            };
+            let repeated: Vec<usize> = if child_calls.len() == making.len() {
+                Vec::new()
+            } else {
+                let followed: HashSet<_> = child_calls.iter().collect();
+                (making.iter().copied())
+                    .filter(|root| !followed.contains(root))
+                    .collect()
+            };
             let mut caller = *link.get_or_insert_with(|| {
                 let index = walk.parents.len();
                 walk.parents.push((made.making_call(program), parent));
+                walk.keys.push(Some(made_key.clone()));
                 index
             });
             if let Some(path) = via {
@@ -1927,22 +1980,24 @@ impl InstanceWalk<'_> {
                 for default in defaults.into_iter().rev() {
                     let index = walk.parents.len();
                     walk.parents.push((default.clone(), Some(caller)));
+                    walk.keys.push(None);
                     caller = index;
                 }
             }
             walk.shapes.resize(walk.parents.len(), shape);
-            if !known.is_empty() {
+            if !repeated.is_empty() {
                 walk.repeated.push(RepeatedCall {
+                    key: key.clone(),
                     callee,
                     generics: generics.clone(),
                     type_packs: type_packs.clone(),
                     at,
                     caller,
-                    known,
+                    roots: repeated,
                 });
             }
             if !child_calls.is_empty() {
-                walk.seen.insert(key, at);
+                walk.seen.insert(key);
                 walk.waiting.push_back((
                     Made {
                         rejected,

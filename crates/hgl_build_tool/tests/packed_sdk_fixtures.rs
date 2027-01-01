@@ -100,11 +100,11 @@ fn launch(root: &Path, limit: Duration) -> Output {
 }
 
 /// The limit comes from the environment. One of no seconds is over before
-/// the harness starts, so every fixture is left to the landing gate. The
+/// the harness starts, so every fixture fails the step (#5599). The
 /// unit tests of `sdk_fixtures.rs` move a clock of their own to the limit,
 /// and one of `children.rs` stops a real process group.
 #[test]
-fn a_limit_that_is_over_defers_every_fixture() {
+fn a_limit_that_is_over_fails_every_fixture() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let both = ["calls/a.hgl", "calls/b.hgl"];
@@ -112,11 +112,11 @@ fn a_limit_that_is_over_defers_every_fixture() {
     unpacked(&root, &both, &both, r#"echo "$@" >> "$STARTED""#);
     let output = launch(&root, Duration::ZERO);
     let log = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(!root.join("started").exists(), "{log}");
     for path in both {
-        let deferred = format!("not run here: {FIXTURES}/{path} (the step's time limit;");
-        assert!(log.contains(&deferred), "{log}");
+        let error = format!("error: {FIXTURES}/{path} did not run in the step's time limit");
+        assert!(log.contains(&error), "{log}");
     }
     assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
 }
@@ -199,22 +199,27 @@ fn a_stop_during_the_listing_stops_the_harness() {
     assert!(test_kill_process_group(harness).is_err());
 }
 
-/// Nothing after the landing gate would run the fixtures.
+/// #5599: without a comparison base the changed fixtures are not known, and
+/// a step that checked nothing must not pass.
 #[test]
-fn only_the_landing_gate_fails_without_a_base() {
+fn each_fixture_step_fails_without_a_base() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     unpacked(&root, &[], &[], "exit 1");
     let plan = root.join("tree/target/debug/changed-test-cases.json");
     fs::write(plan, r#""NoBase""#).unwrap();
     let ready = launch(&root, AMPLE);
-    assert!(ready.status.success(), "{ready:?}");
-    let log = String::from_utf8_lossy(&ready.stdout);
-    assert!(log.contains("no base given"), "{log}");
     let landing = launcher(&root, AMPLE).arg("--landing").output().unwrap();
-    assert_eq!(landing.status.code(), Some(1), "{landing:?}");
-    let log = String::from_utf8_lossy(&landing.stderr);
-    assert!(log.contains("no base given"), "{log}");
+    let check = Command::new(root.join("hgl-tests"))
+        .current_dir(&root)
+        .args(["packed", "check-fixtures"])
+        .output()
+        .unwrap();
+    for output in [ready, landing, check] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(log.contains("no base given"), "{log}");
+    }
 }
 
 /// The SDK's archive is missing here, so unpacking it would fail.

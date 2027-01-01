@@ -265,6 +265,17 @@ pub(in crate::values) struct InstanceChain<'a> {
     pub(in crate::values) from: &'a [InstanceRoot],
     pub(in crate::values) parent: Option<usize>,
     pub(in crate::values) parents: &'a [Parent],
+    /// The paths asked for to report the instance, for its other routes.
+    pub(in crate::values) told: &'a RefCell<ToldPaths>,
+}
+
+/// The paths that the reports of one instance were given (GEN-7p).
+#[derive(Default)]
+pub(in crate::values) struct ToldPaths {
+    /// The instance, once a report asked for a path.
+    key: Option<InstanceKey>,
+    /// One path for each outside call, from the instance out.
+    paths: Vec<Vec<MakingCall>>,
 }
 
 impl InstanceChain<'_> {
@@ -454,7 +465,8 @@ impl InstanceChain<'_> {
         }
     }
 
-    /// One path per supplying call, starting at the innermost instance.
+    /// One path per supplying call, starting at the innermost instance. Asked
+    /// for only to report the instance, and noted for its other routes.
     pub(in crate::values) fn paths<'a>(
         &self,
         program: &Program,
@@ -465,7 +477,8 @@ impl InstanceChain<'_> {
         let (root, inner) = path
             .split_last()
             .expect("the path contains its current call");
-        from.into_iter()
+        let paths: Vec<Vec<MakingCall>> = from
+            .into_iter()
             .map(|from| {
                 let mut path = inner.to_vec();
                 match &from.via {
@@ -477,7 +490,15 @@ impl InstanceChain<'_> {
                 }
                 path
             })
-            .collect()
+            .collect();
+        let mut told = self.told.borrow_mut();
+        (told.key).get_or_insert_with(|| instance_key(program, self.made));
+        for path in &paths {
+            if !told.paths.contains(path) {
+                told.paths.push(path.clone());
+            }
+        }
+        paths
     }
 }
 
@@ -583,16 +604,27 @@ pub(in crate::values) fn emit_instance_report(
 }
 
 /// CTRL-6, GEN-7p: [`emit_instance_report`] for a repeated `switch` label.
-/// Two instances that one call leads to can repeat the same label. That is
-/// one error, which names both routes (ERR-9).
+/// Two instances that one call leads to can reject the same written label.
+/// That is one error, which names both routes (ERR-9), and each earlier label
+/// that has its value: one can repeat another label than the other does.
 pub(in crate::values) fn emit_label_report(
     report: Diagnostic,
     paths: &[Vec<MakingCall>],
     diagnostics: &mut Diagnostics,
 ) {
     let untold = untold_paths(&report, paths, diagnostics);
-    for (here, calls) in at_outer_calls(&report, &untold, REJECTS_HERE) {
-        emit_once(here, calls.into_iter().flatten(), diagnostics);
+    for (mut here, calls) in at_outer_calls(&report, &untold, REJECTS_HERE) {
+        let told = |existing: &Diagnostic| told_at(existing, &report, here.primary);
+        if let Some(index) = diagnostics.as_slice().iter().position(told) {
+            let mut told = diagnostics.remove(index);
+            for label in here.related {
+                if !told.related.contains(&label) {
+                    told.related.push(label);
+                }
+            }
+            here = told;
+        }
+        diagnostics.emit(naming_instances(here, calls.into_iter().flatten()));
     }
 }
 
@@ -785,146 +817,233 @@ fn naming_instances<'c>(
     report
 }
 
+/// Whether `report` names each of `calls`, as [`naming_instances`] adds them.
+fn names_calls(report: &Diagnostic, calls: &[MakingCall]) -> bool {
+    calls.iter().all(|call| {
+        let message = format!("{MAKES_INSTANCE}{}`", call.instance);
+        call.at == report.primary && report.notes.contains(&message)
+            || (report.related.iter())
+                .any(|label| label.location == call.at && label.message == message)
+    })
+}
+
 /// A call that makes an instance which the walk follows from an earlier call:
 /// another route to it (GEN-7p).
 pub(in crate::values) struct RepeatedCall {
+    /// The instance. Its name does not tell it from every other one: two can
+    /// differ in a const input, an answer or the candidates in view.
+    pub(in crate::values) key: InstanceKey,
+    /// What the call makes an instance of.
     pub(in crate::values) callee: (usize, usize),
+    /// What it gives the generic parameters, for the instance's name.
     pub(in crate::values) generics: Vec<Argument>,
+    /// What it gives the type packs, for the instance's name.
     pub(in crate::values) type_packs: Vec<hir::TypePackArgument>,
+    /// Where the call is written.
     pub(in crate::values) at: Location,
     /// The place among the walk's parents of the instance that makes the call.
     pub(in crate::values) caller: usize,
-    /// The root calls that lead here, by place, each with where the earlier
-    /// call is that its reports name the instance at.
-    pub(in crate::values) known: Vec<(usize, Location)>,
+    /// The root calls, by place, for which the instance was followed already.
+    pub(in crate::values) roots: Vec<usize>,
+}
+
+/// An instance that is reported at one call outside every generic body.
+pub(in crate::values) struct InstanceFault {
+    key: InstanceKey,
+    /// The outside call.
+    outside: Location,
+    /// The first route, from the instance out.
+    path: Vec<MakingCall>,
+    /// The code and the message of each report of the instance there.
+    reports: Vec<(Code, String)>,
+    /// The instances on the routes that the reports name.
+    named: HashSet<InstanceKey>,
+}
+
+impl ToldPaths {
+    /// Whether no report of the instance asked for a path.
+    pub(in crate::values) fn is_empty(&self) -> bool {
+        self.key.is_none()
+    }
+}
+
+impl InstanceFault {
+    /// The faults of an instance that `told` reports gave, where `callers` are
+    /// the instances on its first route and `roots` the calls it is judged for.
+    /// `before` marks the reports there were before it was judged.
+    pub(in crate::values) fn of(
+        told: ToldPaths,
+        callers: &[InstanceKey],
+        roots: &[&InstanceRoot],
+        before: &HashSet<ReportMark>,
+        diagnostics: &Diagnostics,
+    ) -> Vec<Self> {
+        let Some(key) = told.key else {
+            return Vec::new();
+        };
+        let fault = |path: Vec<MakingCall>| {
+            let outside = path.last()?.at;
+            let naming: Vec<_> = (diagnostics.as_slice().iter())
+                .filter(|report| is_outside(report.primary, outside, roots.iter().copied()))
+                .filter(|report| names_calls(report, &path))
+                .collect();
+            let is_new = |report: &&&Diagnostic| !before.contains(&ReportMark::of(report));
+            let mut reports: Vec<_> = naming.iter().filter(is_new).copied().collect();
+            // A report that says no more than one before it is that one.
+            if reports.is_empty() {
+                reports = naming;
+            }
+            Some(Self {
+                key: key.clone(),
+                outside,
+                path,
+                reports: (reports.into_iter())
+                    .map(|report| (report.code.clone(), report.message.clone()))
+                    .collect(),
+                named: callers.iter().chain([&key]).cloned().collect(),
+            })
+        };
+        told.paths.into_iter().filter_map(fault).collect()
+    }
+
+    /// Whether `report` is one of this fault's.
+    fn tells<'r>(
+        &self,
+        report: &Diagnostic,
+        mut roots: impl Iterator<Item = &'r InstanceRoot>,
+    ) -> bool {
+        (self.reports.iter())
+            .any(|(code, message)| (code, message) == (&report.code, &report.message))
+            && is_outside(report.primary, self.outside, &mut roots)
+            && names_calls(report, &self.path)
+    }
+}
+
+/// Whether a report at `primary` is told at the outside call `outside`: there,
+/// or at the call of one of `roots` that it makes.
+fn is_outside<'r>(
+    primary: Location,
+    outside: Location,
+    mut roots: impl Iterator<Item = &'r InstanceRoot>,
+) -> bool {
+    primary == outside || roots.any(|root| root.at == primary && root.outermost() == outside)
+}
+
+/// What tells a report from itself with more routes added, and from most
+/// others, without a copy of it.
+#[derive(PartialEq, Eq, Hash)]
+pub(in crate::values) struct ReportMark {
+    code: Code,
+    primary: Location,
+    first: Option<Location>,
+    last: Option<Location>,
+    lengths: (usize, usize),
+}
+
+impl ReportMark {
+    /// The marks of the reports told at `roots`.
+    pub(in crate::values) fn at(
+        roots: &[InstanceRoot],
+        diagnostics: &Diagnostics,
+    ) -> HashSet<Self> {
+        if diagnostics.is_empty() {
+            return HashSet::new();
+        }
+        let places: HashSet<Location> = roots
+            .iter()
+            .flat_map(|root| [root.at, root.outermost()])
+            .collect();
+        (diagnostics.as_slice().iter())
+            .filter(|report| places.contains(&report.primary))
+            .map(Self::of)
+            .collect()
+    }
+
+    /// The mark of `report`.
+    fn of(report: &Diagnostic) -> Self {
+        Self {
+            code: report.code.clone(),
+            primary: report.primary,
+            first: report.related.first().map(|label| label.location),
+            last: report.related.last().map(|label| label.location),
+            lengths: (report.related.len(), report.notes.len()),
+        }
+    }
 }
 
 /// GEN-7p, condition 3, ERR-9: an instance is judged once, for the first call
-/// that makes it. Adds the other routes to what is reported at the `roots` of
-/// one walk, `repeated` being the calls that begin them and `parents` the
-/// walk's. They are added after the walk, since a longer route can reach an
+/// that makes it. Adds the other routes of one walk to what `faults` are
+/// reported. They are added after the walk, since a longer route can reach an
 /// instance that is judged already.
 pub(in crate::values) fn name_other_routes(
     program: &Program,
-    (roots, parents, repeated): (&[InstanceRoot], &[Parent], &[RepeatedCall]),
+    routes: &OtherRoutes<'_>,
+    faults: &mut [InstanceFault],
     rejections: &mut InstanceCallRejections,
     diagnostics: &mut Diagnostics,
 ) {
-    if repeated.is_empty() {
+    if routes.repeated.is_empty() {
         return;
     }
-    let outside: HashSet<Location> = roots
-        .iter()
-        .flat_map(|root| [root.at, root.outermost()])
-        .collect();
-    let reported: Vec<usize> = (diagnostics.as_slice().iter().enumerate())
-        .filter(|(_, report)| outside.contains(&report.primary))
-        .map(|(index, _)| index)
-        .collect();
-    // Most walks report nothing, and need no instance's name.
-    if reported.is_empty() && rejections.reports.is_empty() {
-        return;
-    }
-    let routes = OtherRoutes {
-        roots,
-        parents,
-        repeated: repeated
-            .iter()
-            .map(|call| {
-                let given = (&call.generics[..], &call.type_packs[..]);
-                let making = MakingCall::new(program, call.callee, given.0, given.1, call.at);
-                (making, call)
-            })
-            .collect(),
-    };
-    let mut moved = 0;
-    for index in reported {
-        let report = &diagnostics.as_slice()[index - moved];
-        let added = routes.unnamed(report.primary, &mut NamedCalls::of(report));
-        if !added.is_empty() {
+    let outside: HashSet<Location> = routes.roots.iter().map(InstanceRoot::outermost).collect();
+    for fault in faults {
+        if !outside.contains(&fault.outside) {
+            continue;
+        }
+        let added = routes.unnamed(program, fault.outside, &mut fault.named);
+        if added.is_empty() {
+            continue;
+        }
+        let told: Vec<usize> = (diagnostics.as_slice().iter().enumerate())
+            .filter(|(_, report)| fault.tells(report, routes.roots.iter()))
+            .map(|(index, _)| index)
+            .collect();
+        for (moved, index) in told.into_iter().enumerate() {
             let report = diagnostics.remove(index - moved);
             diagnostics.emit(naming_instances(report, added.iter()));
-            moved += 1;
         }
-    }
-    for (_, paths) in &mut rejections.reports {
-        let mut outer: Vec<MakingCall> = Vec::new();
-        for call in paths.iter().filter_map(|path| path.last()) {
-            if outside.contains(&call.at) && !outer.contains(call) {
-                outer.push(call.clone());
-            }
-        }
-        for call in outer {
-            let mut named = NamedCalls::default();
-            for path in paths.iter().filter(|path| path.last() == Some(&call)) {
-                for call in path {
-                    named.insert(call);
-                }
-            }
-            let mut added = routes.unnamed(call.at, &mut named);
-            if !added.is_empty() {
-                added.push(call);
-                paths.push(added);
-            }
-        }
-    }
-}
-
-/// The calls that a report names, each with the instance it makes.
-#[derive(Default)]
-struct NamedCalls(HashMap<Location, HashSet<String>>);
-
-impl NamedCalls {
-    /// The calls that [`naming_instances`] added to `report`.
-    fn of(report: &Diagnostic) -> Self {
-        let mut named = Self::default();
-        let labels = (report.related.iter()).map(|label| (label.location, &label.message));
-        for (at, message) in labels.chain(report.notes.iter().map(|note| (report.primary, note))) {
-            let made = message.strip_prefix(MAKES_INSTANCE);
-            if let Some(instance) = made.and_then(|made| made.strip_suffix('`')) {
-                named.0.entry(at).or_default().insert(instance.to_owned());
-            }
-        }
-        named
-    }
-
-    fn contains(&self, at: Location, instance: &str) -> bool {
-        (self.0.get(&at)).is_some_and(|instances| instances.contains(instance))
-    }
-
-    /// Adds `call`. False where it is named already.
-    fn insert(&mut self, call: &MakingCall) -> bool {
-        let instances = self.0.entry(call.at).or_default();
-        instances.insert(call.instance.clone())
+        rejections.add_route(&fault.key, fault.outside, &added);
     }
 }
 
 /// The routes of one walk beside the first to each instance.
-struct OtherRoutes<'a> {
-    roots: &'a [InstanceRoot],
-    parents: &'a [Parent],
-    repeated: Vec<(MakingCall, &'a RepeatedCall)>,
+pub(in crate::values) struct OtherRoutes<'a> {
+    /// The calls that make the walk's root.
+    pub(in crate::values) roots: &'a [InstanceRoot],
+    /// The walk's parents.
+    pub(in crate::values) parents: &'a [Parent],
+    /// The instance of each parent. An omitted default on the way has none.
+    pub(in crate::values) keys: &'a [Option<InstanceKey>],
+    /// The calls that begin the other routes.
+    pub(in crate::values) repeated: &'a [RepeatedCall],
 }
 
 impl OtherRoutes<'_> {
-    /// The calls on other routes to the instances in `named`, those of a
-    /// report at the root call `outside`, that it does not name yet. Adds them
-    /// to `named`. An instance on a route can have other routes of its own.
-    fn unnamed(&self, outside: Location, named: &mut NamedCalls) -> Vec<MakingCall> {
+    /// The calls on other routes from the call at `outside` to the instances
+    /// in `named`. Adds the instances on those routes to `named`: each can
+    /// have other routes of its own.
+    fn unnamed(
+        &self,
+        program: &Program,
+        outside: Location,
+        named: &mut HashSet<InstanceKey>,
+    ) -> Vec<MakingCall> {
         let mut added = Vec::new();
         let mut left: Vec<_> = self.repeated.iter().collect();
         loop {
             let before = left.len();
-            left.retain(|(making, call)| {
-                let root = call.known.iter().find_map(|&(root, first)| {
-                    let root = &self.roots[root];
-                    ([root.at, root.outermost()].contains(&outside)
-                        && named.contains(first, &making.instance))
-                    .then_some(root)
-                });
-                let Some(root) = root else { return true };
-                if !self.recurs(making, call.caller) {
-                    self.add_route((making, call.caller), root, named, &mut added);
+            left.retain(|call| {
+                let mut roots = call.roots.iter().map(|&root| &self.roots[root]);
+                let root = roots.find(|root| root.outermost() == outside);
+                let Some(root) = root.filter(|_| named.contains(&call.key)) else {
+                    return true;
+                };
+                // A recursion is no other route to the instance.
+                if !self.keys_out(call.caller).any(|key| *key == call.key) {
+                    let (callee, at) = (call.callee, call.at);
+                    let (generics, packs) = (&call.generics, &call.type_packs);
+                    added.push(MakingCall::new(program, callee, generics, packs, at));
+                    self.add_way_out(call.caller, root, named, &mut added);
                 }
                 false
             });
@@ -934,45 +1053,34 @@ impl OtherRoutes<'_> {
         }
     }
 
-    /// Whether the instance of `making` is on the way to its own `caller`: a
-    /// recursion, and no other route to it.
-    fn recurs(&self, making: &MakingCall, caller: usize) -> bool {
-        std::iter::successors(Some(caller), |&index| self.parents[index].1)
-            .any(|index| self.parents[index].0.instance == making.instance)
+    /// The instances from the parent at `index` out to the root.
+    pub(in crate::values) fn keys_out(&self, index: usize) -> impl Iterator<Item = &InstanceKey> {
+        std::iter::successors(Some(index), move |&index| self.parents[index].1)
+            .filter_map(move |index| self.keys[index].as_ref())
     }
 
-    /// Adds `making` and the calls from its `caller` out to `root`, up to one
-    /// that is named already with its own way out.
-    fn add_route(
+    /// Adds the calls from the parent at `caller` out to `root`, up to an
+    /// instance that is named already with its own way out.
+    fn add_way_out(
         &self,
-        (making, caller): (&MakingCall, usize),
+        caller: usize,
         root: &InstanceRoot,
-        named: &mut NamedCalls,
+        named: &mut HashSet<InstanceKey>,
         added: &mut Vec<MakingCall>,
     ) {
-        let mut add = |call: MakingCall| {
-            let new = named.insert(&call);
-            if new {
-                added.push(call);
+        for index in std::iter::successors(Some(caller), |&index| self.parents[index].1) {
+            if let Some(key) = &self.keys[index]
+                && !named.insert(key.clone())
+            {
+                return;
             }
-            new
-        };
-        // Two instances of one caller make it at one place.
-        add(making.clone());
-        let mut next = Some(caller);
-        while let Some(index) = next {
             let (call, outer) = &self.parents[index];
-            next = *outer;
             if outer.is_some() {
-                if !add(call.clone()) {
-                    return;
-                }
+                added.push(call.clone());
             } else if let Some(via) = &root.via {
-                for call in via.calls() {
-                    add(call.clone());
-                }
+                added.extend(via.calls().cloned());
             } else {
-                add(MakingCall {
+                added.push(MakingCall {
                     at: root.at,
                     instance: call.instance.clone(),
                 });
@@ -1087,6 +1195,23 @@ impl InstanceCallRejections {
             } else {
                 reports_of.push(self.reports.len());
                 self.reports.push((report, paths.clone()));
+            }
+        }
+    }
+
+    /// GEN-7p: adds `calls`, other routes from the call at `outside` to the
+    /// instance of `key`, to what rejects the instance there.
+    fn add_route(&mut self, key: &InstanceKey, outside: Location, calls: &[MakingCall]) {
+        for &index in self.by_instance.get(key).into_iter().flatten() {
+            let paths = &mut self.reports[index].1;
+            let ends = |path: &&Vec<MakingCall>| path.last().is_some_and(|call| call.at == outside);
+            if let Some(outer) = paths
+                .iter()
+                .find(ends)
+                .and_then(|path| path.last())
+                .cloned()
+            {
+                paths.push(calls.iter().cloned().chain([outer]).collect());
             }
         }
     }

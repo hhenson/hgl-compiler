@@ -294,9 +294,10 @@ test a_closing_note_waits_for_the_order_to_close {
 a case for each order, and `case_to_review` publishes its number when the order
 is cancelled. In parentheses, `return (case)`, a name is always a value. With
 the next label on a line of its own, `return case` returns the number too. On
-one line, `return case default:` still returns it. But `case default:` reads as
-a label too, and the compiler warns (`switch.return_value`) wherever the
-program would also be accepted that way ([CTRL-6][control]).
+one line, `return case default:` still returns it. But a reader can take
+`case default:` for a label there, so the compiler warns
+(`switch.return_value`) of any name returned just before a label on its line
+([CTRL-6][control]).
 
 ```hgl
 export fn case_to_review(const case: i64, event: atomic<Event>) -> i64 {

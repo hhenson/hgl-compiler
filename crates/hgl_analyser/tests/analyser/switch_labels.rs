@@ -493,6 +493,40 @@ fn a_repeated_label_reached_by_two_routes_is_reported_once() {
     }
 }
 
+/// CTRL-6, GEN-7p, ERR-9 (#5809): two instances under one outer call reject
+/// the same written label, each for another earlier one. It is one error, which
+/// names both earlier labels and both instances.
+#[test]
+fn a_label_that_repeats_another_in_each_instance_is_reported_once() {
+    let checked = module(concat!(
+        "const fn sink<const K: i64, const J: i64>(x: i64) -> i64 {\n",
+        "    switch x {\n",
+        "        case K: return 1\n",
+        "        case J: return 2\n",
+        "        case 0: return 3\n",
+        "        default: return 4\n",
+        "    }\n",
+        "}\n",
+        "const fn both<const K: i64, const J: i64>(x: i64) -> i64 => sink<K, J>(x) + sink<J, K>(x)\n",
+        "const fn user(x: i64) -> i64 => both<0, 1>(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:33 type/switch.duplicate_label CTRL-6"],
+        "{}",
+        checked.report
+    );
+    let related = &checked.findings[0].related;
+    for (message, count) in [
+        ("first here", 2),
+        ("this call makes the instance `sink<0, 1>`", 1),
+        ("this call makes the instance `sink<1, 0>`", 1),
+    ] {
+        let found = related.iter().filter(|label| label.message == message);
+        assert_eq!(found.count(), count, "{message}: {}", checked.report);
+    }
+}
+
 /// CTRL-6, FN-20: an `expect` line each instance reads again does not
 /// make the body read again: the repeated label is still reported once at
 /// each of the two calls that make the instance (#1919, #1355).

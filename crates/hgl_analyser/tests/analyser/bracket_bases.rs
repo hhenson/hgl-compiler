@@ -592,74 +592,44 @@ fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
     );
 }
 
-/// GEN-7p, condition 3 (#5549): one call leads through two wrappers to two
-/// instances with the same fault. It is reported once, naming both routes.
+/// GEN-7p, condition 3, ERR-9 (#5549, #5809): one call leads through two
+/// wrappers to two instances with the same fault, or to one instance. It is
+/// reported once, naming both routes.
 #[test]
 fn a_graph_fault_reached_by_two_routes_names_both() {
-    let checked = module(concat!(
-        "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
-        "fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
-        "fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
-        "fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, str>(i)\n",
-        "fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n",
-        "fn probe(i: i64) -> i64 => both<list<bool>>(i)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:8:28 type/type.mismatch EXPR-5"],
-        "{}",
-        checked.report
-    );
-    for instance in [
-        "both<list<bool>>",
-        "left<list<bool>>",
-        "right<list<bool>>",
-        "sink<list<bool>, i64>",
-        "sink<list<bool>, str>",
+    for (given, sinks) in [
+        (
+            "str",
+            &[("sink<list<bool>, i64>", 1), ("sink<list<bool>, str>", 1)][..],
+        ),
+        ("i64", &[("sink<list<bool>, i64>", 2)][..]),
     ] {
-        let named = format!("this call makes the instance `{instance}`");
+        let checked = module(&format!(
+            "operator build<T>() -> T\n\
+             impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n\
+             fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n\
+             fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n\
+             fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, {given}>(i)\n\
+             fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n\
+             fn probe(i: i64) -> i64 => both<list<bool>>(i)\n"
+        ));
         assert_eq!(
-            checked.report.matches(&named).count(),
-            1,
+            checked.summary(),
+            ["m.hgl:8:28 type/type.mismatch EXPR-5"],
             "{}",
             checked.report
         );
-    }
-}
-
-/// GEN-7p, condition 3, ERR-9 (#5809): both wrappers make the same instance.
-/// It is judged once, and the report names both routes to it.
-#[test]
-fn a_graph_fault_of_one_instance_names_both_routes_to_it() {
-    let checked = module(concat!(
-        "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
-        "fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
-        "fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
-        "fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
-        "fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n",
-        "fn probe(i: i64) -> i64 => both<list<bool>>(i)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:8:28 type/type.mismatch EXPR-5"],
-        "{}",
-        checked.report
-    );
-    for (instance, calls) in [
-        ("both<list<bool>>", 1),
-        ("left<list<bool>>", 1),
-        ("right<list<bool>>", 1),
-        ("sink<list<bool>, i64>", 2),
-    ] {
-        let named = format!("this call makes the instance `{instance}`");
-        assert_eq!(
-            checked.report.matches(&named).count(),
-            calls,
-            "{instance}: {}",
-            checked.report
-        );
+        let wrappers = ["both", "left", "right"].map(|name| (format!("{name}<list<bool>>"), 1));
+        let sinks = sinks.iter().map(|&(sink, calls)| (sink.to_owned(), calls));
+        for (instance, calls) in wrappers.into_iter().chain(sinks) {
+            let named = format!("this call makes the instance `{instance}`");
+            assert_eq!(
+                checked.report.matches(&named).count(),
+                calls,
+                "{instance}: {}",
+                checked.report
+            );
+        }
     }
 }
 
