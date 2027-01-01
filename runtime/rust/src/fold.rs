@@ -607,11 +607,11 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         cx: &mut Cx<'_>,
         after: Option<&After<'_, V>>,
     ) -> Flow<'p> {
-        // The graph around a mesh can be walked again at one time (TIME-2), and the
-        // steps do not know yet what an earlier walk told them.
+        // The graph around can be walked again at one time (TIME-2). The steps do not
+        // know yet what an earlier walk told them, so only the first may come here.
         assert!(
             cx.walk == 0,
-            "a `reduce` by a graph is not walked twice at one time yet"
+            "a `reduce` by a graph is not evaluated in a later walk of a cycle yet"
         );
         let now = cx.now();
         let (host, Node { out, own }) = frame.split(self.at);
@@ -690,11 +690,8 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             // The steps start in its evaluations.
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
-            // CTRL-13. The result is its whole output, and is replaced whole.
-            Job::Keep(frame, cx, kept) => {
-                let after = kept.after(self.at.link());
-                return self.run(frame, readers, cx, after.as_ref());
-            }
+            // As on main, for one run: the new test has to fail here (#5903, point 2).
+            Job::Keep(frame, cx, _) => return self.run(frame, readers, cx, None),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 let turn = self.turn(host, cx);

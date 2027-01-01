@@ -431,13 +431,13 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
         let now = cx.now();
         let mut out = Out::with(out, now, after);
         if let Some(key) = lower.input(self.key, now).value() {
-            let found = mesh::find(&lower, cx.node);
-            let (around, path) = found.expect("an inline ask has a member");
+            let around = mesh::around(&lower).expect("an inline ask has a member");
+            let seq = cx.node;
             let Some(read) = around.ask(
                 cx.state(),
                 self.instance,
                 key,
-                path,
+                &|| mesh::path_to(&lower, seq),
                 &mut own.0,
                 self.moving,
             ) else {

@@ -378,13 +378,14 @@ impl<K: Key> Closes for Journal<K> {}
 /// What a selection finds around the member that it is in.
 pub(crate) trait Access: Sync {
     /// Reads a member, and notes that in the journal. `place` is the number of
-    /// the selection, which its first ask gives it, from 1 on.
+    /// the selection, which its first ask gives it, from 1 on. `path` gives the way
+    /// down to it, which only a new one needs.
     fn ask<'a>(
         &'a self,
         state: &RunState,
         instance: InstanceKey,
         key: &dyn Any,
-        path: Path,
+        path: &dyn Fn() -> Path,
         place: &mut Option<NonZeroUsize>,
         moving: Option<Retention>,
     ) -> Option<Reading<'a>>;
@@ -456,7 +457,7 @@ impl<K: Key> Access for View<'_, K> {
         state: &RunState,
         instance: InstanceKey,
         key: &dyn Any,
-        path: Path,
+        path: &dyn Fn() -> Path,
         place: &mut Option<NonZeroUsize>,
         moving: Option<Retention>,
     ) -> Option<Reading<'a>> {
@@ -471,6 +472,11 @@ impl<K: Key> Access for View<'_, K> {
             state.in_books(number).expect(LENT)
         });
         let place = place.get();
+        // The edge of a selection keeps its path, also as the target changes.
+        let known = self.members[self.reader as usize]
+            .edges
+            .contains_key(&place);
+        let path = if known { Path::new() } else { path() };
         let address = Address(
             instance,
             key.downcast_ref::<K>().expect("mesh key type").clone(),
@@ -1326,7 +1332,7 @@ impl<K: Key> Joined<K> {
             self.work.edge_visits += 1;
             lost.extend(self.depart(s, p));
         }
-        // Its space serves for the next walk.
+        // Its space serves for the next walk of the turn.
         self.journal = Some(journal);
         if uphill {
             self.order(s)?;
@@ -1681,6 +1687,7 @@ impl<K: Key> Joined<K> {
         }
         self.work = Work::default();
         self.changed = false;
+        self.way.begin();
         self.keys.begin(now);
         let mut result = caught(|| self.turn(around))
             .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));
@@ -1694,6 +1701,11 @@ impl<K: Key> Joined<K> {
             result = result.and(dropped);
         }
         self.keys.finish();
+        // G5. A turn that asked much leaves no space behind.
+        if let Some(journal) = &mut self.journal {
+            journal.asks = Vec::new();
+            journal.departed = Vec::new();
+        }
         result
     }
 

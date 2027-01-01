@@ -871,8 +871,9 @@ fn moves_from(
     host.wire(member, error);
     host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
     host.cycle(1).unwrap();
-    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    let work = host.cycle(2).unwrap();
     assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&(5 - old)))));
+    assert_eq!(work.retained, 1);
     let (stamp, value) = host.read::<i64>(id(), &1).unwrap();
     assert_eq!((stamp, value.copied()), left);
     assert_eq!(host.cycle(3).unwrap().retained, 0);

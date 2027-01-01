@@ -231,7 +231,7 @@ what it captures, and with or without an identity. A value function takes at mos
 value has 8 bytes. A text has 24 in each result. A node or a graph has a frame for each step. hgraph does not fold a dictionary (#370), so the programs of one run on hgl-rust alone. Reported
 with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
 function that takes each position as null, and a collection that the function captures. A `reduce` by a graph in a
-member of a mesh fails the run where the graph around the mesh is walked a second time in a cycle. The reduce
+member of a mesh fails the run where a later walk of a cycle evaluates it; one that leaves it out goes on. The reduce
 programs of the many-member workload are left too.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
