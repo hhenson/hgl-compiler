@@ -853,7 +853,7 @@ fn constant_argument(
     kind: &GenericKind,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    let deduced = matches!(kind, GenericKind::Value(Type::Unknown));
+    let deduced = matches!(kind, GenericKind::Value(Type::Unknown | Type::Hole));
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);
@@ -938,10 +938,10 @@ fn dependent_argument(
             match parameter_kind(program, *at)? {
                 GenericKind::Value(declared) if *declared == ty => Some(parameter),
                 // One with no written type may hold the integer it was given.
-                GenericKind::Value(Type::Unknown) if real && *payload == ty => {
+                GenericKind::Value(declared) if declared.is_untold() && real && *payload == ty => {
                     Some(format!("static_cast<::hgraph::Float>({parameter})"))
                 }
-                GenericKind::Value(Type::Unknown) if real || open => None,
+                GenericKind::Value(declared) if declared.is_untold() && (real || open) => None,
                 _ => Some(parameter),
             }
         }
@@ -1311,7 +1311,8 @@ fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => true,
+        | Type::Unknown
+        | Type::Hole => true,
         // A function, an endpoint or a trace is not one a pack is
         // written in.
         _ => false,
