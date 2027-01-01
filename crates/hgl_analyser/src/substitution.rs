@@ -1390,7 +1390,7 @@ thread_local! {
 
 /// Counts a substitution refused for weight: it gives an unknown type,
 /// and what is told with it is not told (GEN-13d).
-fn note_size_failure() {
+pub(crate) fn note_size_failure() {
     SIZE_FAILURES.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
@@ -1697,6 +1697,23 @@ impl EqualConstants {
         let mut room = WEIGHT;
         placed_type(ty, &self.rules, &mut room).ok().flatten()
     }
+
+    /// `ty` once no rule applies to it any more: what a rule places can be
+    /// one side of another. Each placing makes it simpler, so this ends. It is
+    /// an error where the result would weigh more than a type may (GEN-10),
+    /// which [`EqualConstants::placed_in`] does not tell from no rule.
+    pub(crate) fn settled(&self, mut ty: Type) -> Result<Type, TooHeavy> {
+        if self.rules.is_empty() {
+            return Ok(ty);
+        }
+        loop {
+            let mut room = WEIGHT;
+            match placed_type(&ty, &self.rules, &mut room)? {
+                Some(placed) => ty = placed,
+                None => return Ok(ty),
+            }
+        }
+    }
 }
 
 /// Orders constants by which stands for an equal one: a known one, then a
@@ -1759,7 +1776,8 @@ fn equal_to<'r>(
 }
 
 /// What equal constants would make weighs more than a type may (GEN-10).
-struct TooHeavy;
+#[derive(Debug)]
+pub(crate) struct TooHeavy;
 
 /// Takes `weight` from `room`, the weight that may still be made.
 fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
@@ -3142,7 +3160,7 @@ pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
 
 /// GEN-6d, NATIVE-2: whether one constant is a fixed parameter and the other
 /// is another of them or a known value, two that no call makes one.
-fn known_apart(
+pub(crate) fn known_apart(
     left: &ConstantValue,
     right: &ConstantValue,
     fixed: impl Fn(&Location) -> bool,
