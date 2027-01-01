@@ -1167,6 +1167,12 @@ fn paired_area(circle: atomic<Round>, shape: atomic<Shape>) -> f64 {
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
+# TYPE-3, TYPE-14
+fn area_or_zero(shape: atomic<Shape?>) -> f64 {
+    when { return if shape != null { shape.area } else { 0.0 } }
+}
+fn round_or_zero(circle: atomic<Round?>) -> f64 => area_or_zero(circle)
+
 # TYPE-3, EXPR-9, FN-12
 const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
 fn shape_count(circle: atomic<Round>, shape: atomic<Shape>) -> i64 =>
@@ -1195,6 +1201,7 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval round_or_zero(circle: [dot, null, circle]) == [0.75, 0.0, 12.5]
     assert eval shape_count(circle: [dot], shape: [circle]) == [2]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
@@ -1555,6 +1562,7 @@ test a_comparison_as_a_generic_argument {
     assert flag_count<TIGHT<3>() + 1 >(1)
     assert is_on<TIGHT<3>()
     assert is_on<(TIGHT > 3)>() == false
+    assert is_on<((TIGHT <=> 3) == .less)>()
 }
 
 # GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.

@@ -4,6 +4,7 @@
 //! [`super`].
 
 use super::*;
+use crate::values::read_state::ExpressionFit;
 
 impl Typer<'_> {
     /// What a requirement asks of its operator's result, as the call it
@@ -706,21 +707,15 @@ impl Typer<'_> {
             }
             let mut supplied = true;
             for (operand, &(_, argument)) in requirement.operands.iter().zip(&ordered) {
-                supplied &= if argument.retried {
-                    // Read again as the type supplied; what the trial
-                    // reports is taken back.
-                    argument
-                        .node
-                        .as_ref()
-                        .is_some_and(|node| self.fits_place(node, operand, false))
-                } else {
-                    *operand == argument.value.ty
-                        || argument.alone.is_some()
-                            && argument
-                                .node
-                                .as_ref()
-                                .is_some_and(|node| self.fits_place(node, operand, false))
-                };
+                // One with no type of its own yet is read again as the type
+                // supplied; what the trial reports is taken back.
+                supplied = !argument.retried && *operand == argument.value.ty
+                    || (argument.retried || argument.alone.is_some())
+                        && argument.node.as_ref().is_some_and(|node| {
+                            let tried =
+                                self.operand_fit(node, None, operand, ExpressionFit::Value, false);
+                            tried.value.admitted()
+                        });
                 if !supplied {
                     break;
                 }

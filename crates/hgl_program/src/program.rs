@@ -364,6 +364,10 @@ pub struct Program {
     pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
+    /// names where only a generic argument tells that a struct stands there:
+    /// the `C` of `W<T, C>`. An instance gives the type its fields.
+    pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -1210,6 +1214,7 @@ const _: fn(&Program, &Module) = |program, module| {
         sources: _,
         body_tree: _,
         has_dependent_type_queries: _,
+        struct_constants: _,
         rejected_recursive_fields: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,

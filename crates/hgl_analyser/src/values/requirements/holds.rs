@@ -1196,7 +1196,7 @@ fn holds_subtree(
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
                 {
-                    // OPS-12: by the `compare_` that the scope selects.
+                    // OPS-12: by the candidate that the scope selects.
                     if crate::constant::compares_in_scope(of.program, known) {
                         return equal(left, right).map(|same| same == wanted);
                     }
@@ -1388,8 +1388,8 @@ fn holds_subtree(
                 // with `const k: f64`, `requires k == 0.0` holds where `k`
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
-                // OPS-12: one whose type has a `compare_` of the program's is
-                // compared by the candidate that the scope selects.
+                // OPS-12: one whose type a candidate of the program's may take
+                // is compared by the one that the scope selects.
                 named
                     .and_then(|(name, constant)| {
                         let value = (of.value_of)(name)?;
