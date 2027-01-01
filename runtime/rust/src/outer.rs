@@ -104,8 +104,8 @@ pub(crate) type Splits<'c> = [Option<&'c dyn Divided>; MOST_SPLITS];
 /// `K`. It is one pointer, so that a turn copies nothing.
 pub(crate) trait Split<K>: Divided {
     fn keys(&self) -> &dyn Slots<K>;
-    /// Whether it ever had a value or a key.
-    fn begun(&self) -> bool;
+    /// Whether the host has seen a value or a key.
+    fn begun(&self, first: bool) -> bool;
 }
 
 impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
@@ -113,7 +113,12 @@ impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
         self.inside().slots()
     }
 
-    fn begun(&self) -> bool {
+    fn begun(&self, first: bool) -> bool {
+        // CTRL-2, END-4. A new host sees only what is held now.
+        // MAP-10. A key can be held even when the dictionary is invalid.
+        if first {
+            return self.stamp() > NEVER || self.inside().has_keys();
+        }
         self.stamp() != NEVER || self.inside().keys_at() != NEVER
     }
 }

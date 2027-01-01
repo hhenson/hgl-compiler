@@ -1,0 +1,14 @@
+module demo.map_before_publication
+
+# eval-run: compiler, 1 test: a selected map has no value until its first publication #5361
+# CTRL-13, MAP-10: the pulse at cycle 1 still finds no dictionary.
+fn plus(a: i64, b: i64) -> i64 { when { return a + b } }
+fn size(d: dict<str, i64>) -> i64 { when { return len(d) } }
+fn same(x: i64) -> i64 { when { return x } }
+
+fn b3(d: dict<str, i64>, b: i64) -> i64 =>
+    size(map(plus, if b > 5 { d } else { map(same, d) }, b))
+
+test b3t {
+    assert eval b3([_, _, {"b": 4}], [1, 2, _]) == [_, _, 1]
+}

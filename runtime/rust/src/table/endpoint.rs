@@ -102,6 +102,11 @@ impl<K: Key, V> Default for Dict<K, V> {
 }
 
 impl<K: Key, V: Stored> Dict<K, V> {
+    /// MAP-10. A child that has yet to publish still holds its key.
+    pub(crate) fn has_keys(&self) -> bool {
+        each!(self, table => table.held != 0)
+    }
+
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
     // `write` gives `target` the entry of a key that has a value here, in this slot.
@@ -319,6 +324,12 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         let Some(source) = input.delta_source() else {
             return self.lose_dict();
         };
+        // CTRL-13. Opening an empty edit would stamp the keys even when
+        // neither side holds a key and the selected map has no value.
+        if !input.valid() && !source.has_keys() && !self.stored().has_keys() {
+            self.lose_value();
+            return self.lost_or_keyed();
+        }
         let now = self.now();
         source.copy_entries(self.edit(), now, replace, write);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
@@ -410,10 +421,8 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         let dict = self.place()?.inside();
         // A capture copies mapped entries into owned slots. A whole
         // invalidation retires all keys, a mapped loss leaves some held.
-        (self.valid()
-            || matches!(dict.store, Store::Members(..))
-            || each!(dict, table => table.held != 0))
-        .then_some(dict)
+        (self.valid() || matches!(dict.store, Store::Members(..)) || dict.has_keys())
+            .then_some(dict)
     }
 
     /// The slots to look at. Without a dictionary there is none.

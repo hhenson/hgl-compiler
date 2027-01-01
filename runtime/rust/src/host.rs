@@ -565,7 +565,8 @@ impl<K: Key> Template<K> {
     fn gather_split(&self, turn: &mut Turn<'_, K>, split: usize) {
         // MAP-5. Without the first there is no set of keys to join to.
         let counts = self.join != Join::Left || split == 0;
-        if counts && !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
+        let first = turn.own.turn == NEVER;
+        if counts && !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun(first)) {
             turn.own.begun = true;
             turn.own.changed = true;
         }
