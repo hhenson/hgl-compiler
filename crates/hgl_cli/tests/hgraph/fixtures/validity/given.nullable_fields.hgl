@@ -101,29 +101,29 @@ test a_lifted_call_takes_the_whole_value {
 }
 
 # TYPE-3: the nullable field is the abstract parent's, which has a parent itself.
-abstract struct Marked : Shape { mark: Pair? }
+abstract struct Noted : Shape { mark: Pair? }
 
-struct Seen : Marked { n: i64 }
+struct Seen : Noted { n: i64 }
 
-struct Other : Marked { m: i64 }
+struct Other : Noted { m: i64 }
 
-fn is_seen(s: Marked) -> bool => s is Seen
+fn is_seen(s: Noted) -> bool => s is Seen
 
 fn seen_is(x: Seen) -> bool => is_seen(x)
 
 fn other_is(x: Other) -> bool => is_seen(x)
 
-fn is_marked(s: Shape) -> bool => s is Marked
+fn is_noted(s: Shape) -> bool => s is Noted
 
-fn seen_marked(x: Seen) -> bool => is_marked(x)
+fn seen_noted(x: Seen) -> bool => is_noted(x)
 
-fn big_marked(x: Big) -> bool => is_marked(x)
+fn big_noted(x: Big) -> bool => is_noted(x)
 
-fn mark_of(s: Marked) -> i64 => first(s.mark)
+fn mark_of(s: Noted) -> i64 => first(s.mark)
 
 fn seen_mark(x: Seen) -> i64 => mark_of(x)
 
-fn mark_on(s: Marked) -> i64 {
+fn mark_on(s: Noted) -> i64 {
     when modified(s.mark) {
         if s.mark == null { return 0 }
         return 1
@@ -138,8 +138,8 @@ test a_parent_with_the_nullable_field {
     let seen = Seen(name: "s", mark: Pair(a: 3, b: 4), n: 1)
     assert eval seen_is(x: [seen]) == [true]
     assert eval other_is(x: [Other(name: "o", mark: null, m: 1)]) == [false]
-    assert eval seen_marked(x: [seen]) == [true]
-    assert eval big_marked(x: [Big(name: "a", n: 1, mp: null)]) == [false]
+    assert eval seen_noted(x: [seen]) == [true]
+    assert eval big_noted(x: [Big(name: "a", n: 1, mp: null)]) == [false]
     assert eval seen_mark(x: [seen]) == [3]
     assert eval seen_mark_on(x: [seen, delta<Seen>(n: 2), delta<Seen>(mark: null)]) == [1, _, 0]
     assert eval seen_on(x: [seen]) == ["s"]
