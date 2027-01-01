@@ -143,6 +143,31 @@ fn keyed(book: dict<str, list<Shape>>) -> list<i64> {
     }
 }
 
+/// TIME-1, TIME-9a.3, ERR-14 (#5189): a position of a row that a loop binds is a
+/// child, checked as it is read. An element of the row's structure alone would
+/// be an empty list, whatever the child holds.
+#[test]
+fn a_loop_selects_a_child_of_the_row_it_binds() {
+    let unit = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn first_size(grids: list<list<list<Shape>>>, at: i64) -> i64 {
+    when valid(grids) && valid(at) {
+        for grid in grids { return len(grid[at]) }
+        return 0
+    }
+}
+fn sizes(grids: list<list<list<Shape>>>, at: i64) -> list<i64> {
+    when valid(grids) && valid(at) { return [for grid in grids: len(grid[at])] }
+}
+"#,
+    );
+    let read = "::hglrt::structure(::hglrt::checked_structure_view(::hglrt::child(grid_hgl, ";
+    assert_eq!(unit.matches(read).count(), 2, "{unit}");
+    assert!(!unit.contains("::hglrt::structure(::hglrt::checked_structure_view(grid_hgl, "));
+}
+
 /// TYPE-16b: delta values have one endpoint. Their own delta is the
 /// entire held value, including for a delta embedded in a struct.
 #[test]

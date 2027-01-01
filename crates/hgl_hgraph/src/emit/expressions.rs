@@ -57,6 +57,7 @@ impl Emitter<'_> {
             program: self.program,
             locals: &scope.body.locals,
             reads: self,
+            shown: &scope.shown,
             selected_empty: self
                 .temporal
                 .as_ref()

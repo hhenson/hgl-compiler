@@ -533,6 +533,7 @@ impl Builder<'_, '_> {
             received: None,
             graph: None,
             dispatch: None,
+            fold: None,
         };
         let lifted = Box::new(Lifted {
             at: operation,

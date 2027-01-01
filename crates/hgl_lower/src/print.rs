@@ -1059,6 +1059,7 @@ impl<'a> Printer<'a> {
         let mut line = Line::default();
         let kind = match reduction.list.binding.ty.omission_removed() {
             Type::Set(_) => "set",
+            Type::Dict { .. } => "dictionary",
             _ => "list",
         };
         let list = self.parent(&mut line, &reduction.list);

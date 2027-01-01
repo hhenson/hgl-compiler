@@ -586,7 +586,7 @@ impl<'a> Typer<'a> {
             match expected {
                 // An `any` place makes it an `any?` (TYPE-8), and a
                 // type not known leaves it unknown.
-                Some(expected) => value.ty = nullable(expected.clone()),
+                Some(expected) => type_null_tails(&mut value, &nullable(expected.clone())),
                 None => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::NULL_CONTEXT,
@@ -1030,4 +1030,26 @@ impl SourceUse {
                     }
                 ))
     }
+}
+
+/// CTRL-16, TYPE-14: gives `ty` to `value`, which is null alone, and to the
+/// null at each tail of its blocks and branches. A branch that returns has no
+/// value (CTRL-5), and keeps its own type.
+fn type_null_tails(value: &mut Expr, ty: &Type) {
+    match &mut value.kind {
+        ExprKind::Block { returns: true, .. } => return,
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => type_null_tails(tail, ty),
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            type_null_tails(then, ty);
+            if let Some(otherwise) = otherwise {
+                type_null_tails(otherwise, ty);
+            }
+        }
+        _ => {}
+    }
+    value.ty.clone_from(ty);
 }
