@@ -21,8 +21,6 @@ const CAPABILITIES: &str = "Written in value code (`nodes::capabilities`)";
 #[cfg(test)]
 const POOLS: &str = "The buffer pool of a run (7a)";
 #[cfg(test)]
-const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
-#[cfg(test)]
 const LENGTH: &str = "Written in value code and lifted over a window (`graphs::lifted`)";
 #[cfg(test)]
 const CHANGES: &str = "Written in value code for a local (`nodes::changes`)";
