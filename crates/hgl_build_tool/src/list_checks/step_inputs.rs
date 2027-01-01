@@ -613,6 +613,14 @@ fn the_native_reader_follows_external_modules_and_reads() {
             r#"Command::new("sh").args(["-c", "find extra -type f -exec cat {} +"]);"#,
             true,
         ),
+        (
+            r#"Command::new("sh").args(["-c", "grep extra README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "find a -name extra"]);"#,
+            false,
+        ),
         (r#"workspace().join("extra").is_dir();"#, false),
         (r#"fs::metadata(workspace().join("extra"));"#, false),
         (r#"workspace().join("extra");"#, false),

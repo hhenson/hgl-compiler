@@ -476,11 +476,20 @@ impl File<'_, '_> {
             let program = arguments
                 .next()
                 .map(|word| word.rsplit('/').next().unwrap());
-            let bare_operands = matches!(
-                program,
-                Some("find" | "cat" | "grep" | "rg" | "tar" | "cp" | "rsync" | "du" | "ls")
-            );
-            let command = arguments.next().is_some();
+            let command = arguments.clone().next().is_some();
+            if program == Some("find") {
+                // Starting paths precede the expression, whose operands can
+                // be patterns. Only the starting paths imply a tree walk.
+                let starts = arguments
+                    .skip_while(|arg| matches!(*arg, "-H" | "-L" | "-P"))
+                    .take_while(|arg| !arg.starts_with(['-', '!', '(', ';', '|', '&']));
+                for start in starts {
+                    let start = start.trim_matches(['\'', '"']);
+                    if let Some(place) = resolve("", start) {
+                        self.open(&place);
+                    }
+                }
+            }
             let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
             for word in words {
                 let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
@@ -488,7 +497,7 @@ impl File<'_, '_> {
                     if let Some(place) = resolve(root, &word)
                         && (Path::new(&place).starts_with(folder)
                             || (command
-                                && (bare_operands || word.contains('/'))
+                                && word.contains('/')
                                 && Path::new(folder).starts_with(&place)))
                     {
                         self.open(&place);
