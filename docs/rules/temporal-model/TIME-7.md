@@ -13,6 +13,7 @@ analyser: partial
 - The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
 - A checked endpoint can pass on to a nullable result. A typed binding reads a whole value (ERR-14). A conditional delta entry supplies its part when every arm reaching the write supplies it (CTRL-10, TYPE-16).
 - A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
+- A null for a field of `out` whose `?` only marks omission gives it no value, so after `invalidate(out.tags)` it is no error. A value that may be null is left to the run (TYPE-14, #5278).
 - `inject out` needs a result, including in a native contract, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -63,6 +64,7 @@ hgraph: partial
 - Left: reads of a list result's element, `out[0]`, and of a dictionary entry
   that is or holds a growing list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
+- A null assigned to a field `V?` of `out`, V an atomic (`atomic<list<i64>>?`), takes the field's value, as it leaves the field out of a whole struct. It adds no list position and no key, and gives an unset dictionary no value. A field with no value stays as it is: a list keeps its size (END-4, TYPE-16). It is no `invalidate`: a later write may give a value (TYPE-14, #5278). Tests: `demo.left_out_places`, `emit/out_places.rs`.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
   A position at or past the end of a list that grows extends it, as a delta that
