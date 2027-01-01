@@ -1395,8 +1395,12 @@ pub enum Missing {
 
 /// GEN-2d, UNIT-13: a cold reading can leave a call or constructor unknown.
 /// Once bodies are available, use its computed value for both the request
-/// and the lookup. Borrow unchanged arguments on the ordinary path.
-fn instance_generics<'a>(program: &Program, callee: &'a Callee) -> Cow<'a, [GenericArgument]> {
+/// and the lookup, and for the types of what a pack captures
+/// ([`Captures::of`]). Borrow unchanged arguments on the ordinary path.
+pub(crate) fn instance_generics<'a>(
+    program: &Program,
+    callee: &'a Callee,
+) -> Cow<'a, [GenericArgument]> {
     resolve_defaults(program, callee, &[], &DefaultReads::default())
 }
 

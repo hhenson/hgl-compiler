@@ -834,17 +834,10 @@ const fn other(xs: list<i64>) -> list<i64> => xs
 
 /// CEVAL-1, GEN-2d: a generic default that was still open when the eval was
 /// read is completed for its wiring as for the request of its target. The
-/// replay and the record have the length that the admitted instance has.
+/// replay and the record have the types that the admitted instance has, a
+/// fixed input's and a pack entry's (FN-8), whose `atomic` no trace tells.
 #[test]
 fn an_evals_wiring_completes_an_open_generic_default() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-const fn three() -> i64 => 3
-fn held<const N: i64 = three()>(xs: list<i64, N>) -> list<i64, N> { when { return xs } }
-test lengths { assert eval held<3>([[1, 2, 3]]) == [[1, 2, 3]] }
-"#,
-    )]);
     let sized = |value: ConstantValue| Type::List {
         element: Box::new(Type::Scalar(Scalar::I64)),
         size: Some(Constant {
@@ -852,56 +845,80 @@ test lengths { assert eval held<3>([[1, 2, 3]]) == [[1, 2, 3]] }
             value,
         }),
     };
-    let unit = program.module("m").expect("fixture module");
-    let test = unit.test_bodies[0].as_ref().expect("a test body");
-    let mut found = None;
-    walk_statements(&test.statements, &mut |value| {
-        if let ExprKind::Eval { call, .. } = &value.kind {
-            found = Some((value.ty.clone(), (**call).clone()));
-        }
-    });
-    let (trace, written) = found.expect("an eval");
-    // The same call as a reading leaves it that could not work out `three()`.
-    let mut open = written.clone();
-    open.ty = sized(ConstantValue::Unevaluated);
-    let ExprKind::Call {
-        callee:
-            Callee::Function {
-                generics,
-                defaulted,
-                ..
-            },
-        ..
-    } = &mut open.kind
-    else {
-        panic!("an eval takes a call of a function")
-    };
-    generics[0] = hgl_analyser::Argument::Constant(Constant {
-        text: "three()".to_owned(),
-        value: ConstantValue::Unevaluated,
-    });
-    *defaulted = vec![0];
-
-    let instances = crate::tests::typed(&program, LIMITS);
-    let whole = sized(ConstantValue::Int(3));
-    let mut targets = Vec::new();
-    for call in [&written, &open] {
-        let wiring = crate::instances::run_wiring(&program, call, &trace).expect("a wiring");
-        assert_eq!(wiring.inputs, [(0, whole.clone())]);
-        assert_eq!(wiring.result.as_ref(), Some(&whole));
+    let three = || sized(ConstantValue::Int(3));
+    let open_type = sized(ConstantValue::Unevaluated);
+    let number = || Type::Scalar(Scalar::I64);
+    for (source, input, result, read) in [
+        (
+            "fn held<const N: i64 = three()>(xs: list<i64, N>) -> list<i64, N> { when { return xs } }
+test lengths { assert eval held<3>([[1, 2, 3]]) == [[1, 2, 3]] }
+",
+            three(),
+            three(),
+            open_type,
+        ),
+        (
+            "fn packed<const N: i64 = three()>(xs: ...atomic<list<i64, N>>) -> i64 { when { return N } }
+test lengths { assert eval packed<3>([[1, 2, 3]]) == [3] }
+",
+            Type::Atomic(Box::new(three())),
+            number(),
+            number(),
+        ),
+    ] {
+        let text = format!("module m\nconst fn three() -> i64 => 3\n{source}");
+        let program = program(&[("m.hgl", &text)]);
+        let unit = program.module("m").expect("fixture module");
+        let test = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = None;
+        walk_statements(&test.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found = Some((value.ty.clone(), (**call).clone()));
+            }
+        });
+        let (trace, written) = found.expect("an eval");
+        // The same call as a reading leaves it that could not work out
+        // `three()`, with the type `read` for its result.
+        let mut open = written.clone();
+        open.ty = read;
         let ExprKind::Call {
-            callee, arguments, ..
-        } = &call.kind
+            callee:
+                Callee::Function {
+                    generics,
+                    defaulted,
+                    ..
+                },
+            ..
+        } = &mut open.kind
         else {
-            unreachable!("matched above")
+            panic!("an eval takes a call of a function")
         };
-        let target = instances
-            .find_call(&program, callee, arguments)
-            .expect("the target is admitted");
-        assert_eq!(target.signature.parameters[0].ty, whole);
-        targets.push(target.id);
+        generics[0] = hgl_analyser::Argument::Constant(Constant {
+            text: "three()".to_owned(),
+            value: ConstantValue::Unevaluated,
+        });
+        *defaulted = vec![0];
+
+        let instances = crate::tests::typed(&program, LIMITS);
+        let mut targets = Vec::new();
+        for call in [&written, &open] {
+            let wiring = crate::instances::run_wiring(&program, call, &trace).expect("a wiring");
+            assert_eq!(wiring.inputs, [(0, input.clone())], "{source}");
+            assert_eq!(wiring.result.as_ref(), Some(&result), "{source}");
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &call.kind
+            else {
+                unreachable!("matched above")
+            };
+            let target = instances
+                .find_call(&program, callee, arguments)
+                .expect("the target is admitted");
+            assert_eq!(target.signature.parameters[0].ty, input, "{source}");
+            targets.push(target.id);
+        }
+        assert_eq!(targets[0], targets[1], "{source}");
     }
-    assert_eq!(targets[0], targets[1]);
 }
 
 /// GEN-7, FN-17: the monomorphisation pass records the call outside every
