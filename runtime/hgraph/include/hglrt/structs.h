@@ -1211,10 +1211,10 @@ namespace detail {
 template <class T>
 concept native_struct = requires { hgraph::native_bundle<T>::members; };
 
-/// Whether `T` is a struct the compiler writes or a tuple, whose delta names
-/// its parts (TYPE-16).
+/// Whether `T` is a struct the compiler writes, an abstract one among them, or a
+/// tuple, whose delta names its parts (TYPE-16).
 template <class T>
-concept value_with_parts = native_struct<T> || is_tuple<T>::value;
+concept value_with_parts = native_struct<T> || abstract_value<T> || is_tuple<T>::value;
 
 /// The `I`-th part of `value`, a struct's field or a tuple's position.
 template <std::size_t I, class T>
@@ -1227,11 +1227,24 @@ auto& held_part(T& value) {
     }
 }
 
+/// The type of the `I`-th part of a `T`. An abstract struct gives its fields
+/// through functions, and lists their types.
+template <std::size_t I, class T>
+struct part_type {
+    using type = std::remove_cvref_t<decltype(held_part<I>(std::declval<T&>()))>;
+};
+template <std::size_t I, abstract_value T>
+struct part_type<I, T> {
+    using type = std::tuple_element_t<I, typename abstract_fields<T>::types>;
+};
+
 /// How many fields or positions the struct or tuple `T` has.
 template <class T>
 inline constexpr std::size_t part_count = [] {
     if constexpr (is_tuple<T>::value) {
         return std::tuple_size_v<T>;
+    } else if constexpr (abstract_value<T>) {
+        return std::tuple_size_v<typename abstract_fields<T>::types>;
     } else {
         return std::tuple_size_v<std::remove_cvref_t<decltype(members_of<T>)>>;
     }
@@ -1246,7 +1259,7 @@ bool removes_part_within(const P& property) {
     } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
                 return given.has_value() && removes_part_within<Part>(*given);
             }() || ...);
@@ -1266,7 +1279,7 @@ bool sets_part(const P& property) {
     } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
                 return given.has_value() && sets_part<Part>(*given);
             }() || ...);

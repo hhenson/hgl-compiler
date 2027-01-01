@@ -1537,6 +1537,13 @@ impl<K: Key> Joined<K> {
                 &self.keys.key(s).1,
             )
         });
+        // ERR-17.6. These follow the failures of the nodes, which are noted already.
+        for failure in [&cleared, &dropped]
+            .into_iter()
+            .filter_map(|r| r.as_ref().err())
+        {
+            given.stop_failed(failure);
+        }
         self.work.stops += 1;
         ended.and(cleared).and(dropped)
     }

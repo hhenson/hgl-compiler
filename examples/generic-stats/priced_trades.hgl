@@ -266,8 +266,15 @@ fn marked_hedge_size<T>(const input: T) -> i64 {
     let trades = TradeSet(
         opening: MarkedTrade(book: "metals", quantity: 10, mark: 99.5),
         hedge: {
-            let lots = -10
-            MarkedTrade(book: "metals", quantity: lots, mark: 100)
+            let lots = 5
+            MarkedTrade(
+                book: "metals",
+                quantity: {
+                    let sold = lots + lots
+                    (-sold)
+                },
+                mark: 100,
+            )
         },
         late: late,
     )

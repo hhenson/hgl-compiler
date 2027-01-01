@@ -60,7 +60,7 @@ fn an_atomic_argument_is_kept_in_the_schema_and_the_delta() {
     }
 }
 
-/// TYPE-16a: the field and its delta property use the same settled type.
+/// TYPE-16a: the field is the change, and its delta property the delta of it.
 #[test]
 fn a_generic_delta_field_holds_the_change_itself() {
     let emitted = emit_with(
@@ -87,7 +87,8 @@ fn a_generic_delta_field_holds_the_change_itself() {
         .text;
     for ty in [
         "::hglrt::delta_t<T_p_> value_hgl",
-        "::std::optional<::hglrt::delta_t<T_p_>> value_hgl",
+        // The delta of a window's arrival can be another type (#5241).
+        "::std::optional<::hglrt::delta_t<::hglrt::delta_t<T_p_>>> value_hgl",
     ] {
         assert!(header.contains(ty), "{header}");
     }

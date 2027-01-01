@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::collections::{Collection, EntriesEdit};
+use crate::collections::{Collection, EntriesEdit, ListEdit};
 use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
@@ -157,6 +157,14 @@ impl Wiring {
     /// change (TST-5, TYPE-16). Panics if the times do not rise from 0 on.
     pub fn replay_edits<T: Collection>(&mut self, cells: Vec<(Time, T::Edit)>) -> Wire<T> {
         self.node::<Replay<T, T::Edit>>(Cells::new(cells), ())
+    }
+
+    /// The same for a list that grows, which is the dictionary of its positions (MAP-6).
+    pub fn replay_list<V: Stored + Clone>(
+        &mut self,
+        cells: Vec<(Time, ListEdit<V>)>,
+    ) -> Wire<Dict<i64, V>> {
+        self.node::<Replay<Dict<i64, V>, ListEdit<V>>>(Cells::new(cells), ())
     }
 
     /// The same for a dictionary whose entries are structs, tuples or lists of a fixed

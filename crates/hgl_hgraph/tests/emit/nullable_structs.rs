@@ -467,7 +467,7 @@ fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
 /// TYPE-14, TYPE-9, TIME-9a (#2501): a connection of a struct or a tuple given where
 /// its nullable is taken, by a node, a graph, a return or a branch, is the same
 /// connection beside a null mark. One given for the nullable of an abstract
-/// struct is held whole, as a cast is.
+/// struct is wired as a cast is, which keeps the struct given.
 #[test]
 fn a_composite_connection_is_widened_to_its_nullable() {
     let unit = super::module(concat!(

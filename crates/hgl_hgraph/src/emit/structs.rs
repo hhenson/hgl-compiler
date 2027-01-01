@@ -60,10 +60,10 @@ use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
     LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues, omission_removed,
 };
-use hgl_lower::types::{fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{fields_of, fixed_list_size, holds_window, inherited};
 
 use super::Emitter;
-use super::composites::indirect_payload;
+use super::composites::{indirect_payload, takes_windows};
 use super::endpoints::{checked_reader, declared_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
@@ -157,10 +157,11 @@ fn carried_in(
 
 /// True where hgraph has no value of the concrete struct `ty`, not even as the
 /// leaf of an abstract parent: it is generic, and an argument or a field of it is
-/// an `any`, which has no scalar in hgraph (TYPE-8). Its bundle is written in the
-/// struct's template (`bundle_traits`), which cannot tell that argument from
-/// another, and does not compile for it. Such a struct is used in ordinary code
-/// alone, and no connection holds one.
+/// an `any`, which has no scalar in hgraph (TYPE-8), or an argument holds a
+/// window, which has no schema as an argument ([`windowed`]). Its bundle is
+/// written in the struct's template (`bundle_traits`), which cannot tell that
+/// argument from another, and does not compile for it. Such a struct is used in
+/// ordinary code alone, and no connection holds one.
 pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
     fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
         match ty {
@@ -181,7 +182,7 @@ pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
                     return false;
                 }
                 seen.push(ty.clone());
-                arguments.iter().any(
+                windowed(arguments) || arguments.iter().any(
                     |argument| matches!(argument, Argument::Type(ty) if part(program, ty, seen)),
                 ) || fields_of(program, ty).is_some_and(|fields| {
                     fields.iter().any(|(_, field)| part(program, field, seen))
@@ -234,7 +235,8 @@ fn abstract_atomic_in(
     // `as_struct_recording<S>` need an emitted `hglrt::delta_of<S>`
     // specialization, so delta-less abstract structs (self-holding or
     // `Type`-holding) are declined just as concrete ones are in `bundles`.
-    if !inherited(program, *module, *declaration)
+    if windowed(arguments)
+        || !inherited(program, *module, *declaration)
         || cpp_type(program, ty).is_none()
         || !super::composites::has_delta(program, ty)
     {
@@ -256,6 +258,16 @@ fn abstract_atomic_in(
         }
         Argument::NoResult => false,
     })
+}
+
+/// True where one of a struct's `arguments` holds a window. Its samples and its
+/// arrival have a C++ type each (`hglrt::windowed`), but hgraph has no schema
+/// to name the window by, so a struct given one is an ordinary value alone
+/// (TYPE-11, TYPE-16).
+fn windowed(arguments: &[Argument]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if holds_window(ty)))
 }
 
 /// True where a concrete generic value argument can be encoded in a C++
@@ -292,7 +304,11 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     {
         return true;
     }
-    if depth > 32 || inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+    if depth > 32
+        || windowed(arguments)
+        || inherited(program, *module, *declaration)
+        || cpp_type(program, ty).is_none()
+    {
         return false;
     }
     // GEN-10: bundle traits are written for a struct with a type pack only
@@ -1001,30 +1017,39 @@ enum Form {
     Atomic(String),
 }
 
+/// True where the abstract struct `ty` has a form as a plain connection
+/// (TIME-9a): the fields it declares, each a child. hgraph's held form of a
+/// generic struct applied to an atomic is not made for an abstract one. One with
+/// no field would never tick, as no child of the struct given is a child of it.
+/// TYPE-6: a field its value schema holds opaque (`closes_cycle`) has no child
+/// either.
+pub(super) fn plain_form(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    abstract_atomic(program, ty)
+        && !held_form(program, ty)
+        && fields_of(program, ty).is_some_and(|fields| {
+            !fields.is_empty()
+                && !fields.iter().any(|(member, field)| {
+                    closes_cycle(program, (*module, *declaration), &member.name, field)
+                })
+        })
+}
+
 /// The form of `ty` where this family writes it: the C++ type of its
 /// value and which form it is; its types noted where they are another
 /// module's.
 fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     let program = emitter.program;
     match ty {
-        // TIME-9a: a plain abstract struct has the fields it declares, each a
-        // child. hgraph's held form of a generic struct applied to an atomic
-        // is not made for an abstract one. One with no field would never tick,
-        // as no child of the struct given is a child of it. TYPE-6: a field its
-        // value schema holds opaque (`closes_cycle`) has no child either.
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => {
-            if bundled(program, ty).is_none()
-                && (!abstract_atomic(program, ty)
-                    || held_form(program, ty)
-                    || fields_of(program, ty)?.is_empty()
-                    || fields_of(program, ty)?.iter().any(|(member, field)| {
-                        closes_cycle(program, (*module, *declaration), &member.name, field)
-                    }))
-            {
+        Type::Named { .. } => {
+            if bundled(program, ty).is_none() && !plain_form(program, ty) {
                 return None;
             }
             Some(Form::Struct(emitter.named_type(ty)?))
@@ -1325,6 +1350,9 @@ impl Family for Structs {
             ExprKind::ChildEndpoint { operation, child } if hook => {
                 let (view, _) = child_view(emitter, scope, child)?;
                 scope.acted = true;
+                if let Some(reported) = emitter.own_part_left(*operation, child) {
+                    return Some(reported);
+                }
                 let ty = child_type(emitter, scope, child);
                 Some(child_operation(
                     emitter, *operation, &view, &ty, child.at, false,
@@ -1653,7 +1681,7 @@ impl Emitter<'_> {
         let alone = stands_alone(program, self.module, index);
         let within = Declaring {
             queries,
-            delta: false,
+            held: takes_windows(program, (self.module, index)),
         };
         for member in &read.members {
             let field = match &member.ty {
