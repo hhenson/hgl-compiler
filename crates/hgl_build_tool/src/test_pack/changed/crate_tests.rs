@@ -182,7 +182,8 @@ fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
     }
 }
 
-/// The changed modules of each library or binary of the pack, by its index.
+/// The changed modules of each library or binary of the pack, by its index, and
+/// of each program that holds unit tests of the crate (#5601).
 /// None are named where no changed file is in a module that the walk could
 /// follow: the tests of the program then keep the order of the listing.
 pub(super) fn changed_modules(
@@ -234,6 +235,23 @@ pub(super) fn changed_modules(
     for (index, edited) in unresolved {
         if edited.iter().any(|path| !owned.contains(path)) {
             changed.entry(index).or_default();
+        }
+    }
+    // A program of unit tests names its modules as the crate's source does, so
+    // it takes the places of the changes from the crate's own programs.
+    for (index, program) in pack.programs.iter().enumerate() {
+        if program.kind != "test"
+            || !selection::holds_unit_tests(&program.crate_dir, Path::new(&program.label))
+        {
+            continue;
+        }
+        let of_crate: Vec<_> = changed
+            .iter()
+            .filter(|(unit, _)| pack.programs[**unit].crate_dir == program.crate_dir)
+            .map(|(_, near)| near.clone())
+            .collect();
+        if !of_crate.is_empty() {
+            changed.insert(index, of_crate.concat());
         }
     }
     changed
@@ -439,6 +457,73 @@ b\";
                 .collect();
             let changed = changed_modules(&source, &pack, &files);
             assert_eq!(changed, BTreeMap::from_iter(expected), "{paths:?}");
+        }
+        Ok(())
+    }
+
+    /// #5601: the tests in the program `lower` are as near to a change of the
+    /// source as those in the library, for a nested module too.
+    #[test]
+    fn a_program_of_unit_tests_takes_the_places_of_the_source() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        for (krate, both) in [("crates/hgl_lower", true), ("crates/sample", false)] {
+            let src = source.join(krate).join("src");
+            fs::create_dir_all(&src)?;
+            fs::write(src.join("lib.rs"), "mod meshes;\nmod services;")?;
+            fs::write(src.join("meshes.rs"), "pub fn f() {}")?;
+            fs::create_dir_all(src.join("services"))?;
+            fs::write(src.join("services.rs"), "mod flow;")?;
+            fs::write(src.join("services/flow.rs"), "pub fn f() {}")?;
+            let program = |kind: &str, label: &str| Program {
+                crate_dir: krate.into(),
+                kind: kind.into(),
+                label: label.into(),
+                path: label.into(),
+            };
+            let pack = Pack {
+                kind: crate::test_pack::Kind::Full,
+                programs: vec![
+                    program("test", "tests/lower/main.rs"),
+                    program("lib", "unittests src/lib.rs"),
+                    program("test", "tests/whole.rs"),
+                ],
+            };
+            for (path, module, edits_source) in [
+                ("meshes.rs", &["meshes"][..], true),
+                ("meshes.rs", &["meshes"][..], false),
+                ("services/flow.rs", &["services", "flow"][..], true),
+            ] {
+                let file = ChangedFile {
+                    edits_source,
+                    ..ChangedFile::default()
+                };
+                let files = ChangedFiles::from_iter([(src.join(path), file)]);
+                let near = vec![
+                    module
+                        .iter()
+                        .map(|&name| name.to_owned())
+                        .collect::<Vec<_>>(),
+                ];
+                let mut expected = BTreeMap::new();
+                if edits_source {
+                    expected.insert(1, near.clone());
+                }
+                if edits_source && both {
+                    expected.insert(0, near);
+                }
+                let changed = changed_modules(&source, &pack, &files);
+                assert_eq!(changed, expected, "{krate} {path} {edits_source}");
+            }
+        }
+        // The names as `tests/lower/` has them: a change of `services/flow.rs`.
+        let changed = [["services", "flow"].map(String::from).to_vec()];
+        for (name, expected) in [
+            ("services::flow::a", 0),
+            ("services::plans::a", 1),
+            ("meshes::a", usize::MAX),
+        ] {
+            assert_eq!(distance(name, &changed), expected, "{name}");
         }
         Ok(())
     }
