@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::lex;
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 use serde_json::Value;
 
@@ -22,11 +21,9 @@ fn checked_files<const N: usize>(files: [(&str, &str); N]) -> (Program, SourceMa
     let mut diagnostics = Diagnostics::new();
     let parsed = files.map(|(name, source)| {
         let file = sources.add(name, source).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::DEFAULT,
             &mut diagnostics,
