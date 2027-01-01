@@ -477,7 +477,12 @@ fn a_requirement_compares_each_part_of_a_collection() {
         ),
         ("const N: str", "[N] == [\"b\"]", "\"a\""),
         ("const N: str", "(N, null) == (\"b\", null)", "\"a\""),
-        ("const N: str", "{1: N} == {1: \"b\"}", "\"a\""),
+        // A constraint does not begin with a brace, so a parameter gives each.
+        (
+            "const D: dict<i64, str>, const E: dict<i64, str>",
+            "D == E",
+            "{1: \"a\"}, {1: \"b\"}",
+        ),
     ] {
         let text = format!(
             "const fn only<{parameter}>() -> bool
