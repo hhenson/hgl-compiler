@@ -103,8 +103,7 @@ test far { assert eval through([1], [\"a\"]) == [1] }
     assert_eq!(blocked(&output), [Some(back)]);
 }
 
-/// A candidate with no body in HGL is refused by its own name, and so is one that is given a
-/// function.
+/// FN-17: a candidate that is given a function is refused by its own name.
 #[test]
 fn what_stays_refused_names_its_form() {
     let (_, said) = module(
@@ -112,17 +111,12 @@ fn what_stays_refused_names_its_form() {
 operator visit<R>(f: fn(i64) -> R, a: i64) -> i64
 impl fn visit<R>(f: fn(i64) -> R, a: i64) -> i64 => a + 100
 fn visited(a: i64) -> i64 => visit(fn(x) => x + 1, a)
-fn present(x: i64?) -> i64 => not_null(x)
 ",
     );
-    let [visit, null] = said.as_slice() else {
-        panic!("{said:?}");
-    };
     assert_eq!(
-        visit,
-        "3: the function specialized with a callable argument `visit`"
+        said,
+        ["3: the function specialized with a callable argument `visit`"]
     );
-    assert!(null.starts_with("5: "), "{null}");
 }
 
 /// SET-1, FN-3: `keys` of a connection is a node of the engine, whatever an entry is.
@@ -142,8 +136,8 @@ fn of_quotes(book: dict<i64, Quote>) -> set<i64> => keys(book)
     assert_eq!(text.matches("wiring.keys(book)").count(), 2, "{text}");
 }
 
-/// OPS-9, OPS-17: core's bodies for `.identity`, of scalars and of nullable ones, and for a
-/// window of a connection by ticks and by a duration.
+/// OPS-9, FILT-1, OPS-17: core's bodies for `.identity`, of scalars and of nullable ones, for
+/// `not_null` of a scalar, and for a window of a connection by ticks and by a duration.
 #[test]
 fn the_candidates_of_core_are_written() {
     let (output, said) = written(&[(
@@ -152,6 +146,7 @@ fn the_candidates_of_core_are_written() {
 fn sum(a: i64, b: i64) -> i64 => a +{invalid: .identity} b
 fn less(a: f64, b: f64) -> f64 => a -{invalid: .identity} b
 fn of_nullables(a: i64?, b: i64?) -> i64? => a +{invalid: .identity} b
+fn present(x: i64?) -> i64 => not_null(x)
 const fn count(xs: list<f64>) -> i64 => len(xs)
 fn recent(x: f64) -> i64 => count(convert<rolling_window<f64, 3>>(x))
 fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
@@ -164,6 +159,7 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
             "fn sum_of_atomic_i64_i64_i64(",
             "fn difference_of_atomic_f64_f64_f64(",
             "fn sum_of_valid_i64_(",
+            "pub fn not_null",
             "type Out = ::hgl_engine::window::CountWindow<f64, 3, 3>;",
             "wiring.time_window::<_, 3, 0>(temp0)",
         ],
