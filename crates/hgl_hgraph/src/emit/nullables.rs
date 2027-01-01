@@ -548,8 +548,7 @@ impl Emitter<'_> {
 mod tests {
     use hgl_analyser::{NamedKind, ParsedFile, Type, analyse};
     use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use super::nullable_struct_fields_cached;
@@ -570,11 +569,9 @@ mod tests {
         let mut sources = SourceMap::new();
         let file = sources.add("m.hgl", &source).expect("add m.hgl");
         let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let parsed = parse(
+        let parsed = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

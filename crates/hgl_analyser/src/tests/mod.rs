@@ -12,8 +12,7 @@ use test_inputs::{built, parsed};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location, Severity};
-use hgl_lexer::lex;
-use hgl_parser::{Entry, HasSpan, Limits, parse};
+use hgl_parser::{Entry, HasSpan, Limits, parse_file};
 use hgl_source::{SourceMap, Span};
 
 use crate::body::origin::WrittenForm;
@@ -36,11 +35,9 @@ fn test_inputs(
     files
         .iter()
         .map(|&file| {
-            let tokens = lex(sources, file, diagnostics);
-            let tree = parse(
+            let tree = parse_file(
                 sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::default(),
                 diagnostics,
@@ -73,7 +70,8 @@ pub(crate) fn analyse_files_with_selections(
     files: &[hgl_source::FileId],
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<crate::selections::Call>) {
-    crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
+    let files = test_inputs(sources, files, diagnostics);
+    crate::analyse_with_selections(&files, &crate::Kept::new(), diagnostics)
 }
 
 /// SVC-17, SVC-48: checking more members of the same channel does not
@@ -131,7 +129,9 @@ fn rejection_checks_restore_only_the_requested_item() {
     assert_eq!(file.omit.len(), 5);
     file.omit.remove(3); // TST-1: the first test survives, the second duplicates it.
     let mut surviving = Diagnostics::new();
-    let (_, checks) = crate::analyse_for_rejections(std::slice::from_ref(&file), &mut surviving);
+    let kept = crate::Kept::new();
+    let (_, checks) =
+        crate::analyse_for_rejections(std::slice::from_ref(&file), &kept, &mut surviving);
     assert!(!surviving.has_errors(), "{surviving:?}");
     for index in [2, 1, 3, 0, 2] {
         let mut fresh = file.clone();
@@ -1157,7 +1157,8 @@ fn a_comparison_without_a_candidate_is_selected_again() {
     };
     let declared = "struct Own { rank: i64 }\nconst fn held(x: Own) -> Own => x\n";
     let early = read_with_core(declared, || (), |program, _| program.clone());
-    assert!(matches!(compared(&early), Comparison::Deferred));
+    // OPS-14: as a part it is ordered by its fields.
+    assert!(matches!(compared(&early), Comparison::Ordered));
     // The type has the same place where the candidate is declared after it.
     let candidate = "impl const fn compare_(lhs: Own, rhs: Own) -> CmpResult => .less\n";
     let mut later = read_with_core(
@@ -1313,7 +1314,7 @@ fn cold_sizes_in_compound_place_checked_once() {
 // EXPR-7: cross-file and discarded lambda fixtures need the parser.
 mod dependent_indices {
     use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, HasSpan, Limits, parse};
+    use hgl_parser::{Entry, HasSpan, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use crate::values::has_dependent_index;
@@ -1327,11 +1328,9 @@ mod dependent_indices {
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
         let file = sources.add("m.hgl", source).unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,
@@ -1547,11 +1546,9 @@ mod dependent_indices {
             .into_iter()
             .map(|(name, text)| {
                 let file = sources.add(name, text).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
+                let tree = parse_file(
                     &sources,
                     file,
-                    &tokens,
                     Entry::SourceFile,
                     Limits::default(),
                     &mut diagnostics,
@@ -1620,11 +1617,9 @@ pub(crate) fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) 
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let file = sources.add("m.hgl", &source).unwrap();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
@@ -1690,15 +1685,7 @@ fn read_files_with_core<R: Send + 'static>(
             let given = files.iter().map(|(name, text)| (&**name, &**text));
             for (name, text) in crate::CORE_FILES.into_iter().chain(given) {
                 let file = sources.add(name, text).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
-                    &sources,
-                    file,
-                    &tokens,
-                    Entry::SourceFile,
-                    limits,
-                    &mut diagnostics,
-                );
+                let tree = parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
                 trees.push((file, tree));
             }
             let parsed: Vec<_> = trees
@@ -1723,11 +1710,9 @@ pub(crate) fn analyse_callback(source: &str) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let file = sources.add("callback.hgl", source).unwrap();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
