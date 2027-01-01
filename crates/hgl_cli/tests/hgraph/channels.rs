@@ -12,35 +12,35 @@ use super::{scratch, sdk_named, text, write};
 const FIXTURE: [(&str, &str); 8] = [
     (
         "src/channels.hgl",
-        include_str!("../fixtures/demo.channels/channels.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/channels.hgl"),
     ),
     (
         "src/chosen.hgl",
-        include_str!("../fixtures/demo.channels/chosen.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/chosen.hgl"),
     ),
     (
         "src/kinds.hgl",
-        include_str!("../fixtures/demo.channels/kinds.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/kinds.hgl"),
     ),
     (
         "src/failing.hgl",
-        include_str!("../fixtures/demo.channels/failing.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/failing.hgl"),
     ),
     (
         "src/live.hgl",
-        include_str!("../fixtures/demo.channels/live.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/live.hgl"),
     ),
     (
         "src/shapes.hgl",
-        include_str!("../fixtures/demo.channels/shapes.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/shapes.hgl"),
     ),
     (
         "src/keys.hgl",
-        include_str!("../fixtures/demo.channels/keys.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/keys.hgl"),
     ),
     (
         "src/streams.hgl",
-        include_str!("../fixtures/demo.channels/streams.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/streams.hgl"),
     ),
 ];
 
@@ -48,19 +48,19 @@ const FIXTURE: [(&str, &str); 8] = [
 const PROVIDERS: [(&str, &str); 4] = [
     (
         "native/hgraph/demo/channels.cpp",
-        include_str!("../fixtures/demo.channels/channels.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/channels.cpp"),
     ),
     (
         "native/hgraph/demo/channels/shapes.cpp",
-        include_str!("../fixtures/demo.channels/shapes.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/shapes.cpp"),
     ),
     (
         "native/hgraph/demo/channels/keys.cpp",
-        include_str!("../fixtures/demo.channels/keys.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/keys.cpp"),
     ),
     (
         "native/hgraph/demo/channels/streams.cpp",
-        include_str!("../fixtures/demo.channels/streams.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/streams.cpp"),
     ),
 ];
 

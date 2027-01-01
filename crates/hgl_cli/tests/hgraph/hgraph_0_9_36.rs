@@ -728,7 +728,9 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
 }
 
 #[cfg(feature = "nightly")]
-const MAP_BOUNDARIES: &str = include_str!("fixtures/map_children/demo.map_boundaries.hgl");
+const MAP_BOUNDARIES: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_boundaries.hgl"
+);
 
 /// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
 /// the child can survive the loss of its input value. FN-3, FN-9: the child
@@ -774,7 +776,9 @@ fn map_child_forwarding_depends_on_the_split() {
     }
 }
 
-const MAP_SWITCHES: &str = include_str!("fixtures/map_children/demo.map_switches.hgl");
+const MAP_SWITCHES: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_switches.hgl"
+);
 
 /// MAP-2, MAP-5, TIME-10: stabilize only split ports. The explicit map
 /// also has a whole pulse, and only the lifecycle reader takes stable keys.
