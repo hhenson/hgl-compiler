@@ -1,0 +1,15 @@
+#!/bin/sh
+# build-changed-runtime NAME: builds libhglrt with the C++ test files that the change adds or
+# edits (changed-runtime-tests) in NAME, and packs it as NAME.tar.gz (#5317). The flow is that
+# of `runtime-plain` in recipe.toml. The step sets the compiler and its environment.
+set -eu
+sdk="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"
+[ -f "$sdk/hgl-sdk.txt" ] || { echo "missing SDK manifest $sdk/hgl-sdk.txt" >&2; exit 1; }
+export HGL_HGRAPH_SDK="$sdk"
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+build="$HGL_AI_BUILD_DIR/$1"
+files=$(sh scripts/pack/changed-runtime-tests)
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3" -DHGLRT_TEST_FILES="$files"
+cmake --build "$build"
+"$HGL_AI_BUILD_DIR/pack-runtime" "$1"

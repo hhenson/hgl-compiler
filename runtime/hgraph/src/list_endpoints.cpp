@@ -612,10 +612,15 @@ void detail::revived(const hgraph::TSOutputView& part) {
 namespace {
 
 /// Whether a write of the cycle left the list `part` with no value. hgraph calls
-/// such a list unmodified, so `modified_items` of what holds it leaves it out.
+/// such a list unmodified, so `modified_items` of what holds it leaves it out, and
+/// the view's `last_modified_time` gives no time for it. Its tracking record does.
 bool emptied(const hgraph::TSInputView& part) {
-    return part.schema()->kind == hgraph::TSTypeKind::TSL && !part.valid() && part.data_view().valid() &&
-           part.data_view().last_modified_time() == part.evaluation_time();
+    if (part.schema()->kind != hgraph::TSTypeKind::TSL || part.valid() || !part.data_view().valid()) {
+        return false;
+    }
+    const auto now = part.evaluation_time();
+    const auto& tracking = part.data_view().tracking();
+    return tracking.last_modified_time == now || tracking.cleared_at(now);
 }
 
 } // namespace
