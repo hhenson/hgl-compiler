@@ -243,6 +243,12 @@ struct Prices {
     bid: i64
     ask: i64
 }
+# CTRL-15, CTRL-16: one pass for each field.
+const fn field_total(row: Prices) -> i64 {
+    var total = 0
+    for name, value in row { total += value }
+    return total
+}
 fn held_prices(pair: Prices, replacement: Prices, base: i64) -> i64 {
     var held = pair
     var total = base
@@ -260,6 +266,8 @@ fn atomic_prices(base: i64, held: atomic<Prices>?) -> i64 {
     for name, value in held { total = total + value }
     return total
 }
+
+test value_fields { assert field_total(Prices(bid: 1, ask: 2)) == 3 }
 
 test graph_fields {
     assert eval held_prices(pair: [Prices(bid: 1, ask: 2)], replacement: [Prices(bid: 10, ask: 20)], base: [0]) == [34]

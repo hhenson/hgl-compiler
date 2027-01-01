@@ -6,6 +6,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- |
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
+| `for name, value in row { total += value }` | In value code, one pass for each field of a struct, inherited fields first, with its name and its value. A bid of 1 and an ask of 2 give 3 | [CTRL-12][ctrl], [CTRL-15][ctrl], [CTRL-16][ctrl] |
 | `for name in row { if T is i64 && name == "bid" { return row.bid } }` | The field name is constant in each pass. The instance checks only the branch selected for that field. | [CTRL-15][ctrl], [CTRL-16][ctrl], [GEN-7j][gen] |
 | `for i in 0..<1`<br>`[for name in row: if i == 0 && name == "bid" { x } else { x + 1 }]` | A constant range index and a field name select one arm together. An ordinary list element leaves both arms to check. | [CTRL-16][ctrl], [EXPR-17][expr] |
 | `for name, value in held { total = total + value }` | In a graph, visit inherited fields first, then declared fields. Each value comes from the original struct or atomic struct connection even if the body rebinds `held`. For `held: atomic<Prices>?`, the input may be omitted. Its fields keep their published types. | [CTRL-15][ctrl], [CTRL-17][ctrl], [TYPE-14][types] |

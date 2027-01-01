@@ -12,7 +12,9 @@
 //! fixed names for those folders, and the contents of every directory that
 //! the compiler searches, with the compiler's own programs. An object that
 //! has a piece of such a folder's path in it would show the path of another
-//! run, and is not kept. Where anything here is in doubt, the unit is compiled.
+//! run, and is not kept. Nor is one that read a file outside those directories,
+//! as through `"../config.h"`: no key would show that the file has changed.
+//! Where anything here is in doubt, the unit is compiled.
 
 use std::collections::HashSet;
 use std::env;
@@ -20,7 +22,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use blake3::{Hash, Hasher};
@@ -47,13 +49,17 @@ const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
-const FORMAT: &[u8] = b"hgl packed object 1";
+const FORMAT: &[u8] = b"hgl packed object 2";
 /// The list in an entry, and its first line. A line `KEY DIGEST` follows for
 /// each object, in the order of the keys.
 const LIST: &str = "list";
 const LIST_HEAD: &str = "hgl packed objects 1\n";
 /// What stands for a folder of the step, before its number.
 const MARK: &str = "@hgl-step-";
+/// For the timing report: an object is not kept, as it holds a path of this step.
+const STEP_PATH: &str = "step-path";
+/// The same, as the unit read a file that the key does not cover.
+const OUTSIDE: &str = "outside-file";
 /// The shortest piece of a path that is looked for in an object. A compiler
 /// that copies a text with its instructions does it in pieces of this size.
 const PIECE: usize = 8;
@@ -197,13 +203,15 @@ impl Earlier {
     }
 }
 
-/// Hand the objects on to the launchers below `command`, or take them away.
+/// Hand the objects on to the launchers below `command`, or take them away. A
+/// folder that no list of paths can hold leaves them out, and `out` says so.
 pub(in crate::packed) fn offer(
     command: &mut Command,
     earlier: Option<&Earlier>,
     tree: &Path,
     work: &Path,
-) -> Result<()> {
+    mut out: impl Write,
+) -> io::Result<()> {
     for name in [OFFERED, MADE, INDEX, FOLDERS] {
         command.env_remove(name);
     }
@@ -214,13 +222,19 @@ pub(in crate::packed) fn offer(
     let sdk = env::var_os("HGL_HGRAPH_SDK").unwrap_or_default();
     // The pack is unpacked beside its tree, and the SDK too.
     let pack = tree.parent().filter(|pack| pack.file_name().is_some());
-    let folders = env::join_paths([
+    let folders = match env::join_paths([
         cache.as_os_str(),
         tree.as_os_str(),
         pack.map_or(OsStr::new(""), Path::as_os_str),
         sdk.as_os_str(),
         work.as_os_str(),
-    ])?;
+    ]) {
+        Ok(folders) => folders,
+        // The gate does not depend on them.
+        Err(error) => {
+            return writeln!(out, "SDK objects of earlier runs: not used: {error}");
+        }
+    };
     command
         .env(MADE, earlier.made.path())
         .env(INDEX, earlier.index.path())
@@ -309,13 +323,20 @@ pub(super) struct Reuse {
     index: PathBuf,
     key: String,
     folders: Folders,
+    covered: Covered,
 }
 
 impl Reuse {
-    /// The key for `command`, whose generated text has the digest
-    /// `contents`, or `None` where nothing is to be taken or kept. `run` is
-    /// the store of this run, where the digests of its directories stay.
-    pub(super) fn open(run: &Path, command: &[OsString], contents: &Hash) -> Option<Self> {
+    /// The key for `command`, whose generated text is in the files `texts` and
+    /// has the digest `contents`, or `None` where nothing is to be taken or
+    /// kept. `run` is the store of this run, where the digests of its
+    /// directories stay.
+    pub(super) fn open(
+        run: &Path,
+        command: &[OsString],
+        contents: &Hash,
+        texts: HashSet<PathBuf>,
+    ) -> Option<Self> {
         let made = PathBuf::from(env::var_os(MADE)?);
         let index = PathBuf::from(env::var_os(INDEX)?);
         let given: Vec<_> = env::split_paths(&env::var_os(FOLDERS)?).collect();
@@ -327,12 +348,13 @@ impl Reuse {
             .map(|argument| argument.to_str())
             .collect::<Option<_>>()?;
         let folders = Folders::of(&given, &command)?;
-        let key = key(run, &folders, &command, contents)?;
+        let (key, directories) = key(run, &folders, &command, contents)?;
         Some(Self {
             made,
             index,
             key,
             folders,
+            covered: Covered { directories, texts },
         })
     }
 
@@ -364,21 +386,75 @@ impl Reuse {
         Ok(false)
     }
 
-    /// Keep what this run compiled. False where it holds a path of this step.
-    pub(super) fn keep(&self, object: &Path, dep: &Path) -> io::Result<bool> {
+    /// Keep what this run compiled. Where it is not to be kept, give the line
+    /// for the step's timing report that says why.
+    pub(super) fn keep(&self, object: &Path, dep: &Path) -> io::Result<Option<&'static str>> {
         let bytes = fs::read(object)?;
         if self.folders.appear_in(&bytes) {
-            return Ok(false);
+            return Ok(Some(STEP_PATH));
         }
-        let Some(deps) = self.folders.portable(&fs::read_to_string(dep)?) else {
-            return Ok(false);
+        let deps = fs::read_to_string(dep)?;
+        if !self.covered.holds_all(&deps) {
+            return Ok(Some(OUTSIDE));
+        }
+        let Some(deps) = self.folders.portable(&deps) else {
+            return Ok(Some(STEP_PATH));
         };
         // A rename, so that the entry never gets a part of a file.
         let mut file = NamedTempFile::new_in(&self.made)?;
         file.write_all(&packed(&deps, &bytes))?;
         file.persist(self.made.join(&self.key))?;
-        Ok(true)
+        Ok(None)
     }
+}
+
+/// The files whose contents a key holds.
+struct Covered {
+    /// The directories that the compiler searches, each as a whole tree.
+    directories: Vec<PathBuf>,
+    /// The generated files, each by itself.
+    texts: HashSet<PathBuf>,
+}
+
+impl Covered {
+    /// Whether the key holds every file that the dependency file `deps` names.
+    fn holds_all(&self, deps: &str) -> bool {
+        named(deps).is_some_and(|files| files.iter().all(|file| self.holds(Path::new(file))))
+    }
+
+    fn holds(&self, file: &Path) -> bool {
+        // The digest of a tree follows its links, so a path that only goes
+        // down from the directory is in it, wherever its links lead.
+        let below = |directory: &PathBuf| {
+            file.strip_prefix(directory).is_ok_and(|rest| {
+                rest.components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            })
+        };
+        if self.texts.contains(file) || self.directories.iter().any(below) {
+            return true;
+        }
+        // One with a `..` in it can still end inside.
+        let Ok(real) = file.canonicalize() else {
+            return false;
+        };
+        let is = |path: &PathBuf| path.canonicalize().is_ok_and(|path| path == real);
+        let has = |path: &PathBuf| path.canonicalize().is_ok_and(|path| real.starts_with(path));
+        self.texts.iter().any(is) || self.directories.iter().any(has)
+    }
+}
+
+/// The files that a dependency file names, or `None` where it escapes a
+/// character of a name.
+fn named(deps: &str) -> Option<Vec<&str>> {
+    let (_, files) = deps.split_once(": ")?;
+    // A backslash by itself goes on to the next line.
+    let files: Vec<_> = files
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    let plain = |file: &&str| !file.contains(['\\', '$']) && !file.ends_with(':');
+    files.iter().all(plain).then_some(files)
 }
 
 /// `DIGEST ENTRY` of each line of `index` that has `key`. Every launcher asks
@@ -427,8 +503,14 @@ fn unpacked(file: &[u8]) -> Option<(&str, &[u8])> {
     Some((std::str::from_utf8(deps).ok()?, object))
 }
 
-/// A key of contents alone, or `None` for a command it cannot cover.
-fn key(run: &Path, folders: &Folders, command: &[&str], contents: &Hash) -> Option<String> {
+/// A key of contents alone, with the directories that it covers, or `None` for
+/// a command it cannot cover.
+fn key(
+    run: &Path,
+    folders: &Folders,
+    command: &[&str],
+    contents: &Hash,
+) -> Option<(String, Vec<PathBuf>)> {
     // These read files or settings of the host that the key does not hold.
     let uncovered = |argument: &&str| {
         argument.ends_with("=native")
@@ -457,20 +539,25 @@ fn key(run: &Path, folders: &Folders, command: &[&str], contents: &Hash) -> Opti
     for argument in command {
         field(&mut hash, folders.portable(argument)?.as_bytes());
     }
-    // A precompiled header is made of files that the key covers, by the same
-    // compiler. Its own bytes differ from run to run.
+    // A precompiled header is made by the same compiler, of files that the
+    // dependency file names too (`PCH_DEPS`). Its own bytes differ from run
+    // to run.
     for pair in command.windows(2).filter(|pair| pair[0] == "-include") {
         let precompiled = Path::new(&format!("{}.gch", pair[1])).is_file();
         hash.update(&[u8::from(precompiled)]);
     }
     field(&mut hash, contents.as_bytes());
-    field(&mut hash, toolchain(run, folders, command)?.as_bytes());
-    Some(hash.finalize().to_hex().to_string())
+    let inputs = toolchain(run, folders, command)?;
+    let mut lines = inputs.lines();
+    field(&mut hash, lines.next()?.as_bytes());
+    let directories = lines.map(PathBuf::from).collect();
+    Some((hash.finalize().to_hex().to_string(), directories))
 }
 
 /// The digest of the compiler and of all directories it searches with these
-/// flags. They stay as they are within a step, so the first unit works it
-/// out and leaves it in the store of this run. An empty file says it failed.
+/// flags, then a line for each directory. They stay as they are within a step,
+/// so the first unit works it out and leaves it in the store of this run. An
+/// empty file says it failed.
 fn toolchain(run: &Path, folders: &Folders, command: &[&str]) -> Option<String> {
     let (compiler, arguments) = command.split_first()?;
     let mut flags = Vec::new();
@@ -494,19 +581,20 @@ fn toolchain(run: &Path, folders: &Folders, command: &[&str]) -> Option<String> 
         .open(memo.with_extension("lock"))
         .ok()?;
     lock.lock().ok()?;
-    let digest = read().or_else(|| {
-        let digest = inputs(folders, compiler, &flags).unwrap_or_else(|error| {
+    let found = read().or_else(|| {
+        let found = inputs(folders, compiler, &flags).unwrap_or_else(|error| {
             note(&format!("warning\tno objects of earlier runs: {error}"));
             String::new()
         });
         let mut file = NamedTempFile::new_in(run).ok()?;
-        file.write_all(digest.as_bytes()).ok()?;
+        file.write_all(found.as_bytes()).ok()?;
         file.persist(&memo).ok()?;
-        Some(digest)
+        Some(found)
     })?;
-    (!digest.is_empty()).then_some(digest)
+    (!found.is_empty()).then_some(found)
 }
 
+/// What [`toolchain`] leaves in the store.
 fn inputs(folders: &Folders, compiler: &str, flags: &[&str]) -> Result<String> {
     let ask = |arguments: &[&str]| -> Result<std::process::Output> {
         let output = Command::new(compiler)
@@ -527,14 +615,20 @@ fn inputs(folders: &Folders, compiler: &str, flags: &[&str]) -> Result<String> {
         file(&mut hash, &found(Path::new(path.trim_end()))?)?;
     }
     let output = ask(&["-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"])?;
-    for directory in searched(&String::from_utf8(output.stderr)?)? {
+    let said = String::from_utf8(output.stderr)?;
+    let directories = searched(&said)?;
+    for directory in &directories {
         let name = folders
             .portable(&format!("{directory}/"))
             .ok_or("a directory has a mark in its name")?;
         field(&mut hash, name.as_bytes());
         field(&mut hash, tree_digest(Path::new(directory))?.as_bytes());
     }
-    Ok(hash.finalize().to_hex().to_string())
+    Ok(format!(
+        "{}\n{}",
+        hash.finalize().to_hex(),
+        directories.join("\n")
+    ))
 }
 
 /// A program as the shell finds it. GCC names one of its own by its path.
@@ -632,6 +726,50 @@ mod tests {
         );
         assert!(unpacked(&file[..12]).is_none());
         assert!(unpacked(b"short").is_none());
+    }
+
+    /// A header beside a searched directory is in no key, however the path to
+    /// it begins.
+    #[test]
+    fn a_key_covers_only_the_files_of_its_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        fs::create_dir_all(at("sdk/include/deep")).unwrap();
+        for file in ["sdk/config.h", "sdk/include/a.h", "unit.cpp"] {
+            fs::write(at(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink(at("sdk/config.h"), at("sdk/include/link.h")).unwrap();
+        let covered = Covered {
+            directories: vec![at("sdk/include")],
+            texts: HashSet::from([at("unit.cpp")]),
+        };
+        for (file, held) in [
+            ("unit.cpp", true),
+            ("sdk/include/a.h", true),
+            ("sdk/include/deep/../a.h", true),
+            ("sdk/include/link.h", true),
+            ("sdk/include/../config.h", false),
+            ("sdk/config.h", false),
+            ("sdk/include/../none.h", false),
+        ] {
+            assert_eq!(covered.holds(&at(file)), held, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_dependency_file_is_read_whole_or_refused() {
+        assert_eq!(
+            named("unit.o: a.cpp /b/c.h \\\n /b/../d.h\n").unwrap(),
+            ["a.cpp", "/b/c.h", "/b/../d.h"]
+        );
+        for deps in [
+            "",
+            "unit.o: a\\ b.cpp\n",
+            "unit.o: a$$b.h\n",
+            "o: a.h\n\na.h:\n",
+        ] {
+            assert!(named(deps).is_none(), "{deps:?}");
+        }
     }
 
     #[test]
