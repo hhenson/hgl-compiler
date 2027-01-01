@@ -425,6 +425,7 @@ impl<'a> Values<'a> {
             program,
             locals: &body.locals,
             reads: &Settled,
+            shown: &[],
             selected_empty: false,
             calls: Calls::of(instances, operations, copies, pending),
         }
