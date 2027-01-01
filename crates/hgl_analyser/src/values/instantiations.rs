@@ -8,8 +8,10 @@
 //! matching generic operator candidates that lowering should instantiate
 //! without generating a call or an export. A value parameter the request does
 //! not write takes its default, as in a call (GEN-2d), and one whose default
-//! fails rejects the request. Open `_` slots, and omitted parameters without a
-//! default, retain their generic parameters and only materialize candidates
+//! fails rejects the request. One that only types the place of a written value
+//! can take its type from `requires` or that value, as in a call (GEN-3c,
+//! GEN-13a). Open `_` slots, and other omitted parameters without a default,
+//! retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
 use crate::constant::NoDefault;
@@ -32,6 +34,7 @@ use crate::written_use::OperandUses;
 use crate::{codes, error};
 
 use super::Env;
+use super::calls::DependentValues;
 use super::candidates::{Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
@@ -190,10 +193,10 @@ fn trial_request(
     if failed(typer) {
         return Vec::new();
     }
-    place_values(
+    let waiting = place_values(
         typer,
         check,
-        (&callee_decl.name, signature),
+        (callee_decl, signature),
         &entries,
         &mut arguments,
     );
@@ -219,7 +222,17 @@ fn trial_request(
         | DeclarationKind::NativeFunction(_)
         | DeclarationKind::Mesh
         | DeclarationKind::Dispatch => {
-            materialize_function(typer, check.at, check.callee, signature, &arguments)
+            let values = DependentValues {
+                callee: callee_decl.name.as_str().into(),
+                supplied: waiting,
+            };
+            materialize_function(
+                typer,
+                check.at,
+                check.callee,
+                signature,
+                (&arguments, values),
+            )
         }
         DeclarationKind::Operator => materialize_operator(
             typer,
@@ -352,14 +365,16 @@ fn resolve_arguments(
 /// GEN-13a, EXPR-5: reads each value given to a plain parameter of `callee`
 /// in the type of its places in the signature, as a call does, and holds it
 /// to every one of them. One whose places wait for an open `_` has its own
-/// type.
+/// type. Returns each value of a function whose place names a parameter that
+/// the request leaves out, with its slot: it is read when that one is known
+/// ([`with_defaults`]).
 fn place_values(
     typer: &mut Typer<'_>,
     check: &crate::types::InstantiationCheck,
-    (callee, signature): (&str, &Signature),
+    (callee, signature): (&Declaration, &Signature),
     entries: &[Use],
     arguments: &mut [Argument],
-) {
+) -> Vec<(usize, SourceUse)> {
     let program = typer.env.program;
     let body = program.body_tree.owner(check.owner);
     let slots = signature.written_generics();
@@ -368,24 +383,41 @@ fn place_values(
         .map(|&slot| signature.generics[slot].at)
         .zip(&given)
         .collect();
+    let omitted: Vec<_> = (signature.generics.iter())
+        .filter(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .filter(|at| map.iter().all(|(given, _)| given != at))
+        .collect();
+    let mut waiting = Vec::new();
     for (index, (&slot, argument)) in slots.iter().zip(arguments).enumerate() {
         let generic = &signature.generics[slot];
-        let (GenericKind::Value(Type::Unknown), Argument::Constant(constant), Some(&entry)) =
+        let (GenericKind::Value(marked), Argument::Constant(constant), Some(&entry)) =
             (&generic.kind, argument, entries.get(index))
         else {
             continue;
         };
-        let types: Vec<_> = callable_value_patterns(program, signature, slot)
+        let mut types: Vec<_> = callable_value_patterns(program, signature, slot)
             .iter()
             .map(|ty| substitute_within(ty, &map))
-            .filter(|ty| whole(ty) && !names_parameter(ty))
             .collect();
+        // GEN-3c, GEN-2d: `requires` or a default can still give the type.
+        if callee.kind != DeclarationKind::Operator
+            && !matches!(constant.value, ConstantValue::Unknown)
+            && types.iter().any(|ty| mentions(ty, &omitted))
+        {
+            waiting.push((slot, program.operand_use(check.owner, entry).retain()));
+            continue;
+        }
+        if *marked != Type::Unknown {
+            continue;
+        }
+        types.retain(|ty| whole(ty) && !names_parameter(ty));
         if types.is_empty() && crate::constant::worked_out(&constant.value) {
             continue;
         }
         let at = crate::read::entry_location(body, entries, index, check.at);
         let node = program.operand_use(check.owner, entry);
-        let place = format!("`{}` of `{callee}`", generic.name);
+        let place = format!("`{}` of `{}`", generic.name, callee.name);
         constant.value =
             typer.resolve_deferred_constant(at, Some(node), types.first(), Some(&place));
         if matches!(constant.value, ConstantValue::Unknown) {
@@ -399,6 +431,7 @@ fn place_values(
             }
         }
     }
+    waiting
 }
 
 /// True when `ty` is fully concrete and can identify a lowered instance:
@@ -470,10 +503,9 @@ fn materialize_function(
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
-    arguments: &[Argument],
+    written: (&[Argument], DependentValues),
 ) -> Judged {
-    let Some((closed, generics)) = admitted_arguments(typer, at, callee, signature, arguments)
-    else {
+    let Some((closed, generics)) = admitted_arguments(typer, at, callee, signature, written) else {
         return Judged::default();
     };
     // GEN-8a.3: only after admission do we ask whether lowering can
@@ -516,7 +548,7 @@ fn admitted_arguments(
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
-    arguments: &[Argument],
+    (arguments, values): (&[Argument], DependentValues),
 ) -> Option<(Closed, Vec<Argument>)> {
     let program = typer.env.program;
     if signature.generics.is_empty() {
@@ -527,7 +559,7 @@ fn admitted_arguments(
         return None;
     }
     let (generics, took_default) =
-        with_defaults(typer, at, callee, signature, (&fixed, &type_packs))?;
+        with_defaults(typer, at, callee, signature, (&fixed, &type_packs), values)?;
     for pack in &type_packs {
         let GenericKind::Pack { minimum, maximum } = signature.generics[pack.parameter].kind else {
             return None;
@@ -577,7 +609,8 @@ fn admitted_arguments(
 /// gives each generic parameter, with what a call that writes the same ones
 /// takes for those left out, one after a pack included (GEN-8b): what
 /// `requires` binds, and then the defaults. `None` where one stays open, or
-/// its default fails or is not of its type here, which is reported.
+/// its default fails or is not of its type here, which is reported. Each of
+/// `values` is held to its places once their types are known (GEN-13a).
 /// The flag records whether any parameter took a default.
 fn with_defaults(
     typer: &mut Typer<'_>,
@@ -585,6 +618,7 @@ fn with_defaults(
     callee: (usize, usize),
     signature: &Signature,
     (fixed, type_packs): (&[(Location, Argument)], &[hir::TypePackArgument]),
+    values: DependentValues,
 ) -> Option<(Vec<Argument>, bool)> {
     let slots = signature.written_generics();
     let mut left_out = false;
@@ -607,7 +641,7 @@ fn with_defaults(
         let reported = typer.results.diagnostics.len();
         let given = (&[][..], type_packs);
         took_default = !typer
-            .complete_function_bindings(at, callee, signature, given, &mut found, None)
+            .complete_function_bindings(at, callee, signature, given, &mut found, Some(values))
             .is_empty();
         if typer.results.diagnostics.len() > reported {
             return None;

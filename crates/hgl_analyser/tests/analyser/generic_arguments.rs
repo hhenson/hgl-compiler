@@ -1018,6 +1018,36 @@ instantiate real<9223372036854775807 + 1>
     );
 }
 
+/// GEN-3c, GEN-13a, EXPR-5: also where the request leaves out the parameter
+/// that types the place, and its `requires` or its default gives it (#4170).
+#[test]
+fn an_instantiated_value_fits_a_place_typed_by_an_omitted_parameter() {
+    placed(
+        r#"const fn made<N, T>() -> Held<T, N>? requires T == i64 => null
+instantiate made<1>
+instantiate made<"bad"> #! type/type.mismatch EXPR-5
+const fn marked<const N: T, T>() -> i64 requires T == i64 => 1
+instantiate marked<1>
+instantiate marked<"bad"> #! type/type.mismatch EXPR-5
+const fn real<N, T>() -> Held<T, N>? requires T == f64 => null
+instantiate real<9223372036854775807 + 1>
+"#,
+    );
+}
+
+/// TYPE-10, EXPR-5: a size is an integer constant, and an `i64` is no value of
+/// an `f64` place, so no one constant is both (#4170).
+#[test]
+fn a_size_is_no_value_of_a_place_of_another_type() {
+    placed(
+        r#"const fn whole<N>() -> tuple<list<i64, N>, Held<i64, N>>? => null
+const fn mixed<N>() -> tuple<list<i64, N>, Held<f64, N>>? => null
+const fn good() -> bool => whole<2>() == null
+const fn bad() -> bool => mixed<2>() == null #! type/list.size TYPE-10
+"#,
+    );
+}
+
 /// GEN-7, GEN-13a, TYPE-10: the size of a list is an `i64`, whoever passes
 /// it on, called or not (#4170).
 #[test]

@@ -18,10 +18,10 @@ use crate::values::shared_packs::{
 use crate::values::typer::Mark;
 
 /// GEN-13: sources of value arguments that must be checked once
-/// their parameter types settle in a graph instance.
+/// their parameter types settle, in a graph instance or a request (GEN-8).
 pub(in crate::values) struct DependentValues {
-    name: TokenSite,
-    supplied: Vec<(usize, SourceUse)>,
+    pub(in crate::values) callee: Box<str>,
+    pub(in crate::values) supplied: Vec<(usize, SourceUse)>,
 }
 
 /// CTRL-10: whether a field's `value` takes its type from tails, which
@@ -1692,7 +1692,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = &mut values {
                 let ready = ready_values(program, signature, &mut values.supplied, found, packs);
                 if !ready.is_empty() {
-                    self.generic_values(&values.name, signature, &ready, packs, found);
+                    self.generic_values(&values.callee, signature, &ready, packs, found);
                     if self.results.diagnostics.len() != reported {
                         return taken;
                     }
@@ -1754,7 +1754,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = values
                 && !values.supplied.is_empty()
             {
-                self.generic_values(&values.name, signature, &values.supplied, packs, found);
+                self.generic_values(&values.callee, signature, &values.supplied, packs, found);
             }
             break;
         }
@@ -1826,7 +1826,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut values = DependentValues {
-            name: callee.name()?,
+            callee: callee.name()?.text,
             supplied: Vec::new(),
         };
         let positional = crate::read::generic_entries(call.body(), call.used);

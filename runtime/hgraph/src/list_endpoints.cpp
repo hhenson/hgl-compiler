@@ -682,17 +682,21 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         // MAP-6, TYPE-16: the tail was withdrawn above. Only overlapping
         // positions need a record of their previous value before the copy.
         const auto list = source.as_list();
-        for (const auto& [index, child] : list.modified_items()) {
-            static_cast<void>(child);
-            if (index < both) {
-                visit(index);
-            }
-        }
         if (schema->element_ts()->kind == hgraph::TSTypeKind::TSL) {
-            // TIME-7, END-5: a row that lost its last value, which the reader of
-            // the copy finds in `removed` by what is recorded here.
-            for (std::size_t index = 0; index < both; ++index) {
-                if (emptied(source.indexed_child_at(index))) {
+            // TIME-7, END-5: `modified_items` leaves out a row that lost its last
+            // value, which the reader of the copy finds in `removed` by what is
+            // recorded here. The list's own record of the cycle has each row that
+            // was written, that one too.
+            const auto rows = source.data_view().as_list();
+            for (const std::size_t index : rows.modified_indices()) {
+                if (index < both) {
+                    visit(index);
+                }
+            }
+        } else {
+            for (const auto& [index, child] : list.modified_items()) {
+                static_cast<void>(child);
+                if (index < both) {
                     visit(index);
                 }
             }

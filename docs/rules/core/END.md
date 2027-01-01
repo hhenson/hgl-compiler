@@ -119,9 +119,11 @@ hgraph: partial
   An explicit removal followed by the same empty list stays quiet (#2586), and so
   does one of an empty tuple or a struct with no field (#4170).
   Fixed and growing lists report a composite position as removed when it
-  held a value before evaluation and ends without one (#2813, #2816, #2907),
+  held a value before evaluation and ends without one (#2813, #2816),
   also where each row has a writer of its own: a map's result, or a list made of
-  separate connections (MAP-1, EXPR-9, `demo.resized_lists`, #4170).
+  separate connections (MAP-1, EXPR-9, `demo.resized_lists`, #4170). So does a
+  list of scalars. A shrink names each position that it drops, with a value or
+  not (TYPE-16e.6, #5346).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
   Two fixed lists in one struct keep their records apart: a first value in one

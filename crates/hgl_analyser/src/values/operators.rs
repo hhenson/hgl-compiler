@@ -564,7 +564,7 @@ impl<'a> Typer<'a> {
                     .all(|ty| whole(&generic_value_place(ty, &own, explicit)))
         });
         let reported = self.results.diagnostics.len();
-        self.generic_values(name, public, &values, packs, explicit);
+        self.generic_values(&name.text, public, &values, packs, explicit);
         self.results.diagnostics.len() == reported
     }
 
