@@ -460,7 +460,7 @@ word on what it is for.
   (TST-13), and is not asked.
 - The pinned core passes `missing-docs` when it is given as a source root:
   `hgl check spec/hgl_core/hgl --deny missing-docs`. A test holds each new pin
-  to it (#461).
+  to it (#461). It does not guard core's own main (#5428).
 - What the check finds is reported beside the program's other errors. For `run`
   and `build` it also reads the application with `--arg` and `--config` in it.
 - A build made without the option is not reused with it.
