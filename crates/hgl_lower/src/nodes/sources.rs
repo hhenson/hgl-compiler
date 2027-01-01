@@ -12,39 +12,58 @@
 //! }                              3: the end
 //! ```
 //!
-//! What the node is beside its body, its settings, its cells and its hooks, is a
-//! [`Node`] as that of any other, with no handler. The hgraph target writes a
-//! coroutine and reads the typed body.
+//! They are the [work](super::Work::Source) of a [`Node`](super::Node), whose settings,
+//! cells and hooks are as those of any other. The hgraph target writes a coroutine and
+//! reads the typed body.
 
 use std::collections::{BTreeSet, HashMap};
 
-use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node as Visited, Stmt, walk_statement_nodes};
-use hgl_analyser::{LocalKind, Phase, Program};
+use hgl_analyser::hir::{
+    Expr, ExprKind, LocalId, Node as Visited, Publication, Stmt, walk_statement_nodes,
+};
+use hgl_analyser::{LocalKind, Scalar, Type};
 use hgl_diagnostics::Location;
 
-use super::{Node, NodeId};
-use crate::code::{Block, Calls, Lower, Over, Pending, Reads, Returns, Value};
-use crate::copies::Copies;
+use crate::code::{Block, Lower, Over, Value};
 use crate::graphs::{anonymous_captures, parts};
-use crate::instances::Instances;
-use crate::operations::Operations;
 
-/// Every source of a program, in identity order.
-#[derive(Default)]
-pub struct Sources(Vec<Source>);
-
-/// One source, or one instance of a generic one (GEN-2).
+/// The body of a source, or of one instance of a generic one (GEN-2).
 #[derive(Debug, Clone)]
-pub struct Source {
-    /// Its interface, its cells and its `start` and `stop`. It has no handler.
-    pub node: Node,
-    /// Its body. The first evaluation begins with the first stage (SOURCE-2).
+pub struct Stages {
+    /// In the order of the body. The first evaluation begins with the first (SOURCE-2).
     pub stages: Vec<Stage>,
     /// The locals of the body that one stage binds and another reads. They have to
     /// outlive a stage (SOURCE-4). Any other lives in its stage alone.
     pub held: BTreeSet<LocalId>,
-    /// A `yield` in a `switch`, which has no stages yet.
-    pub refusal: Option<Location>,
+    /// The first `yield` that has no stages.
+    pub refusal: Option<Uncut>,
+}
+
+/// A `yield` that the stages do not hold.
+#[derive(Debug, Clone, Copy)]
+pub struct Uncut {
+    /// The statement or the time.
+    pub at: Location,
+    /// Why.
+    pub why: Why,
+}
+
+/// Why a `yield` has no stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It stands in a statement other than an `if`, a `while` or a `for`.
+    Within,
+    /// Its time is neither a `duration` nor a `datetime`.
+    Time,
+}
+
+/// SOURCE-2. What the time of a `yield` counts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// A `duration` from the evaluation at hand.
+    After,
+    /// A `datetime`.
+    At,
 }
 
 /// A part of a source's body that runs without a stop.
@@ -77,9 +96,13 @@ pub enum Next {
     /// SOURCE-2. The time is evaluated once, and then the change. The body goes on
     /// at `then` once the change is published, or skipped as past (SOURCE-3).
     Yield {
-        /// A `duration` from now, or a `datetime`.
+        /// What the time counts from.
+        moment: Moment,
+        /// The time.
         time: Box<Value>,
-        /// A value of the result, or a change of it (TIME-7).
+        /// Whether the change is a whole value of the result or a delta (TIME-7).
+        publication: Publication,
+        /// The change.
         change: Box<Value>,
         /// The `yield`, at which a failure of its time or of its write is (ERR-17).
         at: Location,
@@ -92,6 +115,9 @@ pub enum Next {
         nth: usize,
         /// The sequence, or the bounds of a range.
         over: Over,
+        /// The `let` that is the sequence. Nothing can change it, so the loop keeps
+        /// its place in it alone.
+        in_place: Option<LocalId>,
         /// The stage that begins each pass.
         pass: usize,
     },
@@ -108,51 +134,9 @@ pub enum Next {
     },
 }
 
-impl Sources {
-    /// The source `declaration`, or its instance of suffix `instance`.
-    pub fn get(&self, declaration: (usize, usize), instance: Option<&str>) -> Option<&Source> {
-        let key = (declaration, instance);
-        self.0
-            .binary_search_by(|source| {
-                let of = &source.node.of;
-                (of.declaration, of.instance.as_deref()).cmp(&key)
-            })
-            .ok()
-            .map(|index| &self.0[index])
-    }
-
-    pub(crate) fn of(program: &Program, instances: &Instances, operations: &Operations) -> Self {
-        let mut sources = Vec::new();
-        let pending = Pending::default();
-        for (module, unit) in program.modules.iter().enumerate() {
-            for (index, written) in unit.declarations.iter().enumerate() {
-                if !unit.is_source(index)
-                    || unit.phases.get(index).copied().flatten() != Some(Phase::Node)
-                {
-                    continue;
-                }
-                for concrete in instances.concrete(program, module, index) {
-                    let of = NodeId {
-                        declaration: (module, index),
-                        instance: concrete.instance.map(str::to_owned),
-                        reads: None,
-                    };
-                    let copies = Copies::of(program, concrete.body);
-                    let calls = Calls::of(instances, operations, &copies, &pending);
-                    let lower = Lower::of(program, &concrete, Returns::Publishes, calls);
-                    let node = Node::lower(of, written.at, &lower, concrete.expectations);
-                    sources.push(Source::of(node, &lower));
-                }
-            }
-        }
-        // `get` searches by the same order.
-        sources.sort_by(|left, right| left.node.of.cmp(&right.node.of));
-        Self(sources)
-    }
-}
-
-impl Source {
-    fn of(node: Node, lower: &Lower) -> Self {
+impl Stages {
+    /// Cuts the body of the source that `lower` is for.
+    pub(super) fn of(lower: &Lower) -> Self {
         let mut cut = Cut {
             lower,
             stages: vec![Stage::default()],
@@ -174,7 +158,6 @@ impl Source {
             .map(|(local, _)| *local)
             .collect();
         Self {
-            node,
             stages: cut.stages,
             held,
             refusal: cut.refusal,
@@ -207,7 +190,7 @@ struct Cut<'a> {
     bound: HashMap<LocalId, usize>,
     /// Each local that a stage reads, with that stage.
     read: BTreeSet<(LocalId, usize)>,
-    refusal: Option<Location>,
+    refusal: Option<Uncut>,
 }
 
 impl Cut<'_> {
@@ -215,6 +198,11 @@ impl Cut<'_> {
     fn stage(&mut self) -> usize {
         self.stages.push(Stage::default());
         self.stages.len() - 1
+    }
+
+    /// Keeps the first of the body.
+    fn refuse(&mut self, at: Location, why: Why) {
+        self.refusal.get_or_insert(Uncut { at, why });
     }
 
     /// Ends the stage at hand with `next`.
@@ -246,16 +234,29 @@ impl Cut<'_> {
     fn statement(&mut self, statement: &Stmt) {
         match statement {
             Stmt::Yield {
-                time, value, at, ..
+                time,
+                value,
+                publication,
+                at,
             } => {
                 self.evaluates(time);
                 self.evaluates(value);
                 let values = self.lower.values();
                 let time = Box::new(values.value(time));
                 let change = Box::new(values.value(value));
+                let moment = match time.ty {
+                    Type::Scalar(Scalar::Duration) => Moment::After,
+                    Type::Scalar(Scalar::Datetime) => Moment::At,
+                    _ => {
+                        self.refuse(time.at, Why::Time);
+                        return;
+                    }
+                };
                 let then = self.stage();
                 self.end(Next::Yield {
+                    moment,
                     time,
+                    publication: *publication,
                     change,
                     at: *at,
                     then,
@@ -286,7 +287,7 @@ impl Cut<'_> {
             } => self.each(names, sequence, body),
             _ => {
                 let at = crate::statement::statement_at(statement, &self.lower.body.locals);
-                self.refusal.get_or_insert(at);
+                self.refuse(at, Why::Within);
             }
         }
     }
@@ -359,25 +360,23 @@ impl Cut<'_> {
 
     fn each(&mut self, names: &[LocalId], sequence: &Expr, body: &[Stmt]) {
         self.evaluates(sequence);
-        let values = self.lower.values();
-        let over = match &sequence.kind {
-            ExprKind::Range { lower, upper } => Over::Range {
-                from: Box::new(values.value(lower)),
-                to: Box::new(values.value(upper)),
-            },
-            _ => Over::Values {
-                value: Box::new(values.value(sequence)),
-                temporary: !self.lower.refers(
-                    self.lower.program,
-                    &self.lower.body.locals,
-                    sequence,
-                ),
-            },
-        };
+        let over = self.lower.over(sequence);
+        let locals = &self.lower.body.locals;
+        let in_place = sequence.local_read().filter(|&local| {
+            locals[local].kind == LocalKind::Let
+                && locals[local].ty == sequence.ty
+                && self.bound.contains_key(&local)
+        });
         let nth = self.loops;
         self.loops += 1;
         let pass = self.stage();
-        self.end(Next::Enter { nth, over, pass });
+        self.end(Next::Enter {
+            nth,
+            over,
+            in_place,
+            pass,
+        });
+        self.read.extend(in_place.map(|local| (local, pass)));
         let first = self.stage();
         self.bound.extend(names.iter().map(|&local| (local, pass)));
         self.now = first;

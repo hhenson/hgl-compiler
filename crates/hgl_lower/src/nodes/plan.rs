@@ -9,7 +9,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
 
-use super::{Timer, guard_inputs, is_input, is_reference};
+use super::{Stages, Timer, guard_inputs, is_input, is_reference};
 use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
@@ -185,6 +185,8 @@ pub struct Check {
 pub enum Work {
     /// Executable handlers in source order (TIME-3).
     Handlers(Vec<Handler>),
+    /// The body of a source, which has no handler (SOURCE-1).
+    Source(Stages),
 }
 
 /// A position in the owning body's top-level statements. This avoids
@@ -400,7 +402,6 @@ impl Nodes {
         for (module, unit) in program.modules.iter().enumerate() {
             for (index, written) in unit.declarations.iter().enumerate() {
                 if unit.phases.get(index).copied().flatten() != Some(Phase::Node)
-                    || unit.is_source(index)
                     || !matches!(
                         written.kind,
                         DeclarationKind::Function(_)
@@ -444,12 +445,7 @@ impl Nodes {
 }
 
 impl Node {
-    pub(super) fn lower(
-        of: NodeId,
-        at: Location,
-        lower: &Lower,
-        expectations: Option<&Expectations>,
-    ) -> Self {
+    fn lower(of: NodeId, at: Location, lower: &Lower, expectations: Option<&Expectations>) -> Self {
         let body = lower.body;
         let (module, declaration) = of.declaration;
         let source = lower.program.modules[module].is_source(declaration);
@@ -636,7 +632,11 @@ impl Node {
             timer,
             checks,
             start,
-            work: Work::Handlers(handlers),
+            work: if source {
+                Work::Source(Stages::of(lower))
+            } else {
+                Work::Handlers(handlers)
+            },
             stop,
             refusal,
         }

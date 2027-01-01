@@ -376,6 +376,21 @@ fn sources_on_the_sdk() {
     }
 }
 
+/// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's
+/// `a_failure_in_a_source_names_its_line`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn failures_in_a_source_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let said = golden_on_the_sdk("source_failures", "", 1);
+    for line in [6, 10] {
+        let site = format!("source_failures.hgl:{line}\n");
+        assert!(said.contains(&site), "{said}");
+    }
+}
+
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

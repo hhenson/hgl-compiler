@@ -24,13 +24,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use hgl_analyser::hir::LocalId;
-use hgl_analyser::{Detail, Scalar, Type};
+use hgl_analyser::hir::{LocalId, Publication};
+use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::code::{Block, Over, StatementKind, Value};
 use hgl_lower::instances::Instance;
-use hgl_lower::nodes::{Next, Output, Source, Stage};
+use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
 use super::repr::{BYTES, MEMBER, Repr};
 use super::{Cells, Writer, indent};
@@ -58,6 +58,8 @@ enum Publishes {
     Value,
     /// A window of a tick count, in which the value arrives (TYPE-11).
     Arrival,
+    /// The same where the value is a `Vec`. The frame keeps one in an `Option` alone.
+    Listed,
     /// A struct, a tuple or a fixed list: what becomes of each part.
     Parts(Shape),
     /// A set or a dictionary of scalars, whole or as a change.
@@ -71,6 +73,7 @@ impl Publishes {
     fn waits(&self, value: &str) -> String {
         match self {
             Self::Value | Self::Arrival => value.to_owned(),
+            Self::Listed => format!("::std::option::Option<{value}>"),
             Self::Parts(shape) => format!("{}::Change", shape.entry_parts()),
             Self::Keyed(keyed) => keyed.value("Edit"),
             Self::Entries(of) => {
@@ -91,6 +94,7 @@ impl Publishes {
         match self {
             Self::Value => "temp0.write(temp2);".to_owned(),
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
+            Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
             Self::Parts(_) => "temp0.publish(temp2, temp3)?;".to_owned(),
             Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
             Self::Entries(_) => either(
@@ -102,6 +106,9 @@ impl Publishes {
     }
 }
 
+/// What a loop goes through, and the local that is that, where the loop reads it in place.
+type Loop<'a> = (&'a Over, Option<LocalId>);
+
 /// A field that the machine keeps, with its Rust type.
 struct Field {
     name: String,
@@ -109,13 +116,12 @@ struct Field {
 }
 
 /// The function that wires a source, and the piece it wires (FN-2, SOURCE-1).
-pub(crate) fn source(
+pub(super) fn source(
     lowered: &Lowered<'_>,
     names: &ProgramNames,
-    source: &Source,
+    (node, source): (&Node, &Stages),
     instance: Option<&Instance>,
 ) -> Piece {
-    let node = &source.node;
     let (module, declaration) = node.of.declaration;
     let unit = &lowered.program.modules[module];
     let declared = &unit.declarations[declaration];
@@ -149,8 +155,12 @@ pub(crate) fn source(
     }
     let wired = writer.publishes(output, node.at);
     writer.refuse_interface();
-    if let Some(at) = source.refusal {
-        writer.decline(at, "a `yield` in a `switch`");
+    if let Some(refusal) = source.refusal {
+        let what = match refusal.why {
+            Why::Within => "a `yield` in this statement",
+            Why::Time => "a `yield` at a time of this type",
+        };
+        writer.decline(refusal.at, what);
     }
     if settings.len() > KEYED_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
         writer.decline(
@@ -340,12 +350,20 @@ impl Writer<'_> {
         if let Some(window) = Window::of(self.lowered.program, ty) {
             // END-9. The engine's own node holds the arrivals of a window of a duration.
             let timed = window.timed();
+            let listed = window.element.starts_with("::std::vec::Vec<");
+            // The arrivals of one are an output of their own, which is no `Vec`.
+            if timed && listed {
+                self.decline(
+                    at,
+                    format_args!("the type `{ty}` of the result of a source"),
+                );
+            }
             return Wired {
                 out: if timed { window.element.clone() } else { wire },
-                publishes: if timed {
-                    Publishes::Value
-                } else {
-                    Publishes::Arrival
+                publishes: match (timed, listed) {
+                    (true, _) => Publishes::Value,
+                    (false, true) => Publishes::Listed,
+                    (false, false) => Publishes::Arrival,
                 },
                 result,
                 joined: timed.then(|| window.held("temp0")),
@@ -416,7 +434,7 @@ impl Writer<'_> {
 
     /// SOURCE-4. The fields of the locals that outlive a stage and of the loops. From
     /// now on each such local is named as the field that it is.
-    fn keep(&mut self, source: &Source, loops: &[&Over]) -> Vec<Field> {
+    fn keep(&mut self, source: &Stages, loops: &[Loop]) -> Vec<Field> {
         let mut fields = Vec::new();
         for &local in &source.held {
             let Some((repr, ty)) = self.local_form(&self.bindings[local].ty) else {
@@ -433,7 +451,7 @@ impl Writer<'_> {
                 fields.push(Field { name, ty });
             }
         }
-        for (nth, over) in loops.iter().enumerate() {
+        for (nth, &(over, in_place)) in loops.iter().enumerate() {
             let [first, second] = loop_fields(nth);
             let ty = match over {
                 Over::Range { .. } => "i64".to_owned(),
@@ -448,7 +466,9 @@ impl Writer<'_> {
                     }
                 },
             };
-            fields.push(Field { name: first, ty });
+            if in_place.is_none() {
+                fields.push(Field { name: first, ty });
+            }
             fields.push(Field {
                 name: second,
                 ty: "i64".to_owned(),
@@ -461,7 +481,7 @@ impl Writer<'_> {
     fn stage(
         &mut self,
         stage: &Stage,
-        loops: &[&Over],
+        loops: &[Loop],
         publishes: &Publishes,
         output: &Output,
     ) -> String {
@@ -501,25 +521,20 @@ impl Writer<'_> {
                 );
             }
             Next::Yield {
+                moment,
                 time,
+                publication,
                 change,
                 at,
                 then,
             } => {
-                let made = match &time.ty {
-                    Type::Scalar(Scalar::Duration) => "after",
-                    Type::Scalar(Scalar::Datetime) => "at",
-                    ty => {
-                        self.decline(
-                            time.at,
-                            format_args!("a `yield` at a time of the type `{ty}`"),
-                        );
-                        return String::new();
-                    }
+                let made = match moment {
+                    Moment::After => "after",
+                    Moment::At => "at",
                 };
                 // SOURCE-2. Rust evaluates the time, and then the change.
                 let time = self.value(time, DEPTH);
-                let change = self.change(change, publishes, output);
+                let change = self.change((change, *publication), publishes, output);
                 let site = place(self.lowered, self.module, *at);
                 let _ = writeln!(
                     text,
@@ -527,9 +542,18 @@ impl Writer<'_> {
                      {tab}return Ok(Some(::hgl_engine::Yield::{made}(({time}).micros(), {change}, {site})));"
                 );
             }
-            Next::Enter { nth, over, pass } => {
+            Next::Enter {
+                nth,
+                over,
+                in_place,
+                pass,
+            } => {
                 let [first, second] = loop_fields(*nth);
                 match over {
+                    // CTRL-17. The `let` stays as it is, so nothing is copied.
+                    _ if in_place.is_some() => {
+                        let _ = writeln!(text, "{tab}self.{second} = 0;");
+                    }
                     Over::Range { from, to } => {
                         let from = self.value(from, DEPTH);
                         let to = self.value(to, DEPTH);
@@ -562,7 +586,7 @@ impl Writer<'_> {
     /// `over`, or goes on at the stage `after`.
     fn pass(
         &mut self,
-        (nth, over): (usize, &Over),
+        (nth, (over, in_place)): (usize, Loop),
         binds: &[LocalId],
         body: usize,
         after: usize,
@@ -583,9 +607,13 @@ impl Writer<'_> {
                 from.at
             }
             Over::Values { value, .. } => {
+                let held = match in_place {
+                    Some(local) => self.locals[local].clone(),
+                    None => format!("self.{first}"),
+                };
                 let _ = writeln!(
                     text,
-                    "{tab}let Some(temp2) = self.{first}.get(self.{second} as usize).cloned() else {{ {out} }};\n\
+                    "{tab}let Some(temp2) = {held}.get(self.{second} as usize).cloned() else {{ {out} }};\n\
                      {tab}self.{second} += 1;"
                 );
                 match self.repr(&value.ty) {
@@ -623,8 +651,13 @@ impl Writer<'_> {
     }
 
     /// TIME-7. What waits for the time of a `yield`, from the value `value` of it.
-    fn change(&mut self, value: &Value, publishes: &Publishes, output: &Output) -> String {
-        let delta = matches!(value.ty, Type::Delta(_));
+    fn change(
+        &mut self,
+        (value, publication): (&Value, Publication),
+        publishes: &Publishes,
+        output: &Output,
+    ) -> String {
+        let delta = publication.is_delta();
         match publishes {
             Publishes::Parts(shape) => self.entry_change(shape, value, DEPTH),
             Publishes::Keyed(keyed) => {
@@ -650,13 +683,18 @@ impl Writer<'_> {
                 let form = if delta { "Delta" } else { "Whole" };
                 format!("{COLLECTIONS}::EntriesEdit::{form}({from})")
             }
-            Publishes::Value | Publishes::Arrival => {
+            Publishes::Value | Publishes::Arrival | Publishes::Listed => {
                 let expected = match &output.ty {
                     _ if self.publishes_parts() => Some(Repr::Composite),
                     Type::RollingWindow { value, .. } => self.repr(value),
                     ty => self.repr(ty),
                 };
-                self.fitted(value, expected.as_ref(), DEPTH)
+                let value = self.fitted(value, expected.as_ref(), DEPTH);
+                if matches!(publishes, Publishes::Listed) {
+                    format!("Some({value})")
+                } else {
+                    value
+                }
             }
         }
     }
@@ -669,9 +707,14 @@ impl Writer<'_> {
 }
 
 /// What each loop of the body goes through, by its number.
-fn loops(source: &Source) -> Vec<&Over> {
+fn loops(source: &Stages) -> Vec<Loop<'_>> {
     let entered = source.stages.iter().filter_map(|stage| match &stage.next {
-        Next::Enter { nth, over, .. } => Some((*nth, over)),
+        Next::Enter {
+            nth,
+            over,
+            in_place,
+            ..
+        } => Some((*nth, (over, *in_place))),
         _ => None,
     });
     entered.collect::<BTreeMap<_, _>>().into_values().collect()

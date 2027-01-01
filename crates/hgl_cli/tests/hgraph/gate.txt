@@ -67,6 +67,7 @@ records::branch_parts_on_the_sdk
 records::branches_on_the_sdk
 records::engine_order_on_the_sdk
 records::entry_parts_on_the_sdk
+records::failures_in_a_source_on_the_sdk
 records::fixed_parts_on_the_sdk
 records::formatted_text_on_the_sdk
 records::hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk

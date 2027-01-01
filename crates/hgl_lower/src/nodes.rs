@@ -43,7 +43,7 @@ impl Timer {
 mod plan;
 pub use plan::*;
 mod sources;
-pub use sources::{Next, Source, Sources, Stage};
+pub use sources::{Moment, Next, Stage, Stages, Uncut, Why};
 
 /// FN-17. Anonymous calls read their captured slots as hidden arguments.
 pub(crate) fn captured_inputs(expr: &Expr) -> &[usize] {

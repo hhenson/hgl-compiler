@@ -34,36 +34,27 @@ fn the_scalar_example_runs_whole() {
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3: what fails inside a source is named at its own line, and
-/// a time that is refused at its `yield`.
+/// a time that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file and lines.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_failure_in_a_source_names_its_line() {
-    let source = "module m
-fn late(const d: i64) -> i64 {
-    yield 1us: 1
-    yield 1us: 6 // d
-}
-fn twice() -> i64 {
-    yield 1us: 1
-    yield 0s: 2
-}
-test payload { eval late(0) }
-test order { eval twice() }
-";
     let directory = scratch();
-    shared_runtime::write_to(&directory.path().join("w"));
-    let checked = Checked::from_source(directory.path(), source);
-    let (_, ran) = checked.run(&checked.output).unwrap();
-    assert_eq!(ran.len(), 2);
-    for (place, what) in [
-        "m.hgl:4: numeric.division_by_zero, in run of `late`",
-        "m.hgl:8: yield.non_increasing_time, in run of `twice`",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let expected = format!("{}: {what}", checked.place(place));
-        assert_eq!(said(&ran[place].0), expected);
+    let file = directory.path().join("source_failures.hgl");
+    let source = include_str!("../../../tests/goldens/source_failures.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    let expected = include_str!("../../../tests/goldens/source_failures.txt");
+    assert_eq!(
+        record,
+        expected.replacen("target hgraph\n", "target hgl-rust\n", 1)
+    );
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, what) in outcomes.iter().zip([
+        ": source_failures.hgl:6: numeric.division_by_zero, in run of `late`",
+        ": source_failures.hgl:10: yield.non_increasing_time, in run of `twice`",
+    ]) {
+        assert!(said(outcome).ends_with(what), "{}", said(outcome));
     }
 }
 
@@ -123,6 +114,20 @@ fn countdown() -> i64 {
         left -= 1
     }
 }
+fn samples() -> rolling_window<list<i64>, 2> {
+    yield 0s: [1]
+    yield 1us: [2, 3]
+}
+fn held(window: rolling_window<list<i64>, 2>) -> i64 {
+    when all_valid(window) { return len(window) }
+}
+fn helds() -> i64 => held(samples())
+fn again() -> i64 {
+    let xs = [1, 2]
+    for k in 0..<2 {
+        for x in xs { yield 1us: x + k }
+    }
+}
 fn arrivals() -> rolling_window<i64, 2> {
     yield 0s: 1
     yield 1us: 2
@@ -147,6 +152,8 @@ test results {
     assert eval never(false) == []
     assert eval countdown() == [_, 2, 1]
     assert eval totals() == [_, 3]
+    assert eval helds() == [_, 2]
+    assert eval again() == [_, 1, 2, 2, 3]
     assert eval named(3) == [_, 4, 4]
     assert eval shared(1) == [_, 0, 2]
 }
@@ -155,15 +162,39 @@ test results {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
-/// SOURCE-4: the state of a source lies in its frame, and a value allocates nothing.
-/// `sources_probe.rs` counts that for the generated `ticks` of the scalar example.
+/// SOURCE-4, CTRL-17: the state of a source lies in its frame, and a value allocates
+/// nothing. `sources_probe.rs` counts that for the generated `ticks` of the scalar example,
+/// and for one that goes through a list again and again.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_value_of_a_source_allocates_nothing() {
     let directory = scratch();
     let text = fs::read_to_string(golden().join("hgl/common.hgl")).unwrap();
-    let source = format!("{text}\ntest smoke {{ eval ticks(1) }}\n");
+    let source = format!(
+        "{text}
+export fn cycled(const n: i64) -> i64 {{
+    state sent: i64 = 0
+    {{
+        let xs = [1, 2]
+        while sent < n {{
+            for x in xs {{
+                sent += 1
+                yield 1us: x
+            }}
+        }}
+    }}
+}}
+test smoke {{
+    eval ticks(1)
+    eval cycled(2)
+}}
+"
+    );
     let mut output = Checked::from_source(directory.path(), &source).output;
+    output.files.push(File {
+        path: "program/src/alloc_count.rs".into(),
+        text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),
+    });
     run_probe(
         directory.path(),
         &mut output,

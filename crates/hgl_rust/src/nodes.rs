@@ -29,7 +29,6 @@ mod repr;
 mod sources;
 mod values;
 pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
-pub(crate) use sources::source;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
@@ -43,6 +42,9 @@ pub(crate) fn write(
     node: &Node,
     instance: Option<&Instance>,
 ) -> Piece {
+    if let Work::Source(body) = &node.work {
+        return sources::source(lowered, names, (node, body), instance);
+    }
     let (module, declaration) = node.of.declaration;
     let unit = &lowered.program.modules[module];
     let declared = &unit.declarations[declaration];
@@ -520,7 +522,9 @@ impl Writer<'_> {
             let test = self.valid(&required);
             let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
         }
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         for handler in handlers {
             self.handler(handler, &required, &mut text);
         }

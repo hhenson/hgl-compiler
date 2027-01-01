@@ -1,20 +1,26 @@
 //! The stages that the body of a source is cut into (SOURCE-1 to SOURCE-4).
 
+use hgl_analyser::hir::Publication;
 use hgl_diagnostics::Diagnostics;
 
 use super::{LIMITS, PASSES, program};
 use crate::code::Over;
-use crate::nodes::{Next, Source, Work};
+use crate::nodes::{Moment, Next, Node, Stages, Work};
 
-/// Gives `look` the source `name` of the module `m` of `text`.
-fn source<T>(text: &str, name: &str, look: impl FnOnce(&Source) -> T) -> T {
+/// Gives `look` the source `name` of the module `m` of `text`, with its body.
+fn source<T>(text: &str, name: &str, look: impl FnOnce(&Node, &Stages) -> T) -> T {
     let program = program(&[("m.hgl", text)]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
     let declarations = &program.modules[module].declarations;
     let index = declarations.iter().position(|of| of.name == name).unwrap();
-    assert!(lowered.nodes.declared((module, index), None).is_empty());
-    look(lowered.sources.get((module, index), None).unwrap())
+    let [node] = lowered.nodes.declared((module, index), None) else {
+        panic!("one node");
+    };
+    let Work::Source(body) = &node.work else {
+        panic!("a source");
+    };
+    look(node, body)
 }
 
 /// The places that `next` leads to, in the order of its fields.
@@ -48,7 +54,7 @@ fn counted(const n: i64, const every: duration) -> i64 {
 }
 ",
         "counted",
-        |source| {
+        |node, source| {
             let paths: Vec<_> = source.stages.iter().map(|at| leads(&at.next)).collect();
             let expected: [&[usize]; 9] =
                 [&[1], &[2], &[3, 8], &[4, 6], &[5], &[7], &[7], &[2], &[]];
@@ -66,12 +72,19 @@ fn counted(const n: i64, const every: duration) -> i64 {
             let held: Vec<_> = source
                 .held
                 .iter()
-                .map(|&local| &*source.node.locals[local].name)
+                .map(|&local| &*node.locals[local].name)
                 .collect();
             assert_eq!(held, ["first", "k", "next"]);
-            assert!(source.refusal.is_none() && source.node.refusal.is_none());
-            let Work::Handlers(handlers) = &source.node.work;
-            assert!(handlers.is_empty());
+            assert!(source.refusal.is_none() && node.refusal.is_none());
+            let Next::Yield {
+                moment,
+                publication,
+                ..
+            } = &source.stages[0].next
+            else {
+                panic!("a yield");
+            };
+            assert_eq!((*moment, *publication), (Moment::After, Publication::Whole));
         },
     );
 }
@@ -93,8 +106,7 @@ fn endless(const from: i64) -> i64 {
 }
 ",
         "endless",
-        |source| {
-            let node = &source.node;
+        |node, source| {
             assert_eq!((node.settings.len(), node.cells.len()), (1, 1));
             assert!(node.start.is_some() && node.stop.is_some());
             assert!(node.inputs.is_empty() && source.held.is_empty());
@@ -103,4 +115,52 @@ fn endless(const from: i64) -> i64 {
             assert_eq!(paths, expected);
         },
     );
+}
+
+/// SOURCE-2, TIME-7, CTRL-17: lowering says what a time counts from, whether a change is a
+/// delta, and that a loop can read a `let` in place. A `state` can change under the loop.
+#[test]
+fn a_yield_and_a_loop_are_decided_once() {
+    let text = "module m
+fn changes(const t: datetime) -> dict<i64, i64> {
+    yield t: {1: 2}
+    yield 1us: delta<dict<i64, i64>>(updated: {2: 3})
+}
+fn kept() -> i64 {
+    let xs = [1, 2]
+    for x in xs { yield 1us: x }
+}
+fn written() -> i64 {
+    state xs: list<i64> = [1, 2]
+    for x in xs { yield 1us: x }
+}
+";
+    source(text, "changes", |_, body| {
+        let made: Vec<_> = body
+            .stages
+            .iter()
+            .filter_map(|stage| match &stage.next {
+                Next::Yield {
+                    moment,
+                    publication,
+                    ..
+                } => Some((*moment, *publication)),
+                _ => None,
+            })
+            .collect();
+        let expected = [
+            (Moment::At, Publication::Whole),
+            (Moment::After, Publication::Delta),
+        ];
+        assert_eq!(made, expected);
+    });
+    for (name, kept) in [("kept", true), ("written", false)] {
+        source(text, name, |_, body| {
+            let Next::Enter { in_place, .. } = &body.stages[0].next else {
+                panic!("a loop");
+            };
+            assert_eq!(in_place.is_some(), kept, "{name}");
+            assert!(in_place.is_none_or(|local| body.held.contains(&local)));
+        });
+    }
 }
