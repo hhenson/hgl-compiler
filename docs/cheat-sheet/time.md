@@ -45,6 +45,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A negative price clears the result. On hgraph a reader wakes only if the result held a price on entry.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time], [END-4][end] |
 | `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
+| `for side in arg_keys(Ps) {`<br>`if Ps[side] is str { invalidate(out[side]) } else { out[side] = price }` | With `bid: note, ask: price`, clears `bid` and writes `ask`. Each pass has its own key, so only a write to a key that was cleared is an error | [TIME-7][time], [CTRL-16][ctrl] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | On both targets a field or fixed position loses its value. The others stay. Clearing an absent field wakes nobody | [END-11][end] |
 | `fn first_only(x: i64) -> Pair? {`<br>&nbsp;&nbsp;`if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }` | On hgraph only, a field or position of a nullable result loses its value alone. After `Pair(a: 2, b: 2)` it publishes `delta<Pair>(removed: {"b",})` | [END-11][end], [TYPE-9][types] |
 | `if !valid(out.ask) { out.ask = bid + 1.0 }` | A field, position or entry of the result is asked as the result is: `valid(out.ask)`, `all_valid(out[name])`. It sees the writes so far | [TIME-9][time] |
@@ -61,6 +62,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

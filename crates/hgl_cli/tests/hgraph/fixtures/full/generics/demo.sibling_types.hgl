@@ -1,0 +1,38 @@
+module demo.sibling_types
+
+# EXPR-9, GEN-8: a call whose result alone is open takes its type from the
+# other entries. The cheat sheet and the positions example show these calls.
+const fn no_rungs<T>() -> list<T> => []
+
+const fn venue_ladders(lots: i64) -> list<list<i64>> {
+    let ladders = [no_rungs(), [lots]]
+    return ladders
+}
+
+const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
+    let ladders = {"a": no_rungs(), "b": [lots]}
+    return ladders
+}
+
+test an_entry_gives_a_call_its_type {
+    assert venue_ladders(3) == [[], [3]]
+    assert named_ladders(3) == {"a": [], "b": [3]}
+}
+
+struct Fill {
+    instrument: str
+    quantity: i64
+}
+
+const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+
+test an_empty_batch_takes_the_type_of_the_other {
+    let batches = [no_rungs(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert joined(batches) == [Fill(instrument: "AAPL", quantity: 100)]
+}
