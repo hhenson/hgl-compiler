@@ -111,14 +111,15 @@ struct MapSplit {
         const hgraph::TSDInputView& entries = source;
         const hgraph::TSDOutputView& result = out;
         const bool rebound = source.base().delta_is_sampled_rebind();
-        // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
-        // Compare the new membership with the slots the map actually holds.
-        if (source.valid() && (rebound || keys.base().delta_is_sampled_rebind())) {
-            keyed_detail::drop_absent(out.base(), entries);
-        }
         if (!source.valid() && !entries.empty()) {
             keyed_detail::forward_silent(out.base(), source.base(), keys);
         } else if (source.valid() && (rebound || (!out.valid() && result.empty()))) {
+            // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
+            // Compare against the held slots. sample_map_entry already does
+            // this for dictionary rows and for an invalid destination.
+            if (result.valid() && source.base().schema()->element_ts()->kind != hgraph::TSTypeKind::TSD) {
+                keyed_detail::drop_absent(out.base(), entries);
+            }
             keyed_detail::sample_map_entry(out.base(), source.base());
         } else if (!source.valid()) {
             // SET-1: neither a value nor a key. hgraph clears only a value.
@@ -129,6 +130,10 @@ struct MapSplit {
                 .membership = true,
             });
         } else {
+            // MAP-7: the key set can rebind while the dictionary sends a delta.
+            if (keys.base().delta_is_sampled_rebind()) {
+                keyed_detail::drop_absent(out.base(), entries);
+            }
             // END-2, END-5: ordinary writes tick only the changed entries.
             keyed_detail::forward_map_entry(out.base(), source.base());
             // A newly selected map can publish its own sparse delta. Once
