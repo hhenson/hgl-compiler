@@ -117,7 +117,7 @@ impl<'a> Typer<'a> {
             // takes the arguments as.
             if public_asks {
                 let (arguments, open) =
-                    self.public_arguments(public, &written, (candidate.2, &reading), &call);
+                    self.arguments_as_taken(public, &written, (candidate.2, &reading), &call);
                 let taken = self.pending_reading(itself, (arguments, &open), &entries, &call);
                 let guard = self.pending_guard(itself, &taken, &call);
                 asked.extend(guard.map(|guard| (itself, guard)));
@@ -256,7 +256,7 @@ impl<'a> Typer<'a> {
     /// what it writes, its place, then the types that the candidate takes its
     /// ordinary arguments as. Also the parameters that an argument says more of
     /// once the candidate's own are known.
-    fn public_arguments(
+    fn arguments_as_taken(
         &self,
         public: &Signature,
         written: &[(usize, Argument)],
