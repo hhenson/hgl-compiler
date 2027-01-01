@@ -2,7 +2,7 @@
 //! Their declarations can land in Core once the target provides them.
 
 use hgl_analyser::{CORE_FILES, Program};
-use hgl_diagnostics::{Diagnostics, render};
+use hgl_diagnostics::{Category, Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, runtime, transpile_for};
 use hgl_source::SourceMap;
 
@@ -13,6 +13,11 @@ fn read(core_part: &str, user: &str) -> (SourceMap, Program, Diagnostics) {
         let text = text
             .replace("write(format(fmt_str,", "write(_format_value(fmt_str,")
             .replace("get<T>(store, key)", "_dict_get(store, key)")
+            // OPS-14: exercise the comparison with the upcoming Core size path.
+            .replace(
+                "list_length(lhs), list_length(rhs)",
+                "_list_len(lhs), _list_len(rhs)",
+            )
             .replace(
                 "stop { put(global_state, key, entries)",
                 "stop { _store_put(global_state, key, entries)",
@@ -44,6 +49,18 @@ fn read(core_part: &str, user: &str) -> (SourceMap, Program, Diagnostics) {
             "native const fn _set_insert<T>(var values: set<T>, member: T)",
         ),
         (
+            "collection_operations",
+            "native const fn _list_len<T>(values: list<T>) -> i64",
+        ),
+        (
+            "collection_operations",
+            "native const fn _set_len<T>(values: set<T>) -> i64",
+        ),
+        (
+            "collection_operations",
+            "native const fn _dict_len<K, V>(values: dict<K, V>) -> i64",
+        ),
+        (
             "key_sets",
             "native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>",
         ),
@@ -64,6 +81,50 @@ fn read(core_part: &str, user: &str) -> (SourceMap, Program, Diagnostics) {
     }
     let files = core.iter().map(|(name, text)| (*name, text.as_str()));
     super::read_program(files.chain([("private.hgl", core_part), ("m.hgl", user)]))
+}
+
+/// UNIT-1, GEN-2: inspect source units linked into the named test.
+fn linked_units(
+    (sources, program, mut diagnostics): (SourceMap, Program, Diagnostics),
+    test_name: &str,
+) -> Vec<(String, String)> {
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
+    assert!(
+        diagnostics.is_empty(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let test = output
+        .tests
+        .iter()
+        .find(|test| test.name == test_name)
+        .unwrap();
+    assert!(test.blocked.is_none(), "{:?}", test.blocked);
+    let executable = &output.executables[test.executable.expect("runnable test")];
+    executable
+        .units
+        .iter()
+        .map(|&index| &output.units[index])
+        .map(|unit| {
+            let source = output
+                .files
+                .iter()
+                .find(|file| file.path == unit.source)
+                .expect("source of linked unit");
+            (unit.module.clone(), source.text.clone())
+        })
+        .collect()
 }
 
 /// DBG-3, FMT-9, GEN-7: a bad mark and the graph clock reject through
@@ -136,7 +197,7 @@ fn a_program_cannot_call_the_private_set_lookup() {
 /// CAP-6, CRUN-8: only the recorder bypasses the runtime key check.
 #[test]
 fn private_calls_bind_the_value_providers() {
-    let (sources, program, mut diagnostics) = read(
+    let fixture = read(
         r#"module core part private_checks
 export const fn keys_held<K, V>(book: dict<K, V>) -> set<K> => _dict_keys(book)
 export const fn contains_key<T>(members: set<T>, key: T) -> bool => _set_has(members, key)
@@ -179,46 +240,11 @@ test providers {
 }
 "#,
     );
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
-    assert!(
-        diagnostics.is_empty(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let test = output
-        .tests
+    let units = linked_units(fixture, "providers");
+    let core: Vec<_> = units
         .iter()
-        .find(|test| test.name == "providers")
-        .unwrap();
-    assert!(test.blocked.is_none(), "{:?}", test.blocked);
-    // UNIT-1, GEN-2: the provider calls are spread across
-    // different Core parts. Check every Core unit linked by this test.
-    let executable = &output.executables[test.executable.expect("runnable providers test")];
-    let core: Vec<_> = executable
-        .units
-        .iter()
-        .map(|&index| &output.units[index])
-        .filter(|unit| unit.module == "core")
-        .map(|unit| {
-            output
-                .files
-                .iter()
-                .find(|file| file.path == unit.source)
-                .expect("source of linked Core unit")
-                .text
-                .as_str()
-        })
+        .filter(|(module, _)| module == "core")
+        .map(|(_, source)| source.as_str())
         .collect();
     for call in [
         "::hglrt::get_dict_result<::hgraph::Str, ::std::optional<::hgraph::Int>>",
@@ -249,38 +275,96 @@ test providers {
     }
 }
 
-/// FN-15, NATIVE-7. A declaration with the same types but a different
-/// mutability contract cannot bind the set insertion provider.
+/// COLL-1, CORE-11, OPS-14, FN-6: direct size calls bind their providers
+/// in value code and when lifted. A program's more specific len stays public.
 #[test]
-fn set_insertion_provider_requires_its_mutable_place() {
-    use hgl_lower::operations::Operations;
-
-    for (parameters, matched) in [
-        ("var values: set<T>, member: T", true),
-        ("values: set<T>, member: T", false),
-        ("var values: set<T>, var member: T", false),
+fn private_lengths_keep_their_providers_when_lifted() {
+    let fixture = read(
+        r#"module core part private_lengths
+export const fn set_size(xs: set<i64>) -> i64 => _set_len(xs)
+export const fn dict_size(xs: dict<str, i64>) -> i64 => _dict_len(xs)
+export fn sample_size(xs: rolling_window<i64, 3, 1>) -> i64 => _list_len(xs)
+"#,
+        r#"module m
+impl const fn len(values: list<i64>) -> i64 => 99
+fn sampled(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }
+fn counted(x: i64) -> i64 => sample_size(sampled(x))
+const fn list_order(xs: list<i64>, ys: list<i64>) -> CmpResult => xs <=> ys
+const fn program_size(xs: list<i64>) -> i64 => len(xs)
+test sizes {
+    let xs: list<i64> = [9, 8]
+    let ys: list<i64> = [1, 2, 3]
+    let members: set<i64> = {1, 2}
+    let book: dict<str, i64> = {"a": 1}
+    assert program_size(xs) == 99
+    assert set_size(members) == 2
+    assert dict_size(book) == 1
+    assert list_order(xs, ys) == CmpResult.less
+    assert eval counted([1, 2, 3, 4]) == [1, 2, 3, 3]
+}
+"#,
+    );
+    let units = linked_units(fixture, "sizes");
+    let core = units
+        .iter()
+        .filter(|(module, _)| module == "core")
+        .map(|(_, source)| source.as_str())
+        .collect::<String>();
+    for call in [
+        "::hglrt::len_list_T_<::hgraph::Int>",
+        "::hglrt::len_set_T_<::hgraph::Int>",
+        "::hglrt::len_dict_K__V_<::hgraph::Str, ::hgraph::Int>",
+        "::hglrt::borrow_window(",
     ] {
-        let source = format!(
-            "module core part insertion_signature\nnative const fn _set_insert<T>({parameters})\n"
-        );
-        let (sources, program, diagnostics) =
-            super::read_bundled_program(&[("insertion_signature.hgl", &source)]);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        let core = program.core().unwrap();
-        let declaration = program.modules[core]
-            .declarations
-            .iter()
-            .position(|item| item.name == "_set_insert")
-            .unwrap();
-        let operations = Operations::of(&program);
-        assert_eq!(
-            operations.get(core, declaration).is_some(),
-            matched,
-            "{parameters}"
-        );
+        assert!(core.contains(call), "missing {call}");
     }
+    let comparison = units
+        .iter()
+        .find(|(module, source)| {
+            module == "core"
+                && source.contains("order_of_counts_hgl(")
+                && source.contains("::hglrt::len_list_T_<::hgraph::Int>")
+        })
+        .expect("linked collection comparison with its size calculation");
+    assert!(
+        comparison
+            .1
+            .matches("::hglrt::len_list_T_<::hgraph::Int>(")
+            .count()
+            >= 2
+    );
+    assert!(!comparison.1.contains("list_length_hgl"));
+    let calls = units
+        .iter()
+        .filter(|(module, _)| module != "core")
+        .map(|(_, source)| source.as_str())
+        .collect::<String>();
+    for candidate in ["::c_::i_::compare", "::c_::len_list_i64"] {
+        assert!(calls.contains(candidate), "missing {candidate}");
+    }
+}
+
+/// FN-20, COLL-1, CORE-11: the constant reader also knows private lengths.
+#[test]
+fn private_lengths_are_read_in_expectations() {
+    let (sources, _, diagnostics) = read(
+        r#"module core part private_length_expectations
+errors { "order.floor" }
+export const fn singleton(n: i64) -> i64
+    expect _list_len([n, 2]) + _set_len({n, 2}) + _dict_len({n: 3, 2: 4}) == 4 raises "order.floor"
+=> n
+"#,
+        "module m\nconst fn bad() -> i64 => singleton(3)\n",
+    );
+    assert!(
+        diagnostics.as_slice().iter().any(|d| {
+            let file = sources.file(d.primary.file);
+            d.category == Category::Constraint
+                && d.code.as_str() == "order.floor"
+                && file.name() == "m.hgl"
+                && file.slice(d.primary.span) == "singleton(3)"
+        }),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
 }

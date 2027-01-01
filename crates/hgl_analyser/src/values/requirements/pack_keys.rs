@@ -336,6 +336,11 @@ fn has_key(
     if fixed.contains(&key) || matches!(key, PackKey::Name(_)) && prefix.contains(&key) {
         return Some(true);
     }
+    // GEN-17a: a named fixed input occupies its slot without giving
+    // it a positional key. No suffix can supply that position.
+    if matches!(key, PackKey::Position(position) if position < fixed.len()) {
+        return Some(false);
+    }
     // A pack with no entry has no key, by name or by position.
     if most == Some(0) {
         return Some(false);
@@ -360,7 +365,6 @@ fn has_key(
         pack.reflected.is_none() && prefix.iter().any(|key| matches!(key, PackKey::Position(_)));
     let key = match key {
         PackKey::Position(_) if unbound => return None,
-        PackKey::Position(position) if position < fixed.len() => return Some(false),
         PackKey::Position(position) => PackKey::Position(position - fixed.len()),
         name => name,
     };

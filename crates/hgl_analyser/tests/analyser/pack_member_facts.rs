@@ -1369,6 +1369,15 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R 
     // position when f is reflected by need.
     let second = forwarded.replace("Us>(f:", "Us>(g: const fn(...{Ps}) -> R, f:");
     accepts(&second.replace(each, "0 in arg_keys(Ps)"));
+    // GEN-17a/c: naming the fixed input excludes its positional key,
+    // even though g still supplies the suffix keys.
+    let tagged = second.replace("fn(str,", "fn(tag: str,");
+    accepts(&tagged.replace(each, r#""tag" in arg_keys(Ps)"#));
+    accepts(&tagged.replace(each, "!(0 in arg_keys(Ps))"));
+    rejects(
+        &tagged.replace(each, "0 in arg_keys(Ps)"),
+        "constraint/requires.unmet",
+    );
     for asked in ["1 in arg_keys(Ps)", "!(1 in arg_keys(Ps))"] {
         rejects(&second.replace(each, asked), "constraint/requires.unmet");
     }
@@ -1697,16 +1706,16 @@ fn computed_entries_are_judged_at_the_call_in_the_body() {
         "=> need(...{for k in arg_keys(Us): xs[k]})",
         "{\n    let copy = {for k in arg_keys(Us): xs[k]}\n    let given = copy\n    return need(...given)\n}",
     ] {
-        // GEN-17: the fixed member is independent of the pass key.
+        // GEN-17b: the type member names the constant used by xs[0].
         for (pack, width, index, stated) in [
             ("...Us", "", "k", "each U in types(Us) { U == i64 }"),
             ("...{Us}", "", "k", "each U in types(Us) { U == i64 }"),
-            ("...Us", "{1}", "0", "Us[0] == i64"),
-            ("...Us", "{2}", "0", "Us[0] == i64"),
+            ("...Us", "{1}", "0", "Us[ZERO] == i64"),
+            ("...Us", "{2}", "0", "Us[ZERO] == i64"),
         ] {
             let body = body.replace("xs[k]", &format!("xs[{index}]"));
             let source = format!(
-                "module m\nconst fn need<...Ts>(args: {}) -> bool requires each T in types(Ts) {{ T == i64 }} => true\n\
+                "module m\nconst ZERO: i64 = 0\nconst fn need<...Ts>(args: {}) -> bool requires each T in types(Ts) {{ T == i64 }} => true\n\
                  const fn relay<...Us{width}>(xs: {pack}) -> bool requires {stated} {body}\n",
                 pack.replace("Us", "Ts")
             );

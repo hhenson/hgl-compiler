@@ -72,7 +72,8 @@ fn alias_bid(book: Book) -> i64 {
         return -2
     }
 }
-const fn asked(test: const fn() -> bool) -> bool => test()
+# LEX-9. A parameter cannot be named test.
+const fn asked(check: const fn() -> bool) -> bool => check()
 fn alias_asked(book: Book) -> bool {
     when all_valid(book) {
         let q = book.entry

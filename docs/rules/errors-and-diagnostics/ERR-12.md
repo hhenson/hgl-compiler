@@ -10,7 +10,7 @@ analyser: done
   including when the body runs zero times (#2309).
 - In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof. Generic bounds determine whether that suffix marks omission for both the guard and the resulting read, including in a type query (TYPE-9, TYPE-14, TYPE-18, GEN-7d, #3815, #3830).
 - After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
-- The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
+- The proof of an inferred nullable child applies to value reads of that alias and to the path in `valid(q.bid)` after proving `q` present (#5171). It retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof when the binding settles to a value or a connection. It completes the payload type inside an atomic connection and retains any recorded null failure on unproved reads (GEN-7, TYPE-9, #4128).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
   not null where it holds, and an S where the type tested for is its own or
@@ -38,6 +38,7 @@ lowering: done
 
 hgraph: partial
 
+- A helper that captures a child through a nullable checks for null when it reads the child. Endpoint queries can still ask about an absent child (FN-14, TIME-9, #5171).
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
