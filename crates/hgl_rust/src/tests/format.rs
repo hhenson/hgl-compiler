@@ -272,7 +272,7 @@ fn names(held: set<str>) { debug_print("{}", held) }
          ::hgl_value_rules::output::write(&temp3, if temp4.index() == 0 { ",
         "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
         "Settings0 { p1: true, p2: true, ",
-        "held.members().collect::<::std::vec::Vec<_>>()",
+        "held.members().collect::<::hgl_engine::collections::Members<::hgl_engine::types::Str>>()",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

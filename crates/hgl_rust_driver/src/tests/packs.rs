@@ -239,15 +239,15 @@ fn the_passing_cases_list_has_unique_names() {
     assert!(!passing_cases().is_empty(), "passing_cases.toml is empty");
 }
 
-/// TST-15: a case that the target writes has to pass, and one that it refuses cannot. So
-/// without Cargo the list can be held to the refusals. `core_cases_that_pass` runs the cases.
+/// TST-15: a case that the target refuses cannot pass, so none of them is listed. This needs
+/// no Cargo. Whether a case that is written passes, only `core_cases_that_pass` can say.
 #[test]
-fn the_passing_cases_are_those_that_are_written() {
+fn the_passing_cases_are_written() {
     let limits = Limits::default();
     let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
     let directory = tempfile::tempdir().unwrap();
     let keep = directory.path();
-    let written: BTreeSet<String> = std::thread::scope(|scope| {
+    let cases: BTreeMap<String, Action> = std::thread::scope(|scope| {
         let workers = PACKS.map(|pack| {
             let work = move || write_pack(pack, &pack_arguments(pack, keep)).1;
             let thread = std::thread::Builder::new().stack_size(stack);
@@ -257,17 +257,18 @@ fn the_passing_cases_are_those_that_are_written() {
             let cases = worker.join();
             cases.unwrap_or_else(|failure| std::panic::resume_unwind(failure))
         });
-        cases
-            .filter(|case| matches!(case.action, Action::Run(_)))
-            .map(|case| case.identity)
-            .collect()
+        cases.map(|case| (case.identity, case.action)).collect()
     });
     let listed = passing_cases();
-    let refused = listed.difference(&written);
-    let refused = refused.map(|name| format!("listed, and refused or not there: {name}"));
-    let unlisted = written.difference(&listed);
-    let unlisted = unlisted.map(|name| format!("written, and not listed: {name}"));
-    let problems: Vec<_> = refused.chain(unlisted).collect();
+    let problems = listed.iter().filter_map(|name| match cases.get(name) {
+        Some(Action::Run(_)) => None,
+        Some(Action::Checked(outcome)) => {
+            let why = outcome.reason().unwrap_or("it is not run");
+            Some(format!("listed, and refused: {name}: {why}"))
+        }
+        None => Some(format!("listed, and no such case: {name}")),
+    });
+    let problems: Vec<_> = problems.collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
