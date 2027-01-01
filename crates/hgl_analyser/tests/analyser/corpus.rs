@@ -301,7 +301,7 @@ fn whole_abstract_keys_match_the_pinned_example() {
 /// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the
 /// `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`, which
 /// `hgl_build_tool check-core` reads too, so that the two agree. Each is
-/// listed under a reason that names the rule not yet built.
+/// listed under a missing rule or the Core issue correcting the expectation.
 fn unrejected() -> Vec<(String, String)> {
     let path =
         hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_hgraph/ci/unsupported_cases.toml");
