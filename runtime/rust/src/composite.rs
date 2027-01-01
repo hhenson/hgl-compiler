@@ -171,14 +171,28 @@ impl<P: Placed> Default for InPlace<P> {
 }
 
 /// Publications and losses still standing in this evaluation, one bit per
-/// leaf up to the generated type limit. Never stored in the frame.
+/// leaf. Never stored in the frame.
 #[derive(Default)]
-pub(crate) struct Touched([u64; 16]);
+pub(crate) struct Touched {
+    /// Those of the leaves up to the generated type limit, with no allocation.
+    first: [u64; 16],
+    /// Those after them, as far as one was touched: a shape wired by hand can be longer.
+    more: Vec<u64>,
+}
 
 impl Touched {
     fn set(&mut self, index: usize, changed: bool) {
         let bit = 1 << (index % 64);
-        let word = &mut self.0[index / 64];
+        let at = index / 64;
+        let word = if at < self.first.len() {
+            &mut self.first[at]
+        } else {
+            let at = at - self.first.len();
+            if self.more.len() <= at {
+                self.more.resize(at + 1, 0);
+            }
+            &mut self.more[at]
+        };
         if changed {
             *word |= bit;
         } else {
@@ -187,7 +201,17 @@ impl Touched {
     }
 
     pub(crate) fn has(&self, index: usize) -> bool {
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        let at = index / 64;
+        let word = match at.checked_sub(self.first.len()) {
+            None => self.first[at],
+            Some(at) => self.more.get(at).copied().unwrap_or(0),
+        };
+        word & (1 << (index % 64)) != 0
+    }
+
+    /// Whether it has any leaf.
+    fn any(&self) -> bool {
+        self.first.iter().chain(&self.more).any(|word| *word != 0)
     }
 }
 
@@ -218,9 +242,13 @@ impl<'c, P: EntryParts> Out<'c, InPlace<P>> {
 
     /// TIME-7, END-4. Applies what a composite given on did, in one evaluation: the whole
     /// ticks where a part is published or lost, and has a value while one of them has.
-    pub(crate) fn change_parts(&mut self, change: P::Change) {
+    /// It tells `cx` which parts those are (TIME-3). An evaluation calls it once.
+    pub(crate) fn change_parts(&mut self, change: P::Change, cx: &mut crate::Cx<'_>) {
         let now = self.now();
-        let mut edits = Edits::default();
+        let mut edits = Edits {
+            fixed: Some((None, cx.parts.insert(Touched::default()))),
+            ..Edits::default()
+        };
         if !self.editing_parts().change(change, now, &mut edits) {
             return;
         }
@@ -253,7 +281,7 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
     /// TIME-7, END-4. Computed indices can resolve to the same place.
     /// Reject the entire write before it restores any invalidated leaf.
     pub fn publish(&mut self, change: P::Change, at: crate::Place) -> Result<(), crate::Fault> {
-        if self.cleared.0.iter().any(|word| *word != 0) {
+        if self.cleared.any() {
             let mut denied = false;
             P::visit(&change, 0, &mut |index, given| {
                 denied |= given && self.cleared.has(index);
@@ -271,13 +299,13 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
     fn apply(&mut self, change: P::Change) {
         let now = self.output.now();
         let mut edits = Edits {
-            fixed: Some((&mut self.before, self.touched)),
+            fixed: Some((Some(&mut self.before), self.touched)),
             ..Edits::default()
         };
         self.output.editing_parts().change(change, now, &mut edits);
         if !edits.valid {
             self.output.lose_value();
-        } else if self.touched.0.iter().any(|word| *word != 0) {
+        } else if self.touched.any() {
             self.output.publish();
         } else {
             self.output.take_back();

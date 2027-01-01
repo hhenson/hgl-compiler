@@ -47,7 +47,7 @@ struct Way {
 enum By {
     Member(usize),
     Position(usize),
-    Key(usize, &'static str),
+    Key(usize),
 }
 
 impl Writer<'_> {
@@ -86,22 +86,12 @@ impl Writer<'_> {
         let (ty, change) = match (mutation, held) {
             (Mutation::Append, Repr::Elements(ty)) => (*ty, "temp3.push(temp4)".to_owned()),
             (Mutation::Extend, Repr::Elements(_)) => (whole, "temp3.extend(temp4)".to_owned()),
-            (Mutation::Remove, Repr::Members(ty)) if ty.linear() => {
-                (*ty, "temp3.retain(|temp5| *temp5 != temp4)".to_owned())
-            }
-            (Mutation::Remove, Repr::Entries(ty, _)) if ty.linear() => {
-                (*ty, "temp3.retain(|temp5| temp5.0 != temp4)".to_owned())
-            }
             (Mutation::Remove, Repr::Members(ty)) => {
                 (*ty, "temp3.remove_member(&temp4)".to_owned())
             }
             (Mutation::Remove, Repr::Entries(ty, _)) => {
                 (*ty, "temp3.remove_entry(&temp4)".to_owned())
             }
-            (Mutation::Insert, Repr::Members(ty)) if ty.linear() => (
-                *ty,
-                format!("{PATH}::linear_insert_set_member(temp3, temp4)"),
-            ),
             (Mutation::Insert, Repr::Members(ty)) => {
                 (*ty, format!("{PATH}::insert_set_member(temp3, temp4)"))
             }
@@ -234,10 +224,9 @@ impl Writer<'_> {
         }
         let _ = writeln!(text, "{tab}let temp4: {} = {value};", held.text());
         let (by, write) = match by.as_slice() {
-            [before @ .., By::Key(number, prefix)] => (
-                before,
-                format!("{PATH}::{prefix}put(temp3, temp{number}, temp4);"),
-            ),
+            [before @ .., By::Key(number)] => {
+                (before, format!("{PATH}::put(temp3, temp{number}, temp4);"))
+            }
             by => (by, "*temp3 = temp4;".to_owned()),
         };
         for line in self.way_to(local, by, true, at) {
@@ -272,10 +261,7 @@ impl Writer<'_> {
                     (index, Repr::Scalar("i64"), *element)
                 }
                 (Step::Key(key), Repr::Entries(key_ty, value_ty)) => {
-                    by.push(By::Key(
-                        number,
-                        if key_ty.linear() { "linear_" } else { "" },
-                    ));
+                    by.push(By::Key(number));
                     (key, *key_ty, *value_ty)
                 }
                 _ => return None,
@@ -298,8 +284,8 @@ impl Writer<'_> {
                     let found = format!("{PATH}::element{suffix}(temp3, temp{number})");
                     self.take(found, "value.index_out_of_range", at)
                 }
-                By::Key(number, prefix) => {
-                    let found = format!("{PATH}::{prefix}entry{suffix}(temp3, &temp{number})");
+                By::Key(number) => {
+                    let found = format!("{PATH}::entry{suffix}(temp3, &temp{number})");
                     self.take(found, "value.missing_key", at)
                 }
             };

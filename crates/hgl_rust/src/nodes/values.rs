@@ -536,7 +536,6 @@ impl<'a> Writer<'a> {
         let mut lent = Vec::new();
         let mut lends_timer = false;
         let get = self.gets(id) && call.order.len() == 3;
-        let mut lookup = "get";
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
@@ -556,9 +555,6 @@ impl<'a> Writer<'a> {
             };
             // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
             if get && argument.parameter == 0 {
-                if matches!(&ty, Repr::Entries(key, _) if key.linear()) {
-                    lookup = "linear_get";
-                }
                 let operand = if let ValueKind::Read(local) = argument.value.kind
                     && !matches!(argument.source, Source::Default(_))
                     && self.plain(local)
@@ -600,7 +596,7 @@ impl<'a> Writer<'a> {
             return format!("{{ {before}{result} }}");
         }
         if get {
-            return format!("{{ {before}{PATH}::{lookup}({args}) }}");
+            return format!("{{ {before}{PATH}::get({args}) }}");
         }
         let path = self.names.path(self.module, id, instance);
         self.piece.uses(

@@ -97,23 +97,6 @@ impl<K, V> Default for DictDelta<K, V> {
     }
 }
 
-// Scalar f64 has no Eq or Hash. Keep its existing slice operations.
-/// COLL-8, COLL-11. Insert into an owned ordinary set, keeping the first equal
-/// member. A snapshot has its own vector, and the caller keeps its allocation.
-pub fn linear_insert_set_member<K: PartialEq>(members: &mut Vec<K>, member: K) {
-    if !members.contains(&member) {
-        members.push(member);
-    }
-}
-
-/// Gives the entry of `key` in `entries` the value `value`, or adds one (EXPR-3).
-pub fn linear_put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
-    match entries.iter_mut().find(|(held, _)| *held == key) {
-        Some(entry) => entry.1 = value,
-        None => entries.push((key, value)),
-    }
-}
-
 /// The element of `list` at `index`, which counts from the end where it is below zero
 /// (EXPR-7).
 pub fn element<T>(list: &[T], index: i64) -> Option<&T> {
@@ -131,25 +114,10 @@ fn position(length: usize, index: i64) -> Option<usize> {
     usize::try_from(from + index).ok()
 }
 
-/// The value of the entry of `key` in `entries` (EXPR-7).
-pub fn linear_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
+/// TYPE-16c, EXPR-7. Borrow an updated value directly from a delta.
+pub fn delta_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
     let found = entries.iter().find(|(held, _)| held == key);
     found.map(|(_, value)| value)
-}
-
-/// As [`entry`], as a place to write a part of the value (EXPR-3).
-pub fn linear_entry_mut<'a, K: PartialEq, V>(
-    entries: &'a mut [(K, V)],
-    key: &K,
-) -> Option<&'a mut V> {
-    let found = entries.iter_mut().find(|(held, _)| held == key);
-    found.map(|(_, value)| value)
-}
-
-/// The value of the entry of `key` in `entries`, or `fallback` where there is none
-/// (IDX-4).
-pub fn linear_get<K: PartialEq, V: Clone>(entries: &[(K, V)], key: K, fallback: V) -> V {
-    linear_entry(entries, &key).cloned().unwrap_or(fallback)
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).

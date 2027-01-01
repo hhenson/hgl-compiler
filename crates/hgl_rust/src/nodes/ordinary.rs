@@ -87,8 +87,8 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        let lookup = if held.linear() || self.property_place(&of.of).is_some() && !key.changes {
-            format!("{COLLECTIONS}::linear_entry(temp3, &temp4).cloned()")
+        let lookup = if self.property_place(&of.of).is_some() && !key.changes {
+            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
         } else {
             format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
         };

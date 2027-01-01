@@ -85,9 +85,9 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Members(key(program, member, left)?),
+            Type::Set(member) => Self::Members(Box::new(key_part(program, member, left)?)),
             Type::Dict { key: of, value } => Self::Entries(
-                key(program, of, left)?,
+                Box::new(key_part(program, of, left)?),
                 Box::new(Self::read(program, value, left)?),
             ),
             Type::Delta(of) => match Keyed::of(of) {
@@ -155,11 +155,7 @@ impl Repr {
             Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
-            Self::Members(of) if of.linear() => format!("::std::vec::Vec<{}>", of.text()),
             Self::Members(of) => format!("{}::Members<{}>", crate::collections::PATH, of.text()),
-            Self::Entries(key, value) if key.linear() => {
-                format!("::std::vec::Vec<({}, {})>", key.text(), value.text())
-            }
             Self::Entries(key, value) => format!(
                 "{}::Entries<{}, {}>",
                 crate::collections::PATH,
@@ -176,11 +172,6 @@ impl Repr {
         }
     }
 
-    /// COLL-11. The only supported key without a Rust hash.
-    pub(super) fn linear(&self) -> bool {
-        matches!(self, Self::Scalar("f64"))
-    }
-
     /// Whether Rust copies a local of it where that is read.
     pub(super) fn copied(&self) -> bool {
         match self {
@@ -189,15 +180,6 @@ impl Repr {
             _ => false,
         }
     }
-}
-
-/// The form of a member of a set or a key of a dictionary. An `f64` is one by itself
-/// alone, and only where nothing hashes it.
-fn key(program: &Program, ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
-    Some(Box::new(match ty {
-        Type::Scalar(Scalar::F64) => Repr::Scalar("f64"),
-        ty => key_part(program, ty, left)?,
-    }))
 }
 
 /// COLL-11, TYPE-1. Two keys are one where they have one type and the same parts at every
