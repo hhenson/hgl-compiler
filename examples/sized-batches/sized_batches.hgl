@@ -444,6 +444,14 @@ test compares_matching_readings {
     assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
 }
 
+/** TYPE-10, GEN-5d. A graph's growing batch takes the connection of a pair. */
+fn changes_from_pair(opening: list<i64, 2>, current: list<i64>) -> list<i64> =>
+    reading_changes(opening, current)
+
+test a_pair_is_compared_with_a_longer_batch {
+    assert eval changes_from_pair(opening: [[4, 7]], current: [[5, 9, 1]]) == [[1, 2]]
+}
+
 /** TYPE-9, TIME-9. Follow the first reading while a pair is available. */
 fn opening_reading(pair: list<i64, 2>?) -> i64 => pair[0]
 

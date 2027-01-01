@@ -102,17 +102,18 @@ mod tests {
         (program, diagnostics)
     }
 
-    /// The user's bodies read, and the warnings, for a node for each of `hooks`.
+    /// The nodes' bodies read, and the warnings, for a node for each of `hooks`.
+    /// The constants beside them are read in every analysis, and not counted.
     fn read(hooks: &[&str]) -> (usize, usize) {
         BODY_READS.take();
         let (_, diagnostics) = analysed(nodes(hooks));
         let bodies = BODY_READS.take();
-        let user = bodies.iter().filter(|body| body.starts_with("m::"));
-        (user.count(), diagnostics.len())
+        let nodes = bodies.iter().filter(|body| body.starts_with("m::node"));
+        (nodes.count(), diagnostics.len())
     }
 
     /// CTRL-6: each `return` is judged alone, and that reads the body it is in
-    /// and no other here. So it is for many nodes, for many `switch`es of one
+    /// and no other node's. So it is for many nodes, for many `switch`es of one
     /// node and for many labels of one `switch`, accepted or not, whatever a
     /// label uses.
     #[test]
@@ -142,7 +143,7 @@ mod tests {
                 .collect();
             let single: Vec<&str> = single.iter().map(String::as_str).collect();
             let (plain, none) = read(&single);
-            assert!(plain >= hooks.len() && none == 0, "{none} warnings");
+            assert_eq!((plain, none), (hooks.len(), 0), "{}", hooks[0]);
             assert_eq!(warnings, warned, "{}", hooks[0]);
             assert_eq!(bodies, plain + count, "{}", hooks[0]);
         }
