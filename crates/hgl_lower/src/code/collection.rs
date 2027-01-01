@@ -1,6 +1,7 @@
 //! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
 //! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
-//! part of `out` (TIME-7) and an `invalidate` of `out` or of a part of it (END-11).
+//! part of `out` (TIME-7) and an `invalidate` of `out`, of any type, or of a part of it
+//! (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
@@ -32,10 +33,10 @@ pub enum Collection {
     Invalidate(Option<Box<Value>>),
 }
 
-/// A property of the change of a set or a dictionary (TYPE-16c).
+/// A property of a change (TYPE-16c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changes {
-    /// `added` of a set, or `updated` of a dictionary.
+    /// `added` of a set, or `updated` of a dictionary, a list or a tuple.
     Given,
     /// `removed`.
     Removed,
@@ -44,13 +45,6 @@ pub enum Changes {
 /// Whether `ty` is a set or a dictionary itself, and not an `atomic` one.
 fn keyed(ty: &Type) -> bool {
     matches!(ty, Type::Set(_) | Type::Dict { .. })
-}
-
-/// END-4. Whether an `out` of `ty` loses its value by one call: a set, a dictionary, a scalar
-/// or a nullable one. A struct, a tuple and a fixed list lose each part (`output_parts`).
-fn clears_whole(ty: &Type) -> bool {
-    let scalar = |ty: &Type| matches!(ty, Type::Scalar(_));
-    keyed(ty) || scalar(ty) || matches!(ty, Type::Nullable(inner) if scalar(inner))
 }
 
 impl Values<'_> {
@@ -95,7 +89,8 @@ impl Values<'_> {
                 },
                 _,
             ) => match inputs.as_slice() {
-                [out] if is_out(self.locals, *out) && clears_whole(&self.locals[*out].ty) => {
+                // What has fixed parts is a `Part` instead (`invalidation`).
+                [out] if is_out(self.locals, *out) && !self.output_parts(*out) => {
                     Collection::Invalidate(None)
                 }
                 _ => return None,

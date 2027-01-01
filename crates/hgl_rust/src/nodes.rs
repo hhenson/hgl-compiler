@@ -26,6 +26,7 @@ mod format;
 mod functions;
 mod keyed;
 mod lists;
+mod moves;
 mod ordinary;
 mod parts;
 mod repr;
@@ -45,6 +46,9 @@ const KEYED_SETTINGS: usize = 12;
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
 }
+
+/// The local of a node's `run` that says whether the evaluation invalidated the result.
+const CLEARED: &str = "temp7";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -75,6 +79,7 @@ pub(crate) fn write(
         result: None,
         arrives: false,
         inline_time: false,
+        clears: false,
         testing: false,
         nested: None,
         updated: None,
@@ -187,6 +192,7 @@ pub(crate) fn write(
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     writer.refuse_capabilities(node, instance);
+    writer.clears = writer.clears_output();
     let body = writer.handlers();
     let edited = writer.edited();
     // FMT-9. Only a text that asks for it reads the time.
@@ -292,15 +298,19 @@ pub(crate) fn write(
         let _ = writeln!(text, "            let {CYCLE} = temp2.now();");
     }
     text.push_str(&given);
+    if writer.clears {
+        // A `Cell`, as Rust warns of a variable that is set just before a `return`.
+        let _ = writeln!(
+            text,
+            "            let {CLEARED} = ::std::cell::Cell::new(false);"
+        );
+    }
     if let Some(shape) = edited {
         let leaves = shape.leaves().len();
         let _ = writeln!(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
-    }
-    if writer.bars_writes() {
-        let _ = writeln!(text, "            let mut {} = false;", values::CLEARED);
     }
     text.push_str(&body);
     let mut wired = if let Some(key) = key {
@@ -378,6 +388,9 @@ struct Writer<'a> {
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.
     inline_time: bool,
+    /// END-4. The node takes its whole value away somewhere, so [`CLEARED`] says whether
+    /// this evaluation did, and each write asks it.
+    clears: bool,
     /// The text stands in the function of a test, whose failure is no `Fault`.
     testing: bool,
     nested: Option<&'a mut Nested<'a>>,
@@ -522,6 +535,21 @@ impl Writer<'_> {
             self.handler(handler, &required, &mut text);
         }
         text
+    }
+
+    /// END-4. Whether a handler has an `invalidate(out)` of a result that publishes whole.
+    /// The engine's edit of a collection or of fixed parts bars the later write itself.
+    fn clears_output(&self) -> bool {
+        let node = self.node.expect("node context");
+        let (Work::Handlers(handlers), Some(output)) = (&node.work, &node.output) else {
+            return false;
+        };
+        let whole = !matches!(output.ty, Type::RollingWindow { .. })
+            && self.publishes_keyed().is_none()
+            && self.publishes_entries().is_none()
+            && self.edited().is_none();
+        let mut bodies = handlers.iter().map(|handler| &handler.body.code);
+        whole && bodies.any(values::clears_whole)
     }
 
     /// TIME-4. Only elide checks that the node already made, in the

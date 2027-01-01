@@ -47,7 +47,6 @@ const WRITTEN: &[&str] = &[
     "Wire",
     "Wiring",
     "_activity",
-    "_cleared",
     "_graph",
     "_input_woke",
     "_run",

@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
-    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Hold, Otherwise, Over, Pass,
+    ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -22,25 +22,9 @@ use crate::program::place;
 
 use super::capabilities::Capability;
 use super::repr::Repr;
-use super::{Writer, indent};
-
-/// TIME-7. Whether the evaluation invalidated a result that publishes whole. The engine asks
-/// that itself of a collection and of a result with parts.
-pub(super) const CLEARED: &str = "_cleared";
+use super::{CLEARED, Writer, indent};
 
 impl Writer<'_> {
-    /// TIME-7, END-4. Whether a hook of the node can invalidate a scalar result, or a nullable
-    /// one, after which no write of the evaluation may give it a value.
-    pub(super) fn bars_writes(&self) -> bool {
-        self.node.is_some_and(|node| {
-            let output = node.output.as_ref().map(|output| match &output.ty {
-                Type::Nullable(inner) => inner.as_ref(),
-                ty => ty,
-            });
-            node.clears && matches!(output, Some(Type::Scalar(_)))
-        })
-    }
-
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -186,12 +170,12 @@ impl Writer<'_> {
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
                     let _ = writeln!(text, "{tab}let temp2 = {value};");
-                    if self.bars_writes() {
-                        // TIME-7. The engine keeps no such mark for a scalar.
-                        let site = place(self.lowered, self.module, statement.at);
+                    if self.clears {
+                        // END-4. It fails at the write, once the value is evaluated.
+                        let at = place(self.lowered, self.module, statement.at);
                         let _ = writeln!(
                             text,
-                            "{tab}if {CLEARED} {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {site})); }}"
+                            "{tab}if {CLEARED}.get() {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {at})); }}"
                         );
                     }
                     let _ = writeln!(text, "{tab}temp0.{publish};");
@@ -1184,25 +1168,21 @@ pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower
         .chain(args.filter(|(_, a)| a.last))
 }
 
-/// EXPR-18. A loop or conditional may append to a variable of its enclosing
-/// block. Visit each lowered statement once, including planned hook actions.
-fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+/// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
+/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
+/// block inside a value is not.
+fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Append {
-                local,
-                kind: Append::Text,
-                ..
-            } => {
-                targets.insert(*local);
-            }
+        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        visit(kind);
+        match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                append_targets(body, targets);
+                each_statement(body, visit);
             }
             StatementKind::If(choice) => {
-                append_targets(&choice.then, targets);
+                each_statement(&choice.then, visit);
                 if let Some(other) = &choice.otherwise {
-                    append_targets(other, targets);
+                    each_statement(other, visit);
                 }
             }
             StatementKind::Switch {
@@ -1211,15 +1191,45 @@ fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
                 otherwise,
                 ..
             } => {
-                append_targets(reserve, targets);
+                each_statement(reserve, visit);
                 for (_, arm) in cases {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
                 if let Otherwise::Default(arm) = otherwise {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
+/// One inside a value is not looked for: where no other stands beside it, the writer
+/// then refuses it.
+pub(super) fn clears_whole(block: &Block) -> bool {
+    let mut clears = false;
+    each_statement(block, &mut |kind| {
+        clears |= matches!(
+            kind,
+            StatementKind::Do { value, .. }
+                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+        );
+    });
+    clears
+}
+
+/// EXPR-18. A loop or conditional may append to a variable of its enclosing
+/// block. Planned hook actions count too.
+fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+    each_statement(block, &mut |kind| {
+        if let StatementKind::Append {
+            local,
+            kind: Append::Text,
+            ..
+        } = kind
+        {
+            targets.insert(*local);
+        }
+    });
 }

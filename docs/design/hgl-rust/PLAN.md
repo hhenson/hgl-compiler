@@ -154,9 +154,11 @@ Generated code uses the table of 3b for sets and dictionaries of scalars (#4599)
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
 lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
 the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
-keys with parts (#5199). Left of slice 3b on generated code: a connection of a list that grows or of a dictionary of
-sets, of dictionaries or of such lists, a key of a connection that has parts or is an enum, a key that has chosen
-fields (TYPE-25, #3966), and the `updated` of a dictionary of structs.
+keys with parts (#5199). A place inside a local is changed in place, and the `updated` of a dictionary of structs,
+tuples or fixed lists of scalars is read (#5212). Left of slice 3b on generated code: a connection of a list that
+grows or of a dictionary of sets, of dictionaries or of such lists, a key of a connection that has parts or is an
+enum, a key that has chosen fields (TYPE-25, #3966), and the `updated` of a dictionary whose entries hold structs,
+tuples or lists.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a

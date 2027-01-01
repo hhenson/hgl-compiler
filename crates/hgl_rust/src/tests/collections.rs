@@ -116,6 +116,37 @@ fn cleared(x: i64) -> dict<i64, i64> {
     );
 }
 
+/// END-4, END-11: a node that takes a scalar away refuses a later write of the evaluation,
+/// and one that never does asks nothing.
+#[test]
+fn a_node_takes_a_scalar_away() {
+    let (text, said) = module(
+        "module m
+fn shown(x: i64) -> i64 {
+    inject out
+    when {
+        if x < 0 { invalidate(out) }
+    }
+    when {
+        if x != 0 { return x }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let temp7 = ::std::cell::Cell::new(false);",
+            "let _ = { temp7.set(true); temp0.invalidate() };",
+            "if temp7.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
+        ],
+    );
+    let (text, said) = module("module m\nfn same(x: i64) -> i64 { when { return x } }\n");
+    assert_eq!(said, [""; 0]);
+    assert!(!text.contains("temp7"), "{text}");
+}
+
 /// TIME-10, IDX-6, TST-5: a graph follows the entry of a key, and a cell is a whole
 /// value or a change.
 #[test]
@@ -386,8 +417,8 @@ test t {
 }
 
 /// TYPE-10, TYPE-16c, TYPE-25, FN-15. What has no form yet is named where it stands: a
-/// dictionary of growing lists, a key of a connection that has parts, the entries of a
-/// change that are changes themselves, and a place inside a local in a call.
+/// dictionary of growing lists, a key of a connection that has parts, the change of an
+/// entry that has a struct in it, and a place in a call that a nullable leads to.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
@@ -400,11 +431,13 @@ fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
     when valid(rows[id][0]) { return rows[id][0] }
 }
 fn counted(ids: set<tuple<str, i64>>) -> i64 { when { return len(ids) } }
-fn changed(book: dict<str, Quote>) -> i64 { when { return len(delta_value(book).updated) } }
-const fn grown() -> i64 {
-    var rows: list<list<i64>> = [[]]
-    append(rows[0], 1)
-    return len(rows[0])
+struct Line { main: Quote }
+fn changed(book: dict<str, Line>) -> i64 { when { return len(delta_value(book).updated) } }
+struct Desk { sizes: list<i64> }
+const fn grown(x: i64) -> i64 {
+    var desk: Desk? = Desk(sizes: [])
+    if desk != null { append(desk.sizes, x) }
+    return x
 }
 ",
     );
@@ -413,8 +446,8 @@ const fn grown() -> i64 {
         [
             "6: the type `dict<str, list<f64>>` of the input `rows`",
             "9: the type `set<tuple<str, i64>>` of the input `ids`",
-            "10: the argument type `dict<str, delta<Quote>>` of `len`",
-            "13: this place in a call of `append`",
+            "11: the argument type `dict<str, delta<Line>>` of `len`",
+            "15: this place in a call of `append`",
         ]
     );
 }
@@ -529,12 +562,114 @@ fn named(book: dict<str, i64>) -> i64 { when { return len(keys(book)) } }
     holds(
         &text,
         &[
-            "rest.retain(|temp5| *temp5 != temp3) };",
-            "xs.push(temp3) };",
-            "xs.extend(temp3) };",
-            "rest.retain(|temp5| temp5.0 != temp3) };",
+            "let temp3 = &mut rest; temp3.retain(|temp5| *temp5 != temp4) };",
+            "let temp3 = &mut xs; temp3.push(temp4) };",
+            "let temp3 = &mut xs; temp3.extend(temp4) };",
+            "let temp3 = &mut rest; temp3.retain(|temp5| temp5.0 != temp4) };",
             "(rest).iter().map(|temp5| temp5.0.clone()).collect::<",
             "?.valid_keys().collect::<",
+        ],
+    );
+}
+
+/// FN-15, EXPR-2, LIST-1, COLL-4: a place inside a local is looked up after its key or
+/// index and what the call is given, which are evaluated in the order written.
+#[test]
+fn a_native_changes_a_place_inside_a_local() {
+    let (text, said) = module(
+        "module m
+struct Desk {
+    name: str
+    sizes: list<i64>
+}
+const fn grown(x: i64) -> list<list<i64>> {
+    var rows: list<list<i64>> = [[]]
+    append(rows[x], 7)
+    append(item: 8, values: rows[x])
+    return rows
+}
+const fn sized(x: i64) -> Desk {
+    var desk = Desk(name: \"a\", sizes: [])
+    append(desk.sizes, x)
+    return desk
+}
+const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<str>> {
+    var rest = books
+    remove(rest[desk], id)
+    return rest
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "{ let temp10: i64 = x; let temp4: i64 = 7_i64; let temp3 = &mut rows; \
+             let temp3 = (::hgl_engine::collections::element_mut(temp3, temp10)).ok_or_else(",
+            "{ let temp4: i64 = 8_i64; let temp10: i64 = x; let temp3 = &mut rows; ",
+            "\"value.index_out_of_range\"",
+            "let temp3 = &mut desk; let temp3 = &mut temp3.rest.first; temp3.push(temp4) };",
+            "(::hgl_engine::collections::entry_mut(temp3, &temp10)).ok_or_else(",
+            "\"value.missing_key\"",
+            "temp3.retain(|temp5| *temp5 != temp4) };",
+        ],
+    );
+}
+
+/// TYPE-16c, TYPE-16i: the change of each entry that has parts is a value of its own. A
+/// field of it is null where it was not given, and it names what lost its value.
+#[test]
+fn a_node_reads_the_change_of_an_entry_with_parts() {
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/places.hgl");
+    let (output, said) = written(&[("places.hgl", source)]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    holds(
+        &text,
+        &[
+            "(book.changes()).ok_or_else(",
+            "let bid: ::std::option::Option<i64> = change.first.update();",
+            "let change: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
+            "let temp3 = &change.updated; ",
+            "temp3.first.update()",
+            "Some((temp5 as i64, temp6.update()?))",
+        ],
+    );
+}
+
+/// TYPE-16c, TYPE-16d: a change names what lost its value. One that is written out has its
+/// type with it, so that a property can be read at once.
+#[test]
+fn a_change_with_parts_is_written_out_and_names_what_it_lost() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn lost(book: dict<str, Quote>, id: str) -> bool {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, id) { return has(change.updated[id].removed, \"ask\") }
+    }
+}
+const fn given(x: f64) -> delta<Quote> => delta<Quote>(bid: x)
+const fn read(x: f64) -> f64? => delta<Quote>(bid: x).bid
+const fn left(id: str) -> set<str> => delta<dict<str, Quote>>(removed: {id,}).removed
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::composite::lost::<",
+            "::hgl_engine::types::Str::from([\"bid\", \"ask\"][temp5])",
+            "fn given(",
+            " as ::hgl_engine::composite::EntryParts>::Change = ::hgl_engine::composite::Both { \
+             first: temp3, rest: ",
+            "; temp2 }).first.update()",
+            "let temp5: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
+            "removed: temp4 }; temp5 }).removed",
         ],
     );
 }
@@ -659,7 +794,7 @@ test insertion {
         "{core}"
     );
     assert_eq!(
-        core.matches("::hgl_engine::collections::insert_set_member(&mut values, temp3)")
+        core.matches("::hgl_engine::collections::insert_set_member(temp3, temp4)")
             .count(),
         3,
         "{}",

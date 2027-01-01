@@ -55,9 +55,6 @@ pub struct Node {
     pub timer: Option<(Timer, LocalId)>,
     /// What its hooks may ask of these, themselves or through a value function.
     pub uses: Uses,
-    /// TIME-7, END-4. Some hook invalidates `out` or a part of it, so a later write of the
-    /// same evaluation can fail.
-    pub clears: bool,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
     /// The hook after initialisation, if written (TIME-5).
@@ -647,7 +644,6 @@ impl Node {
             injected,
             timer,
             uses,
-            clears: changes_activity(&body.statements, EndpointOperation::Invalidate),
             checks,
             start,
             work: if source {

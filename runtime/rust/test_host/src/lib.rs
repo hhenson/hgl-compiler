@@ -590,7 +590,7 @@ fn run_with(
             Next::End | Next::Refused(_) => break,
         }
     }
-    run.end().map_err(single)
+    run.finish()
 }
 
 /// The text of what the graph's result, a `T`, published in the cycle that just
