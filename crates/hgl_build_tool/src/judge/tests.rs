@@ -64,7 +64,7 @@ fn ran(results: Vec<CaseResult>, record: &str) -> Ran {
     Ran {
         folder: "demo".into(),
         results,
-        record: record.replacen("expected\n", "target any\n", 1),
+        record: record.replacen("expected\n", "target hgraph\n", 1),
     }
 }
 
@@ -224,7 +224,7 @@ fn a_pack_that_contradicts_itself_is_refused() {
         (
             RECORD.into(),
             format!("[differences]\n{PENDING}"),
-            "sequence",
+            "is a table",
         ),
     ] {
         let error = pack_of(&record, &pending).unwrap_err();
@@ -238,8 +238,8 @@ fn a_pack_that_contradicts_itself_is_refused() {
         rest.to_owned(),
         folder.to_owned(),
         format!("{folder}{folder}{rest}"),
-        // Two folders of one record.
-        format!("{folder}{second}{rest}"),
+        PACK.replace("demo.txt", "out/../demo.txt"),
+        PACK.replace("rust.toml", "/rust.toml"),
         PACK.replace("root =", "roots ="),
     ] {
         assert!(Layout::read(&text).is_err(), "{text}");
@@ -260,16 +260,114 @@ fn a_pack_that_contradicts_itself_is_refused() {
 
 #[test]
 fn an_expected_record_is_taken_only_from_a_run_that_passed() {
-    let run = ran(vec![passed("demo::a"), passed("demo::b")], RECORD);
-    assert_eq!(expected_of(&run).as_deref(), Ok(RECORD));
+    let both = || vec![passed("demo::a"), passed("demo::b")];
+    assert_eq!(expected_of(&ran(both(), RECORD)).as_deref(), Ok(RECORD));
+    // Another target's record is no reference, whatever the command was given.
+    let other = Ran {
+        record: RECORD.replacen("expected", "target hgl-rust", 1),
+        ..ran(both(), RECORD)
+    };
+    assert!(expected_of(&other).unwrap_err().contains("hgl-rust"));
     let failed = row(CaseKind::Executable, "demo::b", Status::Failed);
     for run in [
         ran(vec![passed("demo::a"), failed], RECORD),
         ran(vec![passed("demo::c")], RECORD),
+        // A test of the record that the results lack, and one there twice.
+        ran(vec![passed("demo::a")], RECORD),
+        ran([both(), both()].into_iter().flatten().collect(), RECORD),
         ran(Vec::new(), ""),
     ] {
         assert!(expected_of(&run).is_err());
     }
+}
+
+/// The results and the record are of one run, so each test is in both, with
+/// one outcome.
+#[test]
+fn results_and_record_have_to_agree() {
+    let disagree = |name: &str| [Fault::Disagree(name.into())];
+    let both = || vec![passed("demo::a"), passed("demo::b")];
+    // A test that the results lack.
+    let more = format!("{RECORD}test demo::c\npassed\n");
+    assert_eq!(faults("hgraph", &ran(both(), &more)), disagree("demo::c"));
+    // A result that is there twice, and one that the record does not bear out.
+    let twice = vec![passed("demo::a"), passed("demo::a"), passed("demo::b")];
+    assert_eq!(faults("hgraph", &ran(twice, RECORD)), disagree("demo::a"));
+    let stopped = RECORD.replace("0.5\nended\npassed", "0.5\nstopped");
+    assert_eq!(
+        faults("hgraph", &ran(both(), &stopped)),
+        disagree("demo::b")
+    );
+    // A pending case is `not run` in the record: it neither ran nor is absent.
+    let pending = || vec![passed("demo::a"), unsupported("demo::b", "a window")];
+    assert_eq!(
+        faults("hgl-rust", &ran(pending(), RECORD)),
+        disagree("demo::b")
+    );
+    let less = &RECORD[..RECORD.find("test demo::b").unwrap()];
+    assert_eq!(
+        faults("hgl-rust", &ran(pending(), less)),
+        [Fault::Missing("demo::b".into())]
+    );
+}
+
+/// `hgl test` records executable cases alone, so sources of rejection cases
+/// give a record of no tests.
+#[test]
+fn a_folder_of_rejections_has_a_record_of_no_tests() {
+    let rejected = vec![row(CaseKind::Rejection, "demo::bad", Status::Passed)];
+    let run = ran(rejected, "expected\n");
+    assert_eq!(expected_of(&run).as_deref(), Ok("expected\n"));
+    let pack = pack_of("expected\n", "").unwrap();
+    let verdict = judge(&pack, "hgraph", &run).unwrap();
+    assert_eq!((verdict.passed, verdict.faults.len()), (1, 0));
+    // With an executable case it is a fault.
+    let run = ran(vec![passed("demo::a")], "expected\n");
+    let verdict = judge(&pack, "hgraph", &run).unwrap();
+    assert_eq!(verdict.faults, [Fault::NoRecord("demo::a".into())]);
+    assert!(expected_of(&run).is_err());
+}
+
+/// Today's hgraph list has tables of cases that run and fail. The list is
+/// refused with them, and the judge finds each such case failed. What is
+/// beside the tables is a pending list.
+#[test]
+fn todays_hgraph_list_excuses_no_case_that_fails() {
+    let list = CoreTarget::Hgraph.unsupported_cases();
+    let text = std::fs::read_to_string(list).unwrap();
+    let mut list: toml::Table = toml::from_str(&text).unwrap();
+    let tables: Vec<_> = ["rejections", "differences"]
+        .into_iter()
+        .filter_map(|table| list.remove(table))
+        .collect();
+    let refused = pending_cases(&text).is_err_and(|error| error.contains("is a table"));
+    assert_eq!(refused, !tables.is_empty());
+
+    let flat = toml::to_string(&list).unwrap();
+    let pending = pending_cases(&flat).unwrap();
+    let failing: BTreeSet<String> = tables
+        .into_iter()
+        .flat_map(|table| table.try_into::<BTreeMap<String, Vec<String>>>().unwrap())
+        .flat_map(|(_, names)| names)
+        .collect();
+    let mut expected = "expected\n".to_owned();
+    let mut record = expected.clone();
+    let mut results = Vec::new();
+    for name in &failing {
+        expected += &format!("test {name}\npassed\n");
+        record += &format!("test {name}\nfailed 1\n");
+        results.push(row(CaseKind::Executable, name, Status::Failed));
+    }
+    for (name, form) in &pending {
+        expected += &format!("test {name}\npassed\n");
+        record += &format!("test {name}\nnot run\n");
+        results.push(unsupported(name, form));
+    }
+    let pack = pack_of(&expected, &flat).unwrap();
+    let verdict = judge(&pack, "hgl-rust", &ran(results, &record)).unwrap();
+    assert_eq!((verdict.passed, verdict.pending), (0, pending.len()));
+    let failed: Vec<_> = failing.into_iter().map(Fault::Failed).collect();
+    assert_eq!(verdict.faults, failed);
 }
 
 /// Today's hgraph record of the baseline is an expected one once its first
@@ -277,7 +375,7 @@ fn an_expected_record_is_taken_only_from_a_run_that_passed() {
 #[test]
 fn todays_baseline_record_and_rust_list_are_a_pack() {
     let record = include_str!("../../../../runtime/rust/tests/baseline/hgraph.txt");
-    let list = crate::core_target::CoreTarget::HglRust.unsupported_cases();
+    let list = CoreTarget::HglRust.unsupported_cases();
     let list = std::fs::read_to_string(list).unwrap();
     let expected = record.replacen("target hgraph\n", "expected\n", 1);
     let pack = pack_of(&expected, &list).unwrap();
@@ -290,7 +388,17 @@ fn todays_baseline_record_and_rust_list_are_a_pack() {
                 Some(form) => unsupported(name, form),
                 None => passed(name),
             });
-        judge(&pack, target, &ran(results.collect(), record)).unwrap()
+        // A pending case is `not run` in the run's own record.
+        let mut own = "target any\n".to_owned();
+        for test in record.split("\ntest ").skip(1) {
+            let name = test.lines().next().unwrap();
+            if pack.pending[target].contains_key(name) {
+                own += &format!("test {name}\nnot run\n");
+            } else {
+                own += &format!("test {}\n", test.trim_end_matches('\n'));
+            }
+        }
+        judge(&pack, target, &ran(results.collect(), &own)).unwrap()
     };
     let count = names.clone().count();
     assert!(count > 100, "{count}");
@@ -361,6 +469,8 @@ fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
     assert_eq!(run(&["--target", "hgl-rust", "--folder", "demo"])?, 0);
     assert!(unreadable(&["--target", "hgraph", "--folder", "gone"]));
     assert!(unreadable(&["--target", "elsewhere"]));
+    // No other target writes what it is then held to.
+    assert!(unreadable(&["--target", "hgl-rust", "--write-expected"]));
 
     fs::write(root.join("status"), "1")?;
     assert_eq!(run(&["--target", "hgraph"])?, 1);
@@ -381,4 +491,61 @@ fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
     assert_eq!(run(&["--target", "hgraph", "--write-expected"])?, 1);
     assert!(!root.join("demo.txt").exists());
     Ok(())
+}
+
+/// Two names of one file are found before either is written.
+#[test]
+fn the_files_of_a_pack_are_distinct() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    std::fs::write(at("a.txt"), "").unwrap();
+    // The last two are not there yet.
+    let files = [at("a.txt"), at("b.txt"), at("new/a.txt")];
+    assert_eq!(publish::distinct(&files), Ok(()));
+    for other in ["a.txt", "A.txt", "./a.txt"] {
+        assert!(publish::distinct(&[at("a.txt"), at(other)]).is_err());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(at("a.txt"), at("link.txt")).unwrap();
+        std::os::unix::fs::symlink(directory.path(), at("linked")).unwrap();
+        for (one, other) in [("a.txt", "link.txt"), ("b.txt", "linked/b.txt")] {
+            assert!(publish::distinct(&[at(one), at(other)]).is_err());
+        }
+    }
+}
+
+/// A file that cannot be replaced leaves every other as it was, and no
+/// staged file is left behind.
+#[test]
+fn expected_records_are_written_together_or_not_at_all() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    let read = |name: &str| fs::read_to_string(at(name)).unwrap();
+    fs::write(at("old.txt"), "old").unwrap();
+    let files = ["old.txt", "new/new.txt", "last.txt"].map(|name| (at(name), "text".to_owned()));
+    let failed = publish::publish(&files, |file, path| {
+        if path.ends_with("last.txt") {
+            return Err(std::io::Error::other("no space"));
+        }
+        publish::rename(file, path)
+    });
+    assert!(failed.unwrap_err().to_string().contains("no space"));
+    assert_eq!(read("old.txt"), "old");
+    assert!(!at("new/new.txt").exists() && !at("last.txt").exists());
+
+    publish::publish(&files, publish::rename).unwrap();
+    for name in ["old.txt", "new/new.txt", "last.txt"] {
+        assert_eq!(read(name), "text");
+    }
+    // The two files and the directory `new`.
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
+
+    // One that cannot be staged: a directory has its name.
+    fs::create_dir(at("taken")).unwrap();
+    let files = ["old.txt", "taken"].map(|name| (at(name), "other".to_owned()));
+    assert!(publish::publish(&files, publish::rename).is_err());
+    assert_eq!(read("old.txt"), "text");
 }

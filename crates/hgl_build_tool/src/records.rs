@@ -44,7 +44,7 @@ pub(crate) struct Test<'a> {
     /// Its runs' lines, then its outcome.
     pub(crate) steps: Vec<Step<'a>>,
     /// False where the target did not run it.
-    ran: bool,
+    pub(crate) ran: bool,
 }
 
 /// A record: the target that wrote it, and its tests.
@@ -62,12 +62,16 @@ fn parse(text: &str) -> std::result::Result<Record<'_>, String> {
         .and_then(|first| CoreTarget::of(first.strip_prefix("target ")?))
         .ok_or("its first line names no target")?;
     let tests = tests(text)?;
+    if tests.is_empty() {
+        return Err("it contains no tests".into());
+    }
     Ok(Record { target, tests })
 }
 
 /// Reads the tests of a record, below its first line, which the caller reads.
 /// Every line must be one the form has: a file cut short, or one a command
-/// left empty, is no record.
+/// left empty, is no record. A record of no tests is for the caller to judge:
+/// `hgl test` writes one for sources with rejection cases alone.
 pub(crate) fn tests(text: &str) -> std::result::Result<BTreeMap<&str, Test<'_>>, String> {
     let lines = text.lines().enumerate().skip(1);
     let mut tests = BTreeMap::new();
@@ -123,7 +127,6 @@ pub(crate) fn tests(text: &str) -> std::result::Result<BTreeMap<&str, Test<'_>>,
     }
     match open {
         Some((name, _)) => Err(format!("it ends within the test {name}")),
-        None if tests.is_empty() => Err("it contains no tests".into()),
         None => Ok(tests),
     }
 }

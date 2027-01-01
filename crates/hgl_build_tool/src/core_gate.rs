@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
@@ -99,9 +99,20 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
+    // This walk is separate from the runner's, and follows links as that does.
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
-        let entry = entry?;
+    let walk = walkdir::WalkDir::new(directory).follow_links(true);
+    for entry in walk.sort_by_file_name() {
+        let entry = match entry {
+            // A link to nothing, such as an editor's lock, is no source.
+            Err(error)
+                if error.depth() > 0
+                    && error.io_error().map(io::Error::kind) == Some(io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            entry => entry?,
+        };
         if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
             files.push(SourcePath::given(entry.into_path()));
         }
@@ -129,6 +140,32 @@ pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Resu
         ));
     }
     Ok(problems)
+}
+
+/// Runs `hgl test` on `directory` and gives its exit status and the rows that
+/// it wrote to `json`, a file not there yet (TST-15). Its record goes to
+/// `record` where that is given. What the results mean is for the caller.
+pub(crate) fn run_tests(
+    hgl: &Path,
+    directory: &Path,
+    target: &str,
+    json: &Path,
+    record: Option<&Path>,
+) -> io::Result<(ExitStatus, io::Result<Vec<CaseResult>>)> {
+    let mut command = Command::new(hgl);
+    command
+        .arg("test")
+        .arg(directory)
+        .args(["--target", target])
+        .arg("--results-json")
+        .arg(json);
+    if let Some(record) = record {
+        command.arg("--record").arg(record);
+    }
+    let status = command.status()?;
+    let results =
+        fs::read(json).and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other));
+    Ok((status, results))
 }
 
 /// The exit status of an `hgl test` that reports `cases` (TST-15).
@@ -354,22 +391,9 @@ fn check_with_list(
         println!("Running the {} pack: {root}", suite.pack);
         io::stdout().flush()?;
         let json = scratch.path().join(format!("{}.json", suite.module));
-        let mut command = Command::new(&hgl);
-        command
-            .arg("test")
-            .arg(&directory)
-            .args(["--target", target.word()])
-            .arg("--results-json")
-            .arg(&json);
-        if let Some(records) = records {
-            command
-                .arg("--record")
-                .arg(records.join(format!("{}.txt", suite.module)));
-        }
-        let status = command.status()?;
-        let report = fs::read(&json).and_then(|bytes| {
-            serde_json::from_slice::<Vec<CaseResult>>(&bytes).map_err(io::Error::other)
-        });
+        let record = records.map(|records| records.join(format!("{}.txt", suite.module)));
+        let (status, report) =
+            run_tests(&hgl, &directory, target.word(), &json, record.as_deref())?;
         match report {
             Ok(cases) => problems.extend(verify(
                 suite,

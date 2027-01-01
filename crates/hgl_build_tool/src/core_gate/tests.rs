@@ -256,6 +256,28 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
     Ok(())
 }
 
+/// UNIT-1: a source behind a link is one of the suite, as it is for the
+/// runner. A link to nothing is none.
+#[cfg(unix)]
+#[test]
+fn linked_sources_are_in_the_inventory() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir()?;
+    let (suite, apart) = (root.path().join("suite"), root.path().join("apart"));
+    fs::create_dir(&suite)?;
+    let mut cases = rows(&apart, "programs")?;
+    symlink(apart.join("programs"), suite.join("linked"))?;
+    symlink(root.path().join("gone"), suite.join(".#lock.hgl"))?;
+    assert_eq!(inventory_problems(&suite, &[])?.len(), 2);
+    for case in &mut cases {
+        case.site.place.file = suite.join("linked/bell.hgl").display().to_string();
+    }
+    assert!(inventory_problems(&suite, &cases)?.is_empty());
+    assert!(inventory_problems(&root.path().join("gone"), &cases).is_err());
+    Ok(())
+}
+
 /// SDOC-9, TST-13: a rejected declaration takes its member's example with it.
 #[test]
 fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result<()> {

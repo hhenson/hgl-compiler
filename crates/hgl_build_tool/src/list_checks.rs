@@ -120,6 +120,7 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
+            "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",

@@ -434,14 +434,23 @@ hgl-rust = "conformance/pending/hgl-rust.toml"
 ```
 
 - **An expected record** has the form above, with `expected` as its first line.
-  Every case in it ends with `passed`. `--write-expected` writes the records of
-  the selected folders from a run, and only if every case of them passed. Take a
-  record once from hgraph. After that, change it only in a change that cites
-  the rule.
+  Every case in it ends with `passed`. A folder of rejection cases alone has
+  that line and no more. `--write-expected` writes the records of the selected
+  folders from a run on hgraph, and refuses any other target. It writes only if
+  every case of them passed. Take a record once. After that, change it only in
+  a change that cites the rule.
 - **A pending list** has the form `"REASON" = ["module::case"]`, without tables.
-  The reason is the form that the target reports as unsupported. Each target
-  of the pack has a list, which may be empty. A listed case needs an expected
-  record.
+  The reason is the form that the target reports as unsupported. A case that
+  fails is not pending, so a list with the tables `rejections` and
+  `differences`, which `check-core` reads, is refused. Each target of the pack
+  has a list, which may be empty. A listed case needs an expected record.
+
+The paths of these files have no `..`. No two of them may be one file, also
+through a link or by names that differ only in case. `--write-expected` makes
+every new file beside its place before it replaces the first, each by a rename.
+If one cannot be replaced, those before it get their old text again, and the
+command names any that could not. A command that is killed between two renames
+leaves each file whole, old or new: run it again.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:
@@ -454,6 +463,7 @@ ignores which target the record names. Each of these is a fault:
 | Not listed | It did not run, and the list does not give that reason for it |
 | Missing | It has an expected record, and the run has no result or record of it |
 | No expected record | It passed, and the pack has no record of it |
+| Disagree | The run's results and its record do not say the same of it: the results lack it or have it twice, or the outcomes differ |
 
 A case of the sources that the run does not report is a fault too, as is an
 exit status that does not fit the results. Status 0 means no fault, 1 a fault,

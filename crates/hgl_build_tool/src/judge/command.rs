@@ -4,13 +4,13 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::Args;
 
-use super::{Folder, Layout, Pack, Ran, expected_of, judge};
+use super::publish::{distinct, publish, rename};
+use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge};
 use crate::Result;
-use crate::core_gate::{exit_code, inventory_problems};
+use crate::core_gate::{exit_code, inventory_problems, run_tests};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -26,7 +26,7 @@ pub(crate) struct Options {
     #[arg(long)]
     folder: Option<String>,
     /// Write the expected records from this run, in which every case must
-    /// pass, and judge nothing.
+    /// pass, and judge nothing. Only for hgraph, whose records they are.
     #[arg(long)]
     write_expected: bool,
     #[arg(long, default_value = "hgl")]
@@ -49,7 +49,21 @@ impl Options {
         let folders = layout
             .selected(self.folder.as_deref())
             .map_err(Unreadable)?;
+        let files = layout.files().map(PathBuf::as_path);
+        let files: Vec<_> = files
+            .chain([Path::new(PACK)])
+            .map(|file| self.root.join(file))
+            .collect();
+        distinct(&files).map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
         if self.write_expected {
+            // Another target would be held to what it gave itself.
+            if self.target != REFERENCE.word() {
+                return Err(Unreadable(format!(
+                    "--write-expected takes the records of {} alone",
+                    REFERENCE.word()
+                ))
+                .into());
+            }
             return self.write(&folders);
         }
         // Read before anything runs: a wrong list is known at once.
@@ -82,7 +96,8 @@ impl Options {
         Ok(clean)
     }
 
-    /// Writes the expected records, and none unless every folder gives one.
+    /// Writes the expected records, and none unless every folder gives one and
+    /// every file can be written.
     fn write(&self, folders: &[&Folder]) -> Result<bool> {
         let mut made = Vec::new();
         let mut clean = true;
@@ -98,11 +113,8 @@ impl Options {
             clean &= problems.is_empty();
         }
         if clean {
-            for (path, text) in made {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&path, text)?;
+            publish(&made, rename)?;
+            for (path, _) in &made {
                 println!("wrote {}", path.display());
             }
         }
@@ -118,29 +130,22 @@ impl Options {
         let record = scratch.path().join("record.txt");
         println!("Running {}", folder.name);
         io::stdout().flush()?;
-        let status = Command::new(&self.hgl)
-            .arg("test")
-            .arg(&directory)
-            .args(["--target", &self.target])
-            .arg("--results-json")
-            .arg(&json)
-            .arg("--record")
-            .arg(&record)
-            .status()
-            .map_err(|error| format!("could not start {}: {error}", self.hgl.display()))?;
-        let unread = |what: &str, error: String| {
+        let (status, results) =
+            run_tests(&self.hgl, &directory, &self.target, &json, Some(&record))
+                .map_err(|error| format!("could not start {}: {error}", self.hgl.display()))?;
+        let unread = |what: &str, error: io::Error| {
             Unreadable(format!("{}: no {what} ({status}): {error}", folder.name))
         };
-        let results = fs::read(&json).map_err(|error| unread("results", error.to_string()))?;
         let ran = Ran {
             folder: folder.name.clone(),
-            results: serde_json::from_slice(&results)
-                .map_err(|error| unread("results", error.to_string()))?,
-            record: fs::read_to_string(&record)
-                .map_err(|error| unread("record", error.to_string()))?,
+            results: results.map_err(|error| unread("results", error))?,
+            record: fs::read_to_string(&record).map_err(|error| unread("record", error))?,
         };
         // TST-14: a case that the run does not report is no pass.
         let mut problems = inventory_problems(&directory, &ran.results)?;
+        if ran.results.is_empty() {
+            problems.push(format!("{}: has no case", folder.name));
+        }
         let code = exit_code(&ran.results);
         if status.code() != Some(code) {
             problems.push(format!("`hgl test` ended with {status}, expected {code}"));

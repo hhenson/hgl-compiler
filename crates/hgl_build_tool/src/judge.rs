@@ -8,16 +8,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_runner::CaseKind;
 use serde::Deserialize;
 
+use crate::core_target::CoreTarget;
 use crate::records::{self, Test};
 
 pub(crate) mod command;
+mod publish;
+
+/// The target whose records are the expected ones (#5556).
+const REFERENCE: CoreTarget = CoreTarget::Hgraph;
 
 /// What reading and judging give: the text says what is wrong with the input.
 type Read<T> = std::result::Result<T, String>;
@@ -54,20 +59,31 @@ impl Layout {
             return Err("it has no folder".into());
         }
         let mut names = BTreeSet::new();
-        let mut files = BTreeSet::new();
         for folder in &layout.folder {
             if !names.insert(&folder.name) {
                 return Err(format!("the folder {} is there twice", folder.name));
             }
-            // `--write-expected` would write one record over the other.
-            if !files.insert(&folder.expected) {
+        }
+        for file in layout.files() {
+            // With a `..`, a path could name a file that is written for
+            // another folder before the directories on the way are there.
+            if !file
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+            {
                 return Err(format!(
-                    "two folders have the expected record {}",
-                    folder.expected.display()
+                    "{} is not a plain path from the workspace's root",
+                    file.display()
                 ));
             }
         }
         Ok(layout)
+    }
+
+    /// The expected records and the pending lists.
+    pub(crate) fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        let expected = self.folder.iter().map(|folder| &folder.expected);
+        expected.chain(self.pending.values())
     }
 
     /// The folder `name`, or every folder.
@@ -132,19 +148,28 @@ fn expected_tests(text: &str) -> Read<BTreeMap<&str, Test<'_>>> {
     }
     let tests = records::tests(text)?;
     for (name, test) in &tests {
-        if test.steps.last().map(|step| step.text) != Some("passed") {
+        if !has_passed(test) {
             return Err(format!("{name} does not end with `passed`"));
         }
     }
     Ok(tests)
 }
 
-/// Reads a pending list, `REASON = [CASES]`: the reason of each case.
+/// Reads a pending list, `REASON = [CASES]`: the reason of each case. A table
+/// is refused. `check-core` has two in its lists, `rejections` and
+/// `differences`, of cases that run and fail, which no pending list excuses.
 fn pending_cases(text: &str) -> Read<BTreeMap<String, String>> {
-    let list: BTreeMap<String, Vec<String>> =
-        toml::from_str(text).map_err(|error| error.to_string())?;
+    let list: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
     let mut cases = BTreeMap::new();
     for (reason, names) in list {
+        if names.is_table() {
+            return Err(format!(
+                "`{reason}` is a table, and no reason: a case that fails is not pending"
+            ));
+        }
+        let names: Vec<String> = names
+            .try_into()
+            .map_err(|error| format!("`{reason}`: {error}"))?;
         for name in names {
             if cases.contains_key(&name) {
                 return Err(format!("{name} is listed twice"));
@@ -172,6 +197,7 @@ pub(crate) struct Verdict {
     pub(crate) passed: usize,
     /// Cases that did not run, for the reason that the list gives.
     pub(crate) pending: usize,
+    /// What is wrong, in the order of the results.
     pub(crate) faults: Vec<Fault>,
 }
 
@@ -182,6 +208,7 @@ pub(crate) enum Fault {
     Failed(String),
     /// It passed, and published something else.
     Differs {
+        /// The name of the case.
         case: String,
         /// The line of the HGL source.
         line: usize,
@@ -193,11 +220,18 @@ pub(crate) enum Fault {
     /// It is listed as pending, and passes.
     PendingPasses(String),
     /// It did not run, and the list does not give this reason for it.
-    NotListed { case: String, reason: String },
+    NotListed {
+        /// The name of the case.
+        case: String,
+        /// The form that the target does not support, or what the run said.
+        reason: String,
+    },
     /// It is expected, and the run has no result or no record of it.
     Missing(String),
     /// It passed, and the pack has no expected record of it.
     NoRecord(String),
+    /// The run's results and its record do not say the same of it.
+    Disagree(String),
 }
 
 impl fmt::Display for Fault {
@@ -227,6 +261,10 @@ impl fmt::Display for Fault {
                 write!(formatter, "{case}: expected, and missing from the run")
             }
             Self::NoRecord(case) => write!(formatter, "{case}: has no expected record"),
+            Self::Disagree(case) => write!(
+                formatter,
+                "{case}: the run's results and its record do not agree on it"
+            ),
         }
     }
 }
@@ -243,6 +281,22 @@ fn name(case: &CaseResult) -> String {
     }
 }
 
+/// Reads a run's record: the target that its first line names, and the cases.
+fn recorded(text: &str) -> Read<(&str, BTreeMap<&str, Test<'_>>)> {
+    let target = text
+        .lines()
+        .next()
+        .and_then(|first| first.strip_prefix("target "))
+        .ok_or("the run's record: its first line names no target")?;
+    let tests = records::tests(text).map_err(|error| format!("the run's record: {error}"))?;
+    Ok((target, tests))
+}
+
+/// Whether the record says that the test ran to its end.
+fn has_passed(test: &Test<'_>) -> bool {
+    test.steps.last().is_some_and(|step| step.text == "passed")
+}
+
 /// Holds what `target` gave for one folder to the pack. An error says what
 /// cannot be judged: a folder or target that the pack has not, or a record
 /// that is none.
@@ -257,8 +311,10 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
         .get(target)
         .ok_or_else(|| format!("the pack has no pending list for {target}"))?;
     // The first line names the target, which is no part of what is expected.
-    let got = records::tests(&ran.record).map_err(|error| format!("the run's record: {error}"))?;
+    let (_, got) = recorded(&ran.record)?;
     let mut missing: BTreeSet<&str> = expected.keys().copied().collect();
+    // The executable cases of the results.
+    let mut reported = BTreeSet::new();
     let mut verdict = Verdict::default();
     for result in &ran.results {
         let case = name(result);
@@ -267,14 +323,24 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
         let executable = result.kind == CaseKind::Executable;
         if executable {
             missing.remove(case.as_str());
+            if !reported.insert(case.clone()) {
+                verdict.faults.push(Fault::Disagree(case));
+                continue;
+            }
         }
         let reason = pending.get(&case).filter(|_| executable);
         let fault = match result.outcome {
             Status::Failed => Fault::Failed(case),
             Status::NotRun => match &result.cause {
                 Some(Cause::Unsupported(form)) if reason == Some(form) => {
-                    verdict.pending += 1;
-                    continue;
+                    match got.get(case.as_str()) {
+                        Some(test) if !test.ran => {
+                            verdict.pending += 1;
+                            continue;
+                        }
+                        Some(_) => Fault::Disagree(case),
+                        None => Fault::Missing(case),
+                    }
                 }
                 Some(Cause::Unsupported(form)) => Fault::NotListed {
                     case,
@@ -294,6 +360,7 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
             Status::Passed => match (expected.get(case.as_str()), got.get(case.as_str())) {
                 (None, _) => Fault::NoRecord(case),
                 (_, None) => Fault::Missing(case),
+                (_, Some(got)) if !has_passed(got) => Fault::Disagree(case),
                 (Some(expected), Some(got)) => match records::parting(expected, got) {
                     None => {
                         verdict.passed += 1;
@@ -312,27 +379,38 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
     }
     let missing = missing.into_iter().map(str::to_owned).map(Fault::Missing);
     verdict.faults.extend(missing);
+    let unreported = got.keys().filter(|name| !reported.contains(**name));
+    let unreported = unreported.map(|name| Fault::Disagree((*name).to_owned()));
+    verdict.faults.extend(unreported);
     Ok(verdict)
 }
 
-/// The expected record that a run gives, each of whose cases has to pass.
+/// The expected record that a run gives. The run is one of hgraph, and each
+/// of its cases passed.
 pub(crate) fn expected_of(ran: &Ran) -> Read<String> {
     let passed = |case: &&CaseResult| case.outcome == Status::Passed;
     if let Some(case) = ran.results.iter().find(|case| !passed(case)) {
         return Err(format!("{} did not pass", name(case)));
     }
-    let (_, tests) = ran
-        .record
-        .split_once('\n')
-        .ok_or("the run wrote no record")?;
-    let text = format!("{EXPECTED}\n{tests}");
-    let recorded = expected_tests(&text)?;
-    for case in &ran.results {
+    let (target, tests) = recorded(&ran.record)?;
+    if target != REFERENCE.word() {
+        return Err(format!("the run's record is one of {target}"));
+    }
+    let executable = |case: &&CaseResult| case.kind == CaseKind::Executable;
+    let mut reported = BTreeSet::new();
+    for case in ran.results.iter().filter(executable) {
         let name = name(case);
-        if case.kind == CaseKind::Executable && !recorded.contains_key(name.as_str()) {
-            return Err(format!("the run's record lacks {name}"));
+        if !tests.contains_key(name.as_str()) || !reported.insert(name.clone()) {
+            return Err(Fault::Disagree(name).to_string());
         }
     }
+    if let Some(name) = tests.keys().find(|name| !reported.contains(**name)) {
+        return Err(Fault::Disagree((*name).to_owned()).to_string());
+    }
+    let text = ran
+        .record
+        .replacen(&format!("target {target}"), EXPECTED, 1);
+    expected_tests(&text)?;
     Ok(text)
 }
 
