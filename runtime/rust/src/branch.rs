@@ -6,7 +6,7 @@ use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::keep::After;
+use crate::keep::Kept;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
@@ -264,7 +264,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         &self,
         host: Lower<'_>,
         own: &mut State<K>,
-        (out, told): (&mut Out<'_, V>, &mut Told),
+        (out, told): (&mut Out<'_, V>, &mut Told<'_>),
         cx: &Cx<'_>,
     ) -> Result<Walked, Box<Failure>> {
         let now = cx.now();
@@ -323,11 +323,12 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        after: Option<&After<V>>,
+        kept: Option<&Kept>,
     ) -> Flow<'p> {
         let (host, Node { out, own }) = frame.split(self.at);
-        let mut told = Told::new(cx.report().is_some());
+        let mut told = Told::new(cx.report().is_some(), kept);
         let walked = {
+            let after = kept.and_then(|kept| kept.at(self.at.link()));
             let mut out = Evaluation::with(out, cx.now(), after);
             self.walk(host, own, (&mut out, &mut told), cx)
         };
@@ -362,9 +363,7 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
             ),
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
-            Job::Keep(frame, cx, kept) => {
-                return self.run(frame, readers, cx, kept.at(self.at.link()));
-            }
+            Job::Keep(frame, cx, kept) => return self.run(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {

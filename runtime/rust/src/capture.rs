@@ -121,7 +121,7 @@ impl<V: BranchResult> Host<V> {
         part: &mut Part,
         cx: &Cx<'_>,
         out: &mut Out<'_, V>,
-        told: &mut Told,
+        told: &mut Told<'_>,
     ) -> Result<Walked, Box<Failure>> {
         let child = Whole {
             region: &mut part.frame,
@@ -182,7 +182,7 @@ impl<V: BranchResult> Host<V> {
         state: &mut State,
         cx: &Cx<'_>,
         out: &mut Out<'_, V>,
-        told: &mut Told,
+        told: &mut Told<'_>,
     ) -> Result<Walked, Box<Failure>> {
         let mut walked = Ok(Walked::Done);
         if let Some(part) = &mut state.live {
@@ -234,7 +234,7 @@ impl<V: BranchResult> Host<V> {
         if state.live.as_ref().is_some_and(|part| !part.walking) {
             state.wakes.before(now);
         }
-        let mut told = Told::touching(cx.report().is_some());
+        let mut told = Told::touching(cx.report().is_some(), kept);
         let walked = {
             let after = kept.and_then(|kept| kept.at(self.at.link()));
             let mut out = Evaluation::with(&mut node.out, now, after);
