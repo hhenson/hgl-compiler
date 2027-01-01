@@ -177,7 +177,8 @@ fn a_dictionary_on_a_longer_cycle_is_opaque_for_parent_and_leaf() {
         "struct Tray: Holder { }\n",
         "struct Case: Shape { trays: dict<str, atomic<Holder>> = {:} }\n",
     ));
-    for (field, held, count) in [("shapes", "Shape", 2), ("trays", "Holder", 1)] {
+    // GEN-39d–f: the abstract Holder's silent storage repeats its schema.
+    for (field, held, count) in [("shapes", "Shape", 3), ("trays", "Holder", 1)] {
         let written = format!(
             "Field<\"{field}\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, \
              ::hgl::m_hgl::m_::{held}_hgl>>>"
