@@ -204,9 +204,45 @@ fn passed((status, record): (ExitCode, String)) -> String {
     assert_eq!(
         format!("{status:?}"),
         format!("{:?}", ExitCode::SUCCESS),
-        "{record}"
+        "{}",
+        not_passed(&record)
     );
     record
+}
+
+/// The part of `record` that is of the tests that did not pass.
+fn not_passed(record: &str) -> String {
+    let tests = record.split("\ntest ").skip(1);
+    let rest = tests.filter(|test| !test.trim_end().ends_with("\npassed"));
+    rest.collect::<Vec<_>>().join("\n")
+}
+
+/// Where the record `made` first differs from `expected`: the test, and the two lines.
+fn first_difference(made: &str, expected: &str) -> Option<String> {
+    let (mut made, mut expected) = (made.lines(), expected.lines());
+    let mut test = "";
+    loop {
+        let (ours, theirs) = (made.next(), expected.next());
+        if ours != theirs {
+            return Some(format!("{test}: {ours:?}, and {theirs:?} was expected"));
+        }
+        let line = ours?;
+        if line.starts_with("test ") {
+            test = line;
+        }
+    }
+}
+
+#[test]
+fn a_difference_of_two_records_names_its_test_and_lines() {
+    let record = "target hgraph\ntest m::a\neval 2\npassed\ntest m::b\neval 5\nfailed 5\n";
+    assert_eq!(first_difference(record, record), None);
+    let moved = record.replace("eval 5", "eval 6");
+    assert_eq!(
+        first_difference(&moved, record).unwrap(),
+        "test m::b: Some(\"eval 6\"), and Some(\"eval 5\") was expected"
+    );
+    assert_eq!(not_passed(record), "m::b\neval 5\nfailed 5\n");
 }
 
 /// Holds the program `source` to `expected`, hgraph's record of it. Nor does
@@ -215,6 +251,7 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let directory = scratch();
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(first_difference(&made, &expected), None);
     assert_eq!(made, expected);
 }
 
@@ -421,10 +458,20 @@ fn record_fixtures_match_hgraph() {
         let module = module.expect("record must start with a test name");
         modules.entry(module).or_default().push_str(line);
     }
+    // Each fixture that differs is named, and not the first alone.
+    let mut different = Vec::new();
     for (file, module, _, expected) in fixtures {
         let expected = expected.strip_prefix("target hgraph\n").unwrap();
-        assert_eq!(modules.remove(module).as_deref(), Some(expected), "{file}");
+        let made = modules.remove(module).unwrap_or_default();
+        if made != expected {
+            let what = first_difference(&made, expected);
+            different.push(format!(
+                "{file}: {}",
+                what.as_deref().unwrap_or("line ends")
+            ));
+        }
     }
+    assert!(different.is_empty(), "{}", different.join("\n"));
     assert!(modules.is_empty(), "unexpected record modules: {modules:?}");
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
 }

@@ -128,17 +128,24 @@ test wired {
     );
 }
 
-/// ERR-7, ERR-8.5, TYPE-5: every field and element of a composite `.value` ticks, for one
-/// to four of them, alone or with `.error` read, and where one `capture` feeds another
-/// (#5375).
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn a_captured_composite_gives_all_its_parts() {
-    let source = "module m
+/// A `capture` of each kind of composite, of one to four parts.
+const COMPOSITES: &str = "module m
 struct One { x: i64 }
-struct Quote { x: i64, y: i64 }
-struct Three { x: i64, y: i64, z: i64 }
-struct Four { x: i64, y: i64, z: i64, w: i64 }
+struct Quote {
+    x: i64
+    y: i64
+}
+struct Three {
+    x: i64
+    y: i64
+    z: i64
+}
+struct Four {
+    x: i64
+    y: i64
+    z: i64
+    w: i64
+}
 fn one(a: i64) -> One { when { return One(x: 12 // a) } }
 fn quote(a: i64) -> Quote { when { return Quote(x: 12 // a, y: a) } }
 fn three(a: i64) -> Three { when { return Three(x: 12 // a, y: a, z: a + 1) } }
@@ -188,6 +195,22 @@ test one_feeds_another {
     assert eval of_two([2, 0, 3]) == [Quote(x: 2, y: 6), _, Quote(x: 3, y: 4)]
 }
 ";
+
+/// ERR-7, ERR-8.5, TYPE-5: every field and element of a composite `.value` ticks, for one
+/// to four of them, alone or with `.error` read, and where one `capture` feeds another
+/// (#5375).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_captured_composite_gives_all_its_parts() {
     let directory = scratch();
-    record(directory.path(), &[("m.hgl", source)]);
+    record(directory.path(), &[("m.hgl", COMPOSITES)]);
+}
+
+/// LEX-5. The program of the test before this one checks, and the target writes it.
+#[test]
+fn a_captured_composite_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, COMPOSITES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
