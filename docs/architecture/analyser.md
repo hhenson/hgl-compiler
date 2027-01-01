@@ -1277,21 +1277,11 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
-`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
-the other reading, a bare `return` and the label `case default:`, and the
-builder lists each such `return` in its owner (`label_returns`). Where an
-accepted program has one, `return_labels` has the builder make the store in
-which that `return` ends before the name, and has the passes read it. Only the
-file that holds it is built again. An accepted reading is warned of
-(`switch.return_value`).
-
-Each `return` is judged alone, with the others as they stand. Several ended
-together would show nothing of each: what one of them conflicts with can go away
-with any of the others. Its function is to the rest of the program what the item
-of a rejection case is (TST-13). So the bodies that it neither reaches nor
-changes are left unread, and all are read where a store key may have another
-type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
-leaves none unread: what a module's test needs is in the test's own body.
+`return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
+each `return` that takes a name with a label behind it on the same line in its
+owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
+The form of the line alone decides, so nothing is analysed for it, and a
+program that is read once for each application (UNIT-14) is asked once.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

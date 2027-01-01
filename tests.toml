@@ -70,6 +70,7 @@ parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # Check each changed fixture program with the packed compiler, without the SDK.
+# A pack with no comparison base fails the step (#5599).
 # The paths of the checked documents are here for `run-changed-fixtures`, which needs
 # this step to have run. It checks no document itself.
 [[step]]
@@ -199,8 +200,9 @@ needs = ["tool:tar"]
 # which can be a companion with no case.
 # After the fixtures it runs the tests that the change adds or edits in the cheat sheet
 # or an example (#5295).
-# After ten minutes it stops the fixture that runs, starts no other and names
-# each as "not run here". The rest of `time` is for unpacking.
+# After ten minutes it stops what runs, starts no other and fails, naming each
+# fixture or document left. A pack with no comparison base fails too (#5599).
+# The rest of `time` is for unpacking.
 # The step's log counts the runtime libraries built and those taken ready-made.
 [[step]]
 name = "run-changed-fixtures"
@@ -241,9 +243,9 @@ parser = "cargo"
 needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 
 # The landing stack's part of #4478: the changed fixtures of the suites that
-# gate.txt and integration.txt leave out, such as those under `full/`. Without
-# it a fixture that had no time in Ready would first run at night. Here a
-# fixture that does not fit fails the step, and so does a pack with no base.
+# gate.txt and integration.txt leave out, such as those under `full/`. As in
+# Ready, a fixture that does not fit fails the step, and so does a pack with
+# no base.
 [[step]]
 name = "gate-changed-fixtures"
 on = ["workflow-dispatch"]
@@ -407,6 +409,9 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # on macOS. Where a fixture changed, `gate-changed-fixtures` adds 10 GiB and
 # 14 GB. `check-lists-pins`, which no landing stack runs, adds 3 GiB and 8 GB (#4676).
 # Keep the existing job and memory grants for each half.
+# #5595: with HGL_SDK_KEPT_OBJECTS the Linux halves take unchanged generated units from
+# earlier runs. The tester gives each attempt a private copy. It keeps what passing main
+# and release runs add. Without the directory each unit is compiled.
 [[step]]
 name = "gate-core"
 on = ["main", "workflow-dispatch"]
@@ -435,7 +440,7 @@ paths = [
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_KEPT_OBJECTS = "${HGL_AI_REUSE_DIR}" }
 cargo_group = "gate-core"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -475,7 +480,7 @@ paths = [
 # End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_KEPT_OBJECTS = "${HGL_AI_REUSE_DIR}" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
