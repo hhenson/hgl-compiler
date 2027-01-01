@@ -694,14 +694,23 @@ impl Keyed {
 
     /// The first of `parts` that repeats one before it, after that one.
     fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
+        self.repeats(parts, origins).next()
+    }
+
+    /// Each of `parts` that repeats one before it, after the first such one.
+    fn repeats(
+        self,
+        parts: &[ConstantValue],
+        origins: &[EntryOrigin],
+    ) -> impl Iterator<Item = (usize, usize)> {
         let mut written = Written::default();
         // EXPR-9: only written constants can conflict. A local entry
         // between two constants does not hide their duplicate.
-        let mut parts = parts
+        parts
             .iter()
             .enumerate()
-            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
-        parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
+            .filter(move |(i, _)| origins.get(*i).is_none_or(|origin| !origin.local))
+            .filter_map(move |(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
     /// Recheck after fitting or substitution, when more keys may be known.

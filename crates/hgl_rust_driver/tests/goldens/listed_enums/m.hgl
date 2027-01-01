@@ -1,0 +1,11 @@
+module m
+use left::{left_text}
+use right::{right_text}
+
+# FN-3, FMT-6: each has a list of the first member of its own `Side`. `listed_enums.inc` is
+# what hgl-rust writes for the three.
+export fn both(span: duration) -> str {
+    let first = left_text(span)
+    let second = right_text(span)
+    return first + second
+}

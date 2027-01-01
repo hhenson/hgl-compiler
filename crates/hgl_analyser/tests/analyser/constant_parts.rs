@@ -2052,11 +2052,16 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
     // ERR-9: so it can where no instance is made, and is told once there too.
     let written = "const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
                    const fn direct() -> i64 => flags<{(settings == settings): 1, true: 2}>()\n";
-    let codes: Vec<_> = (found(written).iter())
-        .map(|finding| finding.split(' ').nth(1).unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(codes, ["type/dict.duplicate_key"]);
+    let codes = |source: &str| -> Vec<_> {
+        (found(source).iter())
+            .map(|finding| finding.split(' ').nth(1).unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(codes(written), ["type/dict.duplicate_key"]);
     assert_eq!(found(&written.replace("==", "!=")), [""; 0]);
+    // EXPR-9: two keys that each repeat another one are two faults.
+    let twice = written.replace("true: 2", "true: 2, (settings != settings): 3, false: 4");
+    assert_eq!(codes(&twice), ["type/dict.duplicate_key"; 2]);
     // EXPR-9, ERR-9: so can it repeat a set's member, which is one fault too.
     let members = keys
         .replace("dict<i64, i64>", "set<i64>")

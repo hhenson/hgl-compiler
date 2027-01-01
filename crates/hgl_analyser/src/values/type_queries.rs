@@ -28,7 +28,7 @@ use crate::constant::{
 use crate::declared::{substitute_within, symbolic_argument};
 use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, StructType};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 
 /// The enclosing reader supplies the type visible under its declaration bounds.
@@ -780,7 +780,7 @@ fn is_declaration_level(
 /// An unresolved constant compares unequal even to itself. Only replacing
 /// a query with a known value counts as progress through declaration dependencies.
 #[derive(Default)]
-struct QueryPass {
+pub(super) struct QueryPass {
     instance_dependent: bool,
     resolved: bool,
     diagnosed: HashSet<Location>,
@@ -1007,8 +1007,10 @@ fn resolve_type_declared(
                 Some(Detail::Struct(read)) => Some(read),
                 _ => None,
             };
+            let arguments =
+                &applied_defaults(program, (read, name), arguments, sink.as_deref_mut(), pass);
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for argument in arguments {
+            for argument in arguments.iter() {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -1017,7 +1019,10 @@ fn resolve_type_declared(
                         pass,
                     )),
                     Argument::NoResult => Argument::NoResult,
-                    Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
+                    Argument::Constant(constant)
+                        if has_deferred_type_query(&constant.value)
+                            && waiting_default(argument).is_none() =>
+                    {
                         let (generic, map) = read
                             .map(|read| {
                                 read.query_slot(&resolved_args, arguments.len(), widths.as_deref())
@@ -1037,27 +1042,14 @@ fn resolve_type_declared(
                             }
                             None => (None, None),
                         };
-                        let value = if let ConstantValue::DeferredDefaultQuery(at) = constant.value
-                        {
-                            let instance = owned_arguments(&map);
-                            evaluate_deferred_declared(
-                                program,
-                                (at, Some(&instance)),
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        } else {
-                            resolve_constant_declared(
-                                program,
-                                &constant.value,
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        };
+                        let value = resolve_constant_declared(
+                            program,
+                            &constant.value,
+                            expected.as_ref(),
+                            place.as_deref(),
+                            sink.as_deref_mut(),
+                            pass,
+                        );
                         Argument::Constant(Constant {
                             text: constant.text.clone(),
                             value,
@@ -1236,25 +1228,89 @@ fn owned_arguments(map: &[(Location, &Argument)]) -> Vec<(Location, Argument)> {
         .collect()
 }
 
-/// A bare struct type in a body reads its defaults in their owner's scope,
-/// with earlier applied values, just as a field or signature does.
-pub(super) fn applied_default(
+/// Where the default that `argument` waits for is written: one of a struct
+/// named bare, kept until the declarations are read.
+fn waiting_default(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Constant(Constant {
+            value: ConstantValue::DeferredDefaultQuery(at),
+            ..
+        }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// GEN-2d: the `arguments` of the struct `read`, called `name`, with each
+/// default that waited for the declarations worked out in its owner's scope.
+/// A default may name a parameter declared after its own, so each is read once
+/// those it names, and those its type names, have their values. The reader has
+/// reported a cycle already.
+pub(super) fn applied_defaults<'a>(
     program: &Program,
-    at: Location,
-    applied: &[(Location, &Argument)],
-    expected: Option<&Type>,
-    place: Option<&str>,
-    diagnostics: &mut Diagnostics,
-) -> ConstantValue {
-    let instance = owned_arguments(applied);
-    evaluate_deferred_declared(
-        program,
-        (at, Some(&instance)),
-        expected,
-        place,
-        Some(diagnostics),
-        &mut QueryPass::default(),
-    )
+    (read, name): (Option<&StructType>, &str),
+    arguments: &'a [Argument],
+    mut sink: Option<&mut Diagnostics>,
+    pass: &mut QueryPass,
+) -> Cow<'a, [Argument]> {
+    if !arguments.iter().any(|one| waiting_default(one).is_some()) {
+        return Cow::Borrowed(arguments);
+    }
+    let generic = |index| read.and_then(|read| read.taker(index, arguments.len()));
+    // The position of each default that waits, where it is written, and the
+    // parameters it names.
+    let mut waiting: Vec<(usize, Location, Vec<Location>)> = (arguments.iter().enumerate())
+        .filter_map(|(index, argument)| {
+            let at = waiting_default(argument)?;
+            let mut names: Vec<_> = (program.declared_query(at).iter())
+                .flat_map(|(_, _, node)| node.generic_reads(program))
+                .collect();
+            if let Some(GenericKind::Value(pattern)) = generic(index).map(|own| &own.kind) {
+                let all = read.iter().flat_map(|read| &read.generics);
+                names.extend(
+                    all.map(|other| other.at)
+                        .filter(|at| crate::declared::mentions(pattern, &[*at])),
+                );
+            }
+            Some((index, at, names))
+        })
+        .collect();
+    let mut settled = arguments.to_vec();
+    while !waiting.is_empty() {
+        let waits = |at: &Location| {
+            (waiting.iter()).any(|(other, ..)| generic(*other).is_some_and(|own| own.at == *at))
+        };
+        let next = (waiting.iter())
+            .position(|(_, _, names)| !names.iter().any(waits))
+            .unwrap_or(0);
+        let (index, at, _) = waiting.remove(next);
+        let known: Vec<(Location, &Argument)> = (settled.iter().enumerate())
+            .filter(|(other, _)| {
+                *other != index && !waiting.iter().any(|(waits, ..)| waits == other)
+            })
+            .filter_map(|(other, argument)| Some((generic(other)?.at, argument)))
+            .collect();
+        let expected = match generic(index).map(|own| &own.kind) {
+            Some(GenericKind::Value(pattern)) => {
+                let placed = substitute_within(pattern, &known);
+                (!crate::declared::names_parameter(&placed)).then_some(placed)
+            }
+            _ => None,
+        };
+        let place = generic(index).map(|own| format!("`{}` of `{name}`", own.name));
+        let instance = owned_arguments(&known);
+        let value = evaluate_deferred_declared(
+            program,
+            (at, Some(&instance)),
+            expected.as_ref(),
+            place.as_deref(),
+            sink.as_deref_mut(),
+            pass,
+        );
+        if let Argument::Constant(constant) = &mut settled[index] {
+            constant.value = value;
+        }
+    }
+    Cow::Owned(settled)
 }
 
 /// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a

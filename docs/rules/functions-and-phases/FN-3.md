@@ -110,6 +110,9 @@ hgl-rust: partial
   each (`Evaluate::plan`), and its settings are of any ordinary type. A failure ends the
   construction at its own place, and nothing after it is wired. Tested in
   `a_graph_runs_its_ordinary_code_once` (#5310).
+- What follows an early `return` is wired in each branch that goes on, and a branch can be wired
+  twice to keep the order written. Each call that shows is still made once: see
+  [CTRL-5](../control-flow-and-sources.md#ctrl-5) (#5776).
 - An ordinary value that is worked out is a connection that publishes once at graph start. A
   struct, a tuple or a fixed list has a connection for each part (`graphs::constants`).
 - A node and a lifted call take a scalar, an enum or a list of these as a setting, and

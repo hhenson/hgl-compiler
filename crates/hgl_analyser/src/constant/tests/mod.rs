@@ -277,7 +277,7 @@ fn a_reported_repeat_hides_no_other_fault() {
     assert!(fails(&pair, &[]));
     assert!(fails(&pair, std::slice::from_ref(&one)));
     assert!(fails(&pair, std::slice::from_ref(&two)));
-    assert!(!fails(&pair, &[one.clone(), two]));
+    assert!(!fails(&pair, &[one.clone(), two.clone()]));
     let repeats = |value: &ConstantValue, reports: &[Diagnostic]| -> Vec<_> {
         let reported = |repeated: &Repeated| repeated.reported_in(reports, argument);
         (unreported_repeats(value, (&program, &constants), None, &reported).iter())
@@ -287,6 +287,13 @@ fn a_reported_repeat_hides_no_other_fault() {
     let (first, second) = ((at(10), at(12)), (at(20), at(22)));
     assert_eq!(repeats(&pair, &[]), [first, second]);
     assert_eq!(repeats(&pair, std::slice::from_ref(&one)), [second]);
+    // So can two members of one set each repeat another one.
+    let origins = [10, 12, 20, 22].map(|start| EntryOrigin::from(at(start)));
+    let twice = ConstantValue::Set(vec![Int(1), Int(1), Int(2), Int(2)], origins.to_vec());
+    assert_eq!(repeats(&twice, &[]), [first, second]);
+    assert_eq!(repeats(&twice, std::slice::from_ref(&one)), [second]);
+    assert!(fails(&twice, std::slice::from_ref(&one)));
+    assert!(!fails(&twice, &[one.clone(), two.clone()]));
 
     let division = ConstantValue::Binary(
         BinaryOperator::FloorDivide,

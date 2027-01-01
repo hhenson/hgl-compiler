@@ -83,14 +83,16 @@ pub(crate) fn unreported_repeats(
         forget_repeats(&mut rest, known, select, &|repeated| {
             found.contains(repeated) || reported(repeated)
         });
-        match repeated_when_given(&rest, &|_| None, known, select) {
-            Some(repeated) if !found.contains(&repeated) => found.push(repeated),
-            _ => return found,
+        let mut more = repeats_when_given(&rest, &|_| None, known, select);
+        more.retain(|repeated| !found.contains(repeated) && !reported(repeated));
+        if more.is_empty() {
+            return found;
         }
+        found.extend(more);
     }
 }
 
-/// Makes each set or dictionary in `value` whose repeat is `reported` an
+/// Makes each set or dictionary in `value` whose repeats are all `reported` an
 /// unknown value, which fails nothing that reads it. The innermost go first:
 /// a collection that holds one can then repeat a member of its own.
 fn forget_repeats(
@@ -103,8 +105,8 @@ fn forget_repeats(
     match value {
         ConstantValue::Set(parts, _) | ConstantValue::Dict(parts, _) => {
             parts.iter_mut().for_each(within);
-            let repeated = repeated_when_given(value, &|_| None, known, select);
-            if repeated.is_some_and(|repeated| reported(&repeated)) {
+            let repeats = repeats_when_given(value, &|_| None, known, select);
+            if !repeats.is_empty() && repeats.iter().all(reported) {
                 *value = ConstantValue::Unknown;
             }
         }
@@ -172,7 +174,7 @@ pub(crate) fn default_failure(
         .or_else(|| fails_when_given(default, given).then_some(NoDefault::Fails))
 }
 
-/// The member or key that a set or a dictionary in `value` repeats, with
+/// The first member or key that a set or a dictionary in `value` repeats, with
 /// what `given` gives each generic value parameter in it (EXPR-9, GEN-7l).
 fn repeated_when_given(
     value: &ConstantValue,
@@ -180,7 +182,30 @@ fn repeated_when_given(
     known: (&Program, &Constants),
     select: Option<CompareConstants>,
 ) -> Option<Repeated> {
-    let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
+    repeats_when_given(value, given, known, select)
+        .first()
+        .copied()
+}
+
+/// Each member or key that the first set or dictionary in `value` to repeat
+/// one repeats, in the order of the source ([`repeated_when_given`]).
+fn repeats_when_given(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+) -> Vec<Repeated> {
+    first_repeats(value, given, known, select).unwrap_or_default()
+}
+
+/// [`repeats_when_given`], and `None` where nothing is repeated.
+fn first_repeats(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+) -> Option<Vec<Repeated>> {
+    let within = |value: &ConstantValue| first_repeats(value, given, known, select);
     let read = |value: &ConstantValue| {
         parts::read_out(&value.substituted(given), known.0, known.1, select)
     };
@@ -218,8 +243,8 @@ fn repeated_when_given(
         }
         _ => return None,
     };
-    if let Some(repeated) = parts.iter().find_map(within) {
-        return Some(repeated);
+    if let Some(repeats) = parts.iter().find_map(within) {
+        return Some(repeats);
     }
     // One that fails has no member or key to repeat.
     let read: Vec<ConstantValue> = parts.iter().map(read).collect();
@@ -227,14 +252,18 @@ fn repeated_when_given(
         return None;
     }
     let placed = read.iter().map(|part| part.substituted(&|_| None));
-    // The parts stand in one order however they are written: the first that
-    // repeats another is told in the order of the source.
+    // The parts stand in one order however they are written: those that
+    // repeat another are told in the order of the source.
     let mut placed: Vec<_> = places.iter().copied().zip(placed).collect();
     placed.sort_by_key(|(origin, _)| origin.at.span.start);
     let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed.into_iter().unzip();
-    let (first, again) = kind.repeated(&placed, &origins)?;
-    let places = (origins.get(first)?.at, origins.get(again)?.at);
-    Some(Repeated { kind, places })
+    let repeats: Vec<_> = (kind.repeats(&placed, &origins))
+        .filter_map(|(first, again)| {
+            let places = (origins.get(first)?.at, origins.get(again)?.at);
+            Some(Repeated { kind, places })
+        })
+        .collect();
+    (!repeats.is_empty()).then_some(repeats)
 }
 
 /// True where working `value` out with what `given` gives each generic
