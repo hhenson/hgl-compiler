@@ -162,6 +162,7 @@ pub(super) fn source(
     }
     let wired = writer.publishes(output, node.at);
     writer.refuse_interface();
+    writer.refuse_injected(node);
     if let Some(refusal) = source.refusal {
         let what = match refusal.why {
             Why::Within => "a `yield` in this statement",
