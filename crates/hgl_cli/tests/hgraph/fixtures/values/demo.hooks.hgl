@@ -25,7 +25,7 @@ fn counted(x: i64) -> i64 {
 
 fn members(xs: dict<str, i64>) -> dict<str, i64> => map(counted, xs)
 test a_member_starts_and_stops_with_its_key {
-    eval members(xs: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3})])
+    assert eval members(xs: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3})]) == [{"a": 10}, delta<dict<str, i64>>(updated: {"b": 10}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 11})]
 }
 
 fn selected(on: bool, x: i64) -> i64 => if on { counted(x) } else { x }
