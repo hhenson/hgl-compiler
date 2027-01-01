@@ -417,7 +417,7 @@ pub struct Program {
     /// GEN-7b, GEN-7c: the one side of an `||` by which the body being read is
     /// judged, as a `requires` of its declaration that states that side alone
     /// ([`Program::assume_side`]). `None` where the whole `requires` is read.
-    requirement_side: std::cell::RefCell<Option<crate::program_tables::SourceUse>>,
+    pub(crate) requirement_side: std::cell::RefCell<Option<crate::program_tables::SourceUse>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses: Table<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
