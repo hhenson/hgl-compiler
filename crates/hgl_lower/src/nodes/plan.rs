@@ -420,7 +420,12 @@ impl Nodes {
                     let copies = Copies::of(program, concrete.body);
                     let mut calls = Calls::of(instances, operations, &copies, &pending);
                     calls.recorder = crate::store::recorder(program, module, index);
-                    let lower = Lower::of(program, &concrete, Returns::Publishes, calls);
+                    // UNIT-12. A `switch` of a hook asks where its bindings are used.
+                    let plans = crate::optimise::Optimisations::of(concrete.body);
+                    let lower = Lower {
+                        optimisations: Some(&plans),
+                        ..Lower::of(program, &concrete, Returns::Publishes, calls)
+                    };
                     let mut add_variant = |number, reads: &[Reading]| {
                         let of = NodeId {
                             reads: number,

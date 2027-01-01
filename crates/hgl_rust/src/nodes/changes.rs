@@ -1,6 +1,6 @@
 //! Rust for what value code changes in place: the collection that a native takes as a `var`
-//! (LIST-1, LIST-2, COLL-4, COLL-8), which is a local or a place inside one, and a part of a local that is assigned
-//! (EXPR-3, EXPR-18). Beside them, what it reads of a change
+//! (LIST-1, LIST-2, COLL-4, COLL-8), which is a local or a place inside one, and a part of
+//! a local that is assigned (EXPR-3, EXPR-18). Beside them, what it reads of a change
 //! (TYPE-16c) and the keys of a dictionary (SET-1).
 //!
 //! The place is looked up after all that the statement evaluates (FN-15). Each step borrows
@@ -51,11 +51,6 @@ enum By {
 }
 
 impl Writer<'_> {
-    /// Whether `local` is an ordinary value that a statement can change.
-    fn changeable(&self, local: LocalId) -> bool {
-        matches!(self.bindings[local].role, Role::Plain | Role::Cell)
-    }
-
     /// FN-15, LIST-1, LIST-2, COLL-4, COLL-8. A call of a native that changes the place in
     /// its first argument, a local or what is inside one. What both arguments name is
     /// evaluated in the order written (EXPR-2), and then the place is looked up.
@@ -250,7 +245,7 @@ impl Writer<'_> {
     /// can change, or has no such part.
     fn way(&mut self, local: LocalId, path: &[Step], depth: usize) -> Option<Way> {
         let whole = self.repr(&self.bindings[local].ty);
-        let mut held = whole.filter(|_| self.changeable(local))?;
+        let mut held = whole.filter(|_| self.plain(local))?;
         let mut steps = Vec::new();
         let mut by = Vec::with_capacity(path.len());
         for (number, step) in (STEPS..).zip(path) {

@@ -31,7 +31,7 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
-pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, lost};
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space

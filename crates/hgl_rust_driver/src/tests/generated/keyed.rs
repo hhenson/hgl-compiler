@@ -79,6 +79,10 @@ test a_change_as_a_value {
     assert bid(3).b == null
     assert bid(3) == bid(3) && bid(3) != bid(4)
 }
+test a_property_read_at_once {
+    assert delta<Pair>(a: 3).a == 3
+    assert len(delta<dict<i64, Pair>>(removed: {0,}).removed) == 1
+}
 ",
     );
 }

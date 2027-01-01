@@ -240,7 +240,10 @@ impl Writer<'_> {
             let _ = write!(text, "let {name}: {ty}::Change = {from}; ");
             parts[*nth] = name;
         }
-        text + &together(parts.into_iter()) + " }"
+        // A property can be read of it at once, and then nothing else gives the type of a
+        // part that was left out.
+        let (ty, made) = (shape.entry_parts(), together(parts.into_iter()));
+        format!("{text}let temp2: {ty}::Change = {made}; temp2 }}")
     }
 
     /// EXPR-9, TYPE-16, END-3. A dictionary of such entries that is written out, a
@@ -328,7 +331,12 @@ impl Writer<'_> {
             parts[nth] = name;
         }
         let [updated, removed] = parts;
-        format!("{text}{COLLECTIONS}::DictDelta {{ updated: {updated}, removed: {removed} }} }}")
+        // As for the change of an entry: the type of an empty property comes from here.
+        format!(
+            "{text}let temp5: {} = {COLLECTIONS}::DictDelta {{ updated: {updated}, \
+             removed: {removed} }}; temp5 }}",
+            entries.delta()
+        )
     }
 
     fn unheld_entry(&mut self, value: &Value) -> String {

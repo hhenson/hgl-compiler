@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! list<i64>     temp2.push_str("["); for (temp4, temp5) in temp3.iter().enumerate() { .. }
-//! Side          temp2.push_str(["buy", "sell"][temp3]);
+//! Side          temp2.push_str(["buy", "sell"][temp3.index() as usize]);
 //! Point         temp2.push_str(&crate::convert(temp3.clone())?);
 //! ```
 //!
@@ -22,10 +22,10 @@ use hgl_lower::code::{Call, Target, Value};
 use hgl_lower::text::{self, Declared, Each, Entry, Part, Text};
 
 use super::Writer;
-use super::repr::{MEMBER, Repr};
+use super::repr::Repr;
 use super::values::evaluation;
 use crate::composites::member;
-use crate::graphs::{CMP, STR, scalar_type};
+use crate::graphs::{CMP, MEMBER, STR, scalar_type};
 
 /// Where the generated code finds `write` and its streams.
 pub(crate) const OUTPUT: &str = "::hgl_value_rules::output";
@@ -131,7 +131,7 @@ impl Writer<'_> {
                 let index = if scalar_type(ty) == Some(CMP) {
                     format!("{} as usize", value.value())
                 } else {
-                    value.value()
+                    format!("{place}.index() as usize")
                 };
                 format!("temp2.push_str({names:?}[{index}]); ")
             }
@@ -231,7 +231,7 @@ impl Writer<'_> {
         let _ = write!(
             text,
             "{OUTPUT}::write(&temp3, {}, temp5) }}",
-            stream("temp4 == 0")
+            stream("temp4.index() == 0")
         );
         text
     }

@@ -589,21 +589,32 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
 /// field of it is null where it was not given, and it names what lost its value.
 #[test]
 fn a_node_reads_the_change_of_an_entry_with_parts() {
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/places.hgl");
+    let (output, said) = written(&[("places.hgl", source)]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    holds(
+        &text,
+        &[
+            "(book.changes()).ok_or_else(",
+            "let bid: ::std::option::Option<i64> = change.first.update();",
+            "let change: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
+            "let temp3 = &change.updated; ",
+            "temp3.first.update()",
+            "Some((temp5 as i64, temp6.update()?))",
+        ],
+    );
+}
+
+/// TYPE-16c, TYPE-16d: a change names what lost its value. One that is written out has its
+/// type with it, so that a property can be read at once.
+#[test]
+fn a_change_with_parts_is_written_out_and_names_what_it_lost() {
     let (text, said) = module(
         "module m
 struct Quote {
     bid: f64
     ask: f64
-}
-fn bids(book: dict<str, Quote>) -> f64 {
-    when modified(book) {
-        var sum = 0.0
-        for id, change in delta_value(book).updated {
-            let bid = change.bid
-            if bid != null { sum += bid }
-        }
-        return sum
-    }
 }
 fn lost(book: dict<str, Quote>, id: str) -> bool {
     when modified(book) {
@@ -611,34 +622,23 @@ fn lost(book: dict<str, Quote>, id: str) -> bool {
         if has(change.updated, id) { return has(change.updated[id].removed, \"ask\") }
     }
 }
-fn second(pairs: dict<str, tuple<i64, bool>>, id: str) -> bool {
-    when modified(pairs) {
-        let change = delta_value(pairs)
-        if has(change.updated, id) { return change.updated[id].updated[1] == true }
-    }
-}
-fn steps(rows: dict<str, list<i64, 2>>, id: str) -> i64 {
-    when modified(rows) {
-        let change = delta_value(rows)
-        if has(change.updated, id) { return len(change.updated[id].updated) }
-    }
-}
 const fn given(x: f64) -> delta<Quote> => delta<Quote>(bid: x)
+const fn read(x: f64) -> f64? => delta<Quote>(bid: x).bid
+const fn left(id: str) -> set<str> => delta<dict<str, Quote>>(removed: {id,}).removed
 ",
     );
     assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[
-            "(book.changes()).ok_or_else(",
-            "let bid: ::std::option::Option<f64> = change.first.update();",
-            "let change: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
-            "let temp3 = &change.updated; ",
             "::hgl_engine::composite::lost::<",
             "::hgl_engine::types::Str::from([\"bid\", \"ask\"][temp5])",
-            "temp3.first.update()",
-            "Some((temp5 as i64, temp6.update()?))",
             "fn given(",
+            " as ::hgl_engine::composite::EntryParts>::Change = ::hgl_engine::composite::Both { \
+             first: temp3, rest: ",
+            "; temp2 }).first.update()",
+            "let temp5: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
+            "removed: temp4 }; temp5 }).removed",
         ],
     );
 }
