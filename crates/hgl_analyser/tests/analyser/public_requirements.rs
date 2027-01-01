@@ -1559,3 +1559,104 @@ fn nested_nullable_equalities_normalize_from_the_inside_out() {
         }
     }
 }
+
+/// GEN-6d, GEN-31 (#5297): a candidate's result gives an operator's pack that
+/// only the result names its types, as it gives a type parameter its type.
+#[test]
+fn a_candidates_result_binds_a_pack_that_only_the_result_names() {
+    let equal = "operator o<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>\n";
+    admitted(&format!(
+        "{equal}impl const fn o(x: i64) -> list<tuple<i64, str>> => []
+const fn t() -> list<tuple<i64, str>> {{
+    let made = o(1)
+    return made
+}}"
+    ));
+    admitted(&format!(
+        "{equal}impl const fn o<...Zs>(x: i64) -> list<tuple<...Zs>> => []"
+    ));
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<A, str>
+impl const fn o<B, ...Zs>(x: B) -> list<tuple<...Zs>> requires tuple<...Zs> == tuple<B, str> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> tuple<...Rs>
+impl const fn o(x: i64) -> tuple<i64, str> => (x, \"a\")",
+    );
+    // The types it gives are held to the operator's equality and bounds.
+    refused(
+        &format!("{equal}impl const fn o(x: i64) -> list<tuple<i64, i64>> => []"),
+        "operator/impl.requires",
+    );
+    refused(
+        "operator o<...Rs{1}>(x: i64) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+    // A pack that an input names keeps what the input gives it.
+    refused(
+        "operator o<...Rs>(x: tuple<...Rs>) -> list<tuple<...Rs>>
+impl const fn o(x: tuple<i64, i64>) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+}
+
+/// GEN-6d, GEN-31.2 (#5297): a pack that an input resolves counts as the types
+/// it holds, so a pack that only the result names takes the rest.
+#[test]
+fn a_result_only_pack_takes_what_an_input_pack_leaves() {
+    admitted(
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> tuple<...As, ...Bs>
+impl const fn widened_row(x: tuple<i64>) -> tuple<i64, str> => (1, \"a\")",
+    );
+    for (input, given, result) in [
+        ("x: tuple<...As>", "(x: tuple<i64>)", "i64, str"),
+        ("x: tuple<...As>", "(x: tuple<i64, bool>)", "i64, bool"),
+        ("x: tuple<...As>", "<...Zs>(x: tuple<...Zs>)", "...Zs, str"),
+        ("xs: ...As", "(xs: ...i64{2})", "i64, i64, str"),
+        ("xs: ...As", "<...Zs>(xs: ...Zs)", "...Zs, str"),
+        (
+            "f: const fn(...{As}) -> i64",
+            "(f: const fn(i64) -> i64)",
+            "i64, str",
+        ),
+    ] {
+        admitted(&format!(
+            "operator widened_row<...As, ...Bs>({input}) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row{given} -> list<tuple<{result}>> => []"
+        ));
+    }
+    // The pack that is left can stand first.
+    admitted(
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> list<tuple<...Bs, ...As>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<str, bool, i64>> => []",
+    );
+    // The result keeps the types that the input gives, and the bounds hold.
+    for (bounds, result) in [("", "str, str"), ("", ""), ("{1}", "i64, str, str")] {
+        refused(
+            &format!(
+                "operator widened_row<...As, ...Bs{bounds}>(x: tuple<...As>) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<{result}>> => []"
+            ),
+            "operator/impl.result",
+        );
+    }
+}
+
+/// GEN-3, GEN-6d, GEN-31 (#5297): the audit batch of `examples/generic-stats`.
+#[test]
+fn a_call_gives_the_rows_whose_pack_only_the_result_names() {
+    admitted(
+        "operator opening_rows<...Cells>(label: str) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(label: str) -> list<tuple<str, str, i64>> => [(label, \"GBP\", 0)]
+const fn audit_batch(label: str) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(label)
+    return rows
+}",
+    );
+}

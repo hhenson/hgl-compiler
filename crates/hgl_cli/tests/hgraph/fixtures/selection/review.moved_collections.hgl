@@ -1,6 +1,6 @@
 module review.moved_collections
 
-# eval-run: compiler, 10 tests: what hgraph keeps of a collection that a reader leaves #3021 #5345
+# eval-run: compiler, 14 tests: collections a reader leaves or selects after a gap #3021 #5345 #5357
 # Each field follows a link of its own.
 # CTRL-13.2, TIME-10, TYPE-16i, END-7: a field that is a collection or a struct is
 # removed as a scalar is, where the reader held it and the next source has none.
@@ -196,4 +196,58 @@ test a_field_in_a_list_cleared_as_the_reader_leaves_was_held {
         [Pair(a: 1, b: 2)],
         delta<list<Pair>>(updated: {0: delta<Pair>(a: 7, removed: {"b",})}),
     ]
+}
+
+# CTRL-13.6: the connection lost key 1 in the silent cycle.
+fn same(x: i64) -> i64 => x
+
+fn rm(d: dict<i64, i64>) -> str {
+    when valid([]) {
+        if !valid(d) { return "none" }
+        if modified(d) { return format("{} {} {}", len(d), len(delta_value(d).updated), len(delta_value(d).removed)) }
+    }
+}
+
+fn a(d: dict<i64, i64>, c: bool) -> str => rm(if c { map(same, d) })
+
+test plain {
+    assert eval a([{1: 5}, _, {2: 7}], [true, false, true]) == ["1 1 0", "none", "1 1 0"]
+}
+
+# CTRL-2, CTRL-13.6: losing the condition also ends the selection.
+fn condition(on: bool) -> bool {
+    inject out
+    when {
+        if on { return true }
+        invalidate(out)
+    }
+}
+
+fn interrupted(d: dict<i64, i64>, on: bool) -> str => a(d, condition(on))
+
+test loss_of_the_condition {
+    assert eval interrupted([{1: 5}, _, {2: 7}], [true, false, true]) == ["1 1 0", "none", "1 1 0"]
+}
+
+# CTRL-13.3, CTRL-13.6: the reader keeps its own value while the input is absent.
+fn mem(k: i64) -> set<i64> {
+    when { return {k,} }
+}
+
+fn accumulate(s: set<i64>) -> set<i64> {
+    when modified(s) { return delta_value(s) }
+}
+
+fn resumed(k: i64, c: bool) -> set<i64> => accumulate(if c { mem(k) })
+
+test a_reader_keeps_members_across_a_gap {
+    assert eval resumed([1, _, 3], [true, false, true]) == [{1,}, _, {1, 3}]
+}
+
+# CTRL-13.2: without a gap the old key is removed.
+fn direct(d: dict<i64, i64>, e: dict<i64, i64>, c: bool) -> str =>
+    rm(if c { map(same, d) } else { map(same, e) })
+
+test a_direct_switch_removes_the_previous_key {
+    assert eval direct([{1: 5}], [{2: 7}], [true, false]) == ["1 1 0", "1 1 1"]
 }

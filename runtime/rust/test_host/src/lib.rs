@@ -40,8 +40,10 @@
 #![forbid(unsafe_code)]
 
 mod assertions;
+mod recordings;
 
 pub use assertions::{Expected, TestFailure, TestResult};
+pub use recordings::{Publication, Recording, input_times, ordered_times};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -473,6 +475,21 @@ impl Running<'_> {
         self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
     }
 
+    /// TST-16, CEVAL-5. The same for an `eval` whose recording the test reads later, or
+    /// compares with cells that it works out after the run (EXPR-2). `wire` is told when
+    /// the run starts, for the instants of its traces (TST-7).
+    pub fn keep<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        wire: impl FnOnce(&mut Wiring, Time),
+    ) -> Result<Recording<T>, TestFailure> {
+        let mut cells = Vec::new();
+        let keep = |time: Time, value: &T| cells.push((time, value.clone()));
+        let start = self.observe::<T>(Mode::Simulated, (statement, config), None, wire, keep)?;
+        Ok(Recording { start, cells })
+    }
+
     fn evaluate_in<T: Recorded + Clone + Default>(
         &mut self,
         mode: Mode,
@@ -481,23 +498,51 @@ impl Running<'_> {
         mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
+        let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+        let whole = cells.iter().filter(|(_, cell)| cell.holds());
+        let whole: Vec<Time> = whole.map(|(time, _)| *time).collect();
+        let mut mismatch = None;
+        let compare = |time: Time, value: &T| {
+            if mismatch.is_none()
+                && let Some(trace) = &mut expected
+            {
+                mismatch = trace.compare(time, value);
+            }
+        };
+        let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
+        self.observe::<T>(mode, (statement, config), Some(whole), wire, compare)?;
+        match expected {
+            Some(trace) => trace.finish(mismatch),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the run and its record, and gives `seen` each publication with its time after
+    /// the start. What a collection holds is copied at the times `whole`, or at each
+    /// one. Gives the start of the run.
+    fn observe<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        (statement, config): (usize, Option<(RunConfig, Place)>),
+        whole: Option<Vec<Time>>,
+        wire: impl FnOnce(&mut Wiring, Time),
+        mut seen: impl FnMut(Time, &T),
+    ) -> Result<Time, TestFailure> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
-        let mut mismatch = None;
         let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
-            wire(&mut wiring);
+            wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
             // A copy of a whole collection is made only where it is written or compared.
-            let held = if self.recording {
-                Held::Always
-            } else {
-                let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
-                let whole = cells.iter().filter(|(_, cell)| cell.holds());
-                Held::At(whole.map(|(time, _)| bounds.start + time).collect())
+            let held = match whole {
+                Some(whole) if !self.recording => {
+                    Held::At(whole.iter().map(|time| bounds.start + time).collect())
+                }
+                _ => Held::Always,
             };
             T::observe(&mut wiring, held);
             run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {
@@ -505,13 +550,10 @@ impl Running<'_> {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", escaped(&value.text())));
                     }
-                    if mismatch.is_none()
-                        && let Some(trace) = &mut expected
-                    {
-                        mismatch = trace.compare(time, value);
-                    }
+                    seen(time, value);
                 }
-            })
+            })?;
+            Ok(bounds.start)
         };
         // Close the eval before the host reports the original panic for the test.
         let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -522,7 +564,7 @@ impl Running<'_> {
             resume_unwind(panic)
         });
         match &ended {
-            Ok(()) => self.record("ended", ""),
+            Ok(_) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
             Err(failures) => {
@@ -530,11 +572,7 @@ impl Running<'_> {
                 self.record("broke", code.unwrap_or("-"));
             }
         }
-        ended.map_err(TestFailure::Run)?;
-        match expected {
-            Some(trace) => trace.finish(mismatch),
-            None => Ok(()),
-        }
+        ended.map_err(TestFailure::Run)
     }
 
     /// Writes a line of the run under way, where runs are recorded.

@@ -6,8 +6,8 @@
 //! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
-//! set<T>                    Vec<T>, each member once
-//! dict<K, V>                Vec<(K, V)>, each key once
+//! set<T>                    Members<T>
+//! dict<K, V>                Entries<K, V>
 //! struct { a: A, b: B }     Both<A, Both<B, ()>>
 //! tuple<A, B>               the same
 //! error, and its context    CapturedError
@@ -46,8 +46,10 @@ pub(super) enum Repr {
     Error,
     /// A nullable.
     Optional(Box<Repr>),
-    /// A list, of a fixed length too, or a set.
+    /// A list, of a fixed length too.
     Elements(Box<Repr>),
+    /// The members of a set.
+    Members(Box<Repr>),
     /// The entries of a dictionary.
     Entries(Box<Repr>, Box<Repr>),
     /// The fields of a struct or the positions of a tuple.
@@ -83,9 +85,9 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(key(program, member, left)?),
+            Type::Set(member) => Self::Members(Box::new(key_part(program, member, left)?)),
             Type::Dict { key: of, value } => Self::Entries(
-                key(program, of, left)?,
+                Box::new(key_part(program, of, left)?),
                 Box::new(Self::read(program, value, left)?),
             ),
             Type::Delta(of) => match Keyed::of(of) {
@@ -154,7 +156,7 @@ impl Repr {
             Self::Scalar(_) | Self::Checked(_) | Self::Error | Self::Delta(_) | Self::Composite => {
                 1
             }
-            Self::Optional(of) | Self::Elements(of) => 1 + of.depth(),
+            Self::Optional(of) | Self::Elements(of) | Self::Members(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
             Self::Parts(parts) => {
@@ -173,9 +175,13 @@ impl Repr {
             Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
-            Self::Entries(key, value) => {
-                format!("::std::vec::Vec<({}, {})>", key.text(), value.text())
-            }
+            Self::Members(of) => format!("{}::Members<{}>", crate::collections::PATH, of.text()),
+            Self::Entries(key, value) => format!(
+                "{}::Entries<{}, {}>",
+                crate::collections::PATH,
+                key.text(),
+                value.text()
+            ),
             Self::Parts(parts) => parts.iter().rev().fold("()".to_owned(), |rest, part| {
                 format!("{PATH}::Both<{}, {rest}>", part.text())
             }),
@@ -194,15 +200,6 @@ impl Repr {
             _ => false,
         }
     }
-}
-
-/// The form of a member of a set or a key of a dictionary. An `f64` is one by itself
-/// alone, and only where nothing hashes it.
-fn key(program: &Program, ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
-    Some(Box::new(match ty {
-        Type::Scalar(Scalar::F64) => Repr::Scalar("f64"),
-        ty => key_part(program, ty, left)?,
-    }))
 }
 
 /// COLL-11, TYPE-1. Two keys are one where they have one type and the same parts at every
