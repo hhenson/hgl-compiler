@@ -34,6 +34,7 @@ use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::choice::Block;
 use hgl_lower::code::Target;
+use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
@@ -1030,7 +1031,7 @@ impl<'a> Printer<'a> {
             {
                 Ports::single(emitter.missing_reason(
                     fold.at,
-                    reasons::with(&hgl_lower::reasons::COLLECTION_CALL, &[&"reduce"]),
+                    reasons::with(&lowering::COLLECTION_CALL, &[&"reduce"]),
                 ))
             }
             Step::Reduction(fold)

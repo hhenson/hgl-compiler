@@ -1465,9 +1465,7 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        let holds = self.order_tests.repeat_refusal(repeat).is_none();
-        eprintln!("TRACE-5218 order repeat holds={holds}");
-        Some(holds)
+        Some(self.order_tests.repeat_refusal(repeat).is_none())
     }
 
     /// The step a call adds to the tests underway: its own test of its

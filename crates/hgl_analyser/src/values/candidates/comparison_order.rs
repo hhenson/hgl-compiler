@@ -250,14 +250,6 @@ impl<'a> Typer<'a> {
             self.order_tests.requirement_base = self.solver.order_test_mark();
         }
         let verdict = self.compare_order(operands.clone(), at);
-        eprintln!(
-            "TRACE-5218 order {} {} outer={outer} refused={:?} repeats={} counting={}",
-            operands[0],
-            operands[1],
-            verdict.as_ref().map(Vec::len),
-            self.order_tests.guard_repeats.len(),
-            self.order_tests.counted_repeat.is_some()
-        );
         if !outer {
             return verdict;
         }
@@ -271,12 +263,6 @@ impl<'a> Typer<'a> {
                 typer.compare_order(operands.clone(), at)
             });
             self.order_tests.counted_repeat = None;
-            eprintln!(
-                "TRACE-5218 counted refused={:?} depth={depth} cycles={} root={:?}",
-                counted.as_ref().map(Vec::len),
-                self.solver.cycles(),
-                self.solver.root()
-            );
             let replayed_requirements = std::mem::take(&mut self.order_tests.requirement_verdicts);
             self.take_back(mark, false);
             let loses_requirement = original_requirements.iter().any(|(path, held)| {
@@ -602,7 +588,6 @@ impl<'a> Typer<'a> {
             let holds =
                 self.comparison_condition(owner, (&taken.generics, &taken.type_packs), None);
             self.order_tests.active[active].guard = None;
-            eprintln!("TRACE-5218 guard {owner:?} holds={holds:?}");
             if holds != Some(true) {
                 return None;
             }
