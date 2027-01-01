@@ -29,6 +29,8 @@ hgraph: partial
 
 - Reads current scalar, nullable, collection and window deltas, with checked result
   and nullable forms where selected.
+- A dictionary's delta looks at the entries that changed in the cycle, and at
+  each entry only where the reader was given another dictionary (#5348).
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and

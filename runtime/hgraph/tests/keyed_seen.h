@@ -38,6 +38,13 @@ auto seen_of(datetime at, const E& endpoint) {
     std::optional<typename Form::type> value;
     if (hglrt::fn_valid(endpoint)) {
         value = hglrt::checked_whole(endpoint);
+        // COLL-1, SET-1, TIME-1: what asks the input agrees with the value read.
+        const auto asked = hglrt::readable_input(endpoint);
+        CHECK(hglrt::len_input(asked) == static_cast<hglrt::i64>(value->size()));
+        if constexpr (hglrt::keyed_detail::is_dictionary_form<hglrt::schema_of<E>>::value) {
+            const bool same_keys = hglrt::keys_input(asked) == hglrt::keys_dict_K__V_(*value);
+            CHECK(same_keys);
+        }
     }
     std::optional<Delta> delta;
     if (const hglrt::result<Delta> checked = hglrt::fn_delta_value_checked(endpoint); checked.has_value()) {

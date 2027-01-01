@@ -60,6 +60,8 @@ struct ReadTupleEntry {
             REQUIRE_FALSE(whole.has_value());
             CHECK(whole.error().code == "value.unset_read");
             CHECK(whole.error().message == "a dictionary read whole has an incomplete entry");
+            // COLL-1, COLL-2: a question that copies nothing fails as the read does.
+            CHECK(hglrt_test::code_raised([&] { (void)hglrt::readable_input(book); }) == "value.unset_read");
             const auto check_location = [&](auto read, unsigned line) {
                 try {
                     read(book);
@@ -82,6 +84,10 @@ struct ReadTupleEntry {
             const auto result = read_tuple_result_at_hgl_source(book);
             REQUIRE(result.has_value());
             CHECK(*result == TupleEntry{3, 8});
+            const auto asked = hglrt::readable_input(book);
+            CHECK(hglrt::len_input(asked) == 1);
+            CHECK(hglrt::has_input(asked, "A"));
+            CHECK_FALSE(hglrt::in_input("B", asked));
         }
     }
 };

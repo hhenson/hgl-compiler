@@ -127,6 +127,115 @@ TEST_CASE("two deltas of a set in one evaluation are one change (TIME-2, END-5)"
           });
 }
 
+// ---- The work of a read (#5348) --------------------------------------------
+
+using Wide = hgraph::TSD<i64, hgraph::TS<i64>>;
+using hglrt::keyed_detail::EntryVisits;
+
+constexpr i64 wide = 2000;
+
+/// Step 0 publishes `wide` entries. Each later step updates the one of its
+/// number, and a step below zero removes one.
+struct WriteWide {
+    static constexpr auto name = "test::write_wide";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Wide> out) {
+        using Delta = hglrt::dict_delta<i64, i64>;
+        if (step.value() == 0) {
+            hglrt::dict<i64, i64> all;
+            for (i64 key = 0; key < wide; ++key) {
+                all.insert_or_assign(key, key);
+            }
+            hglrt::publish(out, all);
+        } else if (step.value() > 0) {
+            hglrt::publish(out, Delta{{{step.value(), 7}}, {}});
+        } else {
+            hglrt::publish(out, Delta{{}, {-step.value()}});
+        }
+    }
+};
+
+/// The work of `read`.
+template <class F>
+EntryVisits work_of(F&& read) {
+    hglrt::keyed_detail::entry_visits() = {};
+    read();
+    return hglrt::keyed_detail::entry_visits();
+}
+
+std::size_t wide_reads = 0;
+
+struct ReadWide {
+    static constexpr auto name = "test::read_wide";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"book", Wide> book) {
+        ++wide_reads;
+        const bool removes = step.value() < 0;
+        const std::size_t removed = removes ? 1 : 0;
+        const std::size_t changed = step.value() == 0 ? static_cast<std::size_t>(wide) : 1 - removed;
+        const i64 held = removes ? wide - 1 : wide;
+
+        const auto delta = work_of([&] {
+            const auto change = hglrt::fn_delta_value(book);
+            CHECK(change.updated.size() == changed);
+            CHECK(change.removed.size() == removed);
+        });
+        // The slot of a removed key can still be marked as changed.
+        CHECK(delta.slots >= changed);
+        CHECK(delta.slots <= changed + removed);
+        CHECK(delta.copies == 0);
+
+        // hgraph has no count of the entries that hold a value: each slot is
+        // looked at, and no entry is copied.
+        const auto length =
+            work_of([&] { CHECK(hglrt::len_input(hglrt::readable_input(book)) == held); });
+        CHECK(length.slots >= static_cast<std::size_t>(held));
+        CHECK(length.copies == 0);
+
+        const auto lookup = work_of([&] {
+            CHECK(hglrt::has_input(hglrt::readable_input(book), 5));
+            CHECK_FALSE(hglrt::in_input(wide, hglrt::readable_input(book)));
+        });
+        CHECK(lookup.slots == 0);
+        CHECK(lookup.copies == 0);
+
+        // The counts see a read of the whole.
+        const auto whole = work_of([&] { (void)hglrt::checked_whole(book); });
+        CHECK(whole.copies == static_cast<std::size_t>(held));
+    }
+};
+
+TEST_CASE("a read of a dictionary's change looks at the changed slots, and a question copies no entry "
+          "(END-3, COLL-1, COLL-2)") {
+    wide_reads = 0;
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, wide - 1, -3});
+        hgraph::wire<ReadWide>(wiring, steps, hgraph::wire<WriteWide>(wiring, steps));
+    });
+    CHECK(wide_reads == 4);
+}
+
+struct AskMembers {
+    static constexpr auto name = "test::ask_members";
+
+    static void eval(hgraph::In<"members", MembersSchema> members) {
+        const auto work = work_of([&] {
+            const auto asked = hglrt::readable_input(members);
+            CHECK(hglrt::len_input(asked) == 2);
+            CHECK(hglrt::has_input(asked, 2));
+            CHECK_FALSE(hglrt::in_input(3, asked));
+        });
+        CHECK(work.slots == 0);
+        CHECK(work.copies == 0);
+    }
+};
+
+TEST_CASE("a question about a set input copies no member (COLL-1, COLL-3, COLL-6)") {
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<AskMembers>(wiring, hgraph::wire<WriteMembers>(wiring, replayed(wiring, Dense<i64>{2})));
+    });
+}
+
 // ---- A dictionary ----------------------------------------------------------
 
 std::vector<Seen<Book, BookDelta>> book_seen;

@@ -38,6 +38,7 @@
 #pragma once
 
 #include <hglrt/checked.h>
+#include <hglrt/collection_operations.h>
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
@@ -100,6 +101,78 @@ struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 /// several levels down. Realize the map and its elements in the same graph.
 inline hgraph::ValueTypeRef binding_of(const hgraph::ValueTypeMetaData* meta) {
     return hgraph::value_type_for_wiring(meta);
+}
+
+#ifdef HGLRT_COUNT_COPY_VISITS
+/// The work of the reads below, for a test that depends on no time: the slots
+/// of a dictionary looked at, and the members and entries copied by a whole read.
+struct EntryVisits {
+    std::size_t slots = 0;
+    std::size_t copies = 0;
+};
+
+/// The counts of the evaluation thread.
+inline EntryVisits& entry_visits() {
+    static thread_local EntryVisits visits;
+    return visits;
+}
+#endif
+
+inline void count_slot() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++entry_visits().slots;
+#endif
+}
+inline void count_copy() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++entry_visits().copies;
+#endif
+}
+
+/// Calls `found` with each slot that hgraph's `range` gives, until a call is
+/// true, and says whether one was. It goes from one candidate to the next where
+/// the range can `seek`, and looks at each slot otherwise.
+template <class R, class F>
+bool any_slot(const R& range, F&& found) {
+    for (std::size_t slot = 0; slot < range.limit; ++slot) {
+        if (range.seek != nullptr) {
+            slot = range.seek(range.context, range.memory, slot);
+            if (slot >= range.limit) {
+                break;
+            }
+        }
+        count_slot();
+        if ((range.predicate == nullptr || range.predicate(range.context, range.memory, slot)) && found(slot)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Calls `found` with the key and the child of each entry of the dictionary
+/// `view` that ticked in the cycle, until a call is true, and says whether one
+/// was (END-3). The `modified_items` of hgraph's typed view looks at every
+/// slot, and that of the view under it only at those that changed (hgraph#2274).
+template <class D, class F>
+bool any_modified_entry(const D& view, F&& found) {
+    const auto search = [&](const auto& untyped) {
+        return any_slot(untyped.modified_items(), [&](std::size_t slot) {
+            const auto child = view.at_slot(slot);
+            return found(view.key_at_slot(slot), child);
+        });
+    };
+    if constexpr (std::is_base_of_v<hgraph::TSDInputView, D>) {
+        return search(static_cast<const hgraph::TSDInputView&>(view));
+    } else if constexpr (std::is_base_of_v<hgraph::TSDOutputView, D>) {
+        return search(static_cast<const hgraph::TSDOutputView&>(view));
+    } else {
+        for (const auto& [key, child] : view.modified_items()) {
+            if (found(key, child)) {
+                return true;
+            }
+        }
+        return false;
+    }
 }
 
 /// The time-series schema hgraph has for `Schema`.
@@ -206,6 +279,7 @@ struct keyed_form<hgraph::TSS<K>> {
     static set<K> read(const E& endpoint) {
         set<K> held;
         for (const auto& member : endpoint.values()) {
+            keyed_detail::count_copy();
             held.insert(keyed_detail::key_of<K>(member));
         }
         return held;
@@ -244,6 +318,7 @@ struct keyed_form<hgraph::TSD<K, V>> {
             if (!entry.has_value()) {
                 return std::nullopt;
             }
+            keyed_detail::count_copy();
             held.insert_or_assign(keyed_detail::key_of<K>(key), std::move(*entry));
         }
         return held;
@@ -456,12 +531,13 @@ struct endpoint_read<hgraph::TSD<K, V>> {
     template <class E>
     static delta_type delta(const E& endpoint) {
         delta_type change;
-        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+        keyed_detail::any_modified_entry(detail::viewed(endpoint), [&](const auto& key, const auto& child) {
             // TYPE-11, CTRL-2: a window can tick with no arrival.
             if (detail::has_update(child)) {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
-        }
+            return false;
+        });
         // TYPE-16: a key with an update holds a value, and is not removed.
         keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView& raw) {
             if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
@@ -503,11 +579,10 @@ struct endpoint_read<hgraph::TSD<K, V>> {
     /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
     template <class E>
     static bool names_change(const E& endpoint) {
-        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
-            static_cast<void>(key);
-            if (detail::keeps_update(child)) {
-                return true;
-            }
+        if (keyed_detail::any_modified_entry(detail::viewed(endpoint), [](const auto&, const auto& child) {
+                return detail::keeps_update(child);
+            })) {
+            return true;
         }
         bool lost = false;
         keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
@@ -545,11 +620,9 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             }
         }
         detail::Departures parts;
-        for (const auto& [key, child] : view.modified_items()) {
-            static_cast<void>(key);
-            if (!parts.take(child)) {
-                return false;
-            }
+        if (keyed_detail::any_modified_entry(
+                view, [&](const auto&, const auto& child) { return !parts.take(child); })) {
+            return false;
         }
         return parts.some();
     }
@@ -2119,6 +2192,134 @@ bool structural_has(const E& book, const keyed_detail::key_of_t<detail::viewed_t
                     std::source_location where = std::source_location::current()) {
     detail::check_stable_key(key, where);
     return keyed_entry_valid(detail::viewed(book), key);
+}
+
+namespace keyed_detail {
+/// Whether an endpoint of the form `S` can be read whole wherever it is valid
+/// (TIME-1): a scalar, an atomic, a set, and a dictionary of such.
+template <class S>
+inline constexpr bool whole_where_valid = false;
+template <class T>
+inline constexpr bool whole_where_valid<hgraph::TS<T>> = true;
+template <class K>
+inline constexpr bool whole_where_valid<hgraph::TSS<K>> = true;
+template <class K, class V>
+inline constexpr bool whole_where_valid<hgraph::TSD<K, V>> = whole_where_valid<V>;
+
+/// Calls `found` with the slot of each entry that the dictionary `view` holds a
+/// value in, until a call is true, and says whether one was. These are the
+/// entries that a whole read gives (TIME-1).
+template <class D, class F>
+bool any_held_entry(const D& view, F&& found) {
+    if constexpr (whole_where_valid<typename D::schema>) {
+        return any_slot(view.valid_keys(), found);
+    } else {
+        return any_slot(view.valid_items(),
+                        [&](std::size_t slot) { return fn_valid(view.at_slot(slot)) && found(slot); });
+    }
+}
+
+/// Whether `endpoint` can be read whole, as `whole` has it, without the value
+/// of a whole dictionary: a valid entry with a part that has none fails it.
+template <class E>
+bool can_read_whole(const E& endpoint) {
+    using S = schema_of<E>;
+    if constexpr (whole_where_valid<S>) {
+        return fn_valid(endpoint);
+    } else if constexpr (is_dictionary_form<S>::value) {
+        if (!fn_valid(endpoint)) {
+            return false;
+        }
+        const auto& view = detail::viewed(endpoint);
+        return !any_held_entry(view, [&](std::size_t slot) { return !can_read_whole(view.at_slot(slot)); });
+    } else {
+        return detail::readable(endpoint);
+    }
+}
+} // namespace keyed_detail
+
+/// A set or a dictionary input in a call that asks for its size, its keys or
+/// one member, which needs no copy of it. It refers to the input.
+template <class E>
+class ReadableInput {
+  public:
+    explicit ReadableInput(const E& input) : input_(&input) {}
+
+    [[nodiscard]] const auto& view() const { return detail::viewed(*input_); }
+
+  private:
+    const E* input_;
+};
+
+/// The input `input` of such a call, checked as a read of it whole is
+/// (`checked_whole`, TIME-1, ERR-14), at the same point of the evaluation.
+template <class E>
+ReadableInput<E> readable_input(const E& input, std::source_location where = std::source_location::current()) {
+    if (!keyed_detail::can_read_whole(input)) {
+        if constexpr (detail::is_child<E>::value) {
+            unset_read("the child read has no complete value", where);
+        } else {
+            unset_read(whole<schema_of<E>>::read_error(input), where);
+        }
+    }
+    return ReadableInput<E>{input};
+}
+template <class E>
+ReadableInput<E> readable_input(const E&& input, std::source_location where = {}) = delete;
+
+/// `len(x)` of a set or a dictionary input (COLL-1, NUM-2): the members, or the
+/// entries that hold a value (TIME-1). hgraph keeps the number of a dictionary's
+/// keys, those with no value among them, so its entries are counted.
+template <class E>
+[[nodiscard]] i64 len_input(const ReadableInput<E>& input,
+                            std::source_location where = std::source_location::current()) {
+    const auto& view = input.view();
+    if constexpr (keyed_detail::is_dictionary_form<schema_of<E>>::value) {
+        std::size_t entries = 0;
+        keyed_detail::any_held_entry(view, [&](std::size_t) {
+            ++entries;
+            return false;
+        });
+        return detail::checked_length(entries, where);
+    } else {
+        return detail::checked_length(view.size(), where);
+    }
+}
+
+/// `has(x, key)` of a set or a dictionary input (COLL-2, COLL-3): one lookup.
+template <class E>
+[[nodiscard]] bool has_input(const ReadableInput<E>& input,
+                             const typename keyed_form<schema_of<E>>::type::key_type& key,
+                             std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
+    if constexpr (keyed_detail::is_dictionary_form<schema_of<E>>::value) {
+        return keyed_entry_valid(input.view(), key);
+    } else {
+        return input.view().contains(key);
+    }
+}
+
+/// `key in x` of the same (COLL-6, COLL-11).
+template <class E>
+[[nodiscard]] bool in_input(const typename keyed_form<schema_of<E>>::type::key_type& key,
+                            const ReadableInput<E>& input,
+                            std::source_location where = std::source_location::current()) {
+    return has_input(input, key, where);
+}
+
+/// `keys(x)` of a dictionary input as a value (SET-1): it copies the keys of the
+/// entries that hold a value, and no entry.
+template <class E>
+[[nodiscard]] auto keys_input(const ReadableInput<E>& input) {
+    using K = typename keyed_form<schema_of<E>>::type::key_type;
+    const auto& view = input.view();
+    set<K> keys;
+    keys.reserve(view.size());
+    keyed_detail::any_held_entry(view, [&](std::size_t slot) {
+        keys.insert(keyed_detail::key_of<K>(view.key_at_slot(slot)));
+        return false;
+    });
+    return keys;
 }
 
 /// TYPE-11, END-9: a window entry is all valid at its own minimum.
