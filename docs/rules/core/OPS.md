@@ -309,7 +309,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). General comparison calls, abstract structs, dictionary order and a dictionary with an `f64` key remain open.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. General comparison calls, abstract structs, dictionary order and a comparison that finds an `f64` key or set member, also in a field, remain open.
 
 ## OPS-15
 

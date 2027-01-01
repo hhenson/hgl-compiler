@@ -1,6 +1,8 @@
 //! The plan of core's structural `==` (OPS-2).
 
-use crate::equality::{Equality, ordered, structural};
+use hgl_analyser::{Scalar, Type};
+
+use crate::equality::{Equality, finds_by, ordered, structural};
 
 use super::{LIMITS, body, declaration, program, returned_instance, signature, typed};
 
@@ -71,6 +73,35 @@ const fn same(a: Book, b: Book) -> bool => a == b
     let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
     let group = Equality::Parts(vec![Equality::Set]);
     assert_eq!(plan, Equality::Parts(vec![Equality::Dict(Box::new(group))]));
+}
+
+/// COLL-11. The members and keys that a plan finds are asked for where it reads them: in
+/// a field, and not behind a `compare_` of the program's.
+#[test]
+fn a_plan_tells_the_keys_that_it_finds() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Group { members: set<f64> }
+struct Ranked { members: set<f64>, rank: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.rank <=> rhs.rank
+struct Book { entries: dict<str, Group> }
+struct Table { entries: dict<str, Ranked> }
+const fn book(a: Book, b: Book) -> bool => a == b
+const fn table(a: Table, b: Table) -> bool => a == b
+",
+    )]);
+    let instances = typed(&program, LIMITS);
+    let float = |ty: &Type| *ty == Type::Scalar(Scalar::F64);
+    for (name, found) in [("book", true), ("table", false)] {
+        let compared = &signature(&program, "m", name).parameters[0];
+        let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
+        assert_eq!(
+            finds_by(&program, &compared.ty, &plan, &float),
+            found,
+            "{name}"
+        );
+    }
 }
 
 /// OPS-12, OPS-14, COLL-11. Core's default `==` of a collection is planned from what

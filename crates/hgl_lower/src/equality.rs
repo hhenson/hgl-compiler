@@ -96,6 +96,36 @@ pub fn ordered(
     comparison.ordered(ty, order)
 }
 
+/// Whether `plan`, the plan of two values of `ty`, finds a member of a set or a key of a
+/// dictionary for whose type `test` holds (COLL-11). Only what the plan reads is asked:
+/// the fields of a struct are, and the inside of a part with a function of its own is not.
+pub fn finds_by(
+    program: &Program,
+    ty: &Type,
+    plan: &Equality,
+    test: &dyn Fn(&Type) -> bool,
+) -> bool {
+    let inside = |ty: &Type, plan: &Equality| finds_by(program, ty, plan, test);
+    match (ty, plan) {
+        (Type::Set(member), Equality::Set) => test(member),
+        (Type::Dict { key, value }, Equality::Dict(plan)) => test(key) || inside(value, plan),
+        (Type::List { element, .. }, Equality::List(plan)) => inside(element, plan),
+        (Type::Nullable(payload), Equality::Nullable(plan)) => inside(payload, plan),
+        (Type::Tuple(positions), Equality::Parts(plans)) => positions
+            .iter()
+            .zip(plans)
+            .any(|(ty, plan)| inside(ty, plan)),
+        (Type::Named { .. }, Equality::Parts(plans)) => {
+            let fields = fields_of(program, ty).into_iter().flatten();
+            // TYPE-9. The field of an ordinary value holds the payload.
+            fields
+                .zip(plans)
+                .any(|((_, field), plan)| inside(&program.equality_field_type(&field), plan))
+        }
+        _ => false,
+    }
+}
+
 /// One comparison that is being planned.
 struct Comparison<'a> {
     program: &'a Program,

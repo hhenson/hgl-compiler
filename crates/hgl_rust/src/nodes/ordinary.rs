@@ -150,15 +150,6 @@ impl Writer<'_> {
         ) {
             return None;
         }
-        // COLL-11. The engine compares members and keys by their hash, and an `f64` has
-        // none: the call of `<=>` is declined where it stands.
-        let unhashed = |ty: &Type| match ty {
-            Type::Set(key) | Type::Dict { key, .. } => **key == Type::Scalar(Scalar::F64),
-            _ => false,
-        };
-        if ty.any_part(&unhashed, &|_| false) {
-            return None;
-        }
         let Instance::Made(position) = call.instance else {
             return None;
         };
@@ -168,7 +159,16 @@ impl Writer<'_> {
             return None;
         };
         let scope = (call.tests, call.site);
-        equality::ordered(lowered.program, &lowered.instances, (ty, order), scope)
+        let plan = equality::ordered(lowered.program, &lowered.instances, (ty, order), scope)?;
+        // The call of `<=>` is declined where it stands.
+        (!self.unhashed(ty, &plan)).then_some(plan)
+    }
+
+    /// COLL-11. Whether `plan` finds a member or a key that is an `f64`, also in a field
+    /// of a struct. The engine finds them by their hash, and an `f64` has none.
+    fn unhashed(&self, ty: &Type, plan: &Equality) -> bool {
+        let float = |ty: &Type| *ty == Type::Scalar(Scalar::F64);
+        equality::finds_by(self.lowered.program, ty, plan, &float)
     }
 
     /// A call of an `==` of core's for two values of `ty`, by `plan` or else by what the
@@ -242,6 +242,9 @@ impl Writer<'_> {
     ) -> String {
         let lowered = self.lowered;
         match equality::structural(lowered.program, &lowered.instances, ty, (tests, at)) {
+            Ok(plan) if self.unhashed(ty, &plan) => {
+                self.missing(at, format!("the `==` of an `f64` key or member in `{ty}`"))
+            }
             Ok(plan) => self.equal(&plan, ("temp3", "temp4"), at),
             Err(part) => self.missing(at, format!("the `==` of a part of the type `{part}`")),
         }
@@ -288,13 +291,14 @@ impl Writer<'_> {
             }
             Equality::Dict(value) => {
                 let equal = self.equal(value, ("(*temp5)", "(*temp6)"), at);
-                each_pair(
-                    &format!(
-                        "let Some(temp5) = {COLLECTIONS}::by_key(&{left}, &{right}) \
-                         else {{ return Ok(false); }};"
-                    ),
-                    "temp5",
-                    &equal,
+                // OPS-14. A key is looked up after the values of the key before it are
+                // compared, as in core: a failure of theirs is not passed over.
+                format!(
+                    "(|| -> ::std::result::Result<bool, ::hgl_engine::Fault> {{ \
+                     if {left}.len() != {right}.len() {{ return Ok(false); }} \
+                     for pair in {COLLECTIONS}::by_key(&{left}, &{right}) {{ \
+                     let Some((temp5, temp6)) = pair else {{ return Ok(false); }}; \
+                     if !{equal} {{ return Ok(false); }} }} Ok(true) }})()?"
                 )
             }
             Equality::Declared(declared) => self.declared(declared, (left, right), at),
