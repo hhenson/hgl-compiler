@@ -27,6 +27,7 @@ mod lists;
 mod ordinary;
 mod parts;
 mod repr;
+mod sources;
 mod values;
 pub(crate) use functions::{
     Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
@@ -44,6 +45,9 @@ pub(crate) fn write(
     node: &Node,
     instance: Option<&Instance>,
 ) -> Piece {
+    if let Work::Source(body) = &node.work {
+        return sources::source(lowered, names, (node, body), instance);
+    }
     let (module, declaration) = node.of.declaration;
     let unit = &lowered.program.modules[module];
     let declared = &unit.declarations[declaration];
@@ -69,6 +73,7 @@ pub(crate) fn write(
         starting: false,
         within: capabilities::Within::Handler,
         wiring: false,
+        leaves: "Ok(())",
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -360,6 +365,8 @@ struct Writer<'a> {
     within: capabilities::Within,
     /// FN-9. The text stands in a graph, whose store is that of the wiring.
     wiring: bool,
+    /// FN-7. What a hook or the body of a source gives as it leaves.
+    leaves: &'static str,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -501,7 +508,9 @@ impl Writer<'_> {
             let test = self.valid(&required);
             let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
         }
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         for handler in handlers {
             self.handler(handler, &required, &mut text);
         }

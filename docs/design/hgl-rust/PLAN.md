@@ -167,7 +167,7 @@ function that is lent one, in a branch and in a member of a `map`, and they swit
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
 integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a text
-setting (so a key that one gives), `buffer_pool`, a `let` of a trace, and a switched `ref` input.
+setting (so a key that one gives), `buffer_pool`, a `let` of a trace, a switched `ref` input, and a capability of a source.
 
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.
@@ -199,9 +199,16 @@ place in a member of a mesh. The reduce programs of the many-member workload are
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
-`step` in the scalar example from #3071. The stateful `check` node (2b)
-and the `ticks` source (3d) still need hand-written Rust. R2.5 tracks operations and their failure
+`step` in the scalar example from #3071. R2.5 tracks operations and their failure
 locations inside handlers.
+
+Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
+state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
+result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
+example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a cell
+or a setting that is no scalar, and a result that is a list that grows. Of 3e,
+core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
+and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 
 ## 6. Side by side
 

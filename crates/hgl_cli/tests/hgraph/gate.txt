@@ -68,6 +68,7 @@ records::branches_on_the_sdk
 records::capabilities_on_the_sdk
 records::engine_order_on_the_sdk
 records::entry_parts_on_the_sdk
+records::failures_in_a_source_on_the_sdk
 records::fixed_parts_on_the_sdk
 records::formatted_text_on_the_sdk
 records::hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk
@@ -76,6 +77,7 @@ records::ordinary_values_on_the_sdk
 records::reductions_on_the_sdk
 records::rolling_windows_on_the_sdk
 records::scalar_value_functions_on_the_sdk
+records::sources_on_the_sdk
 records::split_departure_on_the_application_host
 records::two_records_of_a_program_are_the_same_on_the_sdk
 run_entry_order::an_applications_failing_arguments_fail_its_construction_on_the_sdk

@@ -105,7 +105,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         match &handlers[0].body.code.statements[0].kind {
             StatementKind::Publish {
                 change: Change::Whole(value),
@@ -208,7 +210,9 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         let StatementKind::Publish {
             change: Change::Whole(value),
             ..
@@ -267,7 +271,9 @@ fn lends(x: i64) -> i64 {
         let id = (module, declaration(&program.modules[module], name));
         &lowered.nodes.declared(id, None)[0]
     };
-    let Work::Handlers(handlers) = &node("asks").work;
+    let Work::Handlers(handlers) = &node("asks").work else {
+        panic!("a node has handlers");
+    };
     let [switch, call, choice, pending, asked, ..] = &*handlers[0].body.code.statements else {
         panic!("five statements");
     };
@@ -337,7 +343,9 @@ fn summed(x: i64) -> i64 {
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let [first, each, ..] = statements("total").as_slice() else {
@@ -409,7 +417,9 @@ fn total(book: dict<str, Row>) -> i64 {
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let Some(StatementKind::Publish {
@@ -490,7 +500,9 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let published = |name: &str| match &statements(name)[0].kind {
@@ -637,7 +649,9 @@ fn render_input(x: i64) -> str {
         module,
         declaration(&program.modules[module], "render_input"),
     );
-    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
     let StatementKind::Publish {
         change: Change::Whole(value),
         ..
@@ -678,7 +692,9 @@ fn edit(i: i64, j: i64) -> list<f64, 4> {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
     let id = (module, declaration(&program.modules[module], "edit"));
-    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
     let statements = &handlers[0].body.code.statements;
     let Some(StatementKind::Publish { to, .. }) = statements[0].plan.as_deref() else {
         panic!("a planned write")

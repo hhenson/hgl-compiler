@@ -142,6 +142,14 @@ impl Given<'_> {
 }
 
 impl Writer<'_> {
+    /// SOURCE-1. The capabilities of a source, none of which is written yet.
+    pub(super) fn refuse_injected(&mut self, node: &Node) {
+        for supplied in &node.injected {
+            let what = format!("the capability `{}`", self.bindings[supplied.local].name);
+            self.decline(supplied.at, what);
+        }
+    }
+
     /// What of the node's capabilities is not written, each where it stands.
     pub(super) fn refuse_capabilities(&mut self, node: &Node, instance: Option<&Instance>) {
         let program = self.lowered.program;

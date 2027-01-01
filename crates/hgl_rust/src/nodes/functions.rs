@@ -40,6 +40,7 @@ impl<'a> Writer<'a> {
             starting: false,
             within: Within::Handler,
             wiring: false,
+            leaves: "Ok(())",
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }

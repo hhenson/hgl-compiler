@@ -56,7 +56,7 @@ impl Writer<'_> {
     /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
     /// alone, where lowering plans what is read of it. A dictionary has no other form to
     /// expect.
-    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
+    pub(super) fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
         if let Some(repr) = self.repr(ty) {
             let text = repr.text();
             return Some((Some(repr), text));
@@ -172,7 +172,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
-                    let _ = writeln!(text, "{tab}return Ok(());");
+                    let _ = writeln!(text, "{tab}return {};", self.leaves);
                 }
                 StatementKind::Give(value) => {
                     let result = self.result.and_then(|ty| self.repr(ty));

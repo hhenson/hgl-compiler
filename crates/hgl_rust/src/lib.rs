@@ -24,7 +24,7 @@
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`. `nodes::repr` has the
 //!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
-//!   those that hold others.
+//!   those that hold others. `nodes::sources` has the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
@@ -53,6 +53,8 @@ mod program;
 #[cfg(test)]
 mod reductions_tests;
 pub mod runtime;
+#[cfg(test)]
+mod sources_tests;
 #[cfg(test)]
 mod structs_tests;
 #[cfg(test)]
