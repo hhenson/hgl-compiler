@@ -210,14 +210,11 @@ impl<'a> Bindings<'a> {
 
 #[cfg(test)]
 mod tests {
-    use hgl_diagnostics::Diagnostics;
-    use hgl_source::SourceMap;
-
     use super::*;
     use crate::hir::{BinaryOperator, TypePackArgument};
     use crate::substitution::Equalities;
-    use crate::tests::analyse_files;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
+    use crate::tests::read_with_core;
     use crate::types::{Detail, GenericKind, GenericParameter, NamedKind, Scalar};
 
     fn next(value: ConstantValue) -> ConstantValue {
@@ -372,9 +369,11 @@ mod tests {
             read.add(value(2), ConstantValue::Int(key), 10);
             let equal = read.follow();
             let bindings = Bindings::of(&[]).with_packs(&packs).with_equal(&equal);
-            assert_eq!(bindings.apply(&member(value(2))), Ok(given.clone()));
+            assert_eq!(bindings.apply(&member(value(2))), Ok(given));
+            // One that the pack does not have leaves the whole type unknown.
             let set = |ty| Type::Set(Box::new(ty));
-            assert_eq!(bindings.apply(&set(member(value(2)))), Ok(set(given)));
+            let written = bindings.apply(&set(member(ConstantValue::Int(key))));
+            assert_eq!(bindings.apply(&set(member(value(2)))), written);
             // Another key still waits.
             assert_eq!(bindings.apply(&member(value(1))), Ok(member(value(1))));
         }
@@ -519,49 +518,51 @@ mod tests {
     /// answered. Elsewhere it still waits with them.
     #[test]
     fn a_settled_type_query_is_answered_in_an_instance() {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
         // Which `descriptor` is called waits for T, so the query does.
-        let text = r#"module m
-struct Tag<const K: Type> { rank: i64 }
+        let text = r#"struct Tag<const K: Type> { rank: i64 }
 const fn values<T>() -> list<T> => []
 operator descriptor<I, O>(input: I) -> O
 impl const fn descriptor(input: list<i64>) -> bool => true
 impl const fn descriptor(input: list<str>) -> str => ""
-const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> i64 => 1
+const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> i64
+    requires T in {i64, str} => 1
 "#;
-        let file = sources.add("m.hgl", text).unwrap();
-        let program = analyse_files(&sources, &[file], &mut diagnostics);
-        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let module = &program.modules[0];
-        let Detail::Callable(signature) = &module.details[module.scope["probe"][0]] else {
-            panic!("probe is a function");
-        };
-        let written = &signature.parameters[1].ty;
-        // The `K` of a `Tag<K>`.
-        let kind = |ty: &Type| match ty {
-            Type::Named { arguments, .. } => match &arguments[..] {
-                [Argument::Constant(constant)] => constant.value.clone(),
-                _ => panic!("a tag has one constant"),
+        read_with_core(
+            text,
+            || (),
+            |program, diagnostics| {
+                assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+                let module = program.module("m").unwrap();
+                let Detail::Callable(signature) = &module.details[module.scope["probe"][0]] else {
+                    panic!("probe is a function");
+                };
+                let written = &signature.parameters[1].ty;
+                // The `K` of a `Tag<K>`.
+                let kind = |ty: &Type| match ty {
+                    Type::Named { arguments, .. } => match &arguments[..] {
+                        [Argument::Constant(constant)] => constant.value.clone(),
+                        _ => panic!("a tag has one constant"),
+                    },
+                    _ => panic!("{ty:?} is no tag"),
+                };
+                let waits = |value| matches!(value, ConstantValue::InstanceTypeQuery { .. });
+                assert!(waits(kind(written)));
+                for (given, answer) in [
+                    (int(), Scalar::Bool),
+                    (Type::Scalar(Scalar::Str), Scalar::Str),
+                ] {
+                    let given = Argument::Type(given);
+                    let arguments = [(signature.generics[0].at, &given)];
+                    let bindings = Bindings::of(&arguments);
+                    assert!(waits(kind(&bindings.apply(written).unwrap())));
+                    let answer = ConstantValue::Type(Box::new(Type::Scalar(answer)));
+                    let bindings = bindings.in_instance(program);
+                    let applied = kind(&bindings.apply(written).unwrap());
+                    assert_eq!(constant(applied), constant(answer.clone()));
+                    let applied = bindings.apply_constant(&kind(written)).unwrap();
+                    assert_eq!(constant(applied), constant(answer));
+                }
             },
-            _ => panic!("{ty:?} is no tag"),
-        };
-        let waits = |value| matches!(value, ConstantValue::InstanceTypeQuery { .. });
-        assert!(waits(kind(written)));
-        for (given, answer) in [
-            (int(), Scalar::Bool),
-            (Type::Scalar(Scalar::Str), Scalar::Str),
-        ] {
-            let given = Argument::Type(given);
-            let arguments = [(signature.generics[0].at, &given)];
-            let bindings = Bindings::of(&arguments);
-            assert!(waits(kind(&bindings.apply(written).unwrap())));
-            let answer = ConstantValue::Type(Box::new(Type::Scalar(answer)));
-            let bindings = bindings.in_instance(&program);
-            let applied = kind(&bindings.apply(written).unwrap());
-            assert_eq!(constant(applied), constant(answer.clone()));
-            let applied = bindings.apply_constant(&kind(written)).unwrap();
-            assert_eq!(constant(applied), constant(answer));
-        }
+        );
     }
 }
