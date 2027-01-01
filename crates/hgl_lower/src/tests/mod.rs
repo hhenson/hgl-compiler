@@ -2,10 +2,11 @@
 
 use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
-use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
+use hgl_analyser::{
+    CORE_FILES, Detail, Kept, Module, ParsedFile, Program, Signature, Type, analyse_with,
+};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::instances::CallableLimits;
@@ -24,6 +25,7 @@ mod golden;
 mod graph_bodies;
 mod growth;
 mod instances;
+mod limits;
 mod meshes;
 mod nodes;
 mod reasons;
@@ -76,6 +78,9 @@ fn program_without_core(files: &[(&str, &str)]) -> Program {
     analysed_with(files, false).1
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
@@ -83,12 +88,9 @@ fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
         let file = sources.add(name, text).expect("a distinct fixture path");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,
@@ -105,7 +107,7 @@ fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
         supply_core(&mut sources, &mut diagnostics)
     };
     parsed.extend(supplied.expect("core fits in the map"));
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
         "{}",

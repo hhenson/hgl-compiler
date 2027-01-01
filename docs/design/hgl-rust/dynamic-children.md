@@ -96,6 +96,7 @@ key that the new result lacks is removed, which is the delta of CTRL-13.
 The plan groups branch readers by leaf (#4547). The host records changed offsets on later walks but leaves
 the `cx.parts` mask unset, so `notify` wakes every group. Each `PartLeaf` checks its leaf's stamp or the
 later walk's publication report before waking downstream readers (TIME-3).
+The host of a `capture` sets the mask, so its parts have no `PartLeaf` (#5628).
 One region fits the largest arm. Each start runs the initializers in that region.
 Only nested hosts save their own reusable buffers by arm. See [the counts](DECISIONS.md#bounded-storage-3797).
 

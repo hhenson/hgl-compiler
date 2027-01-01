@@ -24,7 +24,6 @@ fn check(text: &str) -> Outcome {
     let file = sources.add("illustration.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
     let tokens: Vec<Token> = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
 
     for diagnostic in diagnostics.as_slice() {
         // Every lexical rejection is a `parse` code of the diagnostic

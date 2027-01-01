@@ -20,6 +20,7 @@ use crate::values::call_terms::{Place, Wanted};
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::whole;
 use crate::values::operands::SourceOperands;
+use crate::values::read_state::ExpressionFit;
 use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
 use crate::values::{SourceUse, Written};
@@ -726,12 +727,9 @@ impl<'a> Typer<'a> {
                 lists.push(Reading { source, ty });
                 continue;
             }
-            let mut list = None;
-            self.fits_literal(&source, None, &any, true, false, |value| {
-                list = Some(value.ty.clone());
-                true
-            });
-            if let Some(ty @ Type::List { .. }) = list
+            let tried = self.operand_fit(&source, None, &any, ExpressionFit::Value, true);
+            if tried.value.admitted()
+                && let Some(ty @ Type::List { .. }) = tried.value.value.map(|read| read.ty)
                 && whole(&ty)
             {
                 lists.push(Reading { source, ty });
