@@ -686,8 +686,7 @@ impl<'a> Typer<'a> {
             });
         if known {
             let site = call_site(list.owner, list.used);
-            let reports = &mut self.results.diagnostics;
-            reports.name_forwarded(from, site, names);
+            self.results.name_forwarded(from, site, names);
         }
     }
 

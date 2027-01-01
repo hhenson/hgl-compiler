@@ -33,7 +33,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{no_context, open, placed, rejected, uninferred, whole};
+use super::fit::{no_context, open, placed, rejected, rejected_call_of, uninferred, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, Source, Sources, generic_value_place, has_tuple_equation,
@@ -1123,20 +1123,21 @@ impl<'a> Typer<'a> {
             judgement.reports_unresolved,
             (read.faulty, read.reported),
             read.result_fallback,
-            ty,
+            (&mut kind, ty),
         );
         (kind, ty)
     }
 
-    /// The type `ty` of a finished generic call, as its caller may check it:
-    /// unknown or rejected where the call's own reports cover it. `faulty` and
+    /// The type `ty` of the finished generic call `kind`, as its caller may
+    /// check it: unknown or rejected where the call's own reports cover it,
+    /// and then nothing in `kind` is still to be inferred. `faulty` and
     /// `reported` are those of [`ReadCall`].
     fn finished_type(
         &self,
         reports_unresolved: bool,
         (faulty, reported): (bool, usize),
         result_fallback: Option<(&Type, &Type)>,
-        ty: Type,
+        (kind, ty): (&mut ExprKind, Type),
     ) -> Type {
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
@@ -1145,7 +1146,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
         {
-            return Type::Unknown;
+            return rejected_call_of(kind, Type::Unknown);
         }
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
@@ -1153,14 +1154,14 @@ impl<'a> Typer<'a> {
             && matches!(&ty, Type::Result { value, .. } if value.is_untold())
             && result_fallback.is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
-            return Type::Unknown;
+            return rejected_call_of(kind, Type::Unknown);
         }
         if faulty
             || self.results.diagnostics.as_slice()[reported..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            return rejected(ty);
+            return rejected_call_of(kind, ty);
         }
         ty
     }

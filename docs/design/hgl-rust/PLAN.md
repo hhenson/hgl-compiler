@@ -206,7 +206,7 @@ assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a
 `atomic` of one of these three, a set of scalars, or a dictionary of scalars or of composites, and a branch takes
 any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
 of one. Reported with their place: a nullable composite or a growing list on a connection, and a set or a dictionary
-among several results (#5215), and a window or a reference as a result or taken.
+among several results (#5215), and a window as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over dictionaries, sets and lists of scalars that grow (#4736, #5192), up to four with
@@ -232,6 +232,13 @@ value has 8 bytes. A text has 24 in each result. A node or a graph has a frame f
 with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
 function that takes each position as null, and a collection that the function captures. A `reduce` by a graph has no
 place in a member of a mesh. The reduce programs of the many-member workload are left too.
+
+Of 4e.1, generated nodes have `ref` parameters and `ref` results of scalars, enums and nullables of these (#5301): of an
+input whole, of a position of a fixed list, a field, a tuple position and an entry of a dictionary by key, in a graph, a
+branch, a member of a `map` and a step of a `reduce`, and beside a timer. Reported with their place: a reference to a
+composite, to a collection or to a `str?`, a child of a `ref` parameter, a position of a list that grows, a
+designated input beside one that is switched, a `capture` that gives a connection to a `ref` parameter
+or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

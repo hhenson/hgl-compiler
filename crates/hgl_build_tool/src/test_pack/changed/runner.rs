@@ -196,18 +196,20 @@ fn batches(
     programs: &[&Program],
     jobs: usize,
 ) -> Vec<Vec<usize>> {
-    const MAX_CASES: usize = 8;
-    // The unit tests of a crate are short and many (#5287).
+    // Cases of the analyser can take seconds each, its unit tests too. Slow
+    // ones are neighbours by name, so a large batch holds many (#5901).
+    const MAX_ANALYSER_CASES: usize = 8;
+    // The unit tests of any other crate are short and many (#5287).
     const MAX_CRATE_CASES: usize = 64;
     let groups = indices.chunk_by(|&left, &right| {
         plan[left].program == plan[right].program && plan[left].group == plan[right].group
     });
     let mut batches = Vec::new();
     for group in groups {
-        let size = if matches!(plan[group[0]].group, Group::Crate(_)) {
+        let size = if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
+            group.len().div_ceil(jobs).clamp(2, MAX_ANALYSER_CASES)
+        } else if matches!(plan[group[0]].group, Group::Crate(_)) {
             group.len().div_ceil(jobs).clamp(2, MAX_CRATE_CASES)
-        } else if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
-            group.len().div_ceil(jobs).clamp(2, MAX_CASES)
         } else {
             1
         };
@@ -228,7 +230,7 @@ pub(super) struct BatchResult {
     /// alone (#5484).
     pub(super) crash: Option<String>,
     /// False where a single case failed without running: its program did not
-    /// start, or ended well without a result for it.
+    /// start, failed before the case, or ended well without a result for it.
     pub(super) ran: bool,
 }
 
@@ -512,6 +514,29 @@ mod tests {
         }
     }
 
+    /// Run a plan whose every case passes. Give the names of each launched
+    /// batch, in launch order.
+    fn launches_when_all_pass<'a>(
+        plan: &'a [PlannedCase],
+        pack: &'a Pack,
+        jobs: usize,
+        out: impl Write,
+    ) -> Result<Vec<Vec<&'a str>>> {
+        let scratch = tempfile::tempdir()?;
+        let mut launched = Vec::new();
+        let (failed, deferred) =
+            run_batches(plan, pack, jobs, scratch.path(), out, |_, names, _, _| {
+                let count = names.len();
+                launched.push(names);
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
+                }))
+            })?;
+        assert!(!failed);
+        assert!(deferred.is_empty());
+        Ok(launched)
+    }
+
     #[test]
     fn analyser_batches_keep_edit_priority() -> Result<()> {
         let mut pack = two_programs();
@@ -528,26 +553,8 @@ mod tests {
             planned(0, "kept_b", false),
             planned(1, "total::kept", false),
         ];
-        let scratch = tempfile::tempdir()?;
-        let mut launched = Vec::new();
-        let (failed, deferred) = run_batches(
-            &plan,
-            &pack,
-            2,
-            scratch.path(),
-            io::sink(),
-            |_, names, _, _| {
-                let count = names.len();
-                launched.push(names);
-                Ok(Some(move || {
-                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
-                }))
-            },
-        )?;
-        assert!(!failed);
-        assert!(deferred.is_empty());
         assert_eq!(
-            launched,
+            launches_when_all_pass(&plan, &pack, 2, io::sink())?,
             [
                 vec!["total::edited"],
                 vec!["a", "b"],
@@ -627,6 +634,39 @@ mod tests {
                 "Ran 153 of 153 planned Rust tests\n"
             };
             assert_eq!(String::from_utf8(log)?, expected);
+        }
+        Ok(())
+    }
+
+    /// #5901: slow unit tests of the analyser are neighbours by name. No batch
+    /// takes more than eight, each planned case starts once, and the edited
+    /// ones start first.
+    #[test]
+    fn adjacent_analyser_unit_cases_are_spread_over_small_batches() -> Result<()> {
+        let mut pack = two_programs();
+        pack.programs[0].crate_dir = "crates/hgl_analyser".into();
+        let mut plan = vec![
+            planned(0, "edited_a", true),
+            planned(0, "edited_b", true),
+            planned(0, "kept", false),
+        ];
+        plan.extend((0..130).map(|index| of_crate(&format!("slow_{index:03}"), 0)));
+        plan.extend((0..5).map(|index| of_crate(&format!("far_{index}"), usize::MAX)));
+        for jobs in [4, 6] {
+            let mut log = Vec::new();
+            let launched = launches_when_all_pass(&plan, &pack, jobs, &mut log)?;
+            let sizes: Vec<_> = launched.iter().map(Vec::len).collect();
+            let mut expected = vec![2, 1];
+            expected.extend([8; 16]);
+            expected.extend([2, 2, 2, 1]);
+            assert_eq!(sizes, expected, "{jobs} jobs");
+            // The launches follow the plan, so the edited cases are the first.
+            let planned: Vec<_> = plan.iter().map(|case| case.name.as_str()).collect();
+            assert_eq!(launched.concat(), planned, "{jobs} jobs");
+            assert_eq!(
+                String::from_utf8(log)?,
+                "Ran 138 of 138 planned Rust tests\n"
+            );
         }
         Ok(())
     }
