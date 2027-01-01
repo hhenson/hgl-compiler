@@ -1,6 +1,6 @@
 module demo.cancelled_references
 
-# eval-run: compiler, 18 tests: one net change of a `ref` result across writes, handlers and failures
+# eval-run: compiler, 19 tests: one net change of a `ref` result across writes, handlers and failures
 # TIME-7, TIME-10, FN-16, END-4, END-5, END-10, ERR-8. `watch` exposes every
 # wake of a `ref` follower: true for a designation, false for its loss.
 fn watch(ref price: i64) -> bool { when valid([]) { return modified(price) } }
@@ -231,6 +231,27 @@ test the_first_write_after_expiry_is_one_change {
         key: ["a"],
         poke: [1, _, 2, 3],
         other: [5],
+    ) == [true, _, true, _]
+}
+
+# The same through an index that a growing list does not reach, in a node that
+# writes once.
+fn hold_or_index(cmd: i64, ref price: i64, xs: list<i64>) -> ref i64 {
+    when modified(cmd) && valid([]) {
+        if cmd == 1 { return price }
+        return xs[5]
+    }
+}
+
+fn expired_index(d: dict<str, i64>, key: str, cmd: i64, xs: list<i64>) -> bool =>
+    watch(hold_or_index(cmd, d[key], xs))
+
+test an_index_out_of_reach_after_expiry_is_one_change {
+    assert eval expired_index(
+        d: [{"a": 1}, delta<dict<str, i64>>(removed: {"a",}), _, _],
+        key: ["a"],
+        cmd: [1, _, 2, 2],
+        xs: [[7]],
     ) == [true, _, true, _]
 }
 
