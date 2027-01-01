@@ -122,7 +122,11 @@ struct window_read {
     /// first value, and an empty window is not all valid": hgraph's own.
     template <class E>
     static bool all_valid(const E& window) {
-        return present(window) && viewed(window).all_valid();
+        if constexpr (requires { window.staged_all_valid(); }) {
+            return window.staged_all_valid();
+        } else {
+            return present(window) && viewed(window).all_valid();
+        }
     }
 };
 
@@ -241,6 +245,20 @@ inline void window_invalidate(const hgraph::TSWOutputView& window) {
     window.begin_mutation(now).clear();
     withdraw();
 }
+
+namespace detail {
+/// TYPE-11, TYPE-16: `window`, which its evaluation dropped and fills again, holds none
+/// of the values it held, and none of them leaves it later. What takes its place is the
+/// one change that a reader sees.
+inline void window_restart(const hgraph::TSWOutputView& window) {
+    if (window.modified()) {
+        // One that is due to leave in this cycle has used the window's write.
+        window_invalidate(window);
+    } else if (!window.empty()) {
+        window.begin_mutation(window.evaluation_time()).clear();
+    }
+}
+} // namespace detail
 
 /// The arrival that a node's evaluation makes at its window result, held
 /// while the node's handlers run and made once they have run. END-5:

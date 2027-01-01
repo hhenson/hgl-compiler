@@ -382,15 +382,11 @@ impl Family for Endpoints {
                         scope.acted = true;
                         Some(format!("::{lib}::checked_whole({view}, {at})"))
                     }
-                    // Left: an element of a list, and an entry whose own parts
-                    // are endpoints (#2026).
+                    // Left: an element of a list, and a part of an entry.
                     _ => Some(emitter.missing(value.at, "a read of `out`")),
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
-                if let Some(reported) = emitter.own_part_left(*operation, child) {
-                    return Some(reported);
-                }
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();

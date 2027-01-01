@@ -1,0 +1,84 @@
+module demo.window_sampled
+
+# eval-run: compiler, 9 tests: the length and the arrivals of a sampled list of windows
+# TYPE-11, CTRL-2, TYPE-16e: a new child copies the length of what it samples, and holds
+# the one arrival that it writes itself, in either order.
+struct Row {
+    xs: list<rolling_window<i64, 3, 1>>
+    tag: i64
+}
+
+const fn cell(i: i64, x: i64) -> delta<Row> =>
+    delta<Row>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {i: x}))
+
+fn size_first(b: Row) -> Row {
+    inject out
+    when modified(b) {
+        out = delta_value(b)
+        if modified(b.tag) { return cell(0, 8) }
+    }
+}
+fn size_last(b: Row) -> Row {
+    inject out
+    when modified(b) {
+        if modified(b.tag) { out = cell(0, 8) }
+        return delta_value(b)
+    }
+}
+fn copy(b: Row) -> Row {
+    when modified(b) { return delta_value(b) }
+}
+fn first(r: list<Row>) -> list<Row> => map(size_first, r)
+fn last(r: list<Row>) -> list<Row> => map(size_last, r)
+fn alone(r: list<Row>) -> list<Row> => map(copy, r)
+fn held(w: rolling_window<i64, 3, 1>) -> list<i64> {
+    when all_valid(w) { return w }
+}
+fn first_zero(r: list<Row>) -> list<i64> => held(first(r)[0].xs[0])
+fn last_zero(r: list<Row>) -> list<i64> => held(last(r)[0].xs[0])
+fn alone_zero(r: list<Row>) -> list<i64> => held(alone(r)[0].xs[0])
+fn first_one(r: list<Row>) -> list<i64> => held(first(r)[0].xs[1])
+fn last_one(r: list<Row>) -> list<i64> => held(last(r)[0].xs[1])
+fn alone_one(r: list<Row>) -> list<i64> => held(alone(r)[0].xs[1])
+
+const fn start_row(row: delta<Row>) -> delta<list<Row>> =>
+    delta<list<Row>>(updated: {0: row}, size_modified: 1)
+const fn later(i: i64, x: i64) -> delta<list<Row>> =>
+    delta<list<Row>>(updated: {0: cell(i, x)})
+const fn both() -> delta<list<Row>> =>
+    start_row(delta<Row>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7, 1: 6}, size_modified: 2), tag: 1))
+const fn seeded() -> delta<list<Row>> =>
+    start_row(delta<Row>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 8}, size_modified: 2), tag: 1))
+test copied_change_only {
+    let b = later(1, 9)
+    let c = later(0, 10)
+    assert eval alone([both(), b, c]) == [start_row(delta<Row>(tag: 1)), b, c]
+}
+test then_arrival {
+    let b = later(1, 9)
+    let c = later(0, 10)
+    assert eval first([both(), b, c]) == [seeded(), b, c]
+}
+test then_size {
+    let b = later(1, 9)
+    let c = later(0, 10)
+    assert eval last([both(), b, c]) == [seeded(), b, c]
+}
+test alone_zero_history {
+    assert eval alone_zero([both(), later(1, 9), later(0, 10)]) == [_, _, [10]]
+}
+test alone_one_history {
+    assert eval alone_one([both(), later(1, 9), later(0, 10)]) == [_, [9], _]
+}
+test first_zero_history {
+    assert eval first_zero([both(), later(1, 9), later(0, 10)]) == [[8], _, [8, 10]]
+}
+test first_one_history {
+    assert eval first_one([both(), later(1, 9), later(0, 10)]) == [_, [9], _]
+}
+test last_zero_history {
+    assert eval last_zero([both(), later(1, 9), later(0, 10)]) == [[8], _, [8, 10]]
+}
+test last_one_history {
+    assert eval last_one([both(), later(1, 9), later(0, 10)]) == [_, [9], _]
+}

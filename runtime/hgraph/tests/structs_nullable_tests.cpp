@@ -253,12 +253,12 @@ using NullableEnvelopeTS =
 using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
 using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
-// TIME-7, TYPE-16: an evaluation holds the parts of each entry, at any depth, and
-// needs hgraph to apply each write in order only where a part is a growing list.
+// TIME-7, TYPE-16: an evaluation holds the parts of each entry, at any depth, a
+// growing list among them.
 using NestedTaggedBook = hgraph::TSD<i64, TaggedBook>;
 using GrowingBook = hgraph::TSD<i64, hglrt::null_or<hgraph::TSL<hgraph::TS<i64>>>>;
-static_assert(!hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
-static_assert(hglrt::keyed_detail::needs_ordered_writes<GrowingBook>::value);
+static_assert(hglrt::detail::parts_within<NestedTaggedBook>);
+static_assert(hglrt::detail::parts_within<GrowingBook>);
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<NestedTaggedBook>::value);
 
 struct WriteTaggedBook {

@@ -327,6 +327,25 @@ test a_field_of_the_result_is_asked {
     assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
 }
 
+struct BidLadder {
+    levels: list<f64>
+    first: f64
+}
+
+/** The first bid beside a list with the last one: a part of a result that holds a list is asked the same way. */
+fn bid_ladder(bid: f64) -> BidLadder {
+    inject out
+    when {
+        if last_modified(out.levels) == null { out.first = bid }
+        out.levels[0] = bid
+    }
+}
+
+test a_list_in_the_result_is_asked {
+    assert eval bid_ladder(bid: [1.0, 2.0]) ==
+        [BidLadder(levels: [1.0], first: 1.0), delta<BidLadder>(levels: delta<list<f64>>(updated: {0: 2.0}))]
+}
+
 /** The two prices first chosen. A part of a `ref` result has the time of the reference, null while there is none. */
 fn first_choice(second: bool, near: Sides, far: Sides) -> ref Sides {
     inject out

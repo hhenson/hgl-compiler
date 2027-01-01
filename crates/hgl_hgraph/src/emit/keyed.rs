@@ -231,8 +231,8 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-/// Whether `value` is an entry, at any depth, of a dictionary `out` whose
-/// writes an evaluation can hold: `out["a"]`, `out["a"]["b"]` (TIME-1, TIME-7).
+/// Whether `value` is an entry, at any depth, of a dictionary `out`: `out["a"]`,
+/// `out["a"]["b"]` (TIME-1, TIME-7).
 pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
     path(value).is_some_and(|path| {
         path.steps
@@ -241,8 +241,7 @@ pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
     }) && emitter
         .temporal
         .as_ref()
-        .and_then(|context| context.result.as_ref())
-        .is_some_and(|result| super::parts::holds_writes(emitter.program, result))
+        .is_some_and(|context| context.result.is_some())
 }
 
 impl Family for Keyed {
@@ -270,7 +269,6 @@ impl Family for Keyed {
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
-        super::parts::holds_writes(emitter.program, ty).then_some(())?;
         emitter
             .temporal
             .as_ref()?
