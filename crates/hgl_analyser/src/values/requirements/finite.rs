@@ -32,6 +32,9 @@ use std::rc::Rc;
 /// A stated relation and, inside an `each`, its binder and loop location.
 type DomainRelation = (SourceUse, Option<(Location, Location)>);
 
+/// The type that a trial gives the member of a pack at a key.
+type MemberType = ((Location, Constant), Type);
+
 impl Typer<'_> {
     /// ERR-12, TYPE-14: a guard proves presence only for a nullable value.
     pub(in crate::values) fn null_tests(&self, condition: &Expr) -> (Vec<Fact>, Vec<Fact>) {
@@ -1644,7 +1647,7 @@ impl FiniteDomains {
         &self,
         forwarded: &[Location],
         generics: &[GenericParameter],
-        (given, members): (&[(Location, &Argument)], &[((Location, Constant), Type)]),
+        (given, members): (&[(Location, &Argument)], &[MemberType]),
     ) -> Option<Vec<Vec<(Location, Type)>>> {
         if forwarded.is_empty() {
             return None;
@@ -1661,7 +1664,7 @@ impl FiniteDomains {
                     }
                 }
                 FiniteSlot::Member(pack, key) => {
-                    let of = |((at, known), _): &&((Location, Constant), Type)| {
+                    let of = |((at, known), _): &&MemberType| {
                         at == pack && known.value.same(&key.value) == Some(true)
                     };
                     members.iter().find(of).map(|(_, ty)| ty.clone())
