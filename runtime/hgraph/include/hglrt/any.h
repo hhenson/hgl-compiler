@@ -83,14 +83,14 @@ struct is_hgl_dict<dict<K, V>> : std::true_type {};
 
 /// Whether two values of a `T` are compared by the values they are made of.
 template <class T>
-inline constexpr bool has_parts = is_optional<T>::value || is_recursive<T>::value || is_nullable_delta<T>::value ||
-                                  is_tuple_delta<T>::value || is_list_delta<T>::value || is_tuple<T>::value ||
-                                  is_list<T>::value || is_fixed_list<T>::value;
+inline constexpr bool compares_parts =
+    is_optional<T>::value || is_recursive<T>::value || is_nullable_delta<T>::value || is_tuple_delta<T>::value ||
+    is_list_delta<T>::value || is_tuple<T>::value || is_list<T>::value || is_fixed_list<T>::value;
 
 /// Whether two such values have the same shape, and `part` holds of each two
 /// values in one place. What a delta removes and a size it gives are exact.
 template <class T, class Part>
-    requires has_parts<T>
+    requires compares_parts<T>
 bool same_parts(const T& a, const T& b, const Part& part) {
     if constexpr (is_optional<T>::value || is_recursive<T>::value) {
         return a.has_value() == b.has_value() && (!a.has_value() || part(*a, *b));
@@ -133,7 +133,7 @@ bool identical(const T& a, const T& b) {
         }
         return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
                               a.context->evaluation_time == b.context->evaluation_time);
-    } else if constexpr (has_parts<T>) {
+    } else if constexpr (compares_parts<T>) {
         return same_parts(a, b, [](const auto& x, const auto& y) { return identical(x, y); });
     } else if constexpr (is_expected<T>::value) {
         if (a.has_value() != b.has_value()) return false;
@@ -192,7 +192,7 @@ template <class T>
 bool close_to(const T& a, const T& b, Tolerance& within) {
     if constexpr (std::same_as<T, i64> || std::same_as<T, f64>) {
         return within.admits(a, b);
-    } else if constexpr (has_parts<T>) {
+    } else if constexpr (compares_parts<T>) {
         return same_parts(a, b, [&](const auto& x, const auto& y) { return close_to(x, y, within); });
     } else if constexpr (is_expected<T>::value) {
         if (a.has_value() != b.has_value()) return false;

@@ -2140,7 +2140,7 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             // ERR-12, TIME-9: demand on the V of a nullable is demand on it.
-            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload) => {
+            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload { .. }) => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
                 {
@@ -2174,7 +2174,7 @@ impl<'a> RefUseAnalysis<'a> {
                     wire::Selector::Followed { key, .. } | wire::Selector::Entry { key, .. } => {
                         self.read_result(key, run, locals, demand);
                     }
-                    wire::Selector::Member { .. } | wire::Selector::Payload => {}
+                    wire::Selector::Member { .. } | wire::Selector::Payload { .. } => {}
                 }
             }
             Wired::Read { of, other, reads } => {
