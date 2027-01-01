@@ -460,7 +460,7 @@ impl Typer<'_> {
         let written = self.anonymous_result(function);
         // FN-7, FN-17c: with none written and none its place says, the body
         // gives the result, or none.
-        let infer_result = written.is_none() && expected.is_none_or(|ty| *ty == Type::Unknown);
+        let infer_result = written.is_none() && expected.is_none_or(|ty| ty.is_untold());
         let result = written
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);

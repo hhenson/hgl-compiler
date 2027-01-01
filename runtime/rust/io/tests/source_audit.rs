@@ -5,13 +5,35 @@
 
 use std::path::Path;
 
-/// The line, from 1, of the first word `unsafe` outside a line comment.
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+/// The line, from 1, of the first keyword `unsafe` in `source`. A comment, a literal and an
+/// identifier such as `r#unsafe` are none. What a macro is given is read too.
 fn line_of_unsafe(source: &str) -> Option<usize> {
-    let line = source.lines().position(|text| {
-        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-        !text.trim_start().starts_with("//") && words.any(|word| word == "unsafe")
-    });
-    line.map(|line| line + 1)
+    fn first(tokens: TokenStream) -> Option<usize> {
+        tokens.into_iter().find_map(|token| match token {
+            TokenTree::Ident(word) if word == "unsafe" => Some(word.span().start().line),
+            TokenTree::Group(group) => first(group.stream()),
+            _ => None,
+        })
+    }
+    first(tokens(source))
+}
+
+/// The tokens of a file. Rust leaves out a byte order mark, and a first line that begins with
+/// `#!` and is no attribute; the line end stays, so that the lines keep their numbers.
+fn tokens(source: &str) -> TokenStream {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let whole = source.parse::<TokenStream>();
+    let attribute = |tokens: &TokenStream| {
+        let third = tokens.clone().into_iter().nth(2);
+        matches!(third, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+    };
+    if source.starts_with("#!") && !whole.as_ref().is_ok_and(attribute) {
+        let end = source.find('\n').unwrap_or(source.len());
+        return source[end..].parse().expect("a source file is Rust");
+    }
+    whole.expect("a source file is Rust")
 }
 
 /// Panics where a Rust file under `root` writes `unsafe` and is not one of `allowed`, whose

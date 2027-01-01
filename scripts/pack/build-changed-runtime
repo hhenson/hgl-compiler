@@ -7,7 +7,7 @@
 # a merge that the lander names `Batch: merge #NUMBER at COMMIT` after its second parent, the
 # member's head. A title alone is not enough: a single change can have the same one.
 set -eu
-if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+if { git cat-file commit HEAD | sed -n 's/^parent //p;/^$/q' | tr '\n' ' '; git log -1 --format=%s; } | grep -q '^[0-9a-f]\{40\} \([0-9a-f]\{40\}\) Batch: merge #[0-9][0-9]* at \1$'; then
   pack="$HGL_AI_BUILD_DIR/$1.pack"
   rm -rf "$pack"
   mkdir -p "$pack/runtime"

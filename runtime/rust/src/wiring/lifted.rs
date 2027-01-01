@@ -144,6 +144,18 @@ impl Wiring {
         consts: P::Consts,
         inputs: <P::In as Inputs>::Wires,
     ) -> Wire<P::Out> {
+        self.shared(kind, key, |wiring| wiring.node::<P>(consts, inputs))
+    }
+
+    /// FN-3. The node that the first call of `key` among those of `kind` wired, which is
+    /// what `wire` adds where there is none yet. A `kind` has keys of one type, and nodes
+    /// that give a `T`.
+    pub(super) fn shared<K: Eq + std::hash::Hash + 'static, T>(
+        &mut self,
+        kind: TypeId,
+        key: K,
+        wire: impl FnOnce(&mut Self) -> Wire<T>,
+    ) -> Wire<T> {
         let calls = self
             .written
             .entry(kind)
@@ -154,7 +166,7 @@ impl Wiring {
         if let Some(&index) = calls.get(&key) {
             return self.wire(index);
         }
-        let wire = self.node::<P>(consts, inputs);
+        let wire = wire(self);
         self.written
             .get_mut(&kind)
             .unwrap()
