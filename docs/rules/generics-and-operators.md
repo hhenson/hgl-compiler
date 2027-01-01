@@ -110,7 +110,7 @@ parser: done
 analyser: partial
 
 - GEN-3c leaves differing slots unresolved when equally ranked bindings satisfy every conjunct, including equalities alone.
-- GEN-3c binds either side of `N == M` from the other parameter's resolved constant, including one supplied by a default. Tests in `omitted_arguments` (#5105).
+- GEN-3c binds either side of `N == M` from the other parameter's resolved constant, including one supplied by a default. Tests in `omitted_arguments` (#5105). GEN-13 instance arguments are checked in `monomorphise` and `demo.equality` (#5084).
 - GEN-3c.1 treats caller parameters as known types in equality and positive `any` inference. Given `list<V>`, `S == list<U>` binds `U` to `V`. Tests in `requirements::memberships` and `strip_null`.
 - GEN-3c.3–4, GEN-15a.1. When both signs of zero are offered, a type identity test can exclude one sign in either conjunct order, even when one offer depends on another equality. Either end of `k == j` can supply the other. A pending expression such as `k == j + 0.0` also connects the two slots. Mutually dependent slots settle before expressions outside the group that read them. A slot linked to a cycle by one plain equality can wait if its neighbour already offers all its identities. Among slots linked only by plain equalities, a slot offering every available identity can settle first. Tests in `omitted_arguments`.
 - An equality can decide the guard of a constant `if` in a generic argument. Tests in `constant_parts`.
