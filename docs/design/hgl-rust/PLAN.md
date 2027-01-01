@@ -186,7 +186,8 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
 call the program's; in a graph, a call with no connection and no `trigger`, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and every zone.
+hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection, as value code alone writes
+its text; and every zone.
 
 A `signal` is a connection of the engine's `Signal`, which carries nothing (#5311). A graph takes any connection as
 one, a node asks whether it ticked and whether it is valid, and a `trigger` is one. A graph also tests a connection of
