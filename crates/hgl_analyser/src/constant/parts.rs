@@ -609,17 +609,10 @@ fn compare(
         return None;
     }
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
-    // OPS-12: an equality held as `(a <=> b) == .equivalent`, whose order has no
-    // value yet, can still have one ([`super::ordered_equality`]).
-    let operands = match operands {
-        [
-            ConstantValue::Binary(BinaryOperator::Compare, left, right),
-            ConstantValue::Member(outcome),
-        ] if equality && outcome.name == "equivalent" && super::plain_sequences(left, right) => {
-            [&**left, &**right]
-        }
-        _ => operands,
-    };
+    // TYPE-3, OPS-14: the types the operands are declared with select.
+    let typed = operands.map(super::typed_operand);
+    let plain = operands;
+    let operands = [0, 1].map(|side| typed[side].map_or(plain[side], |(_, value)| value));
     let [left, right] = operands;
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
@@ -628,9 +621,10 @@ fn compare(
             matches!(absent, ConstantValue::Null) == (operator == BinaryOperator::Equal),
         ));
     }
-    // TYPE-3, OPS-14: a constant declared as its parent is compared as one,
-    // also where it names a constant of the child.
-    let types = operands.map(|operand| super::written_type_of(program, operand));
+    let types = [0, 1].map(|side| match typed[side] {
+        Some((ty, _)) => Some(ty.clone()),
+        None => super::given_type(program, operands[side]),
+    });
     let [Some(left_type), Some(right_type)] = types else {
         return None;
     };
@@ -642,6 +636,15 @@ fn compare(
         left_type
     } else if lifts(&right_type, &left_type) {
         right_type
+    } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
+        (&left_type, &right_type)
+        && element == other
+    {
+        // OPS-2: two lists of one element type compare, whatever their sizes.
+        Type::List {
+            element: element.clone(),
+            size: None,
+        }
     } else {
         return None;
     };
@@ -820,7 +823,7 @@ type FieldSelection<'a> = (
 );
 
 /// Whether the struct `of` is abstract (TYPE-3).
-fn abstract_struct(program: &Program, of: (usize, usize)) -> Option<bool> {
+pub(super) fn abstract_struct(program: &Program, of: (usize, usize)) -> Option<bool> {
     let owner = program.modules[of.0].declarations[of.1].owner?;
     Some(super::body_of(program, owner)?.declaration.abstract_struct)
 }

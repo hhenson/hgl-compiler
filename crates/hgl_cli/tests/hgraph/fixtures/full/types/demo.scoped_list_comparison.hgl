@@ -1,0 +1,19 @@
+# GEN-5, OPS-14, TST-1: a `compare_` of a list that a test declares decides `==`
+# of two lists, of any lengths, as a generic argument and as the program runs
+# (#5275). It counts in every test of its module, so it has one of its own.
+module demo.scoped_list_comparison
+
+const fn flag<const b: bool>() -> bool => b
+
+const L: list<i64> = [1]
+const LONGER: list<i64> = [1, 2]
+const NONE: list<i64> = []
+
+test lists {
+    impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less
+
+    assert L != L && NONE != NONE && L != LONGER
+    assert flag<(L != L)>()
+    assert flag<(NONE != NONE)>()
+    assert flag<(L != LONGER)>()
+}

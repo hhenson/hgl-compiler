@@ -361,8 +361,40 @@ test scoped {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-5, OPS-14, TST-1: a `compare_` of a list that a test declares is more
+/// specific than core's, and decides `==` of two whatever their lengths, also as
+/// a part (OPS-2). One of another element's list does not take them.
+#[test]
+fn a_scoped_comparison_of_a_collection_decides() {
+    for (outcome, same) in [("less", false), ("equivalent", true)] {
+        let checked = module(&format!(
+            r#"{SHARED}
+const L: list<i64> = [1]
+const LONGER: list<i64> = [1, 2]
+const NONE: list<i64> = []
+const T: tuple<list<i64>, str> = ([1], "a")
+const D: dict<str, list<i64>> = {{"k": [1]}}
+const S: list<str> = ["a"]
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<(L == L && NONE == NONE && L != LONGER && T == T)>()
+test scoped {{
+    impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .{outcome}
+    assert holds(flag<((L == L) == {same})>())
+    assert holds(flag<((NONE == NONE) == {same})>())
+    assert holds(flag<((L == LONGER) == {same})>())
+    assert holds(flag<((L != LONGER) != {same})>())
+    assert holds(flag<((T == T) == {same})>())
+    assert holds(flag<((D == D) == {same})>())
+    assert holds(flag<(S == S)>())
+}}
+"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{outcome}\n{}", checked.report);
+    }
+}
+
 /// TYPE-3, OPS-14: a constant is compared as the type it is declared with, also
-/// where it names a constant of another. Two values of an abstract struct
+/// where it, a part of it or a field names a constant of another. Two values of an abstract struct
 /// compare by their fields, whatever `compare_` the struct they hold has.
 #[test]
 fn a_constant_that_names_a_child_compares_as_its_parent() {
@@ -377,6 +409,13 @@ const A: Shape = C
 const B: Shape = D
 const AGAIN: Shape = A
 const M: Round? = C
+const X: list<Shape> = [C]
+const Y: list<Shape> = [D]
+const ROUNDS: list<Round> = [C]
+const OTHERS: list<Round> = [D]
+struct Holder { shape: Shape }
+const HC: Holder = Holder(shape: C)
+const HD: Holder = Holder(shape: D)
 "#
         ),
         &[
@@ -385,8 +424,24 @@ const M: Round? = C
             "A == AGAIN",
             "(A, 1) != (B, 1)",
             "M == D",
+            "X == X",
+            "X != Y",
+            "(X, 1) != (Y, 1)",
+            "{\"k\": A} != {\"k\": B}",
+            "{\"k\": X} == {\"k\": X}",
+            "ROUNDS == OTHERS",
+            "HC.shape != HD.shape",
+            "HC.shape == A",
         ],
-        &["A == B", "AGAIN == B", "C != D"],
+        &[
+            "A == B",
+            "AGAIN == B",
+            "C != D",
+            "X == Y",
+            "{\"k\": A} == {\"k\": B}",
+            "{\"k\": X} == {\"k\": Y}",
+            "HC == HD",
+        ],
     );
 }
 

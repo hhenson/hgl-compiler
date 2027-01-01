@@ -31,7 +31,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{Scalar, Type};
+use crate::types::{NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -223,7 +223,7 @@ pub(super) fn declared_result(
         })
 }
 
-/// GEN-5, OPS-12: whether `a <=> b` of two scalars of the types `operands` may
+/// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
 /// select a candidate that a program declares, in place of core. One with a
 /// parameter of another type that the source tells apart does not take them;
 /// what its `requires` says is left to the typing pass.
@@ -247,15 +247,34 @@ pub(super) fn may_compare(
                     let taken = parameter
                         .annotation
                         .and_then(|used| written_type(program, (of, body), used));
-                    match (taken, ty) {
-                        (Some(taken), Type::Scalar(scalar)) => {
-                            taken.shape == Shape::Scalar(*scalar)
-                        }
-                        _ => true,
-                    }
+                    taken.is_none_or(|taken| may_take(taken.shape, ty))
                 })
             })
     })
+}
+
+/// Whether a parameter written with the shape `taken` may take a value of `ty`.
+/// A struct can be taken as its parent (TYPE-3).
+fn may_take(taken: Shape, ty: &Type) -> bool {
+    use TypeConstructor as Of;
+    match ty {
+        Type::Nullable(of) => may_take(taken, of),
+        Type::Scalar(scalar) => taken == Shape::Scalar(*scalar),
+        Type::List { .. } => taken == Shape::Collection(Of::List),
+        Type::Tuple(_) => taken == Shape::Collection(Of::Tuple),
+        Type::Set(_) => taken == Shape::Collection(Of::Set),
+        Type::Dict { .. } => taken == Shape::Collection(Of::Dict),
+        Type::Named {
+            module,
+            declaration,
+            kind,
+            ..
+        } => match taken {
+            Shape::Declared(id) => *kind == NamedKind::Struct || id == (*module, *declaration),
+            _ => false,
+        },
+        _ => true,
+    }
 }
 
 /// OPS-12: a comparison can also use core's compare_ fallback.

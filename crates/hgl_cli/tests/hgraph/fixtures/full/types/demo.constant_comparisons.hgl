@@ -28,11 +28,16 @@ const D1: Disc = Disc(area: 1.0, radius: 2.0)
 const D2: Disc = Disc(area: 1.0, radius: 3.0)
 const P1: Shape = D1
 const P2: Shape = D2
+const L1: list<Shape> = [D1]
+const L2: list<Shape> = [D2]
 
 test constants_declared_as_the_parent {
     assert D1 == D2 && P1 != P2
     assert flag<(D1 == D2)>()
     assert flag<(P1 != P2)>()
+    assert L1 == L1 && L1 != L2
+    assert flag<(L1 == L1)>()
+    assert flag<(L1 != L2)>()
 }
 
 # TYPE-3: a child in its parent's place leaves the rest of the constant known.
