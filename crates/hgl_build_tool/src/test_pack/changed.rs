@@ -629,6 +629,11 @@ fn record_cases(
         .and_then(|state| state.as_ref().ok())
         .copied()
         .flatten();
+    // A start that failed or a process that ended by itself is no timeout.
+    let crash = match &ended.state {
+        Ok(_) => status.map(|status| status.to_string()),
+        Err(error) => Some(format!("could not start: {error}")),
+    };
     let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
     if names.len() == 1 {
         let code = ended.record(&report, &mut *out)?;
@@ -655,6 +660,7 @@ fn record_cases(
     Ok(runner::BatchResult {
         codes,
         retry: !complete,
+        crash: crash.filter(|_| !complete),
     })
 }
 
@@ -723,10 +729,19 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    for line in deferred_edits {
-        println!("{line}");
-    }
+    write_deferred_edits(io::stdout(), &deferred_edits)?;
     Ok(u8::from(failed))
+}
+
+/// Count and name the edited tests that the deadline left without a result.
+fn write_deferred_edits(mut out: impl Write, deferred: &[String]) -> io::Result<()> {
+    if !deferred.is_empty() {
+        writeln!(out, "Edited tests deferred: {}", deferred.len())?;
+    }
+    for line in deferred {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -778,6 +793,29 @@ mod tests {
             batch_results(&partial[..], &["early", "late"], None)?,
             (vec![Some(101), None], false)
         );
+
+        // #5484: a crash is told from a stop at the deadline.
+        fs::write(tree.join("crash-changed-case"), "")?;
+        let batch = run(&names, &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.codes, [Some(0), None]);
+        let crash = batch.crash.ok_or("expected a crash")?;
+        assert!(crash.starts_with("signal: 6"), "{crash}");
+        let stopped = start_cases(tree, &program, &names, 1, true)?
+            .wait(|child| children::wait(child).map(|_| None));
+        let batch = record_cases(stopped, &names, true, &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.crash, None);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_edits_are_counted_and_named() -> Result<()> {
+        let mut out = Vec::new();
+        write_deferred_edits(&mut out, &[])?;
+        assert!(out.is_empty());
+        write_deferred_edits(&mut out, &["first".into(), "second".into()])?;
+        assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
         Ok(())
     }
 
