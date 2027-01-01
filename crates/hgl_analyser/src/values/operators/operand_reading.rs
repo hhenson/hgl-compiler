@@ -1657,14 +1657,11 @@ impl<'a> Typer<'a> {
         known: &[Option<Argument>],
         given: &mut [Given],
     ) {
+        let program = self.env.program;
         let dependent = |argument: &Given| {
             let index = argument.key.generic_parameter(public)?;
-            match &public.generics[index].kind {
-                GenericKind::Value(declared) if names_parameter(declared) => {
-                    Some((index, declared))
-                }
-                _ => None,
-            }
+            let declared = callable_value_pattern(program, public, index)?;
+            names_parameter(&declared).then_some((index, declared))
         };
         if !given.iter().any(|argument| dependent(argument).is_some()) {
             return;
@@ -1677,7 +1674,7 @@ impl<'a> Typer<'a> {
             let Some((index, declared)) = dependent(argument) else {
                 continue;
             };
-            let ty = generic_value_place(declared, &own, &found);
+            let ty = generic_value_place(&declared, &own, &found);
             if !whole(&ty) || open(&ty) || names_parameter(&ty) || argument.value.ty == ty {
                 continue;
             }
@@ -1724,7 +1721,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             if ready.is_none() && !matches!(constant.value, ConstantValue::Unknown) {
-                *ready = self.read_public_generic_value(&public.generics[index], &bindings, node);
+                *ready = self.read_public_generic_value(public, index, &bindings, node);
             }
         }
     }
@@ -1732,18 +1729,18 @@ impl<'a> Typer<'a> {
     /// Read a written option in its public type before ranking (GEN-8c).
     fn read_public_generic_value(
         &mut self,
-        generic: &crate::types::GenericParameter,
+        public: &Signature,
+        index: usize,
         bindings: &[(Location, &Argument)],
         node: &SourceUse,
     ) -> Option<Expr> {
-        let GenericKind::Value(declared) = &generic.kind else {
-            return None;
-        };
-        let ty = substitute_within(declared, bindings);
-        (whole(&ty) && !names_parameter(&ty)).then(|| {
-            let value = self.read_generic_argument(node, &ty);
-            self.fit_input(value, &ty, &format!("the parameter `{}`", generic.name))
-        })
+        let ty = callable_value_patterns(self.env.program, public, index)
+            .iter()
+            .map(|declared| substitute_within(declared, bindings))
+            .find(|ty| whole(ty) && !names_parameter(ty))?;
+        let value = self.read_generic_argument(node, &ty);
+        let place = format!("the parameter `{}`", public.generics[index].name);
+        Some(self.fit_input(value, &ty, &place))
     }
 
     /// GEN-8c: the values a call writes after the operator's name, each as
@@ -1779,7 +1776,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let node = source.retain();
-            let value = self.read_public_generic_value(generic, &bindings, &node);
+            let value = self.read_public_generic_value(public, index, &bindings, &node);
             values.push((Key::Generic(generic.name.clone()), node, value));
         }
         values

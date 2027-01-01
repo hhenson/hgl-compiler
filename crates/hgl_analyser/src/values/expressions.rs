@@ -274,7 +274,8 @@ impl<'a> Typer<'a> {
     pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
-            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self.flow.holds_cast(*local),
+            ExprKind::ProvedStruct(value) => self.build_time_cast(value),
             _ => false,
         }
     }
@@ -607,10 +608,11 @@ impl<'a> Typer<'a> {
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
                 && !matches!(self.omission_removed(declared), Type::Atomic(_));
-        // EXPR-34.8: only the plain struct test composes a branch.
+        // EXPR-34.8: only the plain struct test composes a branch. A cast
+        // proved present is a plain struct too (EXPR-34.9).
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
-            && !plain_struct(&binding.ty);
+            && !plain_struct(&value.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
