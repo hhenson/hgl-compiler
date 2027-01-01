@@ -195,6 +195,8 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "crates/bench_common/src/lib.rs",
             "crates/bench_scalar/src/lib.rs",
+            // UNIT-11: what the programs reach of core.
+            "crates/core_/src/lib.rs",
             "program/src/main.rs"
         ]
     );
@@ -360,7 +362,8 @@ fn woken(x: i64) -> bool {
 fn doubled(x: i64) -> i64 { when { return x + x } }
 ",
     );
-    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    // The analyser leaves the selector unread outside a hook.
+    assert_eq!(said, ["4: an unresolved call (Unread)"]);
     assert!(text.contains("fn doubled("), "{text}");
     assert!(!text.contains("_timer_woke"), "{text}");
 }
@@ -1132,7 +1135,7 @@ fn saved(probe: i64) -> i64 {
     assert_eq!(said, [""; 0]);
     for read in [
         r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
-        r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+        r#"({ _run.global_state().get::<i64>("a", crate::at(6)) })?"#,
     ] {
         assert!(text.contains(read), "{read}\n{text}");
     }

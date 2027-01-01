@@ -56,7 +56,7 @@ fn both(x: i64) -> i64 {
 fn an_expect_line_fails_at_the_call_of_its_node() {
     let (text, said) = module(
         "module m
-fn bounded(x: i64, limit: i64?, const least: i64) -> i64
+fn bounded(x: i64, const least: i64, limit: i64?) -> i64
     expect least > 0 raises \"numeric.out_of_range\"
     expect limit != null raises \"numeric.out_of_range\"
 {
@@ -67,7 +67,7 @@ fn bounded(x: i64, limit: i64?, const least: i64) -> i64
 fn ticks(const n: i64) -> i64
     expect n > 0 raises \"numeric.out_of_range\"
 { yield 1us: n }
-fn calls(x: i64, limit: i64?, const n: i64) -> i64 => bounded(x, limit, n)
+fn calls(x: i64, const n: i64, limit: i64?) -> i64 => bounded(x, n, limit)
 fn starts(const n: i64) -> i64 => ticks(n)
 ",
     );
@@ -98,7 +98,7 @@ fn starts(const n: i64) -> i64 => ticks(n)
         "{source}"
     );
     for call in [
-        "bounded(wiring, x, limit, n, crate::at(13))",
+        "bounded(wiring, x, n, limit, crate::at(13))",
         "ticks(wiring, n, crate::at(14))",
     ] {
         assert!(text.contains(call), "{call}\n{text}");

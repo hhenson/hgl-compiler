@@ -266,7 +266,14 @@ fn split_departure_on_the_application_host() {
 /// Records `NAME.hgl` of the Rust driver's goldens, with `more` after it, on
 /// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
-    let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
+    golden_in("", name, more, status)
+}
+
+/// The same for a golden in `folder` of its own.
+fn golden_in(folder: &str, name: &str, more: &str, status: i32) -> String {
+    let root = workspace()
+        .join("crates/hgl_rust_driver/tests/goldens")
+        .join(folder);
     let source = fs::read_to_string(root.join(format!("{name}.hgl"))).unwrap();
     let directory = scratch(&format!("records_{name}"));
     let file = write(
@@ -427,7 +434,7 @@ fn capabilities_on_the_sdk() {
 fn hooks_on_the_sdk() {
     if sdk_named() {
         let uncaught = "\ntest uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }\n";
-        let said = golden_on_the_sdk("hooks", uncaught, 1);
+        let said = golden_in("hooks", "hooks", uncaught, 1);
         assert!(said.contains("hooks.hgl:73"), "{said}");
     }
 }
