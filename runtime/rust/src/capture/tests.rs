@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::common::branch_parts::tell;
 use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives, said};
-use crate::common::{Alone, Step, Ticks, branches::Check};
+use crate::common::{Alone, Step, Ticks, branches::Check, branches::IF};
 use crate::{CapturedError, Dict, In, Join, Wiring, trial};
 
 /// A million subsequent source publications. Neither the host nor any
@@ -41,6 +41,30 @@ fn permanent_failure_retires_the_host() {
         Some(1)
     );
     run.stop().unwrap();
+}
+
+/// ERR-8.5. Each graph is asked once for each leaf that it gives on, however deep the
+/// selections around it are.
+#[test]
+fn a_failure_asks_each_graph_once_for_a_leaf() {
+    const LEAVES: usize = 8;
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, 0)]);
+    let on = w.replay(vec![(0, true)]);
+    let c = w.capture_with_restart(MAP, false, |p| {
+        let (x, on) = (p.outer(x), p.outer(on));
+        p.node::<Check>((), (x,));
+        p.if_then(IF, on, |p| {
+            let (x, on) = (p.outer(x), p.outer(on));
+            p.if_then(IF, on, |p| [p.outer(x); LEAVES])
+        })
+    });
+    tell(&mut w, 0, c.value[0]);
+    w.result(c.error);
+    trial::counts();
+    drive::<CapturedError>(w, |_| {}, |_, _| {}).unwrap();
+    // The part, the selection in it, and the one in that.
+    assert_eq!(trial::counts().reached, 3 * LEAVES);
 }
 
 /// ERR-8. All readers of the source are due together. The first

@@ -827,6 +827,22 @@ fn moving_from_a_part_of_a_capture_uses_the_old_part() {
     });
 }
 
+// CTRL-13, ERR-8.5. The same as the captured part has ended, and the host goes on
+// with what its result observed outside.
+#[test]
+fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
+    check_move_from(|w, _| {
+        let zero = w.replay(vec![(0, 0_i64)]);
+        let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+        let c = w.capture_with_restart(MAP, false, |part| {
+            let zero = part.outer(zero);
+            [part.node::<Div>((), (zero,)), part.outer(y)]
+        });
+        c.value[1]
+    });
+    said();
+}
+
 // ERR-8. The error is written by the host but has a different
 // output link and notification node from the captured value.
 #[test]

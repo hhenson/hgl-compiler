@@ -27,6 +27,13 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         entries.collect()
     }
 
+    /// Whether the last walk that edited this entry edited the leaf `nth` of it, as far as
+    /// a stamp does not say so.
+    pub(crate) fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        let leaves = self.edited(entry.slot);
+        leaves.is_none_or(|leaves| leaves.get(nth as usize).is_some_and(Option::is_some))
+    }
+
     /// Whether each of its entries can be read whole (TIME-1). It copies no value.
     fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
         (0..self.slots().count()).all(|at| {
@@ -171,9 +178,7 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
     /// each leaf of a published entry: there the stamp of the leaf tells.
     pub(crate) fn edited_leaf(self, entry: EntryId, nth: u32) -> bool {
         self.place().map(Stamped::inside).is_some_and(|dict| {
-            let leaves = dict.edited(entry.slot);
-            dict.slots().look(entry.slot).news == News::Value
-                && leaves.is_none_or(|leaves| leaves[nth as usize].is_some())
+            dict.slots().look(entry.slot).news == News::Value && dict.edited_leaf(entry, nth)
         })
     }
 }

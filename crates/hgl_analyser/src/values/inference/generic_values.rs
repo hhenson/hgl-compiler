@@ -217,9 +217,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected) {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
@@ -597,7 +595,7 @@ impl<'a> Typer<'a> {
         let mut said: Vec<_> = found
             .iter()
             .map(|given| match given {
-                Some(Argument::Constant(_) | Argument::Type(Type::Unknown)) => None,
+                Some(Argument::Constant(_) | Argument::Type(Type::Unknown | Type::Hole)) => None,
                 other => other.clone(),
             })
             .collect();
