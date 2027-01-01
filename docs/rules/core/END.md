@@ -70,7 +70,7 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and fixed lists (#5198).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and fixed lists (#5198), and `ref` results (#5263).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
@@ -129,7 +129,8 @@ hgraph: partial
 - A scalar, enum, nullable or atomic struct result commits at most once, even when a later handler fails.
   A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
   Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
-- Left: one net change across all writes of composite and reference outputs, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+- A `ref` result commits its last designation once. Restoring the live one held before wakes no follower (#5263).
+- Left: one net change across all writes of an output that is or holds a growing list or a window (TIME-7, #2026). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -289,6 +290,8 @@ hgraph: partial
   Tests: `saved_entries`, `list_endpoints_tests.cpp`. Left: a collection that a node of hgraph's own writes.
 - A keyed map's `ref` reader observes a change of the selected entry's designation.
   Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
+- Designations that one evaluation writes over are seen by no follower, and a captured handler leaves the same one
+  whether it returns or fails (ERR-8, `demo.cancelled_references`, #5263).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
