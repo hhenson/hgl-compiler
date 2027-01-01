@@ -12,8 +12,7 @@ use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{Kept, ParsedFile, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 /// Core resolved once for the programs of these tests (UNIT-11).
@@ -32,12 +31,9 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
     let mut parsed = Vec::new();
     for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

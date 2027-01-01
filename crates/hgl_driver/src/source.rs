@@ -8,11 +8,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 pub use hgl_analyser::CoreBase;
-use hgl_analyser::core_base::{parse_input, read_core};
+use hgl_analyser::core_base::read_core;
 use hgl_analyser::{Kept, ParsedFile, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::ast::{self, AstNode};
-use hgl_parser::{HasSpan, Limits};
+use hgl_parser::{Entry, HasSpan, Limits, parse_file};
 use hgl_source::SourceMap;
 use walkdir::WalkDir;
 
@@ -444,7 +444,8 @@ fn parse_sources_inner(
             eprintln!("hgl: {error}");
             ExitCode::from(EXIT_FAILED)
         })?;
-        let (_, tree) = parse_input(&sources, file, limits, &mut diagnostics);
+        let entry = Entry::SourceFile;
+        let tree = parse_file(&sources, file, entry, limits, &mut diagnostics);
         let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         if examples != Examples::Unread {
             let sink = match examples {

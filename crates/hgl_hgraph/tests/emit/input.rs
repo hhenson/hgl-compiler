@@ -5,8 +5,7 @@ use std::sync::Arc;
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{CORE_FILES, Kept, ParsedFile, Program, analyse, analyse_with};
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, Parse, parse};
+use hgl_parser::{Entry, Limits, Parse};
 use hgl_source::{FileId, SourceMap};
 
 /// Core resolved once for the programs of these tests (UNIT-11).
@@ -64,12 +63,9 @@ fn parse_fresh_file(
 }
 
 fn parse_file(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Parse {
-    let tokens = lex(sources, file, diagnostics);
-    literal::validate_literals(sources, file, &tokens, diagnostics);
-    parse(
+    hgl_parser::parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         diagnostics,

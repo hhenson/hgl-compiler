@@ -102,7 +102,7 @@ that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
-`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
+`hgl_analyser` makes (#4675). It holds bundled source and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -123,11 +123,12 @@ current program.
 The first complete, unchanged bundle resolves in isolation through FN-2
 classification. A report, an import or a second module disables reuse.
 A `Kept` holds the selected GEN-14 owners and the frozen declaration
-scope, name bindings, decisions and phases. It is a value and no static: the
-driver has one for each program it reads (`Parsed::kept`), which that
-program's rejection cases and replacements share, and a test target has one
-for all its programs. `analyse` alone keeps none. Assembly still runs on every
-input. A changed attachment, restored core item or colliding core module
+scope, name bindings, decisions and phases. Its caller owns it. The
+driver owns one for each program it reads (`Parsed::kept`), which that
+program's rejection cases and replacement reads share. The test helpers that
+analyse many programs each hold theirs in a static, for all the programs of
+the test target. `analyse` uses a new one for each call. Assembly still runs
+on every input. A changed attachment, restored core item or colliding core module
 takes the ordinary path. A user-only TST-13 restoration can reuse the same
 scope. Each program copies the tables, adjusting core's module index in
 both forms of name bindings and GEN-4 operator references.
@@ -252,7 +253,9 @@ worked out, `generic.argument_constant`.
 
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
-(ERR-9), and what holds it is still checked.
+(ERR-9), and what holds it is still checked. A type still to be
+inferred is `Hole`, of which nothing has been reported. Nothing makes one
+yet.
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.
