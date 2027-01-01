@@ -279,6 +279,27 @@ Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
 
+## Limits of lowering
+
+How much lowering may write out for a program is the command's to say
+(FN-17, CTRL-5). The defaults are `hgl_lower::Limits::default()`. An instance
+here is the copy of a function made for the functions it is given.
+
+| Option | Default | Bounds |
+| --- | --- | --- |
+| `--instance-size-limit` | 200000 | The nodes one instance copies |
+| `--instance-total-limit` | 2000000 | The nodes all instances copy |
+| `--instance-depth-limit` | 512 | The nesting of an instance's body |
+| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--returning-passes-limit` | 128 | The passes of loops that return in one graph, and apart from them the extra copies of what follows its branches |
+
+`check`, `test`, `build`, `run`, `dump-lowered` and `dump-typed-bodies` take
+them, and no limit comes from a target. Raising the depth or the passes gives
+the command more stack.
+Until #5692 a target's driver still writes under the defaults, so the options
+have no effect on `build`, `run` and `test --target`. `emit` does not take them:
+`TargetDriver::emit` is given no limits.
+
 ## Build jobs
 
 `hgl build`, `hgl run` and `hgl test`, the commands that can compile

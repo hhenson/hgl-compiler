@@ -413,6 +413,37 @@ fn the_limits_options_apply() {
     );
 }
 
+/// FN-17, SVC-11 item 7: a run is admitted under the command's limits. A
+/// graph past them has no instance, so what it subscribes to is not known.
+#[test]
+fn the_limits_of_lowering_apply() {
+    let root = scratch("lowering-limits");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "subscribe quotes(symbol: str) -> f64\n",
+            "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
+            "adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
+            "fn plain(s: str) -> f64 => 1.0\n",
+            "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
+            "fn entry(s: str) -> f64 => beside(plain, s)\n",
+            "test t {\n",
+            "    bind fix\n",
+            "    let seen = eval entry([\"x\"])\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let within = hgl(&["check", &root]);
+    assert_eq!(within.status.code(), Some(0), "{}", text(&within.stderr));
+    let past = hgl(&["check", &root, "--instance-size-limit", "1"]);
+    let stderr = text(&past.stderr);
+    assert_eq!(past.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("admission.graph_unmade"), "{stderr}");
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.

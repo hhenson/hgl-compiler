@@ -243,7 +243,8 @@ made with micromamba where it does not exist. hgraph's scheduler excludes the
 current delivery from pending wakes and withdraws a cancelled wake.
 
 The compiler reports nesting deeper than 100 levels and a syntax tree deeper
-than 500. `--nesting-limit` and `--tree-depth-limit` raise them.
+than 500. `--nesting-limit` and `--tree-depth-limit` raise them. The
+[limits of lowering](docs/architecture/cli.md#limits-of-lowering) have options too.
 
 The specification and core are pinned under `spec/` as submodules; tests read
 HGL from them.

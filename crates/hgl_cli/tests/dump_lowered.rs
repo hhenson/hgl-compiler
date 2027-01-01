@@ -61,6 +61,34 @@ fn a_lifted_input_names_its_recursive_admission() {
     assert!(!dump.contains(" all_valid"), "{dump}");
 }
 
+/// CTRL-5: a graph whose loop returns is written out up to the command's
+/// limit, which may be raised past the default.
+#[test]
+fn the_limit_of_returning_passes_is_the_commands() {
+    let root = scratch("lowered-passes");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "fn found(key: bool) -> i64 {\n",
+            "    for item in 0..<300 { if key { return item } }\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let refused = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-lowered", root.as_str()], limit].concat());
+        assert_eq!(text(&dumped.stderr), "");
+        assert_eq!(dumped.status.code(), Some(0));
+        text(&dumped.stdout).contains("unwritten(PASS_EXPANSION_LIMIT")
+    };
+    assert!(refused(&[]));
+    assert!(refused(&["--returning-passes-limit", "299"]));
+    assert!(!refused(&["--returning-passes-limit", "300"]));
+}
+
 /// A program with errors is not lowered: the dump is empty and the
 /// command exits as `hgl check` does.
 #[test]

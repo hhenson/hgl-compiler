@@ -360,7 +360,7 @@ what lowering gives without a target (#1949, #1942 stage 1).
   run, plan and node invariants.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
-program, lowered under the default target's limits. It prints nothing
+program, lowered under the command's [limits](cli.md#limits-of-lowering). It prints nothing
 where analysis or lowering reports an error. Then it prints
 `print::graphs`: the body of each graph, by module, declaration and
 suffix (`=== graphs`). An anonymous function's follows its call.

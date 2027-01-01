@@ -23,8 +23,7 @@ pub struct LimitArgs {
     pub nesting_limit: usize,
     /// Maximum syntax tree depth.
     pub tree_depth_limit: usize,
-    /// How much lowering writes out (FN-17, CTRL-5). No option sets it yet,
-    /// and no command reads it yet.
+    /// How much lowering writes out (FN-17, CTRL-5).
     pub lowering: hgl_lower::Limits,
 }
 
