@@ -617,7 +617,7 @@ impl super::Typer<'_> {
     }
 
     fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
-        if value.ty == Type::Unknown {
+        if value.ty.is_untold() {
             return false;
         }
         if self.reject_window_read(&value.ty, at) {
@@ -1035,7 +1035,7 @@ fn list_branch_traces(value: &mut hir::Expr) {
 /// still names a generic parameter stands for its cells during inference.
 /// TYPE-14, TYPE-16a: a `?` that marks omission is no part of a cell.
 pub(super) fn trace_input_type(program: &Program, ty: Type) -> Type {
-    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown) {
+    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown | Type::Hole) {
         ty
     } else {
         Type::trace_cell(omission_removed(program, &ty).clone())

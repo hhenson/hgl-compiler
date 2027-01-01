@@ -163,21 +163,31 @@ impl Repeated {
 /// What the report of a repeat says of the second place ([`Repeated::placed_in`]).
 const REPEATED_HERE: &str = "this is the same constant as an earlier one";
 
-/// ERR-9: whether `diagnostics` tells at `at` the repeated member or key that
+/// The two places that [`Repeated::placed_in`] put in `report`, the repeated
+/// one first. `None` for a report of anything else.
+pub(crate) fn repeated_places(report: &Diagnostic) -> Option<(Location, Location)> {
+    let labels = &report.related;
+    let again = labels
+        .iter()
+        .position(|label| label.message == REPEATED_HERE)?;
+    Some((labels[again].location, labels.get(again + 1)?.location))
+}
+
+/// ERR-9: which of `diagnostics` tells at `at` the repeated member or key that
 /// `report` tells. The call that makes an instance and the instance's own
 /// body can both find it, each with its own words: it is the same one where
-/// the same place repeats another.
-pub(crate) fn repeat_told(diagnostics: &Diagnostics, report: &Diagnostic, at: Location) -> bool {
-    let repeats = |report: &Diagnostic| {
-        (report.related.iter())
-            .find(|label| label.message == REPEATED_HERE)
-            .map(|label| label.location)
-    };
-    let Some(again) = repeats(report) else {
-        return false;
-    };
-    diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == report.code && earlier.primary == at && repeats(earlier) == Some(again)
+/// both places are the same. One member can repeat another one in each of two
+/// instances, and those are two faults.
+pub(crate) fn repeat_told(
+    diagnostics: &Diagnostics,
+    report: &Diagnostic,
+    at: Location,
+) -> Option<usize> {
+    let places = repeated_places(report)?;
+    diagnostics.as_slice().iter().position(|earlier| {
+        earlier.code == report.code
+            && earlier.primary == at
+            && repeated_places(earlier) == Some(places)
     })
 }
 

@@ -691,12 +691,17 @@ pub(crate) fn emit_labeled_instance_report(
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by_key(|(at, _)| (at.file, at.span.start, at.span.end));
     for (at, paths) in groups {
-        // The call that makes the instance can have told it (`argument_fails`).
-        if crate::constant::repeat_told(diagnostics, &report, at) {
-            continue;
-        }
-        let mut here = report.clone().with_related(report.primary, source);
-        here.primary = at;
+        // The call that makes the instance can have told a repeat
+        // (`argument_fails`), and so can another instance that the call leads
+        // to: it is told once, naming both routes (GEN-7p, condition 3).
+        let here = match crate::constant::repeat_told(diagnostics, &report, at) {
+            Some(told) => diagnostics.remove(told),
+            None => {
+                let mut here = report.clone().with_related(report.primary, source);
+                here.primary = at;
+                here
+            }
+        };
         diagnostics.emit(naming_instances(here, paths.into_iter().flatten()));
     }
 }
@@ -1339,11 +1344,11 @@ pub(super) fn plain_forwarding(
                 return false;
             };
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
-                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+                return mark.is_untold() && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
-            if *mark == Type::Unknown
+            if mark.is_untold()
                 && constants::known_list(actual)
                 && forwarded_parameter(argument).is_some()
                 && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
@@ -1351,7 +1356,7 @@ pub(super) fn plain_forwarding(
                 return true;
             }
             plain_value_type(actual)
-                && (*mark == Type::Unknown
+                && (mark.is_untold()
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
                         if let Type::Nullable(inner) = &expected
                             && same_type(actual, inner) == Some(true)

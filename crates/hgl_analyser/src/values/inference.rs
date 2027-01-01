@@ -1109,7 +1109,10 @@ impl<'a> Typer<'a> {
                     .visit_default_name(self.env.tree().annotation_key(node.owner, node.used));
                 let value_slot = matches!(generic.kind, GenericKind::Value(_))
                     || generic.kind == GenericKind::Plain
-                        && matches!(argument, Argument::Type(Type::Unknown | Type::TypeValue));
+                        && matches!(
+                            argument,
+                            Argument::Type(Type::Unknown | Type::Hole | Type::TypeValue)
+                        );
                 let reports = if value_slot {
                     std::slice::from_ref(&readings.value_error)
                 } else {
@@ -3476,7 +3479,7 @@ fn repeated_inputs_agree(pattern: &Type, template: &FunctionType, actual: &Funct
             break;
         }
         if let Type::Parameter { at, .. } = written.ty()
-            && matches!(placed.ty(), Type::Unknown)
+            && matches!(placed.ty(), Type::Unknown | Type::Hole)
         {
             if seen.iter().any(|(other, ty)| {
                 other == at && super::fit::known_same(ty, supplied.ty()) == Some(false)
