@@ -24,6 +24,18 @@ pub(in crate::values) struct DependentValues {
     pub(in crate::values) supplied: Vec<(usize, SourceUse)>,
 }
 
+impl DependentValues {
+    /// GEN-13: a provisional constant reserves a written slot, but its value
+    /// cannot be copied by an equality or default yet.
+    fn reserve(&self, found: &mut [Option<Argument>]) {
+        for (index, _) in &self.supplied {
+            if let Some(Argument::Constant(constant)) = &mut found[*index] {
+                constant.value = ConstantValue::Unevaluated;
+            }
+        }
+    }
+}
+
 /// CTRL-10: whether a field's `value` takes its type from tails, which
 /// `Typer::replay_widened_tails` can read again in the settled field.
 pub(super) fn has_tails(value: &Expr) -> bool {
@@ -390,11 +402,9 @@ impl<'a> Typer<'a> {
                 && argument.value.ty != ty
             {
                 let place = format!("the parameter `{}`", parameter.name);
-                argument.value = if packs.is_empty() {
-                    self.fit_input(argument.value.clone(), &ty, &place)
-                } else {
-                    self.fit_parts(argument.value.clone(), &ty, &place)
-                };
+                // GEN-1c: a later argument can have widened this one's type.
+                self.check_widened_parts(&argument.value, &ty);
+                argument.value = self.fit_parts(argument.value.clone(), &ty, &place);
             }
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
@@ -1659,6 +1669,34 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3c, GEN-13a: fits each of `values` whose place the `requires` of
+    /// the operator `callee` types, from what is `found` of its parameters.
+    /// One at `held` stays open (GEN-8a). Leaves the others in `values`. False
+    /// where one does not fit, which is reported.
+    pub(in crate::values) fn fit_by_requirement(
+        &mut self,
+        callee: &crate::program::Declaration,
+        signature: &Signature,
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        found: &mut [Option<Argument>],
+        values: &mut DependentValues,
+    ) -> bool {
+        let program = self.env.program;
+        let reported = self.results.diagnostics.len();
+        values.reserve(found);
+        loop {
+            self.bind_unheld(callee, &signature.generics, (packs, held), found);
+            let ready = ready_values(program, signature, &mut values.supplied, found, packs);
+            if ready.is_empty() {
+                return true;
+            }
+            self.generic_values(&values.callee, signature, &ready, packs, found);
+            if self.results.diagnostics.len() != reported {
+                return false;
+            }
+        }
+    }
+
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap. Gives
     /// the parameters, by position, that took one.
@@ -1676,14 +1714,8 @@ impl<'a> Typer<'a> {
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
         let reported = self.results.diagnostics.len();
-        // GEN-13: a provisional constant reserves a written slot, but
-        // its value cannot be copied by an equality or default yet.
         if let Some(values) = &values {
-            for (index, _) in &values.supplied {
-                if let Some(Argument::Constant(constant)) = &mut found[*index] {
-                    constant.value = ConstantValue::Unevaluated;
-                }
-            }
+            values.reserve(found);
         }
         let missing = |found: &[Option<Argument>]| found.iter().filter(|v| v.is_none()).count();
         loop {

@@ -17,11 +17,7 @@ const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
 
 const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
-const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
-
 const MAPPING: &str = "hgl_core/spec/mapping.md";
-
-const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
@@ -36,31 +32,6 @@ pub const PENDING: &[Pending] = &[
         file: DIAGNOSTICS,
         opening: "export operator debug_print<...As, ...Ks>(",
         reason: "FN-19 pack spreading (#434)",
-    },
-    Pending {
-        file: COMPOUND,
-        opening: "export operator iadd_<L, R>(var lhs: L, rhs: R)",
-        reason: "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: COMPOUND,
-        opening: "struct Money { pence: i64 }",
-        reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "const fn tally(words: list<str>, step: i64) -> str {",
-        reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "enum Mode { fast, exact }",
-        reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
-        reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     },
     Pending {
         file: COLLECTION_OPS,

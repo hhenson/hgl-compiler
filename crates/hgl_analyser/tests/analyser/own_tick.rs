@@ -173,7 +173,7 @@ fn what_is_no_endpoint_in_a_nodes_own_result_is_refused() {
         "        let held = valid(out.whole)\n",
         "        let all = all_valid(out.whole)\n",
         "        let size = all_valid(out.size)\n",
-        "        let part = valid(out.whole.bid)\n",
+        "        let leaf = valid(out.whole.bid)\n",
         "        let active = is_active(out.size)\n",
         "    }\n",
         "}\n",

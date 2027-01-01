@@ -234,16 +234,22 @@ fn trial_request(
                 (&arguments, values),
             )
         }
-        DeclarationKind::Operator => materialize_operator(
-            typer,
-            check.at,
-            OperatorRef {
-                module: check.callee.0,
-                declaration: check.callee.1,
-            },
-            signature,
-            &arguments,
-        ),
+        DeclarationKind::Operator => {
+            fit_operator_values(typer, (callee_decl, signature), &mut arguments, waiting);
+            if failed(typer) {
+                return Vec::new();
+            }
+            materialize_operator(
+                typer,
+                check.at,
+                OperatorRef {
+                    module: check.callee.0,
+                    declaration: check.callee.1,
+                },
+                signature,
+                &arguments,
+            )
+        }
         _ => Judged::default(),
     };
     // GEN-8a.3, ERR-9: only admitted, closed arguments can expose a
@@ -365,9 +371,9 @@ fn resolve_arguments(
 /// GEN-13a, EXPR-5: reads each value given to a plain parameter of `callee`
 /// in the type of its places in the signature, as a call does, and holds it
 /// to every one of them. One whose places wait for an open `_` has its own
-/// type. Returns each value of a function whose place names a parameter that
-/// the request leaves out, with its slot: it is read when that one is known
-/// ([`with_defaults`]).
+/// type. Returns each value whose place names a parameter that the request
+/// leaves out, with its slot: it is read when that one is known
+/// ([`with_defaults`], [`fit_operator_values`]).
 fn place_values(
     typer: &mut Typer<'_>,
     check: &crate::types::InstantiationCheck,
@@ -401,8 +407,7 @@ fn place_values(
             .map(|ty| substitute_within(ty, &map))
             .collect();
         // GEN-3c, GEN-2d: `requires` or a default can still give the type.
-        if callee.kind != DeclarationKind::Operator
-            && !matches!(constant.value, ConstantValue::Unknown)
+        if !matches!(constant.value, ConstantValue::Unknown)
             && types.iter().any(|ty| mentions(ty, &omitted))
         {
             waiting.push((slot, program.operand_use(check.owner, entry).retain()));
@@ -432,6 +437,89 @@ fn place_values(
         }
     }
     waiting
+}
+
+/// GEN-3c, GEN-13a, EXPR-5: reads each of `waiting`, values that a request of
+/// the operator `callee` writes, in the type that its `requires` gives its
+/// place, and puts it in `arguments`. One that nothing there types has its own.
+fn fit_operator_values(
+    typer: &mut Typer<'_>,
+    (callee, signature): (&Declaration, &Signature),
+    arguments: &mut [Argument],
+    waiting: Vec<(usize, SourceUse)>,
+) {
+    if waiting.is_empty() {
+        return;
+    }
+    let Closed {
+        fixed,
+        mut type_packs,
+    } = Closed::written(signature, arguments);
+    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.contains(&Type::Unknown));
+    let mut held = Vec::new();
+    let mut found: Vec<_> = (signature.generics.iter().enumerate())
+        .map(|(index, generic)| {
+            let (_, given) = fixed.iter().find(|(at, _)| *at == generic.at)?;
+            if is_resolved_argument(given) || waiting.iter().any(|(slot, _)| *slot == index) {
+                return Some(given.clone());
+            }
+            held.push(generic.at);
+            None
+        })
+        .collect();
+    let mut values = DependentValues {
+        callee: callee.name.as_str().into(),
+        supplied: waiting.clone(),
+    };
+    let packs = (type_packs.as_slice(), held.as_slice());
+    if !typer.fit_by_requirement(callee, signature, packs, &mut found, &mut values) {
+        return;
+    }
+    read_unfitted(typer, (&callee.name, signature), &waiting, &mut found);
+    for (slot, argument) in signature.written_generics().into_iter().zip(arguments) {
+        if waiting.iter().any(|(given, _)| *given == slot)
+            && let Some(value) = &found[slot]
+        {
+            argument.clone_from(value);
+        }
+    }
+}
+
+/// ERR-9, GEN-8: reads each of `written` that has no value in `found` yet, in
+/// the type of its place as far as that is known and in its own otherwise. One
+/// that is no constant, or whose evaluation fails, is reported.
+fn read_unfitted(
+    typer: &mut Typer<'_>,
+    (callee, signature): (&str, &Signature),
+    written: &[(usize, SourceUse)],
+    found: &mut [Option<Argument>],
+) {
+    let own: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .collect();
+    for (slot, source) in written {
+        let Some(Argument::Constant(constant)) = &found[*slot] else {
+            continue;
+        };
+        if crate::constant::worked_out(&constant.value) {
+            continue;
+        }
+        let expected = callable_value_patterns(typer.env.program, signature, *slot)
+            .iter()
+            .map(|ty| generic_value_place(ty, &own, found))
+            .find(whole);
+        let place = format!("`{}` of `{callee}`", signature.generics[*slot].name);
+        let text = constant.text.clone();
+        let value = typer.resolve_deferred_constant(
+            source.at(),
+            Some(source.view()),
+            expected.as_ref(),
+            Some(&place),
+        );
+        found[*slot] = Some(Argument::Constant(Constant { text, value }));
+    }
 }
 
 /// True when `ty` is fully concrete and can identify a lowered instance:
@@ -640,9 +728,13 @@ fn with_defaults(
     if left_out {
         let reported = typer.results.diagnostics.len();
         let given = (&[][..], type_packs);
+        let (name, written) = (values.callee.clone(), values.supplied.clone());
         took_default = !typer
             .complete_function_bindings(at, callee, signature, given, &mut found, Some(values))
             .is_empty();
+        if typer.results.diagnostics.len() == reported {
+            read_unfitted(typer, (&name, signature), &written, &mut found);
+        }
         if typer.results.diagnostics.len() > reported {
             return None;
         }

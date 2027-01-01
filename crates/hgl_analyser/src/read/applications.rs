@@ -1750,7 +1750,18 @@ impl Reader<'_> {
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
-        self.evaluate_deferred(deferred, places, held.as_ref(), &mut bound, &mut arguments);
+        // GEN-3c, GEN-13a: what an `instantiate` leaves out can still be
+        // given by the `requires` of its callable, once that is read.
+        let omitted: Vec<_> = (slots.iter().zip(&given.parameters))
+            .filter(|(slot, (_, kind))| {
+                self.has_signature(target)
+                    && *kind != Kind::Pack
+                    && bound.get(**slot).is_some_and(Option::is_none)
+            })
+            .filter_map(|(slot, _)| places.get(*slot).copied())
+            .collect();
+        let known = (places.as_slice(), omitted.as_slice());
+        self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
     }
 
@@ -1818,7 +1829,7 @@ impl Reader<'_> {
     fn evaluate_deferred(
         &mut self,
         mut pending: Vec<DeferredConstant>,
-        places: &[Location],
+        (places, omitted): (&[Location], &[Location]),
         held: Option<&HeldPack>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
@@ -1840,12 +1851,18 @@ impl Reader<'_> {
                     next.push(item);
                     continue;
                 }
-                self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                self.evaluate_deferred_constant(item, (places, omitted), held, bound, arguments);
                 progressed = true;
             }
             if next.is_empty() || !progressed {
                 for item in next {
-                    self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                    self.evaluate_deferred_constant(
+                        item,
+                        (places, omitted),
+                        held,
+                        bound,
+                        arguments,
+                    );
                 }
                 break;
             }
@@ -1854,11 +1871,13 @@ impl Reader<'_> {
     }
 
     /// Evaluates one deferred dependent value argument using all currently
-    /// resolved arguments in `bound` (GEN-8, GEN-13, EXPR-5).
+    /// resolved arguments in `bound` (GEN-8, GEN-13, EXPR-5). One that fails
+    /// in its own type, where a parameter in `omitted` can still give it
+    /// another, is left to the check of the request.
     fn evaluate_deferred_constant(
         &mut self,
         item: DeferredConstant,
-        places: &[Location],
+        (places, omitted): (&[Location], &[Location]),
         held: Option<&HeldPack>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
@@ -1872,7 +1891,21 @@ impl Reader<'_> {
                     .value;
                 Constant { text, value }
             }
-            None => self.constant(item.node, expected.as_ref(), item.place.as_deref()),
+            None => {
+                let read = self.typed_constant(item.node, expected.as_ref());
+                let waits = read.as_ref().is_ok_and(Typed::evaluation_failed)
+                    && (omitted.iter()).any(|at| type_mentions_location(&item.raw_type, *at));
+                let constant = if waits {
+                    Constant {
+                        text: self.text(item.node),
+                        value: ConstantValue::Unevaluated,
+                    }
+                } else {
+                    self.held(item.node, read, expected.as_ref(), item.place.as_deref())
+                };
+                self.note_values_in(item.node);
+                constant
+            }
         };
         let result = Argument::Constant(evaluated);
         arguments[item.argument_index] = result.clone();
@@ -2031,16 +2064,6 @@ impl Reader<'_> {
     }
 
     // ---- Constants ----
-
-    /// The constant expression `node`, read as a value of `expected`,
-    /// the type its place expects (EXPR-5); `None` where that is not
-    /// known. `place` names the place for a report: `` `X` of `Box` ``.
-    fn constant(&mut self, node: Use, expected: Option<&Type>, place: Option<&str>) -> Constant {
-        let read = self.typed_constant(node, expected);
-        let constant = self.held(node, read, expected, place);
-        self.note_values_in(node);
-        constant
-    }
 
     /// What the constant expression `node` reads as, nothing yet held
     /// to its place's type (`crate::constant`).

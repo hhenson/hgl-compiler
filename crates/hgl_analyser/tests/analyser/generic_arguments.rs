@@ -1031,6 +1031,32 @@ instantiate marked<1>
 instantiate marked<"bad"> #! type/type.mismatch EXPR-5
 const fn real<N, T>() -> Held<T, N>? requires T == f64 => null
 instantiate real<9223372036854775807 + 1>
+const fn marked_real<const N: T, T>() -> i64 requires T == f64 => 1
+instantiate marked_real<9223372036854775807 + 1>
+instantiate marked<9223372036854775807 + 1> #! type/constant.failure GEN-8
+"#,
+    );
+}
+
+/// GEN-3c, GEN-13a, EXPR-5: so does one of an operator, whose own `requires`
+/// gives the type (#4170).
+#[test]
+fn an_operators_instantiated_value_fits_a_place_typed_by_its_requires() {
+    placed(
+        r#"operator made<N, T>() -> Held<T, N>? requires T == i64
+impl const fn made<N, T>() -> Held<T, N>? requires T == i64 => null
+instantiate made<1>
+instantiate made<"bad"> #! type/type.mismatch EXPR-5
+operator marked<const N: T, T>() -> i64 requires T == i64
+impl const fn marked<const N: T, T>() -> i64 requires T == i64 => 1
+instantiate marked<1>
+instantiate marked<"bad"> #! type/type.mismatch EXPR-5
+operator real<N, T>() -> Held<T, N>? requires T == f64
+impl const fn real<N, T>() -> Held<T, N>? requires T == f64 => null
+instantiate real<9223372036854775807 + 1>
+operator marked_real<const N: T, T>() -> i64 requires T == f64
+impl const fn marked_real<const N: T, T>() -> i64 requires T == f64 => 1
+instantiate marked_real<9223372036854775807 + 1>
 "#,
     );
 }

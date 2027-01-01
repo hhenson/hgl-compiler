@@ -1271,7 +1271,16 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
         }
         return lost;
     }
-    return data.valid() ? had_value(data, now, empty) : std::nullopt;
+    if (!data.valid()) {
+        // TIME-3, ERR-8: an empty forwarding endpoint alone supplies no
+        // evidence of a withdrawal after an unrelated failure.
+        const auto source = input.bound_output();
+        if (source.bound() && source.forwarding()) {
+            return false;
+        }
+        return std::nullopt;
+    }
+    return had_value(data, now, empty);
 }
 
 } // namespace hglrt
