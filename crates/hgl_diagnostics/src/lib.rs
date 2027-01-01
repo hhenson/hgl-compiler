@@ -290,6 +290,9 @@ pub struct Diagnostics {
     // GEN-16i can defer a whole module's warnings together. Keep the
     // vector for publication order and index only unpublished warnings.
     pending_keys: HashSet<(Location, Code)>,
+    // How many reports `emit` has compared with a new one.
+    #[cfg(test)]
+    compared: usize,
 }
 
 impl Diagnostics {
@@ -344,7 +347,14 @@ impl Diagnostics {
             .said
             .entry((diagnostic.primary, diagnostic.code.clone()))
             .or_default();
-        if alike.iter().any(|&index| self.items[index] == diagnostic) {
+        let equal = alike
+            .iter()
+            .position(|&index| self.items[index] == diagnostic);
+        #[cfg(test)]
+        {
+            self.compared += equal.map_or(alike.len(), |at| at + 1);
+        }
+        if equal.is_some() {
             return false;
         }
         alike.push(self.items.len());
@@ -385,7 +395,11 @@ impl Diagnostics {
     fn forget(&mut self, diagnostic: &Diagnostic, index: usize) {
         let key = (diagnostic.primary, diagnostic.code.clone());
         if let Some(alike) = self.said.get_mut(&key) {
-            alike.retain(|&other| other != index);
+            // The places ascend, so the last report there is, which
+            // `truncate` takes out, is the last of them too.
+            if let Ok(at) = alike.binary_search(&index) {
+                alike.remove(at);
+            }
             if alike.is_empty() {
                 self.said.remove(&key);
             }
@@ -628,6 +642,69 @@ mod tests {
         assert!(diagnostics.emit(report(40)));
         assert!(diagnostics.emit(report(60)));
         indexed(&diagnostics);
+    }
+
+    /// ERR-9: the work of a batch told twice, and of a merge of two
+    /// applications' reports (UNIT-14), by the reports compared.
+    #[test]
+    fn a_repeated_report_is_compared_with_its_own_place_alone() {
+        const COUNT: usize = 1000;
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "x".repeat(COUNT)).unwrap();
+        let batch: Vec<_> = (0..COUNT as u32)
+            .map(|start| sample(file, start, Severity::Warning))
+            .collect();
+        let mut diagnostics = Diagnostics::new();
+        let publish = |diagnostics: &mut Diagnostics| {
+            for warning in &batch {
+                diagnostics.defer_warning(warning.clone());
+            }
+            diagnostics.compared = 0;
+            diagnostics.publish_warnings();
+            diagnostics.compared
+        };
+        assert_eq!(publish(&mut diagnostics), 0);
+        assert_eq!(publish(&mut diagnostics), COUNT);
+        // A search of the whole list, `as_slice().contains(report)`, stops
+        // at the equal report: 1 + 2 + ... + COUNT comparisons.
+        let searched: usize = (batch.iter())
+            .map(|report| {
+                let found = diagnostics
+                    .as_slice()
+                    .iter()
+                    .position(|item| item == report);
+                found.expect("it is there") + 1
+            })
+            .sum();
+        assert_eq!(searched, COUNT * (COUNT + 1) / 2);
+
+        // Another application has each report with another note. A caller
+        // that searched first would compare each with all there are.
+        let noted = batch
+            .iter()
+            .map(|report| report.clone().with_note("another"));
+        diagnostics.compared = 0;
+        diagnostics.extend(noted);
+        assert_eq!(diagnostics.compared, COUNT);
+        assert_eq!(diagnostics.len(), 2 * COUNT);
+    }
+
+    /// Reports of one place and code are taken back from the last.
+    #[test]
+    fn reports_of_one_place_are_taken_back() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abc").unwrap();
+        let report = |note: u32| sample(file, 0, Severity::Error).with_note(note.to_string());
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.extend((0..10).map(report));
+        diagnostics.truncate(4);
+        assert!(!diagnostics.emit(report(3)));
+        assert!(diagnostics.emit(report(4)));
+        assert_eq!(diagnostics.remove(1), report(1));
+        assert!(!diagnostics.emit(report(4)));
+        assert!(diagnostics.emit(report(1)));
+        diagnostics.truncate(0);
+        assert!(diagnostics.said.is_empty());
     }
 
     /// What a sink takes over from another keeps its kind: a report is there
