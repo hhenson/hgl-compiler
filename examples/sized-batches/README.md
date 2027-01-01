@@ -78,6 +78,9 @@ missing or of any length, and are totalled too.
 - `route_primary_pair` relays the selected readings pack entry. Switching
   to a quiet backup publishes its held readings and removes positions it
   does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).
+- `side_reading` updates or withdraws one side of a pair, by a position that it
+  is given as it runs. The other side keeps its reading ([TYPE-16d][types],
+  [TYPE-16f][types]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
@@ -171,8 +174,8 @@ than three readings, has no span in the table, and the call is rejected
 ```hgl
 /** The smoothing span for a batch of one, two or three readings (GEN-3c, EXPR-7). */
 const fn smoothing_span<const N: i64, const Span: i64, ...Ts>(batches: ...Ts) -> i64
-    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3}
-        && Span == [1, 5, 20][N - 1] => Span
+    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3} && Span == [1, 5, 20][N - 1]
+    => Span
 
 test the_batch_width_selects_its_smoothing_span {
     let pair: list<f64, 2> = [2.0, 5.0]
@@ -519,6 +522,7 @@ of another size is rejected ([GEN-2d][generics], [GEN-8][generics]).
 ```hgl
 /** One slot's readings: by default, as many as the venues send (GEN-2d). */
 struct SlotReadings<const N: i64 = readings_for(VENUES)> { values: list<f64, N> }
+
 const fn slot_mean(slot: SlotReadings) -> f64 => mean(slot.values)
 
 test a_slot_holds_the_readings_of_every_venue {
