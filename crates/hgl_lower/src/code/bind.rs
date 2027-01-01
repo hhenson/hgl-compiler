@@ -53,6 +53,12 @@ pub trait Reads {
         None
     }
 
+    /// FN-7, CTRL-5. What a hook's expression does that stays typed as a
+    /// statement, an if arm's tail among them.
+    fn effect_plan(&self, _: &Expr) -> Option<super::StatementKind> {
+        None
+    }
+
     /// TIME-1. An input read gives a new value.
     fn input(&self, local: LocalId) -> bool;
 
