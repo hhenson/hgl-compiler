@@ -11,15 +11,16 @@
 
 #include <array>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace hglrt::testing::detail {
 
-/// What each cell of a trace of a nullable collection publishes (TST-9): a null,
-/// after which nothing is held, and otherwise what the collection's own cell
-/// does from what the earlier cells left.
+/// What each cell of a trace of a nullable collection, or of one of an abstract
+/// struct, publishes (TST-9): a null, after which nothing is held, and otherwise
+/// what the payload's own cell does from what the earlier cells left.
 template <class V>
 class NullablePublisher {
   public:
@@ -63,5 +64,10 @@ class Publisher<std::optional<list<V>>> : public NullablePublisher<list<V>> {};
 
 template <class V, std::size_t N>
 class Publisher<std::optional<std::array<V, N>>> : public NullablePublisher<std::array<V, N>> {};
+
+/// An abstract struct's, whose declared fields can be collections too (TIME-9a).
+template <abstract_value V>
+    requires(!std::is_same_v<delta_t<V>, V>)
+class Publisher<std::optional<V>> : public NullablePublisher<V> {};
 
 } // namespace hglrt::testing::detail

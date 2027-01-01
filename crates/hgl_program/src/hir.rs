@@ -1829,7 +1829,8 @@ pub struct ContextualArgument {
     pub last: bool,
     /// True where a block with state is among the arguments of the same call:
     /// each argument is then read in its place alone, in written order, and
-    /// keeps no reading made before that (CTRL-10).
+    /// keeps no reading made before that (CTRL-10). So is one that took its
+    /// type from a struct that a later field can still widen (GEN-2e).
     pub ordered: bool,
 }
 

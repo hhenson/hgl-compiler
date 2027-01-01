@@ -120,6 +120,97 @@ test failures {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
+/// MAP-2, MAP-5, MAP-8, MAP-10: over a set, with `keys`, with `.left` and over three
+/// dictionaries, with structs, tuples, fixed lists and collections as entries, results
+/// and shared inputs, and of a function with no result. The test `map_forms_on_the_sdk`
+/// of `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn map_forms_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/map_forms.hgl"),
+        include_str!("../../../tests/goldens/map_forms.txt"),
+    );
+}
+
+/// MAP-6, MAP-7, MAP-9, MAP-10, TYPE-16: over lists that grow and shrink, with state by
+/// position, the position, a shared input and each join. The test `map_lists_on_the_sdk`
+/// of `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn maps_over_lists_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/map_lists.hgl"),
+        include_str!("../../../tests/goldens/map_lists.txt"),
+    );
+}
+
+/// The other places of these forms: what a member gives on as it is, a captured struct and
+/// a literal set of keys (FN-14), in a branch and in a member, and a graph that fails as it
+/// is built and gives such a dictionary (ERR-17).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn map_forms_compile_in_the_other_places() {
+    let source = "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn same(x: i64) -> i64 => x
+fn same_quote(q: Quote) -> Quote => q
+fn same_pair(xs: list<i64, 2>) -> list<i64, 2> => xs
+fn same_set(xs: set<i64>) -> set<i64> => xs
+fn the_book(x: i64, book: dict<str, i64>) -> dict<str, i64> => book
+fn seen(x: i64) -> set<i64> { when { return {x, x + 1} } }
+fn pair(x: i64) -> list<i64, 2> { when { return [x, x * 2] } }
+fn size(xs: set<i64>) -> i64 { when { return len(xs) } }
+fn entries(xs: dict<str, i64>) -> i64 { when { return len(xs) } }
+fn total(xs: dict<i64, i64>) -> i64 {
+    when {
+        var sum = 0
+        for k, x in xs { sum += x }
+        return sum
+    }
+}
+const fn zero() -> i64 => 0
+const fn bad() -> i64 => 1 // zero()
+fn shifted(x: i64, const by: i64 = bad()) -> set<i64> => seen(x + by)
+
+fn quotes(xs: dict<str, Quote>) -> dict<str, Quote> => map(same_quote, xs)
+fn swapped(xs: dict<str, Quote>, q: Quote) -> dict<str, Quote> =>
+    map(fn(own: Quote) => Quote(bid: own.ask, ask: q.bid), xs)
+fn seconds(xs: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(both: list<i64, 2>) => both[1], map(same_pair, map(pair, xs)))
+fn sets(xs: dict<str, i64>) -> dict<str, i64> => map(size, map(same_set, map(seen, xs)))
+fn books(xs: dict<str, i64>, book: dict<str, i64>) -> dict<str, i64> =>
+    map(entries, map(the_book, xs, book))
+fn only_a(xs: dict<str, i64>) -> dict<str, i64> => map{keys: {\"a\",}}(same, xs)
+fn in_a_member(xs: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => total(map(same, seen(x))), xs)
+fn in_a_branch(on: bool, x: i64) -> i64 => if on { total(map(same, seen(x))) } else { x }
+fn broken(xs: dict<str, i64>) -> dict<str, i64> => map(size, map(shifted, xs))
+
+test given_on {
+    assert eval quotes([{\"a\": Quote(bid: 1, ask: 2)}]) == [{\"a\": Quote(bid: 1, ask: 2)}]
+    assert eval swapped([{\"a\": Quote(bid: 1, ask: 2)}], [Quote(bid: 5, ask: 6)])
+        == [{\"a\": Quote(bid: 2, ask: 5)}]
+    assert eval seconds([{\"a\": 4}, {\"a\": 5}]) == [{\"a\": 8}, {\"a\": 10}]
+    assert eval sets([{\"a\": 4}]) == [{\"a\": 2}]
+    assert eval books([{\"a\": 4}, _], [{\"x\": 1}, delta<dict<str, i64>>(updated: {\"y\": 2})])
+        == [{\"a\": 1}, {\"a\": 2}]
+}
+test places {
+    assert eval only_a([{\"a\": 1, \"b\": 2}]) == [{\"a\": 1}]
+    assert eval in_a_member([{\"a\": 1}, {\"a\": 4}]) == [{\"a\": 3}, {\"a\": 9}]
+    assert eval in_a_branch([true, false, true], [1, 7, _]) == [3, 7, 15]
+}
+test failures {
+    assert raises(\"numeric.division_by_zero\") { eval broken([{:}]) }
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
 /// MAP-7, TIME-3: of a thousand members a cycle evaluates those that have something new:
 /// one for one changed key, all for what they share, and none where neither ticks.
 #[test]
@@ -182,6 +273,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
     for name in [
         "one_skew_moves_every_instrument",
+        "an_instrument_without_a_skew_keeps_its_mid",
         "each_request_has_the_next_number",
     ] {
         let test = format!("test examples.pricing::{name}\n");

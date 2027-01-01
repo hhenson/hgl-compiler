@@ -254,7 +254,7 @@ fn sides<'a, K: Key, V: Stored>(turn: &Turn<'a, K, V>, below: Option<&'a Level<V
 }
 
 /// Both sides have a value, and had one before this cycle where the step had started.
-const BOTH_VALID: u8 = (1 << (2 * MOST_SPLITS)) - 1;
+const BOTH_VALID: u8 = u8::MAX >> (8 - 2 * MOST_SPLITS);
 
 /// The record of the host.
 pub(crate) struct Host<K: Key, V: Stored> {

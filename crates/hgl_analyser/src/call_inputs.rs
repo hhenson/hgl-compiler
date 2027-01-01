@@ -496,8 +496,47 @@ pub fn keyed_map_call<'e>(
         // native candidate and its dependent pack slots are recorded.
         return Some(Err(KeyedMapProblem::DeferredFunction(callback.value.at)));
     }
-    let (signature, callback, target) =
-        native_collection_callback(program, callee, arguments, "map")?;
+    let found = native_collection_callback(program, callee, arguments, "map")?;
+    bound_map(program, value, found, false)
+}
+
+/// MAP-2, MAP-7: the same for a call of core's own map over lists of a fixed size. Core
+/// writes that in HGL, so a target can run its body. One that does not write all of it
+/// finds here what the body gives each position. `None` too where the callback cannot be
+/// bound here: the body says so.
+pub fn fixed_map_call<'e>(program: &Program, value: &'e Expr) -> Option<KeyedMap<'e>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let found = collection_callback(program, (module, declaration), arguments, "map")?;
+    bound_map(program, value, found, true)?.ok()
+}
+
+/// Binds the call `value` of a candidate of `map`, whose signature, callback and callback's
+/// target are `found`. `fixed` says whether it splits lists of a fixed size, or what comes
+/// and goes.
+fn bound_map<'e>(
+    program: &Program,
+    value: &'e Expr,
+    (signature, callback, target): (&Signature, &'e Expr, &'e Callee),
+    fixed: bool,
+) -> Option<Result<KeyedMap<'e>, KeyedMapProblem>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
     let position = |name: &str| {
         signature
             .parameters
@@ -564,13 +603,9 @@ pub fn keyed_map_call<'e>(
     let has_result = signature.result.is_some();
     let (key, result) = match (&value.ty, keys_parameter) {
         (Type::Dict { key, value }, Some(_)) if has_result => (Some(key.as_ref()), value.as_ref()),
-        (
-            Type::List {
-                element,
-                size: None,
-            },
-            None,
-        ) if has_result => (None, element.as_ref()),
+        (Type::List { element, size }, None) if has_result && size.is_some() == fixed => {
+            (None, element.as_ref())
+        }
         (none, Some(_)) if !has_result => {
             let key = bindings.iter().find_map(|binding| {
                 let item = binding.item;
@@ -638,14 +673,10 @@ pub fn keyed_map_call<'e>(
                     of_set = set_member(ty, key);
                     of_set.as_ref()
                 }
-                // MAP-6: a growing list is split by position.
-                (
-                    Type::List {
-                        element,
-                        size: None,
-                    },
-                    None,
-                ) => Some(element.as_ref()),
+                // MAP-6, MAP-7: a list is split by position.
+                (Type::List { element, size }, None) if size.is_some() == fixed => {
+                    Some(element.as_ref())
+                }
                 _ => None,
             };
             // MAP-2: "A parameter of `T?` also takes a `T` whole, and

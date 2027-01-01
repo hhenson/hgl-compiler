@@ -17,6 +17,22 @@ fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
     when { return reading }
 }
 
+/** One reading that a window `T` took in, with the sensor that sent it (GEN-1a, TYPE-16). */
+struct Arrival<T> {
+    sensor: str
+    reading: delta<T>
+}
+
+/** Whether the arrival is above `limit`. */
+const fn is_above(arrival: Arrival<rolling_window<f64, 3, 2>>, limit: f64) -> bool =>
+    arrival.reading > limit
+
+test an_arrival_is_one_reading {
+    let arrival = Arrival<rolling_window<f64, 3, 2>>(sensor: "hall", reading: 21.5)
+    assert arrival.reading == 21.5
+    assert is_above(arrival, limit: 20.0)
+}
+
 /** Keep the first reading as a baseline (TIME-9, END-6). */
 fn baseline(reading: i64) -> rolling_window<i64, 2> {
     inject out

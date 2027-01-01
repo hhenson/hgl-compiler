@@ -46,11 +46,38 @@ pub(super) fn cpp_type(program: &Program, ty: &Type) -> Option<String> {
 pub(super) struct Declaring<'a> {
     /// The reflected type identities the layout forwards (TYPE-18).
     pub(super) queries: &'a [ConstantValue],
-    /// True in the struct's delta, whose template is given an argument that
-    /// holds an atomic as `hglrt::applied` (`composites::layouts`), and
-    /// so names the value of a parameter as `hglrt::held_t` of it. The
-    /// struct's value is given the C++ type of the value alone.
-    pub(super) delta: bool,
+    /// True where the template can be given an argument whose C++ type is
+    /// no type of a value, and so names the value of a parameter as
+    /// `hglrt::held_t` of it (`composites::layouts`): in the struct's
+    /// delta, `hglrt::applied` for one that holds an atomic, and in either
+    /// layout of a struct with a parameter under `delta<...>`,
+    /// `hglrt::windowed` for one that holds a window. Any other struct's
+    /// value is given the C++ type of the value alone.
+    pub(super) held: bool,
+}
+
+/// A generic struct's type parameter `T`, or one member `Ts[0]` of its type
+/// pack (GEN-17), as its C++ template names the argument it is given: `T_`, or
+/// `hglrt::member_t<0, Ts_...>`. `None` for any other type, and for a member
+/// whose key is no known position.
+pub(super) fn template_argument(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Parameter { name, .. } => Some(names::template_parameter(name)),
+        Type::PackMember {
+            name,
+            key,
+            sequence: None,
+            ..
+        } => match key.value {
+            ConstantValue::Int(position) => Some(format!(
+                "::{}::member_t<{position}, {}...>",
+                runtime::NAMESPACE,
+                names::template_parameter(name)
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// [`cpp_type`], where `within` is present when `ty` is written inside the
@@ -187,9 +214,10 @@ pub(super) fn cpp_type_in_with(
         Type::Set(_) | Type::Dict { .. } | Type::Delta(_) | Type::Atomic(_) => {
             composites::composite_type(program, ty, within, keeps)?
         }
-        Type::Parameter { name, .. } => {
-            let parameter = names::template_parameter(name);
-            if within?.delta {
+        Type::Parameter { .. } | Type::PackMember { .. } => {
+            let held = within?.held;
+            let parameter = template_argument(ty)?;
+            if held {
                 format!("::{}::held_t<{parameter}>", runtime::NAMESPACE)
             } else {
                 parameter
