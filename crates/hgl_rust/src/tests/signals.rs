@@ -2,7 +2,10 @@
 //! (`graphs::reads`, `graphs::structs`). The driver's `generated::signals` compiles and
 //! runs a program of them.
 
-use crate::tests::module;
+use hgl_diagnostics::Diagnostics;
+
+use crate::tests::{lowered, module};
+use crate::transpile;
 
 /// Two nodes with a `signal`, and `source` after them.
 fn written(source: &str) -> (String, Vec<String>) {
@@ -157,4 +160,75 @@ fn watched(x: i64) -> bool {
         &text,
         &[".or_null()", "crate::watch(wiring, default_arg_0)"],
     );
+}
+
+/// TYPE-12, TYPE-14, ERR-12, ERR-15, IDX-8: core's own cases of these forms, each with no
+/// refusal. The driver's `core_cases_that_pass` runs those that are listed.
+#[test]
+fn cores_cases_are_written() {
+    macro_rules! parts {
+        ($($name:literal),* $(,)?) => {
+            [$((
+                concat!($name, ".hgl"),
+                include_str!(concat!(
+                    "../../../../spec/hgl_core/tests/conformance/runtime/",
+                    $name,
+                    ".hgl"
+                )),
+            )),*]
+        };
+    }
+    const CASES: [&str; 25] = [
+        "a_bound_outcome_can_feed_both_readers",
+        "a_branch_uses_the_present_and_retained_payload",
+        "a_date_property_ticks_with_its_input",
+        "a_later_probe_finds_no_withdrawn_null",
+        "a_later_probe_finds_no_withdrawn_price",
+        "a_named_nullable_price_loses_validity_once",
+        "a_null_is_a_valid_price_input_but_a_withdrawal_is_not",
+        "a_nullable_graph_return_loses_validity_once",
+        "a_signal_configuration_observes_a_selected_false",
+        "a_signal_counts_the_selected_prices",
+        "a_silent_cycle_reads_null",
+        "a_withdrawn_nullable_equals_null",
+        "a_wrapper_gives_a_signal_its_connection",
+        "invalidation_clears_the_projected_payload",
+        "null_and_number",
+        "nullable_is_whole",
+        "optional_configurations",
+        "optional_parameters",
+        "packed_connections",
+        "required_configurations",
+        "required_parameters",
+        "silent_cycles_publish_nothing",
+        "temporal_if_reads_the_narrowed_input",
+        "the_nullable_reader_tracks_the_saved_outcome",
+        "a_pack_of_signals_left_empty",
+    ];
+    let files = parts![
+        "date_properties",
+        "nullable_branches",
+        "nullable_comparisons",
+        "price_results",
+        "price_withdrawal",
+        "signal_choices",
+        "signal_forms",
+        "signal_traces",
+    ];
+    let output = lowered(&files, |lowered| {
+        transpile(lowered, &mut Diagnostics::new())
+    });
+    let case = |name: &str| {
+        let name = format!("conformance.runtime::{name}");
+        let mut tests = output.tests.iter();
+        tests.find(|test| test.identity() == name).unwrap()
+    };
+    let refused: Vec<_> = CASES
+        .iter()
+        .filter_map(|name| {
+            let report = case(name).blocked.as_ref()?;
+            Some(format!("{name}: {}", report.message))
+        })
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
