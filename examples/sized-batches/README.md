@@ -37,6 +37,8 @@ missing or of any length, and are totalled too.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]). `with_reserve<f64>` is a generic one.
+- The same computed size as a struct's default, so that the bare type
+  `SlotReadings` holds one slot's readings ([GEN-2d][generics]).
 - The requested size of `flat_prices(1)` determines the unit of the
   price ([GEN-5c][generics], [GEN-5j][generics]).
 - `raised_mean` takes no pair. That excludes the candidate for pairs, so
@@ -476,6 +478,21 @@ test a_batch_size_is_computed_from_the_venues {
     assert mean(reserved) == 2.5
     let backup = backup_batch(quiet, 1.0)
     assert backup[3] == 1.0
+}
+```
+
+`SlotReadings` takes the same computed size as its default. The bare type in
+`slot_mean` holds four readings, two from each of the two venues, and a slot
+of another size is rejected ([GEN-2d][generics], [GEN-8][generics]).
+
+```hgl
+/** One slot's readings: by default, as many as the venues send (GEN-2d). */
+struct SlotReadings<const N: i64 = readings_for(VENUES)> { values: list<f64, N> }
+const fn slot_mean(slot: SlotReadings) -> f64 => mean(slot.values)
+
+test a_slot_holds_the_readings_of_every_venue {
+    assert slot_mean(SlotReadings(values: [1.0, 2.0, 3.0, 6.0])) == 3.0
+    assert slot_mean(SlotReadings(values: flat_batch<readings_for(VENUES)>(2.5))) == 2.5
 }
 ```
 

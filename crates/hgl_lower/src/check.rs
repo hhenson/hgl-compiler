@@ -1584,7 +1584,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
+            if value.ty != boolean || *test != of.tested_as(|id| code.locals[id].published()) {
                 return Err("invalid null test");
             }
         }
@@ -1634,15 +1634,8 @@ fn expression(
                     continue;
                 };
                 // UNIT-7. A default reads the locals of its own expression.
-                let locals: Vec<_> = (scoped.body.locals.iter())
-                    .map(|local| crate::nodes::Local {
-                        name: local.name.clone(),
-                        ty: local.ty.clone(),
-                        role: crate::nodes::Role::Plain,
-                    })
-                    .collect();
                 let scope = Code {
-                    locals: &locals,
+                    locals: &scoped.locals,
                     output: None,
                     // A block of a default may end its own evaluation.
                     gives: code.gives,

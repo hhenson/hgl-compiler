@@ -1386,9 +1386,6 @@ impl Family for Structs {
             ExprKind::ChildEndpoint { operation, child } if hook => {
                 let (view, _) = child_view(emitter, scope, child)?;
                 scope.acted = true;
-                if let Some(reported) = emitter.own_part_left(*operation, child) {
-                    return Some(reported);
-                }
                 let ty = child_type(emitter, scope, child);
                 Some(child_operation(
                     emitter, *operation, &view, &ty, child.at, false,

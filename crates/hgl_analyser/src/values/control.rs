@@ -286,7 +286,8 @@ impl<'a> Typer<'a> {
                 } else if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
-                    && typer.call_has_no_result(callee)
+                    && (typer.call_has_no_result(callee)
+                        || typer.deferred_without_result(callee, value.at))
                 {
                     Outcome::Nothing
                 } else {
@@ -2615,7 +2616,10 @@ impl<'a> Typer<'a> {
                             widened: false,
                         }
                     } else {
-                        self.expression(&written, Some(&of))
+                        // FN-7: a direct call in a label is no composition.
+                        self.with_position(Modes::COMPILE_TIME, true, |typer| {
+                            typer.expression(&written, Some(&of))
+                        })
                     };
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,

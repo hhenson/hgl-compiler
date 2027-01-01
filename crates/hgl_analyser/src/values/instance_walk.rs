@@ -1666,7 +1666,8 @@ impl InstanceWalk<'_> {
         let instance = declared.iter().copied().zip(made.generics.iter().cloned());
         let env = values::Env::new(program, unit, item, &signature, found)
             .with_test_candidates(made.test_candidates)
-            .with_arguments(instance.collect());
+            .with_arguments(instance.collect())
+            .with_type_packs(enclosing_packs);
         let mut typer = Typer::from_env(env, found.selecting, reports.diagnostics);
         let body_locals = unit
             .bodies

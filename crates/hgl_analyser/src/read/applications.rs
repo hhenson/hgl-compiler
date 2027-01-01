@@ -2632,6 +2632,12 @@ impl Reader<'_> {
             .iter()
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect();
+        // GEN-2d.8, TST-1: a default has the value its declaration gives it,
+        // whoever names the struct.
+        let declaring = &self.program.modules[module];
+        let view = crate::TestCandidateScope::of(self.program, declaring, declaration.test_only);
+        let apart = self.constants.apart_in(view);
+        let constants = apart.as_ref().unwrap_or(&self.constants);
         let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
@@ -2651,9 +2657,19 @@ impl Reader<'_> {
                     arguments: &[],
                     type_packs: &[],
                     present: &[],
-                    constants: &self.constants,
+                    constants,
                 };
-                crate::constant::read((owner, default), expected.as_ref(), &scope)
+                let used = (owner, default);
+                match crate::constant::read(used, expected.as_ref(), &scope) {
+                    // GEN-2d.8, GEN-8c: a default that a value function or an
+                    // `if` computes has one value, as an argument written so has.
+                    Err(Fault::NotConstant) => {
+                        crate::constant::computed(used, expected.as_ref(), &scope).and_then(
+                            |read| crate::constant::fit(read, expected.as_ref(), self.program),
+                        )
+                    }
+                    read => read,
+                }
             };
             let at = Location::new(file, body.origin(walk::own(body, default).at).span);
             // What is wrong with a default is reported where it is
@@ -2691,7 +2707,7 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             let rejected =
                 |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
-            let known = (self.program, &self.constants);
+            let known = (self.program, constants);
             let value =
                 if let Some(why) = crate::constant::default_failure(value, &given, known, None) {
                     self.diagnostics.emit(rejected(why));
@@ -2704,9 +2720,7 @@ impl Reader<'_> {
             // declared (`signatures`).
             let value = if !crate::constant::worked_out(&value)
                 && !crate::constant::has_deferred_type_query(&value)
-                && self
-                    .constants
-                    .reads_left_out(self.program, (owner, *default))
+                && constants.reads_left_out(self.program, (owner, *default))
             {
                 let by_application = walk::references(body, *default).any(|used| {
                     matches!(
