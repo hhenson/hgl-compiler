@@ -605,3 +605,24 @@ const fn dear() -> Truth<false> => quote<DEAR>()
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// TST-1, GEN-7: the type of an inherited field can hold a comparison that the
+/// module wrote beside one that a test wrote. Each keeps its own candidates.
+#[test]
+fn a_type_with_comparisons_of_two_declarations_settles_each_by_its_own() {
+    for field in ["B && ([N] == [\"a\"])", "([N] == [\"a\"]) && B"] {
+        let text = format!(
+            "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less
+abstract struct Base<const B: bool, const N: str> {{ x: Truth<({field})> }}
+test scoped {{
+    {EQUIVALENT}    struct Child<const S: str> : Base<([S] == [\"c\"]), S> {{}}
+    const fn other(child: Child<\"b\">) -> Truth<false> => child.x
+    const fn same(child: Child<\"a\">) -> Truth<true> => child.x
+    assert true
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}

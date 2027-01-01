@@ -10,8 +10,8 @@
 
 use super::{
     CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
-    fails_when_given, given_type, has_deferred_type_query, held_operand, needs_evaluation,
-    operator_calls, ordinary_type, parts, typed_operand,
+    fails_when_given, given_type, has_deferred_type_query, needs_evaluation, operator_calls,
+    ordinary_type, parts, typed_operand,
 };
 use crate::hir::BinaryOperator;
 use crate::program::Program;
@@ -66,17 +66,11 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
-/// For each comparison in `value` that is held with the types of its operands
-/// ([`with_type`](super::with_type)), the module whose test wrote it, if one did.
-fn typed_comparisons(value: &ConstantValue) -> impl Iterator<Item = Option<usize>> {
-    comparisons_in(value).filter_map(|operand| held_operand(operand).map(|(_, _, tests)| tests))
-}
-
 /// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
 pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
-    awaits_selection(value) || typed_comparisons(value).next().is_some()
+    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
 }
 
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
@@ -98,19 +92,16 @@ pub(crate) fn scalars_compared(
 /// with its comparisons of two scalars, or of two collections (OPS-2), worked
 /// out. A type is one in every view of the candidates (TST-1, UNIT-14): the
 /// ordinary one selects for the module's own code, and what a test declares
-/// changes no type of that. A collection's comparison that a test wrote is
-/// settled with the candidates of tests. `None` for a constant with no such
-/// comparison.
+/// changes no type of that. Each comparison of two collections that a test
+/// wrote is settled with the candidates of tests, beside any that the module
+/// wrote: an inherited field's type can hold both. `None` for a constant with
+/// no such comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
     if !awaits_instance(value) {
         return None;
     }
-    let constants = Constants::default();
-    let tests = typed_comparisons(value).flatten().next();
-    if let Some(module) = tests.and_then(|module| program.modules.get(module)) {
-        constants.see(crate::TestCandidateScope::of(program, module, true));
-    }
+    let constants = Constants::by_origin();
     Some(scalars_compared(value.clone(), program, &constants, select))
 }
 

@@ -820,6 +820,17 @@ fn compare(
     if typed.iter().any(Option::is_some) && operands.into_iter().any(symbolic) {
         return None;
     }
+    // TST-1: in a type, the declaration that wrote the comparison selects.
+    if constants.by_origin
+        && let Some((_, _, tests)) = super::held_operand(plain[0])
+    {
+        let view = tests
+            .and_then(|module| program.modules.get(module))
+            .and_then(|module| crate::TestCandidateScope::of(program, module, true));
+        if let Some(apart) = constants.apart_in(view) {
+            return compare(operator, plain, program, &apart, select);
+        }
+    }
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
         let absent = equality.then(|| opened(tested, program, constants))??;

@@ -166,6 +166,10 @@ pub(crate) use crate::program_tables::{
 pub(crate) struct Constants {
     /// TST-1, UNIT-14: a projection without a caller cannot select equality.
     defer_comparisons: bool,
+    /// TST-1, GEN-7: set while a type is settled, which can hold comparisons
+    /// of several declarations: each of two collections is then selected in
+    /// the view of the one that wrote it ([`with_type`]).
+    by_origin: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -217,6 +221,15 @@ impl Constants {
     pub(crate) fn unscoped() -> Self {
         Self {
             defer_comparisons: true,
+            ..Self::default()
+        }
+    }
+
+    /// What settles the comparisons in a type, each of two collections as the
+    /// declaration that wrote it sees the candidates (TST-1, GEN-7).
+    pub(crate) fn by_origin() -> Self {
+        Self {
+            by_origin: true,
             ..Self::default()
         }
     }
