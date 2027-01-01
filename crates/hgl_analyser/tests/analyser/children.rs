@@ -2503,7 +2503,7 @@ fn unguarded(d: ...i64) -> i64 {
         return v #! phase/payload.unguarded TIME-4
     }
 }
-fn part(d: ...Quote) -> i64 {
+fn sibling(d: ...Quote) -> i64 {
     when valid([]) {
         let v = d[0]
         if valid(v.bid) { return v.ask } #! phase/payload.unguarded TIME-1
