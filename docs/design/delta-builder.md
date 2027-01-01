@@ -18,7 +18,7 @@ A dictionary's entry that is a struct, a tuple or a fixed list is held by `Keyed
 A designation is two facts, kept apart (FN-16, TIME-10).
 
 - **Which input the result follows** is the node's state. Each write sets it in order, so the last one stands also where nothing is published. Two inputs can lead to one endpoint: writing the other one is a repeat to the reader, and a later rebinding of that input moves it.
-- **Which endpoint that is now** is what the builder holds and gives hgraph once. hgraph compares it with the designation the result held: a repeat of a live one publishes nothing, and the first write after the target expired does.
+- **Which endpoint that is now** is what the builder holds and gives hgraph once. It compares the last one with the designation the result held: a repeat gives hgraph no write, and the first write after a live target expired is one. A node that writes once has no builder, and hgraph makes the comparison.
 
 Where no handler wrote, the node refreshes the designation of the input it follows as the evaluation ends (`hglrt::after_eval`). A failure is passed on after both, so a captured part that fails ends with the designation it would have had.
 

@@ -248,10 +248,9 @@ bool fn_all_valid(const E& reference) {
 /// The evaluation of a node that can write its `ref` result more than once
 /// (TIME-7, END-5, FN-16). It stands for `out_` in the handlers, takes each
 /// designation and each clear in order, and gives hgraph the last of them once,
-/// when the handlers have ended or one has failed (ERR-8). hgraph then decides
-/// whether that is a change: a repeat of the live designation that the result
-/// held before publishes nothing, and the first write after the target expired
-/// does (TIME-10). Which input the result follows from here is the node's state.
+/// when the handlers have ended or one has failed (ERR-8). A repeat of the
+/// designation that the result held before gives hgraph no write, and the first
+/// write after a live target expired is one (TIME-10). Which input the result follows from here is the node's state.
 /// Each write sets it, a repeat too, so a later rebinding moves the result by
 /// the input written last.
 template <class O>
@@ -290,7 +289,9 @@ class ReferenceEvaluation {
     void run(F&& handlers) {
         detail::run_and_commit(*this, handlers, [this] {
             if (held_) {
-                output_.set(*held_);
+                if (!repeats(*held_)) {
+                    output_.set(*held_);
+                }
             } else if (cleared_ && fn_valid(output_)) {
                 fn_invalidate(output_);
             }
@@ -298,6 +299,20 @@ class ReferenceEvaluation {
     }
 
   private:
+    /// Whether the result holds `reference` already. An expired target compares
+    /// equal to none, so a copy is asked first whether it still holds one: the
+    /// loss is a change that the result has not published (TIME-10).
+    [[nodiscard]] bool repeats(const hgraph::TimeSeriesReference& reference) const {
+        if (!fn_valid(output_)) {
+            return false;
+        }
+        hgraph::TimeSeriesReference before = output_.value().template checked_as<hgraph::TimeSeriesReference>();
+        if (before.release_expired_peers()) {
+            return false;
+        }
+        return before == reference || (before.is_empty() && reference.is_empty());
+    }
+
     const O& output_;
     mutable std::optional<hgraph::TimeSeriesReference> held_;
     bool cleared_{};

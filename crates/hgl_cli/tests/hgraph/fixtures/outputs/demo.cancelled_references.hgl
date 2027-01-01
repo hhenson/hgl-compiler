@@ -1,6 +1,6 @@
 module demo.cancelled_references
 
-# eval-run: compiler, 29 tests: one net change of a `ref` result across writes, handlers and failures
+# eval-run: compiler, 39 tests: one net change of a `ref` result across writes, handlers and failures
 # TIME-7, TIME-9, TIME-10, FN-16, END-4 to END-6, END-10, ERR-8. `watch` exposes every
 # wake of a `ref` follower: true for a designation, false for its loss.
 fn watch(ref price: i64) -> bool { when valid([]) { return modified(price) } }
@@ -405,6 +405,146 @@ test the_selector_becomes_a_sample {
         [true, false, false, false, false]
 }
 
+# ---- One selector given both ways ----
+
+# 1 follows `live` and 2 samples `sampled`. 3 and 4 write `other` and then
+# return the first or the second, and 5 clears the result.
+fn route(cmd: i64, live: i64, ref sampled: i64, ref other: i64) -> ref i64 {
+    inject out
+    when modified(cmd) && valid([]) {
+        if cmd == 1 { return live }
+        if cmd == 2 { return sampled }
+        if cmd == 3 {
+            out = other
+            return live
+        }
+        if cmd == 4 {
+            out = other
+            return sampled
+        }
+        if cmd == 5 { invalidate(out) }
+    }
+}
+
+fn through(cmd: i64, on_b: bool, a: i64, b: i64) -> ref i64 {
+    let selected = pick(on_b, a, b)
+    return route(cmd, selected, selected, b)
+}
+
+fn through_price(cmd: i64, on_b: bool, a: i64, b: i64) -> i64 => copied(through(cmd, on_b, a, b))
+fn through_wakes(cmd: i64, on_b: bool, a: i64, b: i64) -> bool => watch(through(cmd, on_b, a, b))
+fn through_stamps(probe: i64, cmd: i64, on_b: bool, a: i64, b: i64) -> bool =>
+    stamped(probe, through(cmd, on_b, a, b))
+
+# Both inputs name A until the selector moves to B at 2.
+test one_selector_becomes_the_route_followed {
+    assert eval through_price([2, 3], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) == [7, _, 4, _, 5]
+    assert eval through_wakes([2, 3], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) == [true, _, true, _, _]
+    assert eval through_stamps([1, 2, 3, 4, 5], [2, 3], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) ==
+        [true, false, true, false, false]
+}
+
+test one_selector_becomes_a_sample {
+    assert eval through_price([1, 4], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) == [7, _, _, 8, _]
+    assert eval through_wakes([1, 4], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) == [true, _, _, _, _]
+    assert eval through_stamps([1, 2, 3, 4, 5], [1, 4], [false, _, true], [7, _, _, 8, _], [4, _, _, _, 5]) ==
+        [true, false, false, false, false]
+}
+
+# ---- Other readers and endpoints ----
+
+# Every wake of an ordinary reader: whether the price it reads ticked.
+fn woken(price: i64) -> bool { when valid([]) { return modified(price) } }
+fn reader_wakes(cmd: i64, bid: i64, ask: i64) -> bool => woken(twice(cmd, 1, bid, ask))
+
+# The ask ticks alone at 1, in the cycle of the repeat, and at 2. The bid
+# ticks at 3.
+test an_ordinary_reader_does_not_wake_for_the_designation_replaced {
+    assert eval reader_wakes([1, 21], [7, _, _, 9], [4, 5, 6, _]) == [true, _, _, true]
+}
+
+# The bid has no value until 2, and is designated all the same.
+test a_designation_of_an_input_without_a_value {
+    assert eval prices([1, 21], [_, _, 7], [4, 5, _]) == [_, _, 7]
+    assert eval wakes([1, 21], [_, _, 7], [4, 5, _]) == [true, _, _]
+}
+
+# The endpoint counts, not what it holds.
+test another_endpoint_of_the_same_value_is_a_change {
+    assert eval prices([1, 12], [7], [7]) == [7, 7]
+    assert eval wakes([1, 12], [7], [7]) == [true, true]
+}
+
+# 1 writes the empty designation and 2 a live one before it. The empty one is
+# present, so its repeat is no change and no loss.
+fn empty_or_live(cmd: i64, price: i64, xs: list<i64>) -> ref i64 {
+    inject out
+    when modified(cmd) && valid([]) {
+        if cmd == 2 { out = price }
+        out = xs[5]
+    }
+}
+
+fn present(probe: i64, ref price: i64) -> bool { when modified(probe) && valid([]) { return valid(price) } }
+fn empty_wakes(cmd: i64, price: i64, xs: list<i64>) -> bool => watch(empty_or_live(cmd, price, xs))
+fn empty_price(cmd: i64, price: i64, xs: list<i64>) -> i64 => copied(empty_or_live(cmd, price, xs))
+fn empty_present(probe: i64, cmd: i64, price: i64, xs: list<i64>) -> bool =>
+    present(probe, empty_or_live(cmd, price, xs))
+
+test an_empty_designation_repeats_through_a_live_one {
+    assert eval empty_wakes([1, 2, 2], [7, _, _, 9], [[1]]) == [true, _, _, _]
+    assert eval empty_price([1, 2, 2], [7, _, _, 9], [[1]]) == [_, _, _, _]
+    assert eval empty_present([1, 2, 3], [1, 2, 2], [7], [[1]]) == [true, true, true]
+}
+
+# ---- Two sellers of one endpoint ----
+
+# It writes once. The result goes to the second seller while both sell A.
+fn seller(second_one: bool, first: i64, second: i64) -> ref i64 {
+    when modified(second_one) && valid([]) {
+        if second_one { return second }
+        return first
+    }
+}
+
+# 1 sells the price and 2 withdraws it.
+fn sell(cmd: i64, price: i64) -> ref i64 {
+    inject out
+    when modified(cmd) && valid([]) {
+        if cmd == 1 { return price }
+        invalidate(out)
+    }
+}
+
+fn sold(second_one: bool, first: i64, second: i64, a: i64) -> i64 =>
+    copied(seller(second_one, sell(first, a), sell(second, a)))
+fn sold_wakes(second_one: bool, first: i64, second: i64, a: i64) -> bool =>
+    watch(seller(second_one, sell(first, a), sell(second, a)))
+
+# The first seller withdraws at 3.
+test the_second_seller_stays_as_the_first_withdraws {
+    assert eval sold([false, true], [1, _, _, 2], [1], [7, _, 8, _, 9]) == [7, _, 8, _, 9]
+    assert eval sold_wakes([false, true], [1, _, _, 2], [1], [7, _, 8, _, 9]) == [true, _, _, _, _]
+}
+
+# ---- A write in the cycle in which the route moves ----
+
+# The selector moves to B at 1. What the handler writes there is the result,
+# and without a write the result goes with the route.
+test a_write_decides_over_the_route_that_moves {
+    assert eval selected_price([2, 1], [false, true], [7, _, 8, _], [4, _, _, 5]) == [7, _, 8, _]
+    assert eval selected_wakes([2, 1], [false, true], [7, _, 8, _], [4, _, _, 5]) == [true, _, _, _]
+    assert eval selected_price([2, 21], [false, true], [7, _, 8, _], [4, _, _, 5]) == [7, _, 8, _]
+    assert eval selected_wakes([2, 21], [false, true], [7, _, 8, _], [4, _, _, 5]) == [true, _, _, _]
+    assert eval selected_price([2, 0], [false, true], [7, _, 8, _], [4, _, _, 5]) == [7, 4, _, 5]
+    assert eval selected_wakes([2, 0], [false, true], [7, _, 8, _], [4, _, _, 5]) == [true, true, _, _]
+}
+
+test a_clear_decides_over_the_route_that_moves {
+    assert eval through_price([1, 5], [false, true], [7, _, 8, _], [4, _, _, 5]) == [7, _, _, _]
+    assert eval through_wakes([1, 5], [false, true], [7, _, 8, _], [4, _, _, 5]) == [true, false, _, _]
+}
+
 # ---- Expiry, in nodes that write once ----
 
 # The key goes at 1, which is silent. The first write of the empty or of the
@@ -525,6 +665,28 @@ test a_failure_after_the_route_changed {
     assert eval swapped_price([2, 21], [3, 0], [false], [7, _, 8], [4, _, 5]) == [7, _, 8]
     assert eval swapped_wakes([2, 21], [3, 0], [false], [7, _, 8], [4, _, 5]) == [true, _, _]
     assert eval swapped_error([2, 21], [3, 0], [false], [7, _, 8], [4, _, 5]) == [_, "numeric.division_by_zero", _]
+}
+
+# ERR-8.3: the same with the default restart. The selector moves to B at 2, where
+# both inputs tick and the new part fails after the same writes. The reader has
+# B's price where the selector is followed, and A's where A is sampled.
+fn restarted_price(cmd: i64, divisor: i64, on_b: bool, a: i64, b: i64) -> i64 {
+    let seen = capture(live_or_saved, cmd, divisor, b, pick(on_b, a, b), a)
+    return copied(seen.value)
+}
+
+fn restarted_error(cmd: i64, divisor: i64, on_b: bool, a: i64, b: i64) -> str {
+    let seen = capture(live_or_saved, cmd, divisor, b, pick(on_b, a, b), a)
+    return code_of(seen.error)
+}
+
+test a_switch_after_the_failure_tells_the_routes_apart {
+    assert eval restarted_price([1, 12], [3, 0], [false, _, true], [7, _, 8], [4, _, 5]) == [7, _, 5]
+    assert eval restarted_error([1, 12], [3, 0], [false, _, true], [7, _, 8], [4, _, 5]) ==
+        [_, "numeric.division_by_zero", "numeric.division_by_zero"]
+    assert eval restarted_price([2, 21], [3, 0], [false, _, true], [7, _, 8], [4, _, 5]) == [7, _, 8]
+    assert eval restarted_error([2, 21], [3, 0], [false, _, true], [7, _, 8], [4, _, 5]) ==
+        [_, "numeric.division_by_zero", "numeric.division_by_zero"]
 }
 
 # ---- The case of hgl_core#633 ----

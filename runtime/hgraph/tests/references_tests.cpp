@@ -360,6 +360,104 @@ TEST_CASE("an evaluation publishes the last of its designations once, and a repe
                                                             {start + 7us, false}});
 }
 
+/// A result that counts what reaches hgraph, and holds the last designation.
+struct CountedReference {
+    using schema = NumberRef;
+
+    struct Held {
+        const hgraph::TimeSeriesReference& reference;
+
+        template <class T>
+        const T& checked_as() const {
+            return reference;
+        }
+    };
+
+    mutable int writes{};
+    mutable int clears{};
+    mutable std::optional<hgraph::TimeSeriesReference> held{};
+
+    bool valid() const { return held.has_value(); }
+    Held value() const { return {*held}; }
+    void set(const hgraph::TimeSeriesReference& reference) const {
+        ++writes;
+        held = reference;
+    }
+    int evaluation_time() const { return 0; }
+    const CountedReference& begin_mutation(int) const { return *this; }
+    void invalidate() const {
+        ++clears;
+        held.reset();
+    }
+};
+
+struct CountDesignations {
+    static constexpr auto name = "test::count_designations";
+    inline static bool observed = false;
+
+    static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second) {
+        using Reference = hgraph::TimeSeriesReference;
+        struct Failed {};
+        const Reference a = first.value();
+        const Reference b = second.value();
+        const Reference none = Reference::empty();
+        const CountedReference output;
+        const auto write = [&output](const std::vector<Reference>& references, bool fails = false) {
+            hglrt::ReferenceEvaluation<CountedReference>{output}.run([&](auto& held) {
+                const int before = output.writes;
+                for (const auto& reference : references) {
+                    held.set(reference);
+                }
+                CHECK(output.writes == before);
+                if (fails) {
+                    throw Failed{};
+                }
+            });
+        };
+        const auto clear = [&output, &b] {
+            hglrt::ReferenceEvaluation<CountedReference>{output}.run([&](auto& held) {
+                held.set(b);
+                hglrt::fn_invalidate(held);
+            });
+        };
+        clear();
+        CHECK(output.writes == 0);
+        CHECK(output.clears == 0);
+        write({b, a});
+        CHECK(output.writes == 1);
+        write({b, a});
+        write({a, a});
+        CHECK_THROWS_AS(write({b, a}, true), Failed);
+        CHECK(output.writes == 1);
+        CHECK_THROWS_AS(write({a, b}, true), Failed);
+        CHECK(output.writes == 2);
+        CHECK(*output.held == b);
+        // TIME-10: the empty designation is present, and its repeat is no write.
+        write({a, none});
+        CHECK(output.writes == 3);
+        CHECK(output.valid());
+        write({a, none});
+        CHECK(output.writes == 3);
+        clear();
+        clear();
+        CHECK(output.writes == 3);
+        CHECK(output.clears == 1);
+        observed = true;
+    }
+};
+
+TEST_CASE("an evaluation gives hgraph one write where the designation changed, and none where it "
+          "did not (TIME-7, TIME-10, END-5, ERR-8)") {
+    CountDesignations::observed = false;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        // Two endpoints of one value: the endpoint is what counts.
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{10});
+        hgraph::wire<CountDesignations>(wiring, first, second);
+    });
+    CHECK(CountDesignations::observed);
+}
+
 TEST_CASE("a refresh runs where a failure leaves, which stays the one reported (ERR-8, ERR-17)") {
     int refreshed = 0;
     const auto failing = [&refreshed](bool refresh_fails) {
