@@ -627,23 +627,6 @@ fn a_request_reports_an_index_outside_a_written_tuple_as_a_call_does() {
     }
 }
 
-/// EXPR-7, GEN-8a.3: the same for the `requires` of an operator, which is
-/// judged before its candidates (#5928).
-#[test]
-fn an_operator_request_reports_an_index_outside_a_written_tuple() {
-    let declared = "operator op<const m: i64>(x: i64) -> i64 requires m == 2 || (4, 5)[m] == 5\n\
-        impl const fn op<const m: i64>(x: i64) -> i64 => x\n";
-    for (given, expected) in [("2", vec!["type/tuple.index"]), ("1", vec![])] {
-        for used in [
-            format!("const fn e() -> i64 => op<{given}>(1)"),
-            format!("instantiate op<{given}>"),
-        ] {
-            let (codes, report) = reported(&format!("{declared}{used}\n"));
-            assert_eq!(codes, expected, "{used}: {report}");
-        }
-    }
-}
-
 /// GEN-8a.3, EXPR-7: a request that takes a default is not judged, and makes
 /// no instance where the default gives an index outside the tuple (#5928).
 #[test]

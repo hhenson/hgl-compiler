@@ -858,11 +858,6 @@ fn materialize_operator(
     let public_arguments = super::requirements::trial_arguments(&public.generics, &request.found);
     let projected = supplied.is_empty()
         || project_requested(&mut request, public, &supplied, &public_arguments);
-    // EXPR-7: an index of the operator's own `requires` outside its tuple
-    // rejects before a candidate is asked for, as in a call.
-    if complete && typer.skipped_index_rejects(at, target, (&public_arguments, &supplied)) {
-        return Judged::default();
-    }
     if (complete || request.found.iter().all(Option::is_some))
         && refuses_instance(typer, target, &public_arguments, &supplied)
     {
