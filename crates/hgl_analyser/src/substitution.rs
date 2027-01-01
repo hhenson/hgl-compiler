@@ -1045,6 +1045,19 @@ fn normalize_named_keys(program: &Program, ty: &mut Type) {
     });
 }
 
+/// Puts what `rewrite` gives in the place of each constant in `ty`, at any
+/// depth. `None` leaves a constant as it is.
+fn rewrite_constants(ty: &mut Type, rewrite: &dyn Fn(&ConstantValue) -> Option<ConstantValue>) {
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => rewrite_constants(ty, rewrite),
+        TypePart::Constant(constant) => {
+            if let Some(value) = rewrite(&constant.value) {
+                constant.value = value;
+            }
+        }
+    });
+}
+
 /// A type or constant with arguments in the place of parameters.
 #[ext(Specialization)]
 impl Program {
@@ -1084,28 +1097,15 @@ impl Program {
     /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean
     /// key a pack has supplied.
     pub(crate) fn fold_entries(&self, ty: &mut Type) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(ty) | TypePart::Key(ty) => self.fold_entries(ty),
-            TypePart::Constant(constant) => {
-                if let Some(value) = crate::constant::fold_projected_entries(&constant.value, self)
-                {
-                    constant.value = value;
-                }
-            }
+        rewrite_constants(ty, &|value| {
+            crate::constant::fold_projected_entries(value, self)
         });
     }
 
     /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
     /// parameters an instance has supplied, by the candidate selected.
     pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(ty) | TypePart::Key(ty) => self.settle_comparisons(ty),
-            TypePart::Constant(constant) => {
-                if let Some(value) = crate::constant::settled_in_type(&constant.value, self) {
-                    constant.value = value;
-                }
-            }
-        });
+        rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {

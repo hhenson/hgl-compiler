@@ -31,6 +31,22 @@ fn holds(declared: &str, cases: &[(&str, bool)]) {
     assert_eq!(checked.summary(), NONE, "{declared}{}", checked.report);
 }
 
+/// The generic arguments of each instance of `told` of module `m`, which each
+/// call of it is a request for.
+fn told_keys(checked: &Checked) -> Vec<String> {
+    let program = &checked.program;
+    common::monomorphise(program);
+    let module = program.modules.iter().position(|unit| unit.path == "m");
+    let module = module.expect("the module is there");
+    let told = (program.modules[module].declarations.iter())
+        .position(|declaration| declaration.name == "told")
+        .expect("`told` is declared");
+    let made = program.instances().of_declaration((module, told)).to_vec();
+    (made.into_iter())
+        .map(|id| format!("{:?}", program.instance(id).key().generics))
+        .collect()
+}
+
 /// OPS-12: the outcome of the selected `compare_` decides each comparison.
 #[test]
 fn an_argument_compares_scalars_by_the_declared_candidate() {
@@ -116,18 +132,7 @@ const fn calls() -> bool => below<2>()
     for (declared, expected) in [("", "true"), (GREATER, "false")] {
         let checked = case(&format!("{declared}{text}"));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
-        // The instances of `told`, which each call is a request for.
-        let program = &checked.program;
-        let module = program.modules.iter().position(|unit| unit.path == "m");
-        let module = module.expect("the module is there");
-        let told = (program.modules[module].declarations.iter())
-            .position(|declaration| declaration.name == "told")
-            .expect("`told` is declared");
-        common::monomorphise(program);
-        let made = program.instances().of_declaration((module, told)).to_vec();
-        let keys: Vec<_> = (made.into_iter())
-            .map(|id| format!("{:?}", program.instance(id).key().generics))
-            .collect();
+        let keys = told_keys(&checked);
         assert_eq!(keys.len(), 1, "{declared}: {keys:?}");
         assert!(keys[0].contains(expected), "{declared}: {keys:?}");
     }
@@ -233,17 +238,7 @@ const fn below<const N: i64>() -> bool => told<(N < 3)>()
 }
 ";
     let told = |checked: &Checked| {
-        let program = &checked.program;
-        common::monomorphise(program);
-        let module = program.modules.iter().position(|unit| unit.path == "m");
-        let module = module.expect("the module is there");
-        let told = (program.modules[module].declarations.iter())
-            .position(|declaration| declaration.name == "told")
-            .expect("`told` is declared");
-        let made = program.instances().of_declaration((module, told)).to_vec();
-        let mut keys: Vec<_> = (made.into_iter())
-            .map(|id| format!("{:?}", program.instance(id).key().generics))
-            .collect();
+        let mut keys = told_keys(checked);
         keys.sort();
         keys.dedup();
         keys
@@ -267,4 +262,71 @@ const fn calls() -> bool => below<2>()
         keys.iter().any(|key| key.contains("true")) && keys.iter().any(|key| key.contains("false")),
         "one for each view: {keys:?}"
     );
+}
+
+/// EXPR-6: the outcome of a comparison on the left decides whether the right
+/// operand, which fails, is evaluated, in a written type and at a call.
+#[test]
+fn a_comparison_on_the_left_skips_a_failing_operand() {
+    let cases = [
+        ("(1 < 2) && (1 // 0 == 0)", false),
+        ("(1 > 2) || (1 // 0 == 0)", true),
+    ];
+    holds(GREATER, &cases);
+    for (written, value) in cases {
+        let checked = case(&format!(
+            "{GREATER}const fn typed(x: Truth<({written})>) -> Truth<{value}> => x\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+    // The other outcome evaluates it.
+    for written in ["(1 > 2) && (1 // 0 == 0)", "(1 < 2) || (1 // 0 == 0)"] {
+        for text in [
+            format!("const fn typed(x: Truth<({written})>) -> i64 => 1\n"),
+            format!(
+                "const fn called() -> i64 {{\n    let x = flag<({written})>()\n    return 1\n}}\n"
+            ),
+        ] {
+            let checked = case(&format!("{GREATER}{text}"));
+            assert!(
+                (checked.findings.iter()).any(|finding| finding.code == "type/constant.failure"),
+                "{text}{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-10: an `if` of two Boolean literals takes its value from the outcome.
+#[test]
+fn a_conditional_of_literals_follows_the_declared_candidate() {
+    holds(
+        GREATER,
+        &[
+            ("if 1 < 2 { true } else { false }", false),
+            ("if 1 < 2 { false } else { true }", true),
+        ],
+    );
+}
+
+/// GEN-8c: a selected `compare_` that the compiler does not evaluate gives no
+/// constant, in a written type and at a call. Core's order is not taken for it.
+#[test]
+fn a_comparison_with_no_known_outcome_is_no_constant() {
+    let native = "native impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult\n";
+    for text in [
+        "const fn typed(x: Truth<(1 < 2)>) -> i64 => 1\n",
+        "const fn called() -> i64 {\n    let x = flag<(1 < 2)>()\n    return 1\n}\n",
+    ] {
+        let checked = case(&format!("{native}{text}"));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.argument_constant"],
+            "{text}{}",
+            checked.report
+        );
+    }
 }

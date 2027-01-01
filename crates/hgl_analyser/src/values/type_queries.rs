@@ -1227,7 +1227,11 @@ fn evaluate_deferred_declared(
     let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
     let read = read.and_then(|read| crate::constant::fit(read, expected, program));
     match read {
-        Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
+        Ok(value)
+            if crate::constant::worked_out(&value)
+                && !crate::constant::unselected(&value)
+                && !has_deferred_type_query(&value) =>
+        {
             pass.instance_dependent |= depends_on_instance;
             pass.resolved = true;
             value
@@ -1559,6 +1563,7 @@ impl<'a> Typer<'a> {
         let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)
+                    && !crate::constant::unselected(&value)
                     && !crate::constant::has_deferred_type_query(&value) =>
             {
                 return value;

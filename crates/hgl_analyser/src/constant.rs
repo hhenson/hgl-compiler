@@ -1772,6 +1772,13 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
         selected.failed |= guard.failed;
         return Ok(selected);
     };
+    // OPS-12: a guard that waits for the declarations keeps the whole waiting.
+    if has_deferred_type_query(&guard.value) {
+        return Ok(Typed::scalar(
+            ConstantValue::DeferredTypeQuery(at.location(scope.file)),
+            Scalar::Bool,
+        ));
+    }
     let value = if invert {
         negated_or_not(UnaryOperator::Not, &guard.value)
     } else {
@@ -3819,6 +3826,10 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
     }
     // EXPR-6: only the left operand decides whether to skip the right.
     let skip = skipping(operator);
+    // OPS-12: two known scalars compare by the candidate selected before that.
+    if skip.is_some() {
+        left = selected_in(left, scope);
+    }
     let skipped = matches!(left.value, ConstantValue::Bool(value) if skip == Some(value));
     // GEN-13, GEN-8c: the typer checks skipped operands separately.
     if skipped
@@ -5203,7 +5214,8 @@ pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> boo
 
 /// GEN-8c: whether a comparison of two scalars in `value` has both its
 /// operands and no outcome: this compiler does not evaluate the `compare_`
-/// selected for them.
+/// selected for them. [`worked_out`] asks of the operands alone, so a place
+/// that requires a constant asks this too.
 pub(crate) fn unselected(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| {
         part.scoped_comparison()
