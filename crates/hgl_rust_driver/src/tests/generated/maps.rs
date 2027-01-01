@@ -12,14 +12,14 @@ fn maps_wait_for_a_dictionary_on_both_targets() {
         &[
             (
                 "demo.map_after_loss.hgl",
-                include_str!(
-                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
+                hgl_test_paths::fixture!(
+                    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
                 ),
             ),
             (
                 "demo.map_before_publication.hgl",
-                include_str!(
-                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
+                hgl_test_paths::fixture!(
+                    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
                 ),
             ),
         ],
@@ -45,8 +45,8 @@ fn publish(output: &mut Output, name: &str) {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/maps.hgl"),
-        include_str!("../../../tests/goldens/maps.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.txt"),
     );
 }
 
@@ -151,8 +151,8 @@ test failures {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn map_forms_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/map_forms.hgl"),
-        include_str!("../../../tests/goldens/map_forms.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.txt"),
     );
 }
 
@@ -163,8 +163,8 @@ fn map_forms_have_one_record_on_both_targets() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_over_lists_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/map_lists.hgl"),
-        include_str!("../../../tests/goldens/map_lists.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.txt"),
     );
 }
 
@@ -252,7 +252,7 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/maps_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps_probe.rs"),
     );
 }
 
@@ -262,8 +262,9 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_branch_takes_a_captured_let() {
-    let source =
-        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"
+    );
     let directory = scratch();
     let (status, record) = ran(directory.path(), &[("review.branch_lets.hgl", source)]);
     assert_eq!(
