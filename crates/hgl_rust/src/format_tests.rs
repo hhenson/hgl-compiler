@@ -368,3 +368,20 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
         assert!(text.contains(expected), "{expected}\n{text}");
     }
 }
+
+/// DBG-2, DBG-3, UNIT-11: core's `debug_print` cannot call a `convert` of the program's, so
+/// it is refused at its call. A `write` of the text is not.
+#[test]
+fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
+    let (_, said) = module(
+        r#"module m
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str => "lot"
+const fn value(x: Lot) { debug_print("{}", x) }
+fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
+fn written(book: dict<str, Lot>) { write(format("{}", book)) }
+"#,
+    );
+    let refused = "a core specialization that calls back into the program";
+    assert_eq!(said, [format!("4: {refused}"), format!("5: {refused}")]);
+}

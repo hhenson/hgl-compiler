@@ -266,6 +266,8 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
     let mut passed = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
+    // Why each case was not run, for the report of one that is lost.
+    let mut skips = BTreeMap::<String, String>::new();
     let mut table = format!(
         "{:32} {:>6} {:>6} {:>7} {:>5}\n",
         "hgl-rust", "passed", "failed", "not run", "total"
@@ -290,7 +292,8 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
                     details: detail, ..
                 } => {
                     skipped += 1;
-                    *reasons.entry(detail).or_default() += 1;
+                    *reasons.entry(detail.clone()).or_default() += 1;
+                    skips.insert(name, detail);
                 }
             }
         }
@@ -314,7 +317,10 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
 
     let expected = passing_cases();
     for name in expected.difference(&passed) {
-        problems.push(format!("no longer passes: {name}"));
+        let why = skips
+            .get(name)
+            .map_or("no such case, or it failed", String::as_str);
+        problems.push(format!("no longer passes: {name}: {why}"));
     }
     for name in passed.difference(&expected) {
         problems.push(format!("new pass, add to passing_cases.toml: {name}"));
