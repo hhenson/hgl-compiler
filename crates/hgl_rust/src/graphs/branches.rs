@@ -60,10 +60,7 @@ impl Writer<'_> {
         let result = results.first();
         let key = self.operand(&selection.key, selection.key_at);
         let mut text = self.noted(depth);
-        let apart = result.filter(|ty| struct_of(ty).is_some()).map(|ty| Apart {
-            silent: self.silent_struct(ty, selection.at),
-            fields: self.apart("whole", ty),
-        });
+        let apart = self.taken_apart(result, selection.at);
         let made = self.host(selection, &results, apart, &key, depth);
         let made = match result.filter(|ty| struct_of(ty).is_some()) {
             Some(ty) => {
@@ -79,6 +76,15 @@ impl Writer<'_> {
             text.push_str(&self.checked(depth));
         }
         text
+    }
+
+    /// How a graph inside this one gives a `result` that is a struct.
+    pub(super) fn taken_apart(&mut self, result: Option<&Type>, at: Location) -> Option<Apart> {
+        let ty = result.filter(|ty| struct_of(ty).is_some())?;
+        Some(Apart {
+            silent: self.silent_struct(ty, at),
+            fields: self.apart("whole", ty),
+        })
     }
 
     /// The call of the engine that wires `selection`, whose connection is `key`, with a
@@ -136,7 +142,7 @@ impl Writer<'_> {
 
     /// What a branch gives that has no value, for a selection whose results are of the
     /// types `results` (CTRL-3).
-    fn nothing(&mut self, results: &[Type], at: Location) -> String {
+    pub(super) fn nothing(&mut self, results: &[Type], at: Location) -> String {
         let mut silent = |ty: &Type| match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
             None => self.silent(ty, at),
@@ -210,8 +216,12 @@ impl Writer<'_> {
                 || gives(ty)
                 || (port_type(program, ty).is_some() && Window::of(program, ty).is_none())
         };
-        let mut taken = selection.captures.inputs.iter();
-        let taken = taken.find(|local| !takes(&self.types[**local]));
+        let taken = selection.captures.inputs.iter();
+        let taken = taken
+            .filter(|local| !self.captured.contains(*local))
+            .map(|local| &self.types[*local])
+            .chain(selection.fields.iter().map(|field| &field.ty))
+            .find(|ty| !takes(ty));
         let selects = |ty: &Type| match ty {
             Type::Named { kind, .. } => *kind == NamedKind::Enum,
             ty => matches!(scalar_type(ty), Some("bool" | "i64" | STR)),
@@ -225,11 +235,8 @@ impl Writer<'_> {
             Ok(_) if !selects(&selection.key_ty) => {
                 format!("{what} over a connection of `{}`", selection.key_ty)
             }
-            Ok(_) if let Some(&local) = taken => {
-                format!(
-                    "{what} with a branch that takes a connection of `{}`",
-                    self.types[local]
-                )
+            Ok(_) if let Some(ty) = taken => {
+                format!("{what} with a branch that takes a connection of `{ty}`")
             }
             Ok(_) if settles => {
                 format!("{what} that chooses an abstract struct for what follows it")
@@ -320,6 +327,10 @@ impl Writer<'_> {
         let mut text = String::from("|wiring| {\n");
         // CTRL-7: bound whole, and all of them in each branch (TIME-2).
         for &local in &captures.inputs {
+            if self.captured.contains(&local) {
+                text.push_str(&self.brought_capture(selection, local, &tab));
+                continue;
+            }
             let name = &self.locals[local];
             // CTRL-14: a `var` can get another value first. Only wiring knows on
             // which path, so the engine is told of each read.

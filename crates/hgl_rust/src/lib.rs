@@ -16,8 +16,8 @@
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
 //!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
-//!   results in `graphs::results`, and a `map` over
-//!   dictionaries in `graphs::maps`.
+//!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
+//!   `capture` in `graphs::captures`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
 //!   `nodes::cells`. A call of `format` is
@@ -26,7 +26,8 @@
 //!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
 //!   place in `nodes::changes`. `nodes::repr` has the
 //!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
-//!   those that hold others. `nodes::sources` has the sources.
+//!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
+//!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
