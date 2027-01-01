@@ -822,6 +822,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                 "paths",
                 &[
                     "runtime/hgraph/tests/*_tests.cpp",
+                    "scripts/pack/build-changed-runtime",
                     "scripts/pack/changed-runtime-tests",
                 ],
             ),

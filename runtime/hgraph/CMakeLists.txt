@@ -455,9 +455,9 @@ if(BUILD_TESTING)
     add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
     set_tests_properties(hglrt_integration_tests PROPERTIES LABELS integration)
 
-    # A single change builds and runs only the test files that it adds or edits
-    # (#5317): the two programs lose the others, and the tests below are left out.
-    # A program may be left with no case, which passes. A file of neither fails.
+    # A single change builds only the test files that it adds or edits (#5317):
+    # the two programs lose the others, and the tests below are not configured.
+    # A program may be left with no case. A file of neither is refused.
     if(NOT "${HGLRT_TEST_FILES}" STREQUAL "")
         set(unplaced ${HGLRT_TEST_FILES})
         foreach(program hglrt_tests hglrt_integration_tests)
