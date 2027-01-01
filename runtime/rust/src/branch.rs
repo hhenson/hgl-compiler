@@ -1,6 +1,8 @@
 //! A temporal switch or if. The host owns the output and one queue of
 //! wakes. Only the selected branch has a live frame (CTRL-2, CTRL-13).
 
+use std::any::Any;
+
 use crate::beyond::Reach;
 use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
@@ -132,10 +134,17 @@ pub(crate) struct State<K> {
     wakes: Wakes,
     /// Failure of a stop during rollback of a failed start (ERR-17).
     unstopped: Option<Box<Failure>>,
+    /// ERR-8.5, CTRL-6. What the result of the last branch observed outside it, a
+    /// [`BranchResult::Held`], once an unmatched selector has ended that branch and left
+    /// its result. A `capture` around the switch asks after that failure.
+    left: Option<Left>,
 }
 
+/// It does not name the type of the result, as [`State`] does not.
+type Left = Box<dyn Any + Send + Sync>;
+
 registered! {
-    [K: Stored] State<K> { Self { storage, active, started_walk, walking, wakes, unstopped } }
+    [K: Stored] State<K> { Self { storage, active, started_walk, walking, wakes, unstopped, left } }
 }
 
 impl<K> State<K> {
@@ -147,6 +156,7 @@ impl<K> State<K> {
             walking: false,
             wakes: Wakes::new(),
             unstopped: None,
+            left: None,
         }
     }
 }
@@ -197,21 +207,37 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         stopped.map_err(|failure| self.inside(Box::new(failure), &key))
     }
 
+    /// What the result of the live branch observes outside it, if anything (ERR-8.5).
+    fn reach(&self, own: &mut State<K>) -> Option<Left> {
+        let (_, index) = own.active.as_ref()?;
+        let Branch { plan, result, .. } = &self.branches[*index];
+        let region = own.storage.frame.as_mut().expect("the branch is live");
+        let mut from = Reach::new(plan, region.write());
+        let left: Left = Box::new(V::reach(result, &mut from));
+        from.found.then_some(left)
+    }
+
+    /// The branch for this value of the selector.
+    fn chosen(&self, key: &K) -> Option<usize> {
+        let of = |key: Option<&K>| self.branches.iter().position(|b| b.key.as_ref() == key);
+        of(Some(key)).or_else(|| of(None))
+    }
+
     /// Stops before starting, even where the same default is chosen again.
     fn select(&self, host: Lower<'_>, own: &mut State<K>, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
         let value = host.input(self.selector, cx.now()).value();
         if value == own.active.as_ref().map(|(key, _)| key) {
             return Ok(());
         }
+        let chosen = value.map(|key| (key, self.chosen(key)));
+        if matches!(chosen, Some((_, None))) && !self.omitted_else {
+            // ERR-8.5. The result stays, and its branch is asked before it goes.
+            own.left = self.reach(own);
+        }
         self.stop(host, own, cx)?;
-        let Some(key) = value else {
+        let Some((key, index)) = chosen else {
             return Ok(());
         };
-        let index = self
-            .branches
-            .iter()
-            .position(|b| b.key.as_ref() == Some(key))
-            .or_else(|| self.branches.iter().position(|b| b.key.is_none()));
         let Some(index) = index else {
             if self.omitted_else {
                 return Ok(());
@@ -388,6 +414,10 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                     let region = own.storage.frame.as_mut().expect("the branch is live");
                     let mut from = Reach::new(plan, region.write());
                     V::seek(result, &mut from, self.at.link(), output, into);
+                } else if let Some(left) = &own.left
+                    && let Some(left) = left.downcast_ref::<V::Held>()
+                {
+                    V::give(left, self.at.link(), output, into);
                 }
             }
             Job::Describe(node) => *node = Some(self.desc),

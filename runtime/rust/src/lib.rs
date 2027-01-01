@@ -21,7 +21,7 @@
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
 //! - [`Given`] is what a run is given: its clock, its log (`log`) and its store
 //!   ([`Store`]). A node reaches them through [`Cx`]. [`RunConfig`] gives the bounds of a
-//!   run.
+//!   run. With the feature `work-counts` a [`Run`] says how much [`Work`] it did (`work`).
 //! - [`Failure`] is the report of a node that failed or panicked.
 //! - [`In`] and [`Out`] are the views through which a node reads and writes
 //!   (`views`).
@@ -136,6 +136,7 @@ mod wants;
 mod whole;
 pub mod window;
 mod wiring;
+mod work;
 
 pub use activity::Activity;
 pub use alarm::Alarm;
@@ -168,3 +169,4 @@ pub use wiring::{Asks, Implementations};
 pub use wiring::{Cases, Connection, Selector};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
 pub use wiring::{ReduceStep, Reduction};
+pub use work::Work;

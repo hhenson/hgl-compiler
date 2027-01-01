@@ -409,8 +409,7 @@ impl<P: Piece> Record<P> {
             // A tick of a passive input alone (TIME-3). Nothing has changed: a
             // wake that is pending has its hint still.
             if !input_woke && !is_due(own) {
-                #[cfg(test)]
-                crate::trial::count(|counts| counts.filtered += 1);
+                cx.count(|work| work.filtered += 1);
                 return Flow::Idle;
             }
         }

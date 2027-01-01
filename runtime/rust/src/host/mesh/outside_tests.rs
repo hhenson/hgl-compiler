@@ -12,7 +12,7 @@ use crate::memory::{Lower, Stamped};
 use crate::outer::{Parent, Splits, Up};
 use crate::refs::To;
 use crate::views::News;
-use crate::{Dict, In, Join, Out, Time, Wiring, trial};
+use crate::{Dict, In, Join, Out, Time, Wiring, Work, trial, trial::drive_working};
 
 fn id() -> InstanceKey {
     InstanceKey::default()
@@ -75,23 +75,26 @@ fn a_tick_reaches_the_asker_of_its_member_alone() {
     );
     w.result(prices);
     let mut reached = Vec::new();
-    drive(
+    let mut sofar = Work::default();
+    drive_working(
         w,
         |_| {
             trial::counts();
         },
-        |time, prices: In<'_, Dict<i64, i64>>| {
-            let counts = trial::counts();
+        |work, time, prices: In<'_, Dict<i64, i64>>| {
+            let members = work.members_visited - sofar.members_visited;
+            let nodes = work.evaluated - sofar.evaluated;
+            sofar = work;
             let first = prices.get(0).and_then(|price| price.value()).copied();
-            reached.push((time, first, counts.members));
+            reached.push((time, first, members));
             if time == 2 {
                 // The source, the mesh, the map, its asker and the gather.
-                assert_eq!((counts.nodes, counts.told), (5, 0));
+                assert_eq!((nodes, trial::counts().told), (5, 0));
             }
         },
     )
     .unwrap();
-    let all = n as usize;
+    let all = n as u64;
     assert_eq!(
         reached,
         [(0, None, all), (1, Some(7), all), (2, Some(8), 1)]
@@ -128,8 +131,17 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
     let see = |_, part: In<'_, i64>| values.extend(part.value().filter(|_| part.modified()));
     drive(w, |_| {}, see).unwrap();
     assert_eq!(values, [1, 2, 3]);
+    let mut w = Wiring::new();
+    let who = dict(&mut w, vec![(0, vec![Set(1, 4)]), (1, vec![Set(1, 5)])]);
+    let shares = w.map(MAP, Join::Inner, (who,), |m, (by,)| {
+        m.node::<Div>((), (by,))
+    });
+    w.result(shares);
+    let mut did = Work::default();
+    drive_working(w, |_| {}, |work, _, _: In<'_, Dict<i64, i64>>| did = work).unwrap();
+    assert!(did.evaluated > 0 && did.members_visited > 0);
     let counts = trial::counts();
-    assert!(counts.nodes > 0 && counts.members > 0);
+    assert!(counts.asked > 0);
     assert_eq!(counts.mesh, 0);
 
     // The reader moves from 1, which ticks, to 2, so the first value of 1 is kept.
