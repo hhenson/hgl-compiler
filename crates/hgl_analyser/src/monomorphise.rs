@@ -1160,13 +1160,15 @@ impl Monomorphised {
                 .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
                 .ok()?;
         let constants = program.call_const_inputs(callee, arguments).ok()?;
+        let generics = instance_generics(program, callee);
+        let captures = Captures::with_generics(program, callee, &generics, signature, arguments);
         Some(Asked {
             module: *module,
             declaration: *declaration,
-            generics: instance_generics(program, callee).into_owned(),
+            generics: generics.into_owned(),
             type_packs: callee.type_packs().to_vec(),
             constants,
-            captures: Captures::of(program, callee, signature, arguments),
+            captures,
             requirements: requirements.clone(),
             test_candidates: callee.test_candidates(),
             functions: functions_of(arguments),
@@ -1637,7 +1639,8 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
         return None;
     };
-    let captures = Captures::of(program, callee, signature, arguments);
+    let generics = instance_generics(program, callee);
+    let captures = Captures::with_generics(program, callee, &generics, signature, arguments);
     let constants = program.call_const_inputs(callee, arguments).ok()?;
     let requirements = match callee {
         Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
@@ -1648,7 +1651,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     key(
         program,
         (module, declaration),
-        &instance_generics(program, callee),
+        &generics,
         callee.type_packs(),
         &captures,
         &functions_of(arguments),
@@ -1779,12 +1782,12 @@ pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring>
         return None;
     };
     // A generic target's parameters as this call takes them (GEN-2).
-    let captures = Captures::of(program, callee, signature, arguments);
+    let completed = instance_generics(program, callee);
+    let captures = Captures::with_generics(program, callee, &completed, signature, arguments);
     let has_body = matches!(
         program.modules[*module].bodies.get(*declaration),
         Some(Some(_))
     );
-    let completed = instance_generics(program, callee);
     let taken = (has_body && !generics.is_empty()).then(|| {
         let map: Vec<(Location, &GenericArgument)> = signature
             .generics
