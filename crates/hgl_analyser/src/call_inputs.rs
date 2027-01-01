@@ -94,13 +94,13 @@ pub(crate) fn native_collection_callback<'p, 'a>(
     collection_callback(program, (module, declaration), arguments, name)
 }
 
-/// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
+/// A list or set reduction grouped from the left (RED-2 through RED-5).
 pub struct OrderedReduction {
-    /// Source position of the list.
+    /// Source position of the collection.
     pub items: usize,
     /// Source position of the required ordered seed or optional tree identity.
     pub zero: Option<usize>,
-    /// A nullable tree starts from the first position, including a gap.
+    /// A tree starts from the first member, including a nullable list gap.
     pub tree: bool,
     /// Only a nullable parameter over a nonnullable element receives gaps.
     pub gaps_as_null: bool,
@@ -111,7 +111,7 @@ pub struct OrderedReduction {
     pub combiner: Expr,
 }
 
-/// Bind the native list candidates whose combiner can run as a left fold.
+/// Bind the native list and set candidates whose combiner can run as a left fold.
 pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -135,23 +135,12 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
-    // RED-2: inspect the actual list. The nullable tree may bind its
+    // RED-2: inspect the actual collection. The nullable tree may bind its
     // collection as C to preserve fixed extents during selection (RED-3).
     let items = argument(1)?;
-    let Type::List {
-        element,
-        size: None,
-    } = arguments[items].value.ty.omission_removed()
-    else {
-        return None;
-    };
-    let gaps_as_null = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
+    let collection = arguments[items].value.ty.omission_removed();
     let tree = matches!(zero.ty, Type::Nullable(_));
-    // The exact-member tree needs a different rule for absent subtrees.
     let zero = argument(2);
-    if (tree && !gaps_as_null) || (!tree && zero.is_none()) {
-        return None;
-    }
     let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
@@ -161,6 +150,23 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
                 .role()
                 == Some(Role::Value)
         }
+    };
+    let gaps_as_null = match collection {
+        Type::List {
+            element,
+            size: None,
+        } => {
+            let gaps = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
+            // The exact-member list tree needs a different rule for absent subtrees.
+            if (tree && !gaps) || (!tree && zero.is_none()) {
+                return None;
+            }
+            gaps
+        }
+        // RED-4, RED-7: selection already required both laws. A set has
+        // no gaps. Regroup only value callbacks, which have no step state.
+        Type::Set(element) if tree && lifted && matches!(**element, Type::Scalar(_)) => false,
+        _ => return None,
     };
     let parameters = [accumulator, member]
         .into_iter()
