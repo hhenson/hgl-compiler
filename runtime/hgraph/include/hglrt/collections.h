@@ -448,6 +448,8 @@ struct held_value {
     /// `==` (OPS-2): "Two structs are equal when they are of one struct with
     /// the same generic arguments ... and each field is equal".
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
+    /// As `equal_`, with each number `within` a tolerance (TST-4).
+    [[nodiscard]] virtual bool close_(const held_value& other, detail::Tolerance& within) const = 0;
     /// `<=>` (OPS-14): `unordered` where the two hold different structs, or
     /// one generic struct with different arguments; otherwise `held_order`,
     /// with what the program declares for the types it reaches.
@@ -493,6 +495,10 @@ struct held_as : Interface {
     [[nodiscard]] bool equal_(const held_value& other) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of != nullptr && held_ == of->held_;
+    }
+    [[nodiscard]] bool close_(const held_value& other, detail::Tolerance& within) const final {
+        const auto* of = dynamic_cast<const held_as*>(&other);
+        return of != nullptr && detail::close_to(held_, of->held_, within);
     }
     [[nodiscard]] std::partial_ordering order_(const held_value& other,
                                                declared_orders declared) const final {

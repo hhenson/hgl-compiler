@@ -750,9 +750,18 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::Index {
             base: left,
             index: right,
-        }
-        | ExprKind::TraceCompare { left, right, .. } => {
+        } => {
             into.push(left);
+            into.push(right);
+        }
+        ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            ..
+        } => {
+            into.push(left);
+            into.extend(within.iter().map(|entry| &entry.value));
             into.push(right);
         }
         ExprKind::DeferredNegation {
