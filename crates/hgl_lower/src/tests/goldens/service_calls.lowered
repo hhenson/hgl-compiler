@@ -772,7 +772,7 @@
               test_candidates: None,
               options: None,
             }
-=== nodes 2 typed statements 0 values 0 planned statements 0 values 0
+=== nodes 2
 --- m node `silent` @0:827..833 line 24
   keys#0: set<i64> Input
   input #0 active valid

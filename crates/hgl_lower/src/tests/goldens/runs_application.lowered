@@ -662,7 +662,7 @@ run @0:644..676 sequenced simulation
               category: Value,
               widened: false,
             }
-=== nodes 1 typed statements 0 values 0 planned statements 0 values 0
+=== nodes 1
 --- m node `ticks` @0:64..69 line 4
   values#0: list<i64> Setting
   value#1: i64

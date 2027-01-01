@@ -7,8 +7,8 @@
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
 //! The code fixture adds the guards and executable blocks (#3296), and those of
 //! values and calls the lowered values (#3556, #3713). The function fixture
-//! adds the value functions. Nodes and functions are headed by a count of what they keep
-//! typed (#3782), and `typed_forms` holds the sums by plan (#5559). Lowering's
+//! adds the value functions. Functions, and nodes with their values, are headed by a count
+//! of what they keep typed (#3782), and `typed_forms` holds the sums by plan (#5559). Lowering's
 //! checker runs on each fixture ([`crate::check`]).
 //!
 //! Renew them with
@@ -196,6 +196,48 @@ fn golden_of_typed_forms() {
     }
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(kept == printed, "expected:\n{kept}\nactual:\n{printed}");
+}
+
+/// A typed form in the plan of another is counted too (#5559): the initializer of a `var`,
+/// what a loop runs, and the parts of a value. A key that the part and the member of one
+/// value share is counted once.
+#[test]
+fn typed_forms_inside_a_plan_are_counted() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn nested(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x]
+        for i in 0..<3 { items = [i] }
+        return items[0]
+    }
+}
+fn keyed(x: i64) -> i64 {
+    when {
+        let held = ({(1, 2): x}, 3)
+        return held[0][(x, 2)]
+    }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let forms = print::typed_forms(&lowered, program.module_index("m").unwrap());
+    let forms: Vec<_> = forms.iter().map(|(form, n)| (form.as_str(), *n)).collect();
+    assert_eq!(
+        forms,
+        [
+            ("statement for", 1),
+            ("statement set", 1),
+            ("statement var", 1),
+            ("value collection", 1),
+            // The two lists, the tuple of `held`, and a key where it is made and read.
+            ("value make", 5),
+            ("value member and part", 2),
+        ]
+    );
 }
 
 /// Printing a fixture twice gives the same text: nothing printed is an

@@ -1872,7 +1872,7 @@ run @0:1908..1947 simulation
   graph inputs [value#0] configured [] stores [] gives [return: list<i64>]
     steps
       return: list<i64> = alias value#0 @0:296..301
-=== nodes 2 typed statements 0 values 0 planned statements 0 values 0
+=== nodes 2
 --- m node `scaled` @0:98..104 line 5
   value#0: i64 Input
   factor#1: i64 Setting

@@ -9,8 +9,8 @@ use hgl_diagnostics::Location;
 use super::{Forms, Printer, Typed, UNPLANNED, at};
 use crate::Lowered;
 use crate::code::{
-    Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source, Statement,
-    StatementKind, Target, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Function, Instance, Otherwise, Over, Place, Raises,
+    ResultOp, Source, Statement, StatementKind, Step, Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
 
@@ -24,13 +24,14 @@ pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
-/// the statement and guard goldens (#3002, #3296).
+/// the statement and guard goldens (#3002, #3296). Its heading has no count of code.
 #[cfg(test)]
 pub(crate) fn node_headers(lowered: &Lowered, only: Option<usize>) -> String {
     node_dump(lowered, only, false, false)
 }
 
-/// The N2 projection records value sites independently of their contents.
+/// The N2 projection records value sites independently of their contents. Its heading
+/// has no count of them.
 #[cfg(test)]
 pub(crate) fn node_actions(lowered: &Lowered, only: Option<usize>) -> String {
     node_dump(lowered, only, true, false)
@@ -43,22 +44,22 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
         .filter(|node| only.is_none_or(|module| module == node.of.declaration.0))
         .collect();
     let typed = Typed::default();
-    let printer = || Printer::new(lowered.program).with_instances(&lowered.instances);
-    let counting = printer().counting(&typed);
+    let printer = Printer::new(lowered.program)
+        .with_instances(&lowered.instances)
+        .counting(&typed);
     let mut body = String::new();
     for node in &nodes {
         let instance = node.of.instance.as_deref();
         let place = (node.of.declaration, node.at);
         body.push_str(&owner(lowered, "node", place, instance, node.of.reads));
-        if code && values {
-            counting.node(&mut body, node, true, true);
-        } else {
-            // A projection leaves code out. The heading counts all of it.
-            printer().node(&mut body, node, code, values);
-            counting.node(&mut String::new(), node, true, true);
-        }
+        printer.node(&mut body, node, code, values);
     }
-    format!("=== nodes {} {}\n{body}", nodes.len(), typed.heading())
+    let mut out = format!("=== nodes {}", nodes.len());
+    if code && values {
+        let _ = write!(out, " {}", typed.heading());
+    }
+    out.push('\n');
+    out + &body
 }
 
 /// The typed statements and values in the nodes and value functions of a module, a line
@@ -275,6 +276,9 @@ impl Printer<'_> {
                 out.push_str(" first typed");
             }
             out.push('\n');
+            cell.initial
+                .iter()
+                .for_each(|first| self.count_unshown(first));
         }
         for injected in &node.injected {
             let _ = writeln!(
@@ -290,6 +294,7 @@ impl Printer<'_> {
         }
         for check in &node.checks {
             let line = &check.line;
+            self.count_unshown(&check.holds);
             let _ = write!(
                 out,
                 "  expect {:?} raises {:?} {}",
@@ -439,128 +444,215 @@ impl Printer<'_> {
     }
 
     fn actions(&self, out: &mut String, code: &Block, indent: usize, values: bool) {
-        let pad = " ".repeat(indent);
         for statement in &code.statements {
-            let _ = write!(out, "{pad}{} ", at(statement.at));
-            match &statement.kind {
-                StatementKind::Typed(_) => {
-                    if let Some(typed) = self.typed {
-                        count(&typed.statements, statement_form(statement).to_owned());
-                    }
-                    out.push_str("typed\n");
+            self.action(out, statement, &statement.kind, indent, values);
+        }
+    }
+
+    /// Print `kind`, which is what `statement` is or the plan beside it.
+    fn action(
+        &self,
+        out: &mut String,
+        statement: &Statement,
+        kind: &StatementKind,
+        indent: usize,
+        values: bool,
+    ) {
+        let pad = " ".repeat(indent);
+        let _ = write!(out, "{pad}{} ", at(statement.at));
+        match kind {
+            StatementKind::Typed(_) => {
+                if let Some(typed) = self.typed {
+                    count(&typed.statements, statement_form(statement).to_owned());
+                    self.count_statement_plan(statement);
                 }
-                StatementKind::Var { local, value } => {
-                    let _ = write!(out, "var #{local}");
-                    if let Some(value) = value {
-                        out.push(' ');
-                        self.site(out, value, indent + 2, values);
-                    } else {
-                        out.push('\n');
-                    }
-                }
-                StatementKind::Set { local, value } => {
-                    let _ = write!(out, "set #{local} ");
+                out.push_str("typed\n");
+            }
+            StatementKind::Var { local, value } => {
+                let _ = write!(out, "var #{local}");
+                if let Some(value) = value {
+                    out.push(' ');
                     self.site(out, value, indent + 2, values);
-                }
-                StatementKind::SetPart { local, value, .. } => {
-                    let _ = write!(out, "set part of #{local} ");
-                    self.site(out, value, indent + 2, values);
-                }
-                StatementKind::Do { effect, value } => {
-                    let _ = write!(out, "do {effect:?} ");
-                    self.site(out, value, indent + 2, values);
-                }
-                StatementKind::Append { local, kind, parts } => {
-                    let operation = match kind {
-                        Append::Text => "text",
-                        Append::Bytes(_) => "bytes",
-                    };
-                    let _ = writeln!(out, "append #{local} {operation}");
-                    for part in parts {
-                        let _ = write!(out, "{pad}  ");
-                        self.site(out, part, indent + 4, values);
-                    }
-                    // EXPR-18, ERR-17. The receiver is checked after the right operand.
-                    if let Append::Bytes(Some(site)) = kind {
-                        let _ = writeln!(out, "{pad}  check non-null {}", at(*site));
-                    }
-                }
-                StatementKind::While { cond, body, .. } => {
-                    out.push_str("while ");
-                    self.site(out, cond, indent + 2, values);
-                    self.actions(out, body, indent + 2, values);
-                }
-                StatementKind::For { binds, over, body } => {
-                    out.push_str("for");
-                    for (id, bind) in binds {
-                        let _ = write!(out, " #{id} {bind:?}");
-                    }
-                    match over {
-                        Over::Range { from, to } => {
-                            out.push_str(" from ");
-                            self.site(out, from, indent + 2, values);
-                            let _ = write!(out, "{pad}to ");
-                            self.site(out, to, indent + 2, values);
-                        }
-                        Over::Values { value, temporary } => {
-                            out.push_str(if *temporary { " temporary " } else { " over " });
-                            self.site(out, value, indent + 2, values);
-                        }
-                    }
-                    self.actions(out, body, indent + 2, values);
-                }
-                StatementKind::Switch {
-                    reserve,
-                    on,
-                    cases,
-                    otherwise,
-                } => {
-                    out.push_str("switch ");
-                    self.site(out, on, indent + 2, values);
-                    self.actions(out, reserve, indent + 2, values);
-                    for (label, arm) in cases {
-                        let _ = write!(out, "{pad}case ");
-                        self.site(out, label, indent + 2, values);
-                        self.actions(out, arm, indent + 2, values);
-                    }
-                    out.push_str(&pad);
-                    match otherwise {
-                        Otherwise::Default(arm) => {
-                            out.push_str("default\n");
-                            self.actions(out, arm, indent + 2, values);
-                        }
-                        Otherwise::Covered => out.push_str("covered\n"),
-                        Otherwise::Unmatched => out.push_str("unmatched\n"),
-                    }
-                }
-                StatementKind::Leave => out.push_str("leave\n"),
-                StatementKind::Give(None) => out.push_str("give\n"),
-                StatementKind::Give(Some(value)) => {
-                    out.push_str("give ");
-                    self.site(out, value, indent + 2, values);
-                }
-                StatementKind::Publish {
-                    to,
-                    change: Change::Whole(value),
-                } => {
-                    let root = to.root.map(|id| format!("#{id}")).unwrap_or_default();
-                    let _ = write!(out, "publish out{root} whole ");
-                    self.site(out, value, indent + 2, values);
-                }
-                StatementKind::Let { local, bind, value } => {
-                    let _ = write!(out, "let #{local} {bind:?} ");
-                    self.site(out, value, indent + 2, values);
-                }
-                StatementKind::If(choice) => {
-                    out.push_str("if ");
-                    self.site(out, &choice.cond, indent + 2, values);
-                    self.actions(out, &choice.then, indent + 2, values);
-                    if let Some(otherwise) = &choice.otherwise {
-                        let _ = writeln!(out, "{pad}else");
-                        self.actions(out, otherwise, indent + 2, values);
-                    }
+                } else {
+                    out.push('\n');
                 }
             }
+            StatementKind::Set { local, value } => {
+                let _ = write!(out, "set #{local} ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::SetPart { local, value, .. } => {
+                let _ = write!(out, "set part of #{local} ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::Do { effect, value } => {
+                let _ = write!(out, "do {effect:?} ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::Append { local, kind, parts } => {
+                let operation = match kind {
+                    Append::Text => "text",
+                    Append::Bytes(_) => "bytes",
+                };
+                let _ = writeln!(out, "append #{local} {operation}");
+                for part in parts {
+                    let _ = write!(out, "{pad}  ");
+                    self.site(out, part, indent + 4, values);
+                }
+                // EXPR-18, ERR-17. The receiver is checked after the right operand.
+                if let Append::Bytes(Some(site)) = kind {
+                    let _ = writeln!(out, "{pad}  check non-null {}", at(*site));
+                }
+            }
+            StatementKind::While { cond, body, .. } => {
+                out.push_str("while ");
+                self.site(out, cond, indent + 2, values);
+                self.actions(out, body, indent + 2, values);
+            }
+            StatementKind::For { binds, over, body } => {
+                out.push_str("for");
+                for (id, bind) in binds {
+                    let _ = write!(out, " #{id} {bind:?}");
+                }
+                match over {
+                    Over::Range { from, to } => {
+                        out.push_str(" from ");
+                        self.site(out, from, indent + 2, values);
+                        let _ = write!(out, "{pad}to ");
+                        self.site(out, to, indent + 2, values);
+                    }
+                    Over::Values { value, temporary } => {
+                        out.push_str(if *temporary { " temporary " } else { " over " });
+                        self.site(out, value, indent + 2, values);
+                    }
+                }
+                self.actions(out, body, indent + 2, values);
+            }
+            StatementKind::Switch {
+                reserve,
+                on,
+                cases,
+                otherwise,
+            } => {
+                out.push_str("switch ");
+                self.site(out, on, indent + 2, values);
+                self.actions(out, reserve, indent + 2, values);
+                for (label, arm) in cases {
+                    let _ = write!(out, "{pad}case ");
+                    self.site(out, label, indent + 2, values);
+                    self.actions(out, arm, indent + 2, values);
+                }
+                out.push_str(&pad);
+                match otherwise {
+                    Otherwise::Default(arm) => {
+                        out.push_str("default\n");
+                        self.actions(out, arm, indent + 2, values);
+                    }
+                    Otherwise::Covered => out.push_str("covered\n"),
+                    Otherwise::Unmatched => out.push_str("unmatched\n"),
+                }
+            }
+            StatementKind::Leave => out.push_str("leave\n"),
+            StatementKind::Give(None) => out.push_str("give\n"),
+            StatementKind::Give(Some(value)) => {
+                out.push_str("give ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::Publish {
+                to,
+                change: Change::Whole(value),
+            } => {
+                let root = to.root.map(|id| format!("#{id}")).unwrap_or_default();
+                let _ = write!(out, "publish out{root} whole ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::Let { local, bind, value } => {
+                let _ = write!(out, "let #{local} {bind:?} ");
+                self.site(out, value, indent + 2, values);
+            }
+            StatementKind::If(choice) => {
+                out.push_str("if ");
+                self.site(out, &choice.cond, indent + 2, values);
+                self.actions(out, &choice.then, indent + 2, values);
+                if let Some(otherwise) = &choice.otherwise {
+                    let _ = writeln!(out, "{pad}else");
+                    self.actions(out, otherwise, indent + 2, values);
+                }
+            }
+        }
+    }
+
+    /// Count the typed forms in the plan of a typed statement. The dump shows none of it.
+    fn count_statement_plan(&self, statement: &Statement) {
+        let plan = statement.action();
+        match plan {
+            StatementKind::Typed(_) => return,
+            StatementKind::SetPart { path, .. }
+            | StatementKind::Publish {
+                to: Place { path, .. },
+                ..
+            } => self.count_steps(path),
+            _ => {}
+        }
+        self.action(&mut String::new(), statement, plan, 0, true);
+    }
+
+    /// The same for the plans of a typed value.
+    fn count_value_plans(&self, value: &Value) {
+        let inside = |value: &Value| self.count_unshown(value);
+        match value.result_op() {
+            Some(ResultOp::Test(_, of) | ResultOp::Made(_, of) | ResultOp::Part(_, of)) => {
+                inside(of);
+            }
+            Some(ResultOp::Error { message, code, .. }) => {
+                inside(message);
+                code.iter().for_each(|code| inside(code));
+            }
+            Some(ResultOp::Arrival(_) | ResultOp::Departure(_) | ResultOp::Recorded(_)) | None => {}
+        }
+        if let Some(of) = value.compare() {
+            inside(&of.left);
+            inside(&of.right);
+        }
+        if let Some(make) = value.make() {
+            make.parts.iter().for_each(|(_, part)| inside(part));
+        }
+        match value.collection() {
+            Some(Collection::Set(members)) => members.iter().for_each(inside),
+            Some(Collection::Dict(entries)) => {
+                for (key, entry) in entries {
+                    inside(key);
+                    inside(entry);
+                }
+            }
+            Some(Collection::Delta(properties)) => {
+                properties.iter().for_each(|(_, from)| inside(from));
+            }
+            Some(Collection::Invalidate(Some(key))) => inside(key),
+            Some(Collection::Invalidate(None) | Collection::Received(_)) | None => {}
+        }
+        // A part and a member of one value share its indexes and keys.
+        if let Some(member) = value.member() {
+            inside(&member.of);
+            self.count_steps(std::slice::from_ref(&member.step));
+        } else if let Some(part) = value.part() {
+            self.count_steps(&part.path);
+        }
+    }
+
+    /// The same for the indexes and keys on the way to a part.
+    fn count_steps(&self, path: &[Step]) {
+        for step in path {
+            if let Step::Position(value) | Step::Key(value) = step {
+                self.count_unshown(value);
+            }
+        }
+    }
+
+    /// Count the typed forms in a value that the dump does not show.
+    fn count_unshown(&self, value: &Value) {
+        if self.typed.is_some() {
+            self.site(&mut String::new(), value, 0, true);
         }
     }
 
@@ -648,6 +740,7 @@ impl Printer<'_> {
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
                     count(&typed.values, value_form(value));
+                    self.count_value_plans(value);
                 }
                 out.push_str("typed\n");
             }

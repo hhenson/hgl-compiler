@@ -528,7 +528,7 @@
               test_candidates: None,
               options: None,
             }
-=== nodes 3 typed statements 0 values 1 planned statements 0 values 1
+=== nodes 3
 --- m node of `i64` `echo` @0:48..52 line 4
   value#0: i64 Input
   input #0 active valid

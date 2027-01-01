@@ -669,4 +669,4 @@
       next#4 = made tuple<i64, m::Line> compound [tuple<i64, m::Line>, m::Line, m::Point] part %4 @0:1447..1513
     steps
       return: tuple<i64, m::Line> = alias next#4 @0:1518..1529
-=== nodes 0 typed statements 0 values 0 planned statements 0 values 0
+=== nodes 0

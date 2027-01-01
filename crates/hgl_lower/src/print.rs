@@ -284,7 +284,7 @@ fn graph_dump(lowered: &Lowered, only: Option<usize>) -> String {
 
 /// The statements and values of value code that were printed as `typed`: lowering
 /// has not moved them (#3782). Each is counted by the plan beside it, and a value with
-/// two plans by both names. One inside a typed one is not printed, and not counted.
+/// two plans by both names. What a plan holds is counted too, though it is not printed.
 #[derive(Default)]
 struct Typed {
     statements: RefCell<Forms>,

@@ -458,7 +458,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 4 typed statements 5 values 0 planned statements 3 values 0
+=== nodes 4
 --- m node `describe` @0:80..88 line 4
   a#0: i64 Input
   b#1: i64 Input

@@ -514,7 +514,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 6 typed statements 9 values 1 planned statements 6 values 0
+=== nodes 6
 --- m node `choose` @0:73..79 line 4
   a#0: i64 Input
   b#1: i64 Input

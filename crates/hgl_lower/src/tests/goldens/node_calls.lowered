@@ -402,7 +402,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 9 typed statements 8 values 8 planned statements 6 values 4
+=== nodes 9 typed statements 8 values 12 planned statements 6 values 8
 --- m node `lent` @0:545..549 line 21
   x#0: i64 Input
   items#1: list<i64>

@@ -724,8 +724,8 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 0 typed statements 0 values 0 planned statements 0 values 0
-=== functions 19 typed statements 0 values 7 planned statements 0 values 7
+=== nodes 0
+=== functions 19 typed statements 0 values 8 planned statements 0 values 8
 --- m function `twice` @0:160..165 line 12
   x#0: i64 Parameter
   gives i64
