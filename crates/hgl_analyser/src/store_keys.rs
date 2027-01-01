@@ -17,7 +17,7 @@ use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;

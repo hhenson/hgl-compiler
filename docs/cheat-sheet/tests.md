@@ -38,7 +38,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
 | `eval second<i64>(1, 2.5, N: 4)` | The default value is `2.5`. With `--arg value=3` the tick is `3.0`. The inferred second type stays `f64` and the named `N` stays 4 | [RUN-2][run], [GEN-8][gen], [GEN-8c][gen] |
-| `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
+| `eval replay{lot_size: 10}(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 | `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. No input is connected, so nothing wakes the handler and the trace is `[_]` | [TST-5][tst], [UNIT-8][unit], [TIME-3][time] |
