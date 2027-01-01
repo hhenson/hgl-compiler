@@ -47,6 +47,7 @@ const WRITTEN: &[&str] = &[
     "Wire",
     "Wiring",
     "_activity",
+    "_follows",
     "_graph",
     "_input_woke",
     "_run",
@@ -103,6 +104,7 @@ fn kept(name: &str) -> bool {
         "default_arg_",
         "positions_",
         PASSES,
+        FOLLOWED,
     ]
     .iter()
     .any(|prefix| {
@@ -130,6 +132,14 @@ const PASSES: &str = "passes_";
 /// The name of those of comprehension `number` of a function.
 pub(crate) fn passes(number: usize) -> String {
     format!("{PASSES}{number}")
+}
+
+/// What the name of an input that a node is given once more, to name it, begins with.
+const FOLLOWED: &str = "follows_";
+
+/// The name of input `number` of those (FN-16).
+pub(crate) fn followed(number: usize) -> String {
+    format!("{FOLLOWED}{number}")
 }
 
 /// What the name of an input of a `map` begins with.

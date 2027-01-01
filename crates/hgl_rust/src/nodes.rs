@@ -31,6 +31,7 @@ mod moves;
 mod ordinary;
 mod outcomes;
 mod parts;
+mod references;
 mod repr;
 mod sources;
 mod texts;
@@ -40,6 +41,7 @@ pub(crate) use functions::{
     Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
+use references::FOLLOWS;
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
 
@@ -96,6 +98,7 @@ pub(crate) fn write(
         leaves: "Ok(())",
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
+        followed: Vec::new(),
     };
     let mut parameters = vec![String::new(); signature.parameters.len()];
     let mut settings = Vec::new();
@@ -121,9 +124,6 @@ pub(crate) fn write(
     for (slot, input) in node.inputs.iter().enumerate() {
         let parameter = &signature.parameters[input.local];
         let name = &parameter.name;
-        if input.reference {
-            writer.decline(parameter.at, format_args!("the `ref` input `{name}`"));
-        }
         if !input.reads.is_empty() {
             writer.decline(
                 parameter.at,
@@ -136,7 +136,11 @@ pub(crate) fn write(
         } else if !input.active {
             passive |= 1 << slot;
         }
-        let port = writer.input(input, parameter.at, &format!("input `{name}`"));
+        let port = if input.reference {
+            writer.reference_input(input, parameter.at)
+        } else {
+            writer.input(input, parameter.at, &format!("input `{name}`"))
+        };
         let name = &writer.locals[input.local];
         parameters[input.local] = format!("{name}: {}", port.parameter);
         if let Some(wires) = port.apart {
@@ -144,6 +148,20 @@ pub(crate) fn write(
         }
         endpoints.extend(port.endpoints);
         inputs.push(port.ty);
+    }
+    // FN-16. They read the connections of the inputs, so they are no endpoints of their own.
+    writer.followed = writer.follow(node);
+    for followed in std::mem::take(&mut writer.followed) {
+        if inputs.len() == 12 {
+            let what =
+                "a node with more than twelve inputs, those that it designates counted again";
+            writer.decline(followed.at, what);
+        }
+        if followed.keyed && inputs.len() < 12 {
+            passive |= 1 << inputs.len();
+        }
+        inputs.push(followed.ty.clone());
+        writer.followed.push(followed);
     }
     // Parameters stand before the result, whose only IR location is the
     // declaration name. A signature refusal precedes every body refusal.
@@ -162,13 +180,23 @@ pub(crate) fn write(
             || matches!(node.output.as_ref().map(|out| &out.ty), Some(Type::RollingWindow {value, ..}) if scalar_type(value).is_none()));
     // What gives the connection of a result that has parts, from its output.
     let mut joined = None;
-    let (output, result, sink, end) = match &node.output {
-        Some(output) if output.reference => return Piece::left_out(node.at, "a `ref` result"),
+    let (output, result, sink, follow) = match &node.output {
+        // FN-16. To whoever reads it, it is a connection of what it designates.
+        Some(output) if output.reference => {
+            let to = writer.reference_result(&output.ty, node.at);
+            let follow = "wiring.follow(temp0)".to_owned();
+            (
+                format!("::hgl_engine::Ref<{to}>"),
+                format!(" -> Wire<{to}>"),
+                "",
+                Some(follow),
+            )
+        }
         Some(output) if let Some(shape) = Shape::of(lowered.program, &output.ty) => {
             let [wire, made] = writer.result_parts(&output.ty, &shape, node.at);
             joined = Some(made);
             let places = format!("{}::InPlace<{}>", composites::PATH, shape.places());
-            (places, format!(" -> {wire}"), "", "")
+            (places, format!(" -> {wire}"), "", None)
         }
         Some(output) => {
             let wire = writer.port(&output.ty, node.at, "result");
@@ -178,15 +206,16 @@ pub(crate) fn write(
                 Some(window) if window.timed() && !inline_time => window.element.to_owned(),
                 _ => wire.clone(),
             };
-            (output, format!(" -> Wire<{wire}>"), "", "")
+            (output, format!(" -> Wire<{wire}>"), "", None)
         }
         None => (
             "()".to_owned(),
             String::new(),
             "        const SINK: bool = true;\n",
-            ";",
+            None,
         ),
     };
+    let end = if node.output.is_none() { ";" } else { "" };
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
@@ -210,6 +239,10 @@ pub(crate) fn write(
     };
     let mut cells = writer.cells();
     writer.run_fields(node, &mut cells);
+    if writer.keeps_path() {
+        let _ = write!(cells.fields, " {FOLLOWS}: i64,");
+        let _ = write!(cells.names, " {FOLLOWS}: 0,");
+    }
     let marks = writer.run_marks(node);
     let entry = writer.run_entry(node, edited.is_some());
     let mut wakes = "";
@@ -249,7 +282,10 @@ pub(crate) fn write(
     );
     let (const_type, const_values) = writer.settings(&mut text, &settings);
     let input_types = tuple(inputs.into_iter());
-    let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
+    let declared_names = || node.inputs.iter().map(|input| &writer.locals[input.local]);
+    let followed = || writer.followed.iter();
+    let input_names = tuple(declared_names().chain(followed().map(|followed| &followed.name)));
+    let input_wires = tuple(declared_names().chain(followed().map(|followed| &followed.wire)));
     let desc = place(lowered, module, node.at);
     let name = &declared.name;
     let mut given = String::new();
@@ -318,11 +354,12 @@ pub(crate) fn write(
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
     }
+    text.push_str(&writer.refresh(node));
     text.push_str(&body);
     let mut wired = if let Some(key) = key {
         // The function is told apart by its name, of which a crate has one.
         format!(
-            "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
+            "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_wires}, [{endpoints}], settings_key) }}"
         )
     } else {
         let bits = settings.iter().map(|&(local, _)| {
@@ -331,11 +368,14 @@ pub(crate) fn write(
         });
         let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
-            "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
+            "wiring.written::<{piece_type}, _, _>({const_values}, {input_wires}, [{endpoints}], [{bits}])"
         )
     };
     if let Some(window) = window.filter(|w| w.timed() && !inline_time) {
         wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
+    }
+    if let Some(follow) = follow {
+        wired = format!("let temp0 = {wired};\n    {follow}");
     }
     if let Some(joined) = joined {
         wired = format!("let temp0 = {wired};\n    let temp0 = wiring.parts(temp0);\n    {joined}");
@@ -425,6 +465,8 @@ struct Writer<'a> {
     dictionaries: std::collections::HashSet<LocalId>,
     /// Those for which the body requests an index, in declaration order.
     indexed: std::collections::BTreeSet<LocalId>,
+    /// FN-16. The inputs that the node is given once more, as its result can name them.
+    followed: Vec<references::Followed>,
     piece: Piece,
 }
 

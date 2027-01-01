@@ -197,6 +197,14 @@ impl<'a> Writer<'a> {
                     }
                     let _ = writeln!(text, "{tab}temp0.{publish};");
                 }
+                StatementKind::Designate {
+                    local,
+                    path,
+                    leaves,
+                } => {
+                    let named = self.designate((*local, path), *leaves, statement.at, depth);
+                    text.push_str(&named);
+                }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
                     let _ = writeln!(text, "{tab}return {};", self.leaves);

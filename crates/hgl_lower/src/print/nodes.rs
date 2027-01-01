@@ -382,6 +382,9 @@ impl Printer<'_> {
                     let _ = write!(out, "set part of #{local} ");
                     self.site(out, value, indent + 2, values);
                 }
+                StatementKind::Designate { local, leaves, .. } => {
+                    let _ = writeln!(out, "designate #{local} leaves {leaves}");
+                }
                 StatementKind::Do { effect, value } => {
                     let _ = write!(out, "do {effect:?} ");
                     self.site(out, value, indent + 2, values);

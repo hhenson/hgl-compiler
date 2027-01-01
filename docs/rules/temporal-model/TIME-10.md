@@ -109,4 +109,7 @@ hgl-rust: partial
 - A member of a `map` that follows one part of its entry does not hear of it again where
   another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
   Tested in `graph::rewalk`.
-- General composite references and other generated references remain open.
+- A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
+  member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
+  (#5301). See `graph::refs::brought_in`.
+- Left: references to composites and to collections, and one that an argument of a `capture` carries.

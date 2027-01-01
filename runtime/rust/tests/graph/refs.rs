@@ -120,6 +120,89 @@ fn an_entry_switched_to_a_split_follows_the_next_occupant() {
     switch_split_and_entry("0 1", true);
 }
 
+/// TIME-10, FN-16, CTRL-2. `outer` brings in a value, and for a `ref` parameter what it is
+/// a reference to: in a branch, in one inside another, and in a step of a `reduce`. What
+/// follows the value there hears of its ticks as before.
+mod brought_in {
+    use crate::common::members::Act::Set;
+    use crate::common::members::{desc, dict};
+    use crate::common::reduce::REDUCE;
+    use crate::common::refs::{CountWakes, Item, Pick, Relay, keyed, row, shows};
+    use hgl_engine::{Cx, Fault, Named, NodeDesc, Out, Piece, Wire, Wiring, stored};
+
+    const IF: &NodeDesc = &desc("if", 63);
+
+    /// What `inside` gives in `depth` branches, one in the other, that are always taken.
+    fn within(
+        wiring: &mut Wiring,
+        depth: usize,
+        on: Wire<bool>,
+        target: Wire<i64>,
+        inside: fn(&mut Wiring, Wire<i64>) -> Wire<i64>,
+    ) -> Wire<i64> {
+        if depth == 0 {
+            return inside(wiring, target);
+        }
+        wiring.if_then(IF, on, |branch| {
+            let (on, target) = (branch.outer(on), branch.outer(target));
+            within(branch, depth - 1, on, target, inside)
+        })
+    }
+
+    #[test]
+    fn a_branch_keeps_the_reference() {
+        type Inside = fn(&mut Wiring, Wire<i64>) -> Wire<i64>;
+        let rows: [(&str, Inside); 3] = [
+            // `x` ticks at 1, and is named again at 2.
+            ("1 _ _ 2 _", |w, target| w.node::<CountWakes>((), (target,))),
+            ("5 6 _ 9 10", |w, target| w.node::<Item>((), (target,))),
+            ("5 6 _ 9 10", |w, target| {
+                let relay = w.node::<Relay>((), (target,));
+                w.follow(relay)
+            }),
+        ];
+        for (expected, inside) in rows {
+            for depth in 0..4 {
+                shows(expected, |wiring| {
+                    let on = wiring.replay(vec![(0, true)]);
+                    let flag = row(wiring, "0 _ 0 1 _");
+                    let (x, y) = (row(wiring, "5 6 _ _ 7"), row(wiring, "9 _ _ _ 10"));
+                    let picked = wiring.node::<Pick>((), (flag, x, y));
+                    let target = wiring.follow(picked);
+                    within(wiring, depth, on, target, inside)
+                });
+            }
+        }
+    }
+
+    node! {
+        /// `a + b`, and how often another reference woke it.
+        Steps, 64, { named: i64 = 0 },
+        (a: i64, b: i64, target: Named<i64>) -> i64,
+        |own, out, _cx| {
+            own.named += i64::from(target.modified());
+            if let (Some(a), Some(b)) = (a.value(), b.value()) {
+                out.write(a + b + 100 * own.named);
+            }
+        }
+    }
+
+    /// The reference is to an entry of a dictionary, by its key.
+    #[test]
+    fn a_step_of_a_reduce_keeps_the_reference() {
+        shows("103 _ 203", |wiring| {
+            let items = dict(wiring, vec![(0, vec![Set(1, 1), Set(2, 2)])]);
+            let book = keyed(wiring, &[&[Set(1, 7), Set(2, 8)], &[Set(1, 9)]]);
+            let key = row(wiring, "1 _ 2");
+            let target = wiring.select(book, key);
+            wiring.reduce_graph(REDUCE, items, None, |step, left, right| {
+                let target = step.outer(target);
+                step.node::<Steps>((), (left, right, target))
+            })
+        });
+    }
+}
+
 /// A producer observes the stamp of the resolved designation (END-6).
 mod stamps {
     use std::sync::Arc;

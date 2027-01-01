@@ -15,6 +15,7 @@ use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
+use crate::references::follow::{Designation, listed};
 use crate::wire::{Read, ReadKind, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
@@ -47,6 +48,9 @@ pub struct Node {
     pub inputs: Vec<Input>,
     /// The result, absent for a sink.
     pub output: Option<Output>,
+    /// FN-16. What a `ref` result can designate, each path once in the order of its first
+    /// use. Each needs its endpoint at the node as this is wired.
+    pub designates: Vec<Designation>,
     /// State and cache declarations in written order.
     pub cells: Vec<Cell>,
     /// Capabilities other than the result, including ones a target may decline.
@@ -640,6 +644,7 @@ impl Node {
             settings,
             inputs,
             output,
+            designates: listed(signature, body),
             cells,
             injected,
             timer,

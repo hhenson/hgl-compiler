@@ -36,6 +36,7 @@ use crate::copies::Copies;
 use crate::graphs::always_returns;
 use crate::instances::Concrete;
 use crate::nodes::{is_input, is_out};
+use crate::references::follow::Path;
 use crate::wire::Reading;
 use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Signature, Type};
@@ -59,8 +60,8 @@ pub struct Block {
 
 impl Block {
     /// CTRL-5. A tail following a leave on every path is a discarded expression.
-    /// A typed statement of a hook leaves where its plan does. One without a plan,
-    /// as the `return` of a designation (FN-16), leaves where it always returns.
+    /// A typed statement of a hook leaves where its plan does. One without a plan
+    /// leaves where it always returns.
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
@@ -104,6 +105,7 @@ impl Block {
                 StatementKind::Typed(statement) => {
                     always_returns(std::slice::from_ref(statement.as_ref()))
                 }
+                StatementKind::Designate { leaves, .. } => *leaves,
                 StatementKind::Var { value: None, .. } => false,
             })
     }
@@ -120,7 +122,7 @@ pub struct Statement {
     /// tree: a `var` or a cell, the assignment of it or of a part of it, an expression
     /// that stands as a statement, a loop or a `switch` (CTRL-5, CTRL-6, CTRL-12, EXPR-3,
     /// FN-7, FN-15, TIME-6), and a write or an `invalidate` of a collection or part of the
-    /// result (TIME-7, END-11).
+    /// result (TIME-7, END-11), and the designation of a `ref` result (FN-16).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
@@ -238,6 +240,16 @@ pub enum StatementKind {
         to: Place,
         /// The value it receives.
         change: Change,
+    },
+    /// FN-16, TIME-10. Give a `ref` result its designation: the `return` of an endpoint
+    /// or an `out =` of one. It stands only in a [plan](Statement::plan).
+    Designate {
+        /// The temporal input that is named, or that a part of is.
+        local: LocalId,
+        /// How it is named. An index or a key is evaluated as the statement runs.
+        path: Path<Box<Value>>,
+        /// A `return`, which leaves the hook.
+        leaves: bool,
     },
     /// FN-7. Leave the hook, skipping later handlers.
     Leave,
