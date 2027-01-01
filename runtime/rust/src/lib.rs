@@ -106,12 +106,14 @@ mod pending;
 mod piece;
 mod places;
 mod plan;
+mod probe;
 mod publications;
 mod refs;
 #[cfg(doctest)]
 mod refused;
 mod replay;
 mod reserve;
+mod roles;
 mod run;
 mod sched;
 mod scheduler;

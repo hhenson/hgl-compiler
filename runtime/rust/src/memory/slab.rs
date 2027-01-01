@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use super::{Block, Bytes, FrameMut, Layout, Lower, Start};
-use crate::places::{place, slots};
+use crate::places::{place, slot_at, slots};
 use crate::views::Time;
 
 /// Frames of one layout, each in a slot. A slot holds a frame or nothing.
@@ -49,6 +49,12 @@ impl Slab {
     /// Whether a slot holds a frame.
     pub(crate) fn holds(&self, slot: u32) -> bool {
         self.made.get(slot as usize).is_some_and(|made| *made)
+    }
+
+    /// The slot whose frame has that [address](Lower::address).
+    pub(crate) fn slot_at(&self, address: usize) -> Option<u32> {
+        let blocks = self.blocks.iter().map(|block| block.bytes.0.addr().get());
+        slot_at(address, blocks, self.stride() as usize)
     }
 
     /// Makes a frame that starts at `now` in a slot, in any order of the slots:

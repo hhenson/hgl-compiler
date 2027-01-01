@@ -547,6 +547,16 @@ impl<'c> Lower<'c> {
         }
     }
 
+    /// Where the frame lies: no two that live have the same.
+    pub(crate) fn address(&self) -> usize {
+        self.bytes.0.addr().get()
+    }
+
+    /// The offset of the node that the frame is split at.
+    pub(crate) fn split_at(&self) -> u32 {
+        self.end as u32
+    }
+
     /// When the instance of the frame started.
     pub(crate) fn started(&self) -> Time {
         // SAFETY: every frame begins with it, and this view is of a frame.

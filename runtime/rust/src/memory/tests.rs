@@ -236,26 +236,9 @@ fn a_type_of_more_alignment_than_a_frame_fails() {
     );
 }
 
-/// Whether `$type` is `Stored`. The inherent constant is there only where it
-/// is, and hides the trait's.
-macro_rules! is_stored {
-    ($type:ty) => {{
-        trait Otherwise {
-            const STORED: bool = false;
-        }
-        impl<T> Otherwise for Is<T> {}
-        struct Is<T>(std::marker::PhantomData<T>);
-        #[expect(dead_code, reason = "used only for a type that is stored")]
-        impl<T: Stored> Is<T> {
-            const STORED: bool = true;
-        }
-        <Is<$type>>::STORED
-    }};
-}
-
 #[test]
 fn an_offset_is_not_stored() {
-    assert!(!is_stored!(Off<i64>));
+    assert!(!crate::implements!(Off<i64>: Stored));
 }
 
 // --- An offset of another layout ---
@@ -778,8 +761,6 @@ fn up(host: Lower<'_>) -> Up<'_> {
         valid: 0,
         started: 5,
         stops: false,
-        mesh: None,
-        step: (0, 0),
     }
 }
 
@@ -1061,6 +1042,10 @@ fn members_start_in_any_slot() {
         assert_eq!(members.read(slot), (5, &*id.to_string(), true));
         let mut frame = members.slab.one(slot).0;
         assert_eq!((frame.read().started(), &*frame.due()), (20, &[0, 0][..]));
+    }
+    for slot in [0, 3, 70, 200] {
+        let address = members.slab.read(slot).address();
+        assert_eq!(members.slab.slot_at(address), Some(slot));
     }
     // It did not move, nor change.
     assert_eq!(members.read(70), (6, "100", true));

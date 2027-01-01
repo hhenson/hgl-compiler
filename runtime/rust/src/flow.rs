@@ -4,6 +4,7 @@
 use crate::failure::Failure;
 use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
+use crate::mesh::Hop;
 use crate::piece::{Cx, NodeDesc};
 use crate::views::Time;
 use crate::wakes::Found;
@@ -25,7 +26,7 @@ pub(crate) enum Job<'a, 'r> {
     Find(FrameMut<'a>, Time, &'a mut Found),
     /// Follow the remaining steps to a nested mesh selection (MESH-5). Only a
     /// mesh's host asks it.
-    Mesh(FrameMut<'a>, &'a [(u32, u32)]),
+    Mesh(FrameMut<'a>, &'a mut [Hop]),
     /// Say which node it is.
     Describe(&'a mut Option<&'static NodeDesc>),
 }

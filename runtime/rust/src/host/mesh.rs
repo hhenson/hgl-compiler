@@ -6,11 +6,13 @@
 
 mod order;
 mod outside;
+mod path;
 mod plans;
 pub use crate::reserve::Limit;
 pub(crate) use outside::{Ask, Asker, Board, Host};
+pub(crate) use path::{Hop, around, find, wake};
 pub(crate) use plans::{
-    Access, Address, Dispatch, Port, Ports, Retention, SnapshotField, Template, wake,
+    ALIAS, ASK, Access, Address, Dispatch, Port, Ports, Retention, SnapshotField, Template,
 };
 pub use plans::{Alias, Graphs, InstanceKey, Instances, Moving, Work};
 

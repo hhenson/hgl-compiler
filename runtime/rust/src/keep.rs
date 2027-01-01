@@ -8,7 +8,7 @@
 //! first edit in place has copied the value before it begins.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::sync::OnceLock;
 
 use crate::memory::{Link, Stored};
 use crate::views::Time;
@@ -34,20 +34,27 @@ pub(crate) struct Keep<T> {
     erased: fn(&T) -> &Value,
     /// `None` for a value that is replaced whole: it moves here.
     snapshot: Option<Snapshot>,
-    kept: Cell<Option<Box<Value>>>,
+    /// One thread sets it, once in a walk. A `Cell` would do, but would keep an
+    /// [`Out`](crate::Out) from going to another thread.
+    kept: OnceLock<Box<Value>>,
 }
 
 impl<T> Keep<T> {
     /// Takes the value that another one replaces.
     pub(crate) fn save(&self, old: T) {
-        self.kept.set(Some((self.boxed)(old)));
+        self.set((self.boxed)(old));
     }
 
     /// Copies a value that is about to change in place.
     pub(crate) fn before_edit(&self, value: &T, stamp: Time) {
         if let Some(snapshot) = self.snapshot {
-            self.kept.set(Some(snapshot((self.erased)(value), stamp)));
+            self.set(snapshot((self.erased)(value), stamp));
         }
+    }
+
+    /// The first one counts: it is from before the walk.
+    fn set(&self, old: Box<Value>) {
+        let _ = self.kept.set(old);
     }
 }
 
@@ -59,8 +66,8 @@ fn erased<T: Stored>(value: &T) -> &Value {
     value
 }
 
-fn taken<T: Stored>(after: &dyn Any) -> Option<Box<Value>> {
-    match after.downcast_ref::<After<T>>() {
+fn taken<T: Stored>(after: &mut dyn Any) -> Option<Box<Value>> {
+    match after.downcast_mut::<After<T>>() {
         Some(After::Keep(keep)) => keep.kept.take(),
         _ => None,
     }
@@ -72,7 +79,7 @@ pub(crate) struct Kept {
     at: u32,
     /// An [`After`] of that type.
     after: Box<dyn Any>,
-    taken: fn(&dyn Any) -> Option<Box<Value>>,
+    taken: fn(&mut dyn Any) -> Option<Box<Value>>,
 }
 
 impl Kept {
@@ -86,7 +93,7 @@ impl Kept {
                 boxed: boxed::<T>,
                 erased: erased::<T>,
                 snapshot,
-                kept: Cell::new(None),
+                kept: OnceLock::new(),
             })),
             taken: taken::<T>,
         }
@@ -102,7 +109,7 @@ impl Kept {
     }
 
     /// The value that went, if the walk changed it.
-    pub(crate) fn into_value(self) -> Option<Box<Value>> {
-        (self.taken)(&*self.after)
+    pub(crate) fn into_value(mut self) -> Option<Box<Value>> {
+        (self.taken)(&mut *self.after)
     }
 }

@@ -56,7 +56,6 @@ pub struct Plan {
     /// (MAP-10), each with the `seq` of that node, rising. Most nodes have none.
     splitters: Box<[(u32, usize)]>,
     result: Option<AnyLink>,
-    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -527,10 +526,6 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
-    let mesh_alias = result
-        .as_ref()
-        .and_then(|r| r.nodes.first())
-        .is_some_and(|node| wiring.mesh_aliases.contains(node));
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
@@ -557,7 +552,6 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         stops: stops.into(),
         seqs: seqs.into(),
         splitters: splitters.into(),
-        mesh_alias,
         result,
         ports,
         key,

@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 use super::super::{Wanted, number, slot_of};
 use super::order::{self, Links};
+use super::path::{Path, wake};
 use crate::failure::caught;
 use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::keep::{Kept, Snapshot, Value};
 use crate::memory::{Frame, FrameMut, Layout, Link, Lower, Node, Off, Others, Slab};
-use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up, tell};
+use crate::outer::{Divided, MOST_SPLITS, Parent, Source, Splits, Tell, Up, tell};
 use crate::publications::{Publications, Report};
 use crate::reserve::{Limit, reserve};
 use crate::services::Closes;
@@ -88,6 +89,16 @@ pub(crate) const MESH: &NodeDesc = &NodeDesc {
     name: "mesh",
     at: Place { file: "", line: 0 },
 };
+
+const IN_LINE: NodeDesc = NodeDesc {
+    name: "mesh ask",
+    at: Place { file: "", line: 0 },
+};
+/// What an ask in line says of itself.
+pub(crate) static ASK: NodeDesc = IN_LINE;
+/// MESH-5. The same of one that gives a designation. A failure names both alike, and
+/// the address of the `static` tells them apart.
+pub(crate) static ALIAS: NodeDesc = IN_LINE;
 
 /// What a path says of a member of the mesh.
 fn member_step<K: Key>(key: &K) -> Step {
@@ -217,13 +228,15 @@ impl<K: Key> Template<K> {
         }
         let (result, news, alias, keeping): (ResultOf, Tell, Option<Resolve>, Option<Keeping>) =
             if plan.result_is::<Alias<V>>() {
+                let link = plan.result::<Alias<V>>().unwrap();
+                let giver = graph::node_of(&plan, plan.holder(link.offset()));
                 assert!(
-                    plan.mesh_alias,
+                    std::ptr::eq(giver, &ALIAS),
                     "forwarding requires a direct mesh_alias result"
                 );
                 (
                     output::<Alias<V>>,
-                    tell(plan.result::<Alias<V>>().unwrap()),
+                    tell(link),
                     Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
                     None,
                 )
@@ -275,7 +288,6 @@ impl<K> Implementation<K> {
     }
 }
 
-type Path = Vec<(u32, u32)>;
 struct Edge {
     path: Path,
     input: Option<usize>,
@@ -419,6 +431,20 @@ impl<K> View<'_, K> {
     }
 }
 
+/// The mesh itself stands where a `map` has the dictionaries that it splits. So
+/// only the members of a mesh have a place for it.
+impl<K: Key> Divided for View<'_, K> {
+    fn held(&self, _: u32) -> bool {
+        false
+    }
+    fn entry(&self, _: u32) -> Option<&(dyn Any + Send + Sync)> {
+        None
+    }
+    fn mesh(&self) -> Option<&dyn Access> {
+        Some(self)
+    }
+}
+
 impl<K: Key> Access for View<'_, K> {
     fn depart(&self, given: &Given, place: usize) {
         #[cfg(test)]
@@ -510,17 +536,6 @@ impl<K: Key> Access for View<'_, K> {
     }
 }
 
-/// Mark each host on the path and the actual selection in the last frame.
-pub(crate) fn wake(plan: &Plan, mut frame: FrameMut<'_>, path: &[(u32, u32)]) {
-    #[cfg(test)]
-    crate::trial::count(|counts| counts.mesh += 1);
-    let node = path[0].0;
-    plan.levels.add(frame.due(), node);
-    if path.len() > 1 {
-        plan.records.call(node, Job::Mesh(frame, path));
-    }
-}
-
 /// Work in a turn. A pause is one unfinished walk, however many
 /// selections a nested map made in that pass.
 #[derive(Default, Debug)]
@@ -567,8 +582,6 @@ impl<'t> Around<'t> {
             valid: 0,
             started,
             stops,
-            mesh: None,
-            step: (0, 0),
         }
     }
 
@@ -1016,13 +1029,10 @@ impl<K: Key> Joined<K> {
     }
 
     fn signal(&mut self, r: u32, place: usize) {
-        let m = &self.members[r as usize];
+        let m = &mut self.members[r as usize];
         let kind = &mut self.kinds[m.kind];
-        wake(
-            &kind.of.plan,
-            kind.slab.one(m.local).0,
-            &m.edges[&place].path,
-        );
+        let edge = m.edges.get_mut(&place).expect("a reader has its edge");
+        wake(&kind.of.plan, kind.slab.one(m.local).0, &mut edge.path);
         self.queue(r)
     }
 
@@ -1361,8 +1371,9 @@ impl<K: Key> Joined<K> {
             others,
         };
         let started = around.started(frame.read().started(), m.begun, self.now);
+        let splits: Splits<'_> = [Some(&view), None, None, None];
         let up = Up {
-            mesh: Some(&view),
+            splits: &splits,
             ..around.up(started, &m.unseen, false)
         };
         let mut frame = frame.inside(&up);

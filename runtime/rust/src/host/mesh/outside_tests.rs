@@ -6,7 +6,8 @@ use super::graph_tests::moving_reader;
 use crate::common::members::Act::Set;
 use crate::common::members::{Both, Div, MAP, dict, drive, said};
 use crate::common::refs::{row, shows};
-use crate::memory::Stamped;
+use crate::memory::{Lower, Stamped};
+use crate::outer::{Parent, Splits, Up};
 use crate::refs::To;
 use crate::{Dict, In, Join, Out, Time, Wiring, trial};
 
@@ -130,11 +131,25 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
     said();
 }
 
-/// Nor does it hold memory for one: an output in evaluation has what a collection
-/// needs to end its edit, and no more. What a run, a plan and a frame allocate is
-/// counted in `tests/counts.rs`.
+/// Nor does it hold memory for one. An output in evaluation has what a collection
+/// needs to end its edit, and no more. What every host makes for each walk of a child,
+/// a member of a `map`, a branch, a part or a step, is what the child reads through it:
+/// with no field for a mesh there is none to fill. What a run, a plan and a frame
+/// allocate is counted in `tests/counts.rs`.
 #[test]
-fn an_output_has_no_room_for_a_mesh() {
+fn nothing_in_a_walk_has_room_for_a_mesh() {
+    #[expect(dead_code, reason = "only its size is asked")]
+    struct Around<'c> {
+        host: Lower<'c>,
+        parent: Option<Parent<'c>>,
+        splits: &'c Splits<'c>,
+        slots: &'c [u32],
+        valid: u8,
+        started: Time,
+        stops: bool,
+    }
+    assert_eq!(size_of::<Up<'_>>(), size_of::<Around<'_>>());
+
     #[expect(dead_code, reason = "only its size is asked")]
     struct Plain<'c, T> {
         place: &'c mut Stamped<T>,
@@ -147,4 +162,17 @@ fn an_output_has_no_room_for_a_mesh() {
         named: Option<To<i64>>,
     }
     assert_eq!(size_of::<Out<'_, i64>>(), size_of::<Plain<'_, i64>>());
+}
+
+/// A node may lend its output to a thread that it waits for, whatever a mesh keeps.
+#[test]
+fn an_output_can_go_to_another_thread() {
+    const fn goes<T: Send + Sync>() {}
+    const { goes::<Out<'static, i64>>() }
+    let mut place = Stamped::never(0_i64);
+    let mut out = Out::new(&mut place, 1);
+    std::thread::scope(|threads| {
+        threads.spawn(|| out.write(7));
+    });
+    assert_eq!((out.changed(), *out.stored()), (true, 7));
 }

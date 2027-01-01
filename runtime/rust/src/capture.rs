@@ -306,7 +306,7 @@ impl<V: BranchResult> Called for Host<V> {
             Job::Mesh(frame, path) => {
                 let state = &mut frame.split(self.at).1.own.own;
                 let part = state.live.as_mut().expect("a live selection");
-                crate::mesh::wake(&self.plan, part.frame.write(), &path[1..]);
+                crate::mesh::wake(&self.plan, part.frame.write(), &mut path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)
