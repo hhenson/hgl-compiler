@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::constant::{Fault, Refused};
-use crate::values::type_queries::outermost_type_queries;
+use crate::values::type_queries::{InstanceQueries, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
 fn deferred_size(size: &Constant) -> bool {
