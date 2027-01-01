@@ -894,11 +894,16 @@ impl<'c, 'a> Walker<'c, 'a> {
                     let mut segs = vec![id.to_string()];
                     let mut j = i + 1;
                     while punct(toks.get(j), ':') && punct(toks.get(j + 1), ':') {
-                        let Some(TokenTree::Ident(n)) = toks.get(j + 2) else {
+                        if let Some(TokenTree::Ident(n)) = toks.get(j + 2) {
+                            segs.push(n.to_string());
+                            j += 3;
+                        } else if let Some(end) = generics_end(&toks, j + 2) {
+                            // `top::<T>()` calls `top`; what `T` names is used too.
+                            self.scan_tokens(toks[j + 3..end].iter().cloned().collect(), false);
+                            j = end + 1;
+                        } else {
                             break;
-                        };
-                        segs.push(n.to_string());
-                        j += 3;
+                        }
                     }
                     let after_dot = i > 0 && punct(toks.get(i - 1), '.');
                     let call = parenthesis(toks.get(j)) || callee && i == 0 && j == toks.len();
@@ -928,6 +933,28 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
         }
     }
+}
+
+/// The index of the `>` that closes the generic arguments whose `<` is at `open`, if
+/// one is there. The `>` of an `->` among them closes nothing.
+fn generics_end(tokens: &[TokenTree], open: usize) -> Option<usize> {
+    let punct =
+        |i: usize, c: char| matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    if !punct(open, '<') {
+        return None;
+    }
+    let mut depth = 0;
+    for i in open..tokens.len() {
+        if punct(i, '<') {
+            depth += 1;
+        } else if punct(i, '>') && !punct(i - 1, '-') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
 }
 
 /// Whether parentheses after the tokens `before` start an expression, `a > (path)()`.
