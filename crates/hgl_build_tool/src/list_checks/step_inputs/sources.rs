@@ -478,7 +478,7 @@ impl File<'_, '_> {
     /// The path of the repository that an expression makes from the crate's
     /// own folder. Where the last part is known only when the test runs, that is
     /// the folder before it. What is joined to such a path is an error, as no
-    /// folder can be told for it, unless it leads to no folder that is asked for.
+    /// folder can be told for it: the part itself may lead up, as `../..` does.
     fn place(&self, expression: &Expr) -> Option<Place> {
         match expression {
             Expr::Group(inner) => self.place(&inner.expr),
@@ -516,10 +516,6 @@ impl File<'_, '_> {
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
-                        // Below `examples` is no file of `runtime/rust/tests`.
-                        Some(name) if !place.whole && !self.may_reach(&place.path, &name) => {
-                            Some(place)
-                        }
                         Some(name) if !place.whole => panic!(
                             "{}: cannot tell which path join({name:?}) makes: a part before it, \
                              below `{}`, is known only when the program runs. Write that part \
@@ -544,16 +540,6 @@ impl File<'_, '_> {
             }
             _ => None,
         }
-    }
-
-    /// Whether `name`, joined after a part that is not known below `place`, may
-    /// be in the folder that is asked for.
-    fn may_reach(&self, place: &str, name: &str) -> bool {
-        self.walk.reads_from.is_none_or(|folder| {
-            Path::new(folder).starts_with(place)
-                || Path::new(place).starts_with(folder)
-                || name.split('/').any(|part| part == "..")
-        })
     }
 
     /// Take a file that a test opens, or all of a folder.

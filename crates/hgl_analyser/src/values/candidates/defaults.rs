@@ -1246,13 +1246,15 @@ impl Typer<'_> {
         let ((_, signature), (operator, public)) = implementation;
         let mut judged = Vec::new();
         let asked = std::cell::LazyCell::new(asked);
-        let judge = |generic: &GenericParameter,
+        // `writes` is the parameter that is declared with the default: the
+        // operator's, where the candidate's `generic` inherits it (GEN-6g).
+        let judge = |(generic, writes): (&GenericParameter, &GenericParameter),
                      all: &Signature,
                      found: &[Option<Argument>],
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fault = read.fault(&own, found, (program, &self.constants));
+            let mut fault = read.fault(&own, found, (program, &self.constants));
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -1262,6 +1264,18 @@ impl Typer<'_> {
                 &read.constant.value,
                 &given,
             );
+            // GEN-2d.7, OPS-12: nor has a comparison a value whose candidate
+            // this compiler does not evaluate. One that names no parameter,
+            // in itself or in its declared type, is reported where it is
+            // declared.
+            let judged_here = || {
+                matches!(&writes.kind, GenericKind::Value(ty) if names_parameter(ty))
+                    || (default.as_ref())
+                        .is_some_and(|default| default.generic_reads(program).next().is_some())
+            };
+            if fault.is_none() && crate::constant::unselected(&value) && judged_here() {
+                fault = Some(NoDefault::Unknown);
+            }
             // The operator's default names its own parameters: the
             // candidate's of the same names stand for them, and what the
             // call gives the operator for the others.
@@ -1303,8 +1317,12 @@ impl Typer<'_> {
                         asked.to_vec()
                     });
                 if let Some(read) = read {
-                    let default = self.candidate_default(implementation, generic);
-                    judged.push(judge(generic, signature, &found, read, default));
+                    let source = self.candidate_default_source(implementation, generic);
+                    let (slot, default) = source.unzip();
+                    let writes = slot
+                        .flatten()
+                        .map_or(generic, |slot| &public.generics[slot]);
+                    judged.push(judge((generic, writes), signature, &found, read, default));
                 }
             }
         }
@@ -1315,10 +1333,12 @@ impl Typer<'_> {
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let found: Vec<_> = asked.iter().cloned().map(Some).collect();
         for (index, generic, ty, default) in theirs {
-            // What the call gives, or its types decide, leaves no default.
+            // What the call gives, or its types decide, leaves no default. A
+            // comparison with no outcome is no value of either (OPS-12).
             if let Some(Some(Argument::Constant(given))) = found.get(index)
                 && !matches!(given.value, ConstantValue::Unknown)
                 && crate::constant::worked_out(&given.value)
+                && !crate::constant::unselected(&given.value)
             {
                 // The default may be in it already, of the enclosing body's
                 // own parameters.
@@ -1332,7 +1352,13 @@ impl Typer<'_> {
                 });
             } else {
                 let read = self.read_default(&default, ty, (&own, &found));
-                judged.push(judge(generic, public, &found, read, Some(default)));
+                judged.push(judge(
+                    (generic, generic),
+                    public,
+                    &found,
+                    read,
+                    Some(default),
+                ));
             }
         }
         judged

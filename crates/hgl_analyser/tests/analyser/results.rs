@@ -1704,6 +1704,9 @@ fn a_rejected_call_leaves_an_unknown_and_no_hole() {
 
 /// ERR-9: an operand can report only where it is read again, as a call that
 /// waits is left unselected. The call is then reported, and waits no more.
+/// GEN-2, GEN-7: every listed type has a candidate and each gives another
+/// result, so the instance says what `seen` is. A call that takes it waits with
+/// it, and nothing is reported of either.
 #[test]
 fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
     let checked = module(concat!(
@@ -1715,6 +1718,7 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
         "const fn same<T>(value: T) -> T => value\n",
         "const fn outer<T>(value: T) -> i64 requires T in {bool, str} {\n",
         "    let seen = inspect(value)\n",
+        "    let direct = pick<i64>([1], seen)\n",
         "    let later = same(seen)\n",
         "    let waits = pick<i64>([1], later)\n",
         "    let wrong = pick<i64>([\"s\"], later)\n",
@@ -1723,7 +1727,7 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:12:28 type/type.mismatch EXPR-5"],
+        ["m.hgl:13:28 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
     );
@@ -1735,10 +1739,12 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
             _ => None,
         })
         .collect();
-    let [_, _, waits, wrong] = types[..] else {
-        panic!("`outer` has four `let`s, got {types:?}");
+    let [seen, direct, _, waits, wrong] = types[..] else {
+        panic!("`outer` has five `let`s, got {types:?}");
     };
-    assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    for waits in [seen, direct, waits] {
+        assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    }
     assert_eq!(*wrong, hgl_analyser::Type::Unknown);
 }
 
@@ -1771,38 +1777,6 @@ fn a_rejected_call_with_a_pack_leaves_no_hole() {
         panic!("the result keeps its list, got {:?}", wrong.ty);
     };
     assert_eq!(**element, hgl_analyser::Type::Unknown);
-}
-
-/// GEN-2, GEN-7, ERR-9: every listed type has a candidate and each gives
-/// another result, so the instance says what the call gives. Nothing is
-/// reported, and a call that takes the result waits with it.
-#[test]
-fn a_call_whose_members_give_different_results_waits() {
-    let checked = module(concat!(
-        "operator inspect<A, R>(value: A) -> R\n",
-        "impl const fn inspect(value: bool) -> i64 => 1\n",
-        "impl const fn inspect(value: str) -> str => value\n",
-        "operator pick<T>(items: list<T>, other: str) -> i64\n",
-        "impl const fn pick(items: list<i64>, other: str) -> i64 => 1\n",
-        "const fn outer<T>(value: T) -> i64 requires T in {bool, str} {\n",
-        "    let seen = inspect(value)\n",
-        "    let waits = pick<i64>([1], seen)\n",
-        "    return 1\n",
-        "}\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let types: Vec<_> = (body(&checked, "outer").statements.iter())
-        .filter_map(|statement| match statement {
-            Stmt::Declare {
-                value: Some(value), ..
-            } => Some(&value.ty),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        types,
-        [&hgl_analyser::Type::Hole, &hgl_analyser::Type::Hole]
-    );
 }
 
 /// GEN-2, ERR-9: a call reported for a parameter that nothing says leaves no

@@ -816,7 +816,8 @@ fn compare(
 ) -> Option<ConstantValue> {
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // GEN-7, OPS-2: an instance can give two operands that were held as scalars
-    // ([`ConstantValue::compared_operand`]) a collection, which has parts.
+    // ([`ConstantValue::compared_operand`]), with no type of their own, a
+    // collection, which has parts.
     let operands = match operands {
         [
             ConstantValue::Compared(left),
@@ -867,6 +868,26 @@ fn compare(
         return Some(ConstantValue::Bool(
             matches!(absent, ConstantValue::Null) == (operator == BinaryOperator::Equal),
         ));
+    }
+    // GEN-7: a reader can give two operands of a type parameter before it gives
+    // the type. Their values then say it, where they can.
+    if let [Some((of_left, _)), Some((of_right, _))] = typed
+        && super::of_parameter(of_left)
+        && super::of_parameter(of_right)
+    {
+        let marked = operands.map(|operand| operand.clone().compared_operand());
+        let whole = compare(
+            operator,
+            [&marked[0], &marked[1]],
+            program,
+            constants,
+            select,
+        );
+        return whole.or_else(|| {
+            let [left, right] = marked.map(Box::new);
+            let held = ConstantValue::Binary(operator, left, right);
+            compare_scalars(&held, program, constants, select)
+        });
     }
     let types = [0, 1].map(|side| match typed[side] {
         Some((ty, _)) => Some(ty.clone()),
@@ -971,6 +992,11 @@ fn compare_scalars(
         super::given_type(program, left),
         super::given_type(program, right),
     ) else {
+        // GEN-5: an empty collection does not say of what it is one, nor then
+        // which candidate takes it.
+        if collection(left) && collection(right) {
+            return None;
+        }
         return core();
     };
     if ty != other {

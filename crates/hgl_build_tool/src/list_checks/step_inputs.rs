@@ -917,51 +917,35 @@ fn a_file_in_the_message_of_env_is_found() {
 #[test]
 fn a_path_after_a_part_that_cannot_be_told_is_refused() {
     let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
-    let found = |body: &str| {
+    let found = |folder: Option<&str>, body: &str| {
         let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
         fs::create_dir(tree.0.join("a/data")).unwrap();
         fs::write(tree.0.join("a/data/in.txt"), "").unwrap();
-        sources::compiled(&tree, "a", "a/src/lib.rs", true)
+        match folder {
+            None => sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            Some(folder) => sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, folder),
+        }
     };
-    let all = found(&format!("fs::read({base}.join(\"data\").join(name));"));
+    let all = found(
+        None,
+        &format!("fs::read({base}.join(\"data\").join(name));"),
+    );
     assert!(all.contains("a/data/in.txt"), "{all:?}");
     for body in [
         format!("fs::read({base}.join(name).join(\"in.txt\"));"),
         format!("fs::read({base}.join(name).to_path_buf().join(\"in.txt\"));"),
         format!("let p = {base}.join(name); fs::read(p.join(\"in.txt\"));"),
         format!("let p = {base}.join(fixture!(\"extra/name.txt\")).join(\"in.txt\");"),
+        // The part itself can lead to another folder.
+        format!(
+            "let name = \"../../extra\"; fs::read({base}.join(\"data\").join(name).join(\"in.txt\"));"
+        ),
     ] {
-        let search = std::panic::AssertUnwindSafe(|| found(&body));
-        let refused = std::panic::catch_unwind(search).unwrap_err();
-        let said = refused.downcast_ref::<String>().unwrap();
-        assert!(said.contains("cannot tell which path"), "{body}: {said}");
-    }
-}
-
-/// Where one folder is asked for, such a path counts only if it may lead there.
-#[test]
-fn a_path_that_cannot_be_told_is_refused_only_where_it_may_reach_the_folder() {
-    for (path, refused) in [
-        (r#"Path::new("a/data").join(name).join("in.txt")"#, false),
-        (r#"Path::new("a/data").join(name).join("../in.txt")"#, true),
-        (r#"Path::new("extra").join(name).join("in.txt")"#, true),
-        (r#"workspace().join(name).join("in.txt")"#, true),
-    ] {
-        let library = format!("fn t() {{ let p = {path}; fs::read(p); }}");
-        let (_root, tree) = crate_with(&library, "fn main() {}");
-        let search = std::panic::AssertUnwindSafe(|| {
-            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra")
-        });
-        match std::panic::catch_unwind(search) {
-            Ok(found) => {
-                assert!(!refused, "{path}: {found:?}");
-                assert!(!found.contains("extra/in.txt"), "{path}: {found:?}");
-            }
-            Err(said) => {
-                let said = said.downcast_ref::<String>().unwrap();
-                assert!(refused, "{path}: {said}");
-                assert!(said.contains("cannot tell which path"), "{path}: {said}");
-            }
+        for folder in [None, Some("extra")] {
+            let search = std::panic::AssertUnwindSafe(|| found(folder, &body));
+            let refused = std::panic::catch_unwind(search).unwrap_err();
+            let said = refused.downcast_ref::<String>().unwrap();
+            assert!(said.contains("cannot tell which path"), "{body}: {said}");
         }
     }
 }

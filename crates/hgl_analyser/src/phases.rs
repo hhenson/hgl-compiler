@@ -446,10 +446,11 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let file = module.files[test.file].file;
             let body = store.owner(test.owner);
             let constructs = test_constructs(store, body);
-            test_body(&constructs, file, module, diagnostics);
+            let owner = test_owner(body, test.integration);
+            test_body(&constructs, &owner, file, module, diagnostics);
             // The test's statements: its block's.
             yield_placement(body, body.root(Slot::Body), file, false, diagnostics);
-            in_test(body, &constructs, test.integration, file, diagnostics);
+            in_test(&constructs, &owner, file, diagnostics);
             assert_placement(body, body.root(Slot::Body), file, true, diagnostics);
         }
         // TST-3, SVC-11 item 2: a test's `bind` is one of the test's own
@@ -565,22 +566,31 @@ pub(crate) fn refuse(refusal: &Refusal, at: Location, message: String) -> Diagno
     Diagnostic::error(refusal.category, refusal.code.clone(), at, message).with_rule(refusal.rule)
 }
 
-/// Each `run_config` an `inject` among `constructs` names, with the body
-/// that holds it and where it is written. The constructs are a body's
-/// own, and not an anonymous function's, which injects nothing (FN-9).
-fn run_config_injections<'a>(
+/// Each name that an `inject` among `constructs` may not write where it stands
+/// (RUN-6): where it is, what `owner` has as the holder of its statement, and
+/// the refusal. The constructs are a body's own, and not an anonymous
+/// function's, which injects nothing (FN-9).
+fn misplaced<'a>(
     constructs: impl IntoIterator<Item = (&'a OwnerBody, Written)>,
+    owner: &dyn Fn(&OwnerBody, OriginId) -> Owner,
     file: FileId,
-) -> Vec<(&'a OwnerBody, OriginId, Location)> {
-    constructs
-        .into_iter()
-        .filter(|(body, construct)| construct_of(body, construct.term) == Some(Construct::Inject))
-        .flat_map(|(body, construct)| {
-            names(body, construct.site)
-                .filter(|name| &*name.text == RUN_CONFIG)
-                .map(move |name| (body, construct.site, Location::new(file, name.span)))
-        })
-        .collect()
+) -> Vec<(Location, Owner, Refusal)> {
+    let position = Code::Catalogued(codes::INJECT_POSITION);
+    let mut found = Vec::new();
+    for (body, construct) in constructs {
+        if construct_of(body, construct.term) != Some(Construct::Inject) {
+            continue;
+        }
+        let owner = owner(body, construct.site);
+        for name in names(body, construct.site) {
+            if let Verdict::Refused(refusals) = Injectable::of(&name.text).verdict(owner) {
+                let refusal = refusals.into_iter().find(|it| it.code == position);
+                let at = Location::new(file, name.span);
+                found.extend(refusal.map(|refusal| (at, owner, refusal)));
+            }
+        }
+    }
+    found
 }
 
 /// SVC-10 item 2: an adaptor's "body is composition, as a graph's is
@@ -632,18 +642,15 @@ fn in_adaptor(
 /// function's body rejects, at the name (`inject.position`).
 fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     let constructs = own_constructs(body, roots(body));
-    for (_, _, at) in run_config_injections(constructs.into_iter().map(|c| (body, c)), file) {
+    // Every kind of function has the same answer for it, a node's.
+    let constructs = constructs.into_iter().map(|construct| (body, construct));
+    for (at, _, refusal) in misplaced(constructs, &|_, _| Owner::Node, file) {
+        let message = "a function does not inject `run_config`: it is an application's and an \
+                       integration test's";
         diagnostics.emit(
-            error(
-                Category::Injectable,
-                codes::INJECT_POSITION,
-                at,
-                "a function does not inject `run_config`: it is an application's and an \
-                 integration test's"
-                    .to_string(),
-                "RUN-6",
-            )
-            .with_note("a function that needs a bound of the run takes it as a `const` argument"),
+            refuse(&refusal, at, message.to_string()).with_note(
+                "a function that needs a bound of the run takes it as a `const` argument",
+            ),
         );
     }
 }
@@ -658,6 +665,21 @@ fn leading_injections(body: &OwnerBody) -> impl Iterator<Item = OriginId> + '_ {
         .map(|statement| statement.at)
 }
 
+/// What a test whose statements are `body`'s has as the holder of an `inject`,
+/// by the body that holds the statement and where that is: in an integration
+/// test, whether it stands before the other statements (TST-17).
+fn test_owner(body: &OwnerBody, integration: bool) -> impl Fn(&OwnerBody, OriginId) -> Owner + '_ {
+    let leading: Vec<_> = leading_injections(body).collect();
+    move |holder, statement| match integration {
+        true => Owner::IntegrationTest {
+            // `std::ptr::eq`: the inject is the test's own, not a local
+            // declaration's, whose origins are numbered afresh.
+            leading: std::ptr::eq(holder, body) && leading.contains(&statement),
+        },
+        false => Owner::Test,
+    }
+}
+
 /// RUN-6 and TST-17 for a test's `inject run_config`: "An integration
 /// test may inject `run_config`, before its other statements", and "A
 /// test that is no integration test does not". Each that has no place
@@ -665,34 +687,24 @@ fn leading_injections(body: &OwnerBody) -> impl Iterator<Item = OriginId> + '_ {
 /// integration test, and in one that is, after another statement or
 /// inside one, a local declaration's included (`test_constructs`).
 fn in_test(
-    body: &OwnerBody,
     constructs: &[(&OwnerBody, Written)],
-    integration: bool,
+    owner: &dyn Fn(&OwnerBody, OriginId) -> Owner,
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
-    let leading: Vec<_> = leading_injections(body).collect();
-    for (holder, statement, at) in run_config_injections(constructs.iter().copied(), file) {
-        // `std::ptr::eq`: the inject is the test's own, not a local
-        // declaration's, whose origins are numbered afresh.
-        if integration && std::ptr::eq(holder, body) && leading.contains(&statement) {
-            continue;
-        }
-        let message = if integration {
-            "an integration test injects `run_config` before its other statements"
-        } else {
-            "a test that is no integration test does not inject `run_config`: its evals give \
-             their configuration in braces"
+    for (at, owner, refusal) in misplaced(constructs.iter().copied(), owner, file) {
+        let message = match owner {
+            Owner::IntegrationTest { .. } => {
+                "an integration test injects `run_config` before its other statements"
+            }
+            _ => {
+                "a test that is no integration test does not inject `run_config`: its evals give \
+                 their configuration in braces"
+            }
         };
         diagnostics.emit(
-            error(
-                Category::Injectable,
-                codes::INJECT_POSITION,
-                at,
-                message.to_string(),
-                "RUN-6",
-            )
-            .with_note("`eval{length: 4s} target(...)` gives an eval its configuration"),
+            refuse(&refusal, at, message.to_string())
+                .with_note("`eval{length: 4s} target(...)` gives an eval its configuration"),
         );
     }
 }
@@ -837,40 +849,42 @@ fn in_anonymous_function(
 /// holds is the test's (`test_constructs`).
 fn test_body(
     constructs: &[(&OwnerBody, Written)],
+    owner: &dyn Fn(&OwnerBody, OriginId) -> Owner,
     file: FileId,
     module: &Module,
     diagnostics: &mut Diagnostics,
 ) {
     for &(body, construct) in constructs {
-        match construct_of(body, construct.term) {
+        let refusal = match construct_of(body, construct.term) {
             // TST-3: "an integration test injects `run_config`, and no
-            // other capability (TST-17)". Where it has a place is RUN-6's
-            // to say (`in_test`).
-            Some(Construct::Inject)
-                if inject_refusal(body, construct.site, Owner::Test).is_none() => {}
-            // Where an `assert` has a place is `assert_placement`'s to say.
-            Some(Construct::Assert) => {}
-            Some(Construct::Raises) => raises_code(body, construct, file, module, diagnostics),
-            Some(_) => {
-                let Some((word, at)) = keyword(body, construct.site, file) else {
-                    continue;
-                };
-                diagnostics.emit(
-                    error(
-                        Category::Phase,
-                        codes::TEST_STATEMENT_PHASE,
-                        at,
-                        format!(
-                            "`{}` has no place in a test: a test is a composition block with \
-                             assertions",
-                            word.text
-                        ),
-                        "TST-3",
-                    )
-                    .with_note("what a test runs is a function it names in `eval`"),
-                );
+            // other capability (TST-17)". Where it has a place is reported at
+            // the name (`in_test`).
+            Some(Construct::Inject) => {
+                inject_refusal(body, construct.site, owner(body, construct.site))
             }
-            None => {}
+            // Where an `assert` has a place is `assert_placement`'s to say.
+            Some(Construct::Assert) | None => None,
+            Some(Construct::Raises) => {
+                raises_code(body, construct, file, module, diagnostics);
+                None
+            }
+            Some(_) => Some(Refusal {
+                category: Category::Phase,
+                code: Code::Catalogued(codes::TEST_STATEMENT_PHASE),
+                rule: "TST-3",
+            }),
+        };
+        if let Some(refusal) = refusal
+            && let Some((word, at)) = keyword(body, construct.site, file)
+        {
+            let message = format!(
+                "`{}` has no place in a test: a test is a composition block with assertions",
+                word.text
+            );
+            diagnostics.emit(
+                refuse(&refusal, at, message)
+                    .with_note("what a test runs is a function it names in `eval`"),
+            );
         }
     }
 }

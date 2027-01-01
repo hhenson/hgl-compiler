@@ -60,6 +60,28 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
     Ok(())
 }
 
+/// #5832: the build tool can be named by a symbolic link with a relative target.
+/// The launcher is then the tool, and no link that leads nowhere.
+#[test]
+fn a_linked_tool_gives_a_whole_launcher() -> std::io::Result<()> {
+    // The relocated probe runs each test of this harness again.
+    if env::var_os("HGL_PATH_PROBE").is_some() {
+        return Ok(());
+    }
+    let scratch = tempfile::tempdir()?;
+    let bin = scratch.path().join("bin");
+    let destination = scratch.path().join("destination");
+    fs::create_dir(&bin)?;
+    fs::create_dir(&destination)?;
+    fs::write(bin.join("actual-tool"), "tool")?;
+    let link = bin.join("hgl_build_tool");
+    std::os::unix::fs::symlink("actual-tool", &link)?;
+    let launcher = pack::launcher_of(&link, &destination);
+    assert!(fs::symlink_metadata(&launcher)?.is_file());
+    assert_eq!(fs::read(launcher)?, b"tool");
+    Ok(())
+}
+
 /// #4900: train's workspace step must reject a pull-request archive before
 /// relocating it, even when the manifest is otherwise readable.
 #[test]
