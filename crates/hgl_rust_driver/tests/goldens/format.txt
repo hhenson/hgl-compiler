@@ -39,3 +39,48 @@ eval 82
 cell 0 "1m30s 0 / 1m30s 0.0 / 1m30s false"
 ended
 passed
+test desk.text::a_value_of_parts_has_the_text_of_each
+passed
+test desk.text::a_marked_value_says_whether_it_ticked
+passed
+test desk.text::text_is_read_as_a_number
+passed
+test desk.text::a_line_is_no_part_of_a_trace
+eval 152
+cell 0 3
+cell 2 4
+ended
+passed
+test desk.text::a_graph_makes_a_text_of_its_inputs
+eval 166
+cell 0 "00.000001 *1.50 missing"
+cell 1 "00.000002 1.50 3.5"
+cell 2 "00.000003 *2.50 3.5"
+ended
+eval 168
+cell 1 "00.000002 1.50 3.5"
+cell 2 "00.000003 *2.50 3.5"
+ended
+eval 170
+cell 1 "2"
+cell 3 "4"
+ended
+eval 171
+broke numeric.out_of_range
+eval 172
+cell 0 1
+cell 2 2
+ended
+passed
+test desk.text::a_graph_makes_a_text_of_a_value_of_parts
+eval 188
+cell 1 "2026-05-02 {\"a\",}"
+ended
+eval 189
+cell 0 "1.0/2.0"
+ended
+eval 190
+cell 0 "(1, true)"
+cell 2 "(2, false)"
+ended
+passed

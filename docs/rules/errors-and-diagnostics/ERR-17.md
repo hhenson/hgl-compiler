@@ -19,10 +19,10 @@ hgraph: partial
   `expect_guards`, `capture_tests` and `connector_tests`.
 - ERR-4, FN-3: calls whose configurations hold the same errors, their
   contexts and places included, share a node. Errors that differ only there
-  keep two. Tested by `demo.configurations` and `sources_tests`.
+  keep two. Tested by `demo.configurations` and `tests::sources`.
 - ERR-4, FN-3: constant connections compare error provenance when sharing
   nodes, including errors in tuples, fixed lists and nested structs. Tested
-  by `demo.constant_connections` and `sources_tests`.
+  by `demo.constant_connections` and `tests::sources`.
 - Left (#5032): hgraph replaces a failure inside the node that threw it, and
   drops its place. Where hand-written C++ holds a failure and equal ones from
   other places can account for the one thrown, the error says that its place is

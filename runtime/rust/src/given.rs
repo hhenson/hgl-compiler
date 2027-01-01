@@ -7,7 +7,9 @@
 //! changes lies in cells. The engine keeps nothing of the kind in a global.
 
 use std::cell::{Cell, OnceCell};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime};
+
+use hgl_value_rules::temporal::utc_micros;
 
 use crate::failure::{Failure, Phase, Step, caught};
 use crate::log::{Level, LogRecord};
@@ -42,19 +44,6 @@ impl ComputerClock {
 /// So many microseconds. 292,000 years fit.
 fn micros(time: std::time::Duration) -> Time {
     time.as_micros().try_into().unwrap_or(Time::MAX)
-}
-
-/// TYPE-2, CAP-8. Floor the signed time to whole microseconds, including
-/// the fraction just before the epoch.
-fn utc_micros(time: SystemTime) -> Time {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => micros(after),
-        Err(before) => {
-            let nanos = before.duration().as_nanos();
-            let whole = nanos.div_ceil(1000);
-            -Time::try_from(whole).unwrap_or(Time::MAX)
-        }
-    }
 }
 
 /// TYPE-2. A capability cannot publish an instant outside years 1 to 9999.

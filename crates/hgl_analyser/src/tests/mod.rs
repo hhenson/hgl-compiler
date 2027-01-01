@@ -1,7 +1,7 @@
 //! Checks of the whole analysis over the body tree (#1437), and the inputs of the
 //! analyser's other unit tests.
 
-#[path = "../../hgl_program/src/body/test_inputs.rs"]
+#[path = "../../../hgl_program/src/body/tests/inputs.rs"]
 mod test_inputs;
 use crate::obligations::ObligationReads;
 use crate::obligations::Obligations;
@@ -339,7 +339,7 @@ fn supplied_core_has_fixed_headers_and_owners() {
 #[test]
 fn the_store_is_shared_across_threads() {
     let files = parsed_alone(include_str!(
-        "../../hgl_program/src/body/goldens/expressions.hgl"
+        "../../../hgl_program/src/body/goldens/expressions.hgl"
     ));
     let program = crate::analyse(&files, &mut Diagnostics::new());
     let store: Arc<BodyStore> = program.body_tree;
@@ -776,8 +776,8 @@ fn program_owns_its_written_views_without_parser_inputs() {
     fn assert_send<T: Send>() {}
     assert_send::<crate::Program>();
     for text in [
-        include_str!("../../hgl_program/src/body/goldens/declarations.hgl"),
-        include_str!("../../hgl_program/src/body/goldens/application.hgl"),
+        include_str!("../../../hgl_program/src/body/goldens/declarations.hgl"),
+        include_str!("../../../hgl_program/src/body/goldens/application.hgl"),
     ] {
         let program = crate::analyse(&parsed_alone(text), &mut Diagnostics::new());
         let module = &program.modules[0];
