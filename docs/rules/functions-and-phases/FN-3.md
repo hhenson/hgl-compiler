@@ -96,6 +96,10 @@ hgl-rust: partial
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
+- The key of a lifted `format` or enum conversion has each type with its module, also
+  one inside another type. The keys of lists and tuples are tested in
+  `the_modules_of_held_types_tell_two_lifted_calls_apart`, and the text of two lists when
+  run in `shared_names_keep_their_own_meaning`.
 - Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
