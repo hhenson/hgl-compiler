@@ -89,7 +89,7 @@ hgl-rust: partial
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
 - The key of a lifted `format` or enum conversion has each type with its module, also
-  one that a list, a tuple or a generic argument holds. Tested in
+  one inside another type. Tested for a list and a tuple in
   `the_modules_of_held_types_tell_two_lifted_calls_apart` and
   `shared_names_keep_their_own_meaning`.
 - Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
@@ -98,5 +98,13 @@ hgl-rust: partial
 - A resultless node stays in the plan, including through a direct graph call
   whose result is unread. Its inputs stay live. An unused result-bearing node
   has no plan record (hgl_spec#643).
-- Left: other node kinds, non-scalar configuration and ordinary values wired
-  as constant connections.
+- A graph runs its ordinary statements where they stand, from the plan that lowering gives
+  each (`Evaluate::plan`), and its settings are of any ordinary type. A failure ends the
+  construction at its own place, and nothing after it is wired. Tested in
+  `a_graph_runs_its_ordinary_code_once` (#5310).
+- An ordinary value that is worked out is a connection that publishes once at graph start. A
+  struct, a tuple or a fixed list has a connection for each part (`graphs::constants`).
+- A node and a lifted call take a scalar, an enum or a list of these as a setting, and
+  compare each element in the key of equal calls.
+- Left: other node kinds, a statement that wires within its value, and a setting of a node
+  or a lifted call of another type.

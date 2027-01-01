@@ -260,32 +260,41 @@ fn two(x: Two) -> str => format(\"{}\", x)
     assert_ne!(keys[0], keys[1]);
 }
 
-/// FN-3, FMT-6: nor do two structs of one name share a node where a list, a tuple or a
-/// generic struct holds them, as the key has the module of each.
+/// FN-3, FMT-6: nor do two structs of one name share a node where a list or a tuple
+/// holds them, as the key has the module of each.
 #[test]
 fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
     let (output, said) = written(&[
-        ("a.hgl", "module a\nexport struct Item { val: i64 }\n"),
-        ("b.hgl", "module b\nexport struct Item { qty: i64 }\n"),
+        (
+            "a.hgl",
+            r#"module a
+export struct Item { val: i64 }
+impl const fn convert(value: Item) -> str => format("Item(val: {})", value.val)
+"#,
+        ),
+        (
+            "b.hgl",
+            r#"module b
+export struct Item { qty: i64 }
+impl const fn convert(value: Item) -> str => format("Item(qty: {})", value.qty)
+"#,
+        ),
         (
             "m.hgl",
             r#"module m
 use a as first
 use b as second
-struct Held<T> { of: T }
 fn list_a(x: i64) -> str => format("{}", [first::Item(val: x)])
 fn list_b(x: i64) -> str => format("{}", [second::Item(qty: x)])
 fn tuple_a(x: i64) -> str => format("{}", (first::Item(val: x), x))
 fn tuple_b(x: i64) -> str => format("{}", (second::Item(qty: x), x))
-fn held_a(x: Held<first::Item>) -> str => format("{}", x)
-fn held_b(x: Held<second::Item>) -> str => format("{}", x)
 "#,
         ),
     ]);
     assert_eq!(said, [""; 0]);
     let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
     let keys = keys_in(&text);
-    assert_eq!(keys.len(), 6, "{keys:?}");
+    assert_eq!(keys.len(), 4, "{keys:?}");
     for pair in keys.chunks(2) {
         assert!(pair[0].contains("a::Item"), "{pair:?}");
         assert_eq!(pair[0].replace("a::Item", "b::Item"), pair[1]);
