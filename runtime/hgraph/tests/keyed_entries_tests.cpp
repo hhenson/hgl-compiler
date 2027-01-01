@@ -207,6 +207,7 @@ TEST_CASE("a dictionary of lists publishes each entry as a list does (TIME-7, TY
 TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-16, EXPR-3)") {
     WriteRows::evaluations = 0;
     WriteRows::refused = 0;
+    rows_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto step = replayed(wiring, Dense<i64>{1, 7});
         // The graph leaves out a writer that nothing reads.
@@ -214,6 +215,54 @@ TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-
     });
     CHECK(WriteRows::evaluations == 2);
     CHECK(WriteRows::refused == 1);
+    // The refused write wakes no reader.
+    REQUIRE(rows_seen.size() == 1);
+    CHECK(rows_seen[0].step == 1);
+}
+
+/// Step 0 gives an absent key a list of two positions and no value, to the output itself
+/// or, where `Staged`, to an evaluation that holds the writes. Step 1 writes nothing.
+template <bool Staged>
+struct WriteLengthOnly {
+    static constexpr auto name = "test::write_length_only";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
+        if (step.value() == 0) {
+            const auto write = [](auto& to) {
+                hglrt::publish(to, RowsDelta{{{"a", RowDelta{.size_modified = 2}}}, {}});
+            };
+            if constexpr (Staged) {
+                hglrt::KeyedEvaluation<decltype(out)>{out}.run(write);
+            } else {
+                write(out);
+            }
+        }
+        REQUIRE(out.contains(str{"a"}));
+        const auto row = out[str{"a"}];
+        REQUIRE(row.size() == 2);
+        CHECK_FALSE(hglrt::fn_valid(row[std::size_t{0}]));
+        CHECK_FALSE(hglrt::fn_valid(row[std::size_t{1}]));
+        // END-7: no entry holds a value.
+        CHECK_FALSE(hglrt::fn_valid(out));
+        ++evaluations;
+    }
+};
+
+/// A reader that reads nothing, without which the graph leaves the writer out.
+struct HoldRows {
+    static constexpr auto name = "test::hold_rows";
+
+    static void eval(hgraph::In<"rows", RowsSchema, hgraph::InputValidity::Unchecked>) {}
+};
+
+TEST_CASE_TEMPLATE("a list given only a length keeps its new key and its length (TYPE-16, END-7)", Writer,
+                   WriteLengthOnly<false>, WriteLengthOnly<true>) {
+    Writer::evaluations = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<HoldRows>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, Dense<i64>{0, 1})));
+    });
+    CHECK(Writer::evaluations == 2);
 }
 
 // ---- The work of a read of entries with parts (#5348) -----------------------
