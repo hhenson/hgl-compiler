@@ -29,6 +29,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `batch_precision([1, 2, 3])` | Selects `list<f64>` because the integer candidate requires a list of size 2 | The selected candidate | [GEN-5j][gen] |
 | `fixed_count([8, 13])` | A direct call taking `atomic<list<i64, N>>` infers `N = 2` from the list and returns 2 | Inferred length | [FN-3][fn], [EXPR-9][expr], [TYPE-10][types] |
 | `hold(chosen)` in `wide("x")` | In this graph instance, `chosen` settles to an ordinary `Child?`. The call infers `U = Child?` for `atomic<U>` and returns 1 | Inferred payload | [GEN-7][gen], [FN-3][fn] |
+| `RangePair(low: reading(chosen), high: if flag { reading(2.5) } else { reading(3) })` | In `reading_range(1, true)`, the low field gives both high branches the type `Reading<f64>` | Infer the field type | [GEN-2][gen], [GEN-8][gen], [EXPR-5][expr] |
 | `batch_width([8, 13])` | A graph wires the list as one constant. The candidate taking `atomic<list<T, N>>` infers `i64` and length 2 | The selected candidate | [GEN-5g][gen], [TYPE-10][types] |
 | `combine(r, 10, if extra { 1 }, if extra { 2 })` | Reading the success of `r` leaves both conditional arguments whole when the candidate accepts `i64?` | The selected candidate | [GEN-5k][gen], [ERR-15][err] |
 | `const fn three_filled() -> list<f64, 3> => filled(1)` | The requested size 3 fails the integer candidate's `N == 2` condition. The `f64` candidate returns `[1.0, 1.0, 1.0]` | The selected candidate | [GEN-5c][gen], [GEN-5j][gen] |
