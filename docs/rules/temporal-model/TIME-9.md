@@ -35,10 +35,11 @@ analyser: partial
 - Core's `removed_value` resolves by its declaration, which takes a window's endpoint; where its place takes `result<V, error>` or `result<V, error>?` the place says what V is, and the read is of that result (ERR-14); given no window it binds nothing of the window's sizes (`generic.unresolved`)
 - In a guard it sets neither subscription nor validity
 - An `endpoint<T>` result or state member rejects with `endpoint.position` (TYPE-12).
-- Left: An operator call through an ordinary public parameter does not match
-  the native candidate's borrowed endpoint parameter. The analyser accepts
-  `scheduled()` in state initializers and inline callbacks in a node with a
-  scheduler.
+- A native candidate that takes an endpoint for a parameter its operator leaves
+  unmarked is `impl.parameter` where it is declared (GEN-6c, condition 5). FN-15 has
+  what is left for a `var` one.
+- Left: The analyser accepts `scheduled()` in state initializers and inline
+  callbacks in a node with a scheduler.
 
 lowering: partial
 

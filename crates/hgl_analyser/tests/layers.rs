@@ -556,6 +556,46 @@ fn a_door_covers_a_call_however_it_is_written() {
     }
 }
 
+/// A function that `use` brings in is a use as well where a macro is given its name alone,
+/// beside the one call that the door allows. What only looks like the name is none.
+#[test]
+fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
+    let guarded = |given: &str, uses: u64| {
+        let files = cycle_sources(&format!(
+            "use crate::high::top;\npub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
+        ));
+        // A second use keeps the two units in a cycle without the door's call.
+        let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", uses)];
+        let table = table_text(UP_LAYERS, &[("low", "high", uses)], &counts);
+        let table = with_door(&table, "up", "top");
+        let report = guard(&files, &table, &Foreign::default());
+        assert_eq!(report.problems, Vec::<String>::new(), "{given}");
+        broken(&report)
+    };
+    for given in [
+        "m!(a => top::<i64>)",
+        "m!(a => top)",
+        "m!(a => f(top))",
+        "m!(a => top == own)",
+        "m!(a => 0..top)",
+    ] {
+        let found = guarded(given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "m!(a => own)",
+        "m!(a => own.top)",
+        "m!(top => own)",
+        "m!(a => S { top: own })",
+        "m!(a => let top = own)",
+        "m!(a => $top)",
+        "{ let top = own; m!(a => top) }",
+    ] {
+        assert_eq!(guarded(other, 1), Vec::<String>::new(), "{other}");
+    }
+}
+
 /// The generic arguments of a call among a macro's tokens are uses of their own.
 #[test]
 fn a_type_given_to_a_generic_call_in_a_macro_is_a_use() {

@@ -60,12 +60,18 @@ const STATIC: &[Check] = &[
             "memory::tests::the_module_is_at_most_1070_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
+            "wiring::role_tests::each_scalar_has_its_roles",
         ],
     },
     Check {
         krate: "hgl_engine",
         program: Program::Test("types"),
         tests: &["shared_value_pairs"],
+    },
+    Check {
+        krate: "hgl_test_host",
+        program: Program::Lib,
+        tests: &["tests::each_scalar_is_recorded_as_its_role_says"],
     },
     Check {
         krate: "hgl_net",
@@ -285,6 +291,11 @@ const STATIC: &[Check] = &[
             "natives::tests::every_entry_is_a_native_candidate_of_core",
             "natives::tests::every_rust_body_has_one_operation",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
+            "tests::limits::a_node_has_at_most_twelve_inputs",
+            "tests::limits::a_node_with_a_text_has_at_most_twelve_settings",
+            "tests::limits::a_source_with_a_text_has_at_most_twelve_settings",
+            "tests::limits::a_lifted_function_has_at_most_twelve_of_each",
+            "tests::limits::a_map_splits_at_most_four_collections",
         ],
     },
     Check {
@@ -514,6 +525,7 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
         "hgl_net" => root.join("runtime/rust/net"),
+        "hgl_test_host" => root.join("runtime/rust/test_host"),
         _ => root.join("crates").join(krate),
     }
 }
@@ -562,6 +574,8 @@ fn static_tests_are_those_of_the_one_program() {
     let parser = static_tests("hgl_parser-test-corpus");
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
     assert!(static_tests("rust-lib-hgl_engine").len() > 1);
+    let host = static_tests("test_host-lib-hgl_test_host");
+    assert_eq!(host, ["tests::each_scalar_is_recorded_as_its_role_says"]);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
 }
 

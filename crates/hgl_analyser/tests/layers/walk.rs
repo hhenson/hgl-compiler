@@ -919,7 +919,10 @@ impl<'c, 'a> Walker<'c, 'a> {
                             };
                             self.call_method(&recv, &segs[0]);
                         }
-                    } else if (segs.len() > 1 || !is_lower(&segs[0]) || call)
+                    } else if (segs.len() > 1
+                        || !is_lower(&segs[0])
+                        || call
+                        || self.gives_function(&toks, i, j))
                         && !(segs.len() == 1
                             && matches!(segs[0].as_str(), "Some" | "None" | "Ok" | "Err" | "Self"))
                         && let Res::Def(d) = self.record_path(&segs)
@@ -932,6 +935,30 @@ impl<'c, 'a> Walker<'c, 'a> {
                 _ => i += 1,
             }
         }
+    }
+
+    /// Whether the lone name at `at`, which no call follows, gives a function as a value:
+    /// `top::<T>`, or `top` where that is a function and no local. `end` is past its
+    /// generic arguments. A name that the macro's own tokens bind is not known here, so
+    /// one that is also a function's counts: the guard then fails and misses no use.
+    fn gives_function(&self, toks: &[TokenTree], at: usize, end: usize) -> bool {
+        let punct = |i: usize, c: char| matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+        if end > at + 1 {
+            return true;
+        }
+        // `$top` is the macro's. `top: x`, `top = x` and `top => x` name something new.
+        let binds = punct(end, ':') || (punct(end, '=') && !punct(end + 1, '='));
+        if binds || (at > 0 && punct(at - 1, '$')) {
+            return false;
+        }
+        let name = [toks[at].to_string()];
+        if self.local(&name[0]).is_some() {
+            return false;
+        }
+        let (found, _) = self
+            .cx
+            .resolve_from(self.module, self.self_ty, &self.overlays, &name, 0);
+        matches!(found, Res::Def(d) if self.cx.defs[d].kind == Kind::Fn)
     }
 }
 
