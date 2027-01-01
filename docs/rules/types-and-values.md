@@ -597,7 +597,7 @@ analyser: partial
 
 lowering: partial
 
-- Left to lower and emit is the conversion of a nullable fixed list to a nullable unsized list when present (#2467).
+- A nullable fixed list given to an ordinary nullable unsized parameter keeps its nullability in `code::Pass::Entries` (GEN-5d, #2467).
 - A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -614,6 +614,9 @@ hgraph: partial
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
   A lifted call waits until every position of its connection is valid (FN-12).
+  For a nullable fixed list in a value call, only a present payload is copied,
+  including when the argument comes from a default (UNIT-8).
+  Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
 - Left: a fixed-size connection given to an unsized input of a node or a graph
   is reported (`WIRE_FIXED_LIST`, #1045).
 - Left: A zero-size fixed list in a form the target does not write yet follows

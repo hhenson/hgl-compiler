@@ -795,7 +795,7 @@ impl Emitter<'_> {
         for (parameter, value) in signature.parameters.iter().zip([left, right]) {
             given.push(match self.entries_list(&parameter.ty, ty) {
                 None => value.to_string(),
-                Some(Ok(list)) => from_entries(&list, value),
+                Some(Ok(list)) => from_entries(&list, value, ty),
                 Some(Err(list)) => {
                     self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&list]));
                     return None;
@@ -909,7 +909,13 @@ fn all(each: &[String]) -> String {
 
 /// A value of an unsized list's C++ type `list`, built from the
 /// entries of `value`, a fixed-size list (TYPE-10).
-pub(super) fn from_entries(list: &str, value: &str) -> String {
+pub(super) fn from_entries(list: &str, value: &str, source: &Type) -> String {
+    if matches!(source, Type::Nullable(_)) {
+        // GEN-5d: evaluate the optional once, with no read of a missing payload.
+        return format!(
+            "[](const auto& entries_) -> {list} {{ if (!entries_) return ::std::nullopt; return {list}(::std::in_place, entries_->begin(), entries_->end()); }}({value})"
+        );
+    }
     format!(
         "[](const auto& entries_) {{ return {list}(entries_.begin(), entries_.end()); }}({value})"
     )

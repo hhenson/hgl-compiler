@@ -11,6 +11,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `order + ({lots: 2})`, `add_(order, {lots: 2})` | Both add two lots to the order. The overload taking a list cannot take field entries. | [EXPR-9][expr], [EXPR-19][expr], [TYPE-5][types] |
 | `const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)` | Tuple positions use their own equality. Two `Fee` values held as `Leg` match when their costs have the same amount because `Money` defines `compare_` on the amount alone. | [OPS-2][ops], [OPS-12][ops], [OPS-14][ops] |
 | `impl const fn compare_{ordered: false}(a: Account, b: Account) -> CmpResult` | The type supports `<=>`, `==` and `!=`. It has no `<`, `<=`, `>` or `>=`. Omit the entry for an ordered type. | [GEN-44 and GEN-45][gen], [OPS-12][ops] |
+| `account_match<(Account(id: 7) == Account(id: 7))>()` | The comparison supplies a Boolean generic value. Core's default equality uses the account's selected `compare_`. | [GEN-8c][gen], [OPS-12][ops] |
 | `compare_<T>{ordered: requires lt_(T, T) -> bool}` | The type has an order in instances where the requirement holds. The requirement governs ordering. | [GEN-44 and GEN-45][gen] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `struct Frame : values::Shape { inner: atomic<values::Shape?> = null }`<br>`struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }` | A struct that can hold its own kind by way of a parent in another module, which the field names inside an `atomic`. The field can be null or empty, so that the values end. On hgraph, connect one as `atomic<Group>` or `atomic<values::Shape>`, not as a plain `Group` | [TYPE-6][types] |
@@ -58,7 +59,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const on: bool = true \|\| probe(nothing<T>())` | `enabled<i64>()` defaults to `true`. Even the skipped call needs a candidate, so `enabled<str>()` rejects. `enabled<str, false>()` supplies its own value. | [UNIT-8][unit], [GEN-8d][gen], [EXPR-6][expr] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
 | `one_order<ORDERS>()` | With `ORDERS: list<Order>` holding one order, `const X: list<Order, 1>` gives the instance that order in a fixed list. A different length gives `type.mismatch`, even under `?`. No default | [TYPE-10][types], [GEN-13][gen] |
-| `missing_batch(pair)` | A `list<i64, 2>?` fits a `list<i64>?` parameter without widening. The checker keeps null intact. HGraph still needs the conversion ([2467][i2467]) | [TYPE-10][types], [GEN-5][gen] |
+| `missing_batch()` | Defaults to `NO_BATCH`, a null optional pair. Gives `true` | [UNIT-8][unit], [TYPE-10][types] |
+| `missing_batch(pair)` | A `list<i64, 2>?` fits a `list<i64>?` parameter without widening. A present pair supplies both entries. A missing pair stays null | [TYPE-10][types], [GEN-5][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `let f = fn(n: i64) => n + 1` | Rejected with `function.value`, with `var` too: a local holds no function | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
@@ -191,7 +193,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
-[i2467]: https://github.com/hhenson/hgl-compiler/issues/2467
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
