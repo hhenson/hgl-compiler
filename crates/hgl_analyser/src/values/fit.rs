@@ -2872,77 +2872,114 @@ pub(super) fn uninferred(generic: &GenericParameter) -> Argument {
 /// `ty` of a call that was reported: what it still left to infer is not
 /// inferred any more, so each hole in it is an unknown (ERR-9).
 pub(super) fn rejected(mut ty: Type) -> Type {
-    fn close(ty: &mut Type) {
-        if *ty == Type::Hole {
-            *ty = Type::Unknown;
-        }
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(part) | TypePart::Key(part) => close(part),
-            TypePart::Constant(constant) => close_constant(&mut constant.value),
-        });
-    }
-    /// Closes each hole in a type that `value` holds, where `contains_part`
-    /// looks for one. Nothing is evaluated: `value` keeps its form.
-    fn close_constant(value: &mut ConstantValue) {
-        use ConstantValue as V;
-        match value {
-            V::Type(ty) => close(ty),
-            V::Boxed(ty, value, _) => {
-                close(ty);
-                close_constant(value);
-            }
-            V::Struct(ty, fields) => {
-                close(ty);
-                for (_, value) in fields {
-                    close_constant(value);
-                }
-            }
-            V::InstanceTypeQuery { bindings, .. } => {
-                for (_, argument) in bindings {
-                    match argument {
-                        Argument::Type(ty) => close(ty),
-                        Argument::Constant(constant) => close_constant(&mut constant.value),
-                        Argument::NoResult => {}
-                    }
-                }
-            }
-            V::BoxRead(_, operand)
-            | V::Compared(operand)
-            | V::Unary(_, operand)
-            | V::Field(operand, _, _)
-            | V::PackKeyMembership { key: operand, .. }
-            | V::Octets { read: operand, .. }
-            | V::Constructed { from: operand, .. } => close_constant(operand),
-            V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
-                close_constant(left);
-                close_constant(right);
-            }
-            V::Choice(parts) => parts.iter_mut().for_each(close_constant),
-            V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
-                values.iter_mut().for_each(close_constant);
-            }
-            // These hold no type.
-            V::Int(_)
-            | V::Float(_)
-            | V::Bool(_)
-            | V::Str(_)
-            | V::Null
-            | V::Duration(_)
-            | V::Tenor(_)
-            | V::Temporal(_)
-            | V::Member(_)
-            | V::StringSet(_)
-            | V::Unbounded
-            | V::Parameter { .. }
-            | V::Named { .. }
-            | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_)
-            | V::Unevaluated
-            | V::Unknown => {}
-        }
-    }
     close(&mut ty);
     ty
+}
+
+/// The generic arguments of a call that was reported, as [`rejected`] has its
+/// type (GEN-2, ERR-9).
+pub(super) fn rejected_arguments(mut generics: Vec<Argument>) -> Vec<Argument> {
+    for argument in &mut generics {
+        match argument {
+            Argument::Type(ty) => close(ty),
+            Argument::Constant(constant) => close_constant(&mut constant.value),
+            Argument::NoResult => {}
+        }
+    }
+    generics
+}
+
+/// The call `kind` of type `ty` where it was reported. Neither its type nor
+/// what it gives its callee is then still to be inferred (GEN-2, ERR-9).
+pub(super) fn rejected_call_of(kind: &mut ExprKind, ty: Type) -> Type {
+    if let ExprKind::Call {
+        callee:
+            Callee::Function {
+                generics,
+                type_packs,
+                ..
+            },
+        ..
+    } = kind
+    {
+        *generics = rejected_arguments(std::mem::take(generics));
+        (type_packs.iter_mut())
+            .flat_map(|pack| &mut pack.types)
+            .for_each(close);
+    }
+    rejected(ty)
+}
+
+/// Makes each hole in `ty` an unknown.
+fn close(ty: &mut Type) {
+    if *ty == Type::Hole {
+        *ty = Type::Unknown;
+    }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(part) | TypePart::Key(part) => close(part),
+        TypePart::Constant(constant) => close_constant(&mut constant.value),
+    });
+}
+
+/// Closes each hole in a type that `value` holds, where `contains_part`
+/// looks for one. Nothing is evaluated: `value` keeps its form.
+fn close_constant(value: &mut ConstantValue) {
+    use ConstantValue as V;
+    match value {
+        V::Type(ty) => close(ty),
+        V::Boxed(ty, value, _) => {
+            close(ty);
+            close_constant(value);
+        }
+        V::Struct(ty, fields) => {
+            close(ty);
+            for (_, value) in fields {
+                close_constant(value);
+            }
+        }
+        V::InstanceTypeQuery { bindings, .. } => {
+            for (_, argument) in bindings {
+                match argument {
+                    Argument::Type(ty) => close(ty),
+                    Argument::Constant(constant) => close_constant(&mut constant.value),
+                    Argument::NoResult => {}
+                }
+            }
+        }
+        V::BoxRead(_, operand)
+        | V::Compared(operand)
+        | V::Unary(_, operand)
+        | V::Field(operand, _, _)
+        | V::PackKeyMembership { key: operand, .. }
+        | V::Octets { read: operand, .. }
+        | V::Constructed { from: operand, .. } => close_constant(operand),
+        V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+            close_constant(left);
+            close_constant(right);
+        }
+        V::Choice(parts) => parts.iter_mut().for_each(close_constant),
+        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+            values.iter_mut().for_each(close_constant);
+        }
+        // These hold no type.
+        V::Int(_)
+        | V::Float(_)
+        | V::Bool(_)
+        | V::Str(_)
+        | V::Null
+        | V::Duration(_)
+        | V::Tenor(_)
+        | V::Temporal(_)
+        | V::Member(_)
+        | V::StringSet(_)
+        | V::Unbounded
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::DeferredTypeQuery(_)
+        | V::DeferredDefaultQuery(_)
+        | V::Unevaluated
+        | V::Unknown => {}
+    }
 }
 
 /// A type once generic arguments are put in place of the parameters

@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_source::FileId;
 
@@ -228,12 +229,13 @@ pub(super) fn declared_result(
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
 /// parameter of another type that the source tells apart does not take them,
 /// nor does one that needs more than the two operands ([`takes_operands_alone`]).
-/// What its `requires` says is left to the typing pass.
+/// What its `requires` says is left to the typing pass. With no `candidates`,
+/// one of any view counts, as in [`may_select`].
 pub(super) fn may_compare(
     program: &Program,
     equality: bool,
     operands: [&Type; 2],
-    candidates: &Candidates,
+    candidates: Option<&Candidates>,
 ) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
@@ -241,25 +243,25 @@ pub(super) fn may_compare(
         false => BinaryOperator::Compare,
     };
     comparison_operators(program, name, equality).any(|operator| {
-        candidates
-            .of(program, operator)
-            .iter()
-            .filter(|id| id.0 != operator.0)
-            .any(|id| {
-                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
-                    return true;
-                };
-                let body = program.body_tree.owner(of);
-                let parameters = &body.declaration.parameters;
-                let alone = takes_operands_alone(program, operator, (of, body));
-                alone
-                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
-                        let taken = parameter
-                            .annotation
-                            .and_then(|used| written_type(program, (of, body), used));
-                        taken.is_none_or(|taken| may_take(taken.shape, ty))
-                    })
-            })
+        let listed = match candidates {
+            Some(seen) => seen.of(program, operator),
+            None => declared_outside_core(program, operator)[..].into(),
+        };
+        (listed.iter()).filter(|id| id.0 != operator.0).any(|id| {
+            let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                return true;
+            };
+            let body = program.body_tree.owner(of);
+            let parameters = &body.declaration.parameters;
+            let alone = takes_operands_alone(program, operator, (of, body));
+            alone
+                && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                    let taken = parameter
+                        .annotation
+                        .and_then(|used| written_type(program, (of, body), used));
+                    taken.is_none_or(|taken| may_take(taken.shape, ty))
+                })
+        })
     })
 }
 
@@ -373,7 +375,8 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
         match (taken.map(|taken| taken.shape), compared) {
             (None, _) => true,
             (Some(taken), Some(compared)) => taken == compared,
-            (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
+            // GEN-7: an instance may give a collection, as it may a scalar.
+            (Some(_), None) => true,
         }
     };
     // The others are options or have a default.
@@ -400,18 +403,24 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     };
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
-        let (module, declaration) = operator;
-        let declared = program.comparisons.outside_core(operator, || {
-            let operator = OperatorRef {
-                module,
-                declaration,
-            };
-            operator_candidates(program, operator, false)
-                .map(|(module, declaration, _)| (module, declaration))
-                .filter(|id| id.0 != module)
-                .collect()
-        });
-        (declared.iter()).any(|&id| takes_two(program, id, compared))
+        (declared_outside_core(program, operator).iter())
+            .any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// The value candidates of core's `operator` that are declared outside core,
+/// those of every view.
+fn declared_outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
+    let (module, declaration) = operator;
+    program.comparisons.outside_core(operator, || {
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
+        operator_candidates(program, operator, false)
+            .map(|(module, declaration, _)| (module, declaration))
+            .filter(|id| id.0 != module)
+            .collect()
     })
 }
 

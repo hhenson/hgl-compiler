@@ -792,6 +792,19 @@ pub(super) fn read_out(
     }
 }
 
+/// Whether `value` is a collection or a tuple, which is compared by its parts
+/// (OPS-2).
+fn collection(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(..)
+            | ConstantValue::Dict(..)
+    )
+}
+
 /// OPS-2, OPS-12, GEN-7l: named and inline operands use the same
 /// scoped comparison. Core structural equality can read the fields here.
 fn compare(
@@ -801,15 +814,32 @@ fn compare(
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    // GEN-7, OPS-2: an instance can give two operands that were held as scalars
+    // ([`ConstantValue::compared_operand`]) a collection, which has parts.
+    let operands = match operands {
+        [
+            ConstantValue::Compared(left),
+            ConstantValue::Compared(right),
+        ] if equality && collection(left) && collection(right) => {
+            if constants.defer_comparisons || symbolic(left) || symbolic(right) {
+                return None;
+            }
+            [&**left, &**right]
+        }
+        _ if operator != BinaryOperator::Compare
+            && !operands.into_iter().any(super::has_comparison_operand) =>
+        {
+            return None;
+        }
+        operands => operands,
+    };
     if constants.defer_comparisons
         || !operator.is_comparison()
         || operator == BinaryOperator::Membership
-        || operator != BinaryOperator::Compare
-            && !operands.into_iter().any(super::has_comparison_operand)
     {
         return None;
     }
-    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // TYPE-3, OPS-14: the types the operands are declared with select.
     let typed = operands.map(super::typed_operand);
     let plain = operands;
@@ -845,6 +875,10 @@ fn compare(
     let [Some(left_type), Some(right_type)] = types else {
         return None;
     };
+    // GEN-7: so does one whose type an instance has still to give.
+    if names_parameter(&left_type) || names_parameter(&right_type) {
+        return None;
+    }
     // TYPE-14: a `T` beside a `T?` is compared as one.
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
@@ -858,7 +892,12 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
-        && !super::may_compare(program, equality, [&left_type, &right_type], candidates)
+        && !super::may_compare(
+            program,
+            equality,
+            [&left_type, &right_type],
+            Some(candidates),
+        )
     {
         // OPS-2: core compares two lists of one element type, whatever their
         // sizes. One type is asked for below, so where a program declares a

@@ -8,6 +8,7 @@ use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location, Severity};
 use super::{Program, Typer, instance_limit, mentions, pack_types, unmet_reported};
 use crate::program::DeclarationKind;
 use crate::types::{Argument, Detail, GenericKind, Type};
+use crate::values::fit::{rejected, rejected_arguments};
 use crate::{codes, hir};
 
 impl Typer<'_> {
@@ -136,14 +137,14 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         arguments: Option<Vec<Type>>,
     ) {
-        let rejected = crate::program::RejectedInstance {
+        let instance = crate::program::RejectedInstance {
             at,
             callee,
-            generics: generics.to_vec(),
-            type_packs: pack_types(type_packs),
+            generics: rejected_arguments(generics.to_vec()),
+            type_packs: closed_packs(type_packs),
             arguments,
         };
-        self.env.program.reject_instance(rejected);
+        self.env.program.reject_instance(instance);
     }
 }
 
@@ -211,6 +212,16 @@ pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> 
     )
 }
 
+/// [`pack_types`] of a rejected call, as [`rejected_arguments`] has its other
+/// arguments: the call is closed after its rejection is recorded.
+fn closed_packs(type_packs: &[hir::TypePackArgument]) -> Vec<(usize, Vec<Type>)> {
+    let mut packs = pack_types(type_packs);
+    for (_, types) in &mut packs {
+        *types = std::mem::take(types).into_iter().map(rejected).collect();
+    }
+    packs
+}
+
 /// True where the typer recorded the rejection of this call
 /// ([`Program::rejected_instances`]).
 pub(super) fn recorded_rejection(
@@ -219,7 +230,11 @@ pub(super) fn recorded_rejection(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     arguments: Option<&[Type]>,
 ) -> bool {
-    let type_packs = pack_types(type_packs);
+    if program.rejected_instances.borrow().is_empty() {
+        return false;
+    }
+    let generics = rejected_arguments(generics.to_vec());
+    let type_packs = closed_packs(type_packs);
     program.rejected_instances.borrow().iter().any(|rejected| {
         rejected.at.file == at.file
             && rejected.at.span.start == at.span.start

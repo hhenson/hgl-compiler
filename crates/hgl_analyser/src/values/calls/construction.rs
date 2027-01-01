@@ -432,7 +432,12 @@ impl<'a> Typer<'a> {
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
         };
-        (kind, ty)
+        // ERR-9: a parameter that the fields left open is not reported beside
+        // another error, and is then no more to be inferred than a call's.
+        let reported = self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+        (kind, if reported { rejected(ty) } else { ty })
     }
 
     /// TYPE-5, ERR-9: the fields of a construction whose field types are all

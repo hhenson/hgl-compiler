@@ -4054,7 +4054,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
         program,
         false,
         [&types.0, &types.1],
-        scope.constants.left_out.borrow().candidates(),
+        Some(scope.constants.left_out.borrow().candidates()),
     );
     let value = if declared {
         V::Binary(
@@ -4091,7 +4091,12 @@ fn operand_types(equality: bool, left: &Typed, right: &Typed, scope: &Scope) -> 
         (None, None) => return None,
     };
     let view = scope.constants.left_out.borrow();
-    let declared = |ty: &Type| may_compare(scope.program, equality, [ty, ty], view.candidates());
+    // GEN-7, TST-1: an instance of any view may complete the operands.
+    let open = [left, right]
+        .into_iter()
+        .any(|read| crate::type_facts::symbolic(&read.value));
+    let candidates = (!open).then(|| view.candidates());
+    let declared = |ty: &Type| may_compare(scope.program, equality, [ty, ty], candidates);
     let held = (types.iter()).any(|ty| compared_by_type(scope.program, ty, true, &declared));
     held.then_some(types)
 }
@@ -4099,7 +4104,8 @@ fn operand_types(equality: bool, left: &Typed, right: &Typed, scope: &Scope) -> 
 /// Whether only the type `ty` tells what compares two values of it: it is or
 /// holds an abstract struct (TYPE-3), or a candidate that a program `declared`
 /// may take a collection or a part of one. `whole` is the operand itself: one
-/// scalar, enum or concrete struct tells its own type.
+/// scalar, enum or concrete struct tells its own type. GEN-7: an instance says
+/// what a part of a parameter's type is, and the candidate may take that.
 fn compared_by_type(
     program: &Program,
     ty: &Type,
@@ -4119,7 +4125,9 @@ fn compared_by_type(
             kind: NamedKind::Struct,
             ..
         } if parts::abstract_struct(program, (*module, *declaration)) == Some(true) => true,
-        Type::Scalar(_) | Type::Named { .. } => !whole && declared(ty),
+        Type::Scalar(_) | Type::Named { .. } | Type::Parameter { .. } | Type::PackMember { .. } => {
+            !whole && declared(ty)
+        }
         _ => false,
     }
 }

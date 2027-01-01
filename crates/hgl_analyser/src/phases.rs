@@ -26,7 +26,7 @@
 //! of its region. An anonymous function's terms are reached through its
 //! lambda (FN-14).
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_source::FileId;
 
@@ -43,6 +43,7 @@ use crate::body::{
 use crate::program::{Declaration, DeclarationKind, Injectable, Module, Phase, Program, Role};
 use crate::types::Detail;
 use crate::{codes, error};
+use hgl_program::capability::{Owner, Refusal, Verdict};
 
 /// Fills in [`crate::Module::phases`], and which declarations are
 /// sources, for the given module.
@@ -354,9 +355,11 @@ fn configures_run(body: &OwnerBody, inputs: &[Input], child: TermId) -> bool {
     false
 }
 
-/// True for an `inject` of any capability but `global_state` (FN-2).
+/// True for an `inject` of any capability that a graph has not, which is any
+/// but `global_state` (FN-2).
 fn injects_a_node_capability(body: &OwnerBody, site: OriginId) -> bool {
-    names(body, site).any(|name| &*name.text != "global_state")
+    names(body, site)
+        .any(|name| Injectable::of(&name.text).verdict(Owner::Graph) != Verdict::Allowed)
 }
 
 /// The names an `inject` writes.
@@ -538,11 +541,28 @@ fn assert_placement(
     }
 }
 
-/// True for an `inject` of `run_config` alone, which RUN-6 places
-/// (`inject.position`), and no other rule judges.
-fn injects_run_config_alone(body: &OwnerBody, site: OriginId) -> bool {
-    let mut names = names(body, site).peekable();
-    names.peek().is_some() && names.all(|name| &*name.text == RUN_CONFIG)
+/// Why `owner` may not inject the capability that `name` writes, where that is
+/// by phase ([`Injectable::verdict`]). A name that is no capability and a
+/// `run_config` out of place are reports of their own, at the name (TIME-8,
+/// RUN-6).
+pub(crate) fn refused_by_phase(name: &TokenSite, owner: Owner) -> Option<Refusal> {
+    match Injectable::of(&name.text).verdict(owner) {
+        Verdict::Refused(refusals) => refusals
+            .into_iter()
+            .find(|refusal| refusal.category == Category::Phase),
+        Verdict::Allowed | Verdict::MakesNode => None,
+    }
+}
+
+/// The one report by phase of the `inject` at `site`, however many of its
+/// names `owner` may not inject.
+fn inject_refusal(body: &OwnerBody, site: OriginId, owner: Owner) -> Option<Refusal> {
+    names(body, site).find_map(|name| refused_by_phase(name, owner))
+}
+
+/// The report of `refusal`.
+pub(crate) fn refuse(refusal: &Refusal, at: Location, message: String) -> Diagnostic {
+    Diagnostic::error(refusal.category, refusal.code.clone(), at, message).with_rule(refusal.rule)
 }
 
 /// Each `run_config` an `inject` among `constructs` names, with the body
@@ -564,9 +584,11 @@ fn run_config_injections<'a>(
 }
 
 /// SVC-10 item 2: an adaptor's "body is composition, as a graph's is
-/// (FN-2, FN-9): a node-only construct rejects there, and so does a
-/// `return`". A graph may inject `global_state` (FN-9), and `run_config`
-/// is another rule's (`in_function`).
+/// (FN-2, FN-9): a node-only construct rejects there
+/// (`node.in_composition`), and so does a `return`", for which, as for a
+/// `yield`, the catalogue has no code. What it may inject is
+/// [`Injectable::verdict`]'s to say, and where `run_config` stands another
+/// rule's (`in_function`).
 fn in_adaptor(
     declaration: &Declaration,
     body: &OwnerBody,
@@ -577,24 +599,28 @@ fn in_adaptor(
         let Some(kind) = construct_of(body, construct.term) else {
             continue;
         };
-        let rejected = match kind {
-            Construct::Inject => names(body, construct.site)
-                .any(|name| !matches!(&*name.text, "global_state" | RUN_CONFIG)),
-            Construct::Return | Construct::Yield => true,
-            Construct::Assert | Construct::Raises => false,
-            kind => kind.is_node(),
+        let refusal = match kind {
+            Construct::Inject => inject_refusal(body, construct.site, Owner::Adaptor),
+            Construct::Return | Construct::Yield => Some(Refusal {
+                category: Category::Phase,
+                code: Code::Local(codes::local::ADAPTOR_BODY),
+                rule: "SVC-10",
+            }),
+            Construct::Assert | Construct::Raises => None,
+            kind => kind.is_node().then_some(Refusal {
+                category: Category::Phase,
+                code: Code::Catalogued(codes::NODE_IN_COMPOSITION),
+                rule: "SVC-10",
+            }),
         };
-        if rejected && let Some((word, at)) = keyword(body, construct.site, file) {
-            diagnostics.emit(crate::local_error(
-                Category::Phase,
-                codes::local::ADAPTOR_BODY,
-                at,
-                format!(
-                    "`{}` has no place in the body of the adaptor `{}`, which is composition",
-                    word.text, declaration.name
-                ),
-                "SVC-10",
-            ));
+        if let Some(refusal) = refusal
+            && let Some((word, at)) = keyword(body, construct.site, file)
+        {
+            let message = format!(
+                "`{}` has no place in the body of the adaptor `{}`, which is composition",
+                word.text, declaration.name
+            );
+            diagnostics.emit(refuse(&refusal, at, message));
         }
     }
 }
@@ -698,43 +724,42 @@ fn in_value_function(
         // function's inject of it is that rule's alone. A native const
         // implementation stays value-level whatever it injects, so its
         // contract is judged here as well.
-        let Some(kind) = construct_of(body, construct.term).filter(|kind| {
-            kind.is_node()
-                && (native
-                    || construct.in_lambda // FN-9: RUN-6 only checks the enclosing function.
-                    || !(*kind == Construct::Inject
-                        && injects_run_config_alone(body, construct.site)))
-        }) else {
+        let Some(kind) = construct_of(body, construct.term).filter(|kind| kind.is_node()) else {
             continue;
         };
+        let owner = if native {
+            Owner::NativeValue
+        } else if construct.in_lambda {
+            // FN-9: RUN-6 only checks the enclosing function.
+            Owner::Anonymous { composed: false }
+        } else {
+            Owner::ValueFunction
+        };
+        let refusal =
+            (kind == Construct::Inject).then(|| inject_refusal(body, construct.site, owner));
+        // No name of it is refused by phase.
+        if matches!(refusal, Some(None)) {
+            continue;
+        }
         let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let diagnostic = if kind == Construct::Inject && native {
-            error(
-                Category::Phase,
-                codes::NATIVE_CONST_INJECT,
-                at,
-                format!(
+        let diagnostic = if let Some(refusal) = refusal.flatten() {
+            if native {
+                let message = format!(
                     "`inject` is a node's, and `{}` is a native const implementation: it stays \
                      value-level",
                     declaration.name
-                ),
-                "NATIVE-3",
-            )
-        } else if kind == Construct::Inject {
-            error(
-                Category::Phase,
-                codes::NODE_IN_VALUE_FUNCTION,
-                at,
-                format!(
-                    "`inject` is a node's, and `{}` is a `const fn`: a value function has no \
-                     capability",
-                    declaration.name
-                ),
-                "FN-9",
-            )
-            .with_note(
+                );
+                diagnostics.emit(refuse(&refusal, at, message));
+                continue;
+            }
+            let message = format!(
+                "`inject` is a node's, and `{}` is a `const fn`: a value function has no \
+                 capability",
+                declaration.name
+            );
+            refuse(&refusal, at, message).with_note(
                 "pass what it needs as an argument: the node reads `clock.evaluation_time` \
                  and gives it to the function",
             )
@@ -779,22 +804,26 @@ fn in_anonymous_function(
         let Some((word, at)) = keyword(body, construct.site, file) else {
             continue;
         };
-        let (what, rule) = if kind == Construct::Inject {
-            ("no capability", "FN-9")
+        let (what, refusal) = if kind == Construct::Inject {
+            let owner = Owner::Anonymous { composed: false };
+            let Some(refusal) = inject_refusal(body, construct.site, owner) else {
+                continue;
+            };
+            ("no capability", refusal)
         } else {
-            ("no state and no hooks", "FN-3")
+            let refusal = Refusal {
+                category: Category::Phase,
+                code: Code::Catalogued(codes::NODE_IN_VALUE_FUNCTION),
+                rule: "FN-3",
+            };
+            ("no state and no hooks", refusal)
         };
-        diagnostics.emit(error(
-            Category::Phase,
-            codes::NODE_IN_VALUE_FUNCTION,
-            at,
-            format!(
-                "`{}` is a node's, and this anonymous function is called from the hooks of \
-                 `{}`: a value function has {what}",
-                word.text, declaration.name
-            ),
-            rule,
-        ));
+        let message = format!(
+            "`{}` is a node's, and this anonymous function is called from the hooks of `{}`: a \
+             value function has {what}",
+            word.text, declaration.name
+        );
+        diagnostics.emit(refuse(&refusal, at, message));
     }
 }
 
@@ -817,7 +846,8 @@ fn test_body(
             // TST-3: "an integration test injects `run_config`, and no
             // other capability (TST-17)". Where it has a place is RUN-6's
             // to say (`in_test`).
-            Some(Construct::Inject) if injects_run_config_alone(body, construct.site) => {}
+            Some(Construct::Inject)
+                if inject_refusal(body, construct.site, Owner::Test).is_none() => {}
             // Where an `assert` has a place is `assert_placement`'s to say.
             Some(Construct::Assert) => {}
             Some(Construct::Raises) => raises_code(body, construct, file, module, diagnostics),
@@ -1005,33 +1035,23 @@ fn source_body(
                     ),
                 );
             }
-            // It injects `clock`, `logger` and `global_state`, "and not
-            // `out`, `scheduler`, or `alarm`". No source reads a pool
-            // (TIME-13, condition 4), so it injects no `buffer_pool`
-            // either (hgl-compiler#5718).
+            // It injects `clock`, `logger` and `global_state`, and no
+            // other (`Injectable::verdict`). That is one report for the
+            // statement, which says each name it refuses.
             Some(Construct::Inject) => {
-                let taken: Vec<String> = names(body, site)
-                    .filter(|name| {
-                        matches!(
-                            Injectable::of(&name.text),
-                            Injectable::Out
-                                | Injectable::Scheduler
-                                | Injectable::Alarm
-                                | Injectable::BufferPool
-                        )
-                    })
-                    .map(|name| format!("`{}`", name.text))
+                let refused: Vec<(&TokenSite, Refusal)> = names(body, site)
+                    .filter_map(|name| Some((name, refused_by_phase(name, Owner::Source)?)))
                     .collect();
-                if !taken.is_empty() {
-                    rejected(
-                        diagnostics,
-                        span(site),
-                        format!(
-                            "`{name}` is a source, and does not inject {}: it injects `clock`, \
-                             `logger` and `global_state` alone",
-                            taken.join(" or ")
-                        ),
+                if let Some((_, refusal)) = refused.first() {
+                    let taken: Vec<String> = (refused.iter())
+                        .map(|(name, _)| format!("`{}`", name.text))
+                        .collect();
+                    let message = format!(
+                        "`{name}` is a source, and does not inject {}: it injects `clock`, \
+                         `logger` and `global_state` alone",
+                        taken.join(" or ")
                     );
+                    diagnostics.emit(refuse(refusal, span(site), message));
                 }
             }
             _ => {}

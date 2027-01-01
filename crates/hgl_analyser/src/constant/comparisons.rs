@@ -310,7 +310,9 @@ fn unvalued_operand(
             // The other operand can be of another type.
             let declared = [[&ty, &Type::Unknown], [&Type::Unknown, &ty]]
                 .into_iter()
-                .any(|pair| operator_calls::may_compare(program, true, pair, view.candidates()));
+                .any(|pair| {
+                    operator_calls::may_compare(program, true, pair, Some(view.candidates()))
+                });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }
         _ => (!has_comparison_operand(operand)).then_some(false),

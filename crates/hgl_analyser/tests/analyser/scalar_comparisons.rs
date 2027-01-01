@@ -485,6 +485,100 @@ const fn calls() -> bool => same<\"b\">()
     }
 }
 
+/// Comparisons of collections whose parts are of a type parameter.
+const OF_A_PARAMETER: [&str; 6] = [
+    "[A] == [B]",
+    "!([A] != [B])",
+    "(A, 1) == (B, 1)",
+    "{1: A} == {1: B}",
+    "[(A, 1)] == [(B, 1)]",
+    "{1: [A]} == {1: [B]}",
+];
+
+/// GEN-7, OPS-2: so does one whose part is of a type parameter, which the
+/// instance gives with the value, as an argument and in a written type.
+#[test]
+fn an_instance_compares_a_collection_of_its_own_type() {
+    for written in OF_A_PARAMETER {
+        for (declared, value) in [("", false), (EQUIVALENT, true)] {
+            let text = format!(
+                "{declared}const fn told<const B: bool>() -> bool => B
+const fn same<T, const A: T, const B: T>() -> bool
+    requires T in {{str, bool}} => told<({written})>()
+const fn calls() -> bool => same<str, \"a\", \"b\">()
+const fn open<T, const A: T, const B: T>() -> Truth<({written})>
+    requires T in {{str, bool}} => flag<({written})>()
+const fn given() -> Truth<{value}> => open<str, \"a\", \"b\">()
+const fn others() -> Truth<false> => open<bool, true, false>()
+"
+            );
+            let checked = case(&text);
+            assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+            let keys = told_keys(&checked);
+            assert_eq!(keys.len(), 1, "{text}{keys:?}");
+            assert!(keys[0].contains(&value.to_string()), "{text}{keys:?}");
+        }
+    }
+}
+
+/// GEN-7, OPS-2: an operand of a type parameter itself can be a collection,
+/// which compares by its parts, or by a candidate of the whole.
+#[test]
+fn an_instance_gives_a_collection_to_compare() {
+    let whole =
+        "impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivalent\n";
+    for (declared, lists, tuples) in [
+        ("", false, false),
+        (EQUIVALENT, true, true),
+        (whole, true, false),
+    ] {
+        let text = format!(
+            "{declared}const fn same<T, const A: T, const B: T>() -> Truth<(A == B)>
+    requires T in {{list<str>, tuple<str, i64>, str}} => flag<(A == B)>()
+const fn lists() -> Truth<{lists}> => same<list<str>, [\"a\"], [\"b\"]>()
+const fn tuples() -> Truth<{tuples}> => same<tuple<str, i64>, (\"a\", 1), (\"b\", 1)>()
+const fn empties() -> Truth<true> => same<list<str>, [], []>()
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// TST-1, GEN-7: a generic body of the module is read once. Its instance in a
+/// test compares the parts of a collection by the test's candidate, and
+/// ordinary code by core's.
+#[test]
+fn an_instance_made_in_a_test_compares_a_collection_by_the_tests_candidate() {
+    for (generics, given, written) in [
+        ("const A: str", "\"b\"", "[A] == [\"a\"]"),
+        (
+            "T, const A: T, const B: T",
+            "str, \"a\", \"b\"",
+            "[A] == [B]",
+        ),
+    ] {
+        let text = format!(
+            "const fn told<const B: bool>() -> bool => B
+const fn same<{generics}>() -> bool => told<({written})>()
+const fn ordinary() -> bool => same<{given}>()
+test scoped {{
+    {EQUIVALENT}    assert same<{given}>()
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+        let keys = told_keys(&checked);
+        for value in ["true", "false"] {
+            assert!(
+                keys.iter().any(|key| key.contains(value)),
+                "{value}: {text}{keys:?}"
+            );
+        }
+    }
+}
+
 /// GEN-2a, GEN-7, OPS-2: so does one in a written type that an instance
 /// completes.
 #[test]
