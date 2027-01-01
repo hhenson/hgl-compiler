@@ -32,7 +32,7 @@ fn wiring_time_block_returns_run_on_the_sdk() {
     let _ = run_two_sdk_cases(
         "wiring-time-block-returns",
         "m.hgl",
-        include_str!("../../../hgl_lower/src/tests/selection/wiring_time_block.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_lower/src/tests/selection/wiring_time_block.hgl"),
     );
 }
 
@@ -47,7 +47,9 @@ fn omitted_fallible_field_defaults_run_in_wiring() {
     let Some(root) = run_two_sdk_cases(
         "omitted-fallible-field-default",
         "audit.omitted_fallible_field_default.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"
+        ),
     ) else {
         return;
     };
