@@ -540,7 +540,8 @@ follows the typed tests to the candidates they select and the defaults they
 leave out. A production build makes that reading for its reports alone. Where
 programs are read apart and a module's test uses a store key, each application
 is read once more with those tests, and only their keys are compared
-(`ReadKeys::check_tests`, TIME-12).
+(`ReadKeys::check_tests`, TIME-12). A test's call that is in error in that
+reading gives no key to compare.
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,

@@ -451,19 +451,40 @@ fn a_key_is_compared_with_one_value_of_a_constant() {
     assert_eq!(found([7, 9]), later);
     assert_eq!(found([9, 7]), later);
 
-    // A test's own key has the type that the application sees.
+    // A conflict told at the test's own call does not leave that call out.
+    let generic = (lib.replace(
+        "fn seven(const key: str)",
+        "fn seven<V>(const key: str, const v: V)",
+    ))
+    .replace("seven(key: \"k\")", "seven(key: \"k\", v: 1)");
+    let (p, q) = (giving("p", 7), giving("q", 9));
+    let told = check(&[("lib.hgl", &generic), ("p.hgl", &p), ("q.hgl", &q)]).summary();
+    assert!(
+        matches!(told.as_slice(), [one] if one.starts_with("lib.hgl:14:")
+            && one.ends_with("injectable/store.key_type TIME-12")),
+        "{told:?}"
+    );
+
+    // With `p`, the test's list has the wrong size, so its key `k` has no type
+    // to compare. Its other key has one.
     let lib = format!(
-        "module lib\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n}}\n"
+        "module lib\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\nfn save(const key: str) {{\n{inject}{put}, key, 7)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n    eval save(key: \"m\")\n}}\n"
     );
-    let p = application(
-        "p",
-        &format!(
-            "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn six() {{\n{inject}{}{put}, \"k\", xs)\n}}",
-            list(6)
-        ),
+    let found = |value: &str| {
+        let p = application(
+            "p",
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn six() {{\n{inject}{}{put}, \"k\", xs)\n{put}, \"m\", {value})\n}}",
+                list(6)
+            ),
+        );
+        check(&[("lib.hgl", &lib), ("p.hgl", &p)]).summary()
+    };
+    assert_eq!(found("7"), NONE);
+    assert_eq!(
+        found("\"text\""),
+        ["p.hgl:8:5 injectable/store.key_type TIME-12"]
     );
-    let checked = check(&[("lib.hgl", &lib), ("p.hgl", &p)]);
-    assert_eq!(checked.summary(), NONE);
 }
 
 /// TYPE-18, UNIT-13: a test that asks for the type of a constant does not
