@@ -990,9 +990,10 @@ fn holds_subtree(
                 _ => None,
             };
             let written = |operand: &SourceUse| {
-                (of.annotation)(operand)
+                scope
+                    .and_then(|scope| (scope.value_type)(operand))
+                    .or_else(|| (of.annotation)(operand))
                     .or_else(|| (of.type_of)(option(operand)?))
-                    .or_else(|| (scope?.value_type)(operand))
                     .or_else(|| (scope?.annotation)(operand, keys))
                     .or_else(|| described(operand))
             };

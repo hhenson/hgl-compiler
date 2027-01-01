@@ -1711,6 +1711,35 @@ fn an_operator_call_that_gives_a_pack_on_reads_the_declared_type_of_a_constant()
 }
 
 #[test]
+fn an_operator_call_that_gives_a_pack_on_compares_constants_of_an_open_type() {
+    // GEN-3, GEN-13b, GEN-18b (#2431): the body says nothing of R, so `type(n)`
+    // is not known. The values are, and can refuse the call without it.
+    for (asked, given, admitted) in [
+        ("(n == m && type(n) == i64)", "n: 1, m: 2", false),
+        ("(type(n) == i64 && n == m)", "n: 1, m: 2", false),
+        ("(n == m && i64 == type(n))", "n: 1, m: 2", false),
+        ("(n in {m} && type(n) in {i64, f64})", "n: 1, m: 2", false),
+        ("(n == m && type(n) == i64)", "n: 1, m: 1", true),
+        ("(n == m && i64 == type(n))", "n: 1, m: 1", true),
+        ("(n != m && type(n) != i64)", "n: 1, m: 2", true),
+        ("(n != m && type(n) in {f64})", "n: 1, m: 2", true),
+        ("(n == m || type(n) == f64)", "n: 1, m: 2", true),
+    ] {
+        let shape = "<T, const n: T, const m: T, ...Ts>\
+                     (f: const fn(i64, i64) -> i64, a: T, xs: ...{Ts}) -> bool";
+        let source = format!(
+            "{LAWS}operator tell{shape}\n\
+             impl const fn tell{shape} requires associative(f) || {asked} => true\n\
+             const fn outer<R, ...Ts>(f: const fn(i64, i64) -> i64, t: R, xs: ...{{Ts}}) -> bool \
+             => tell{{{given}}}(f, t, ...xs)\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
 fn an_operator_call_that_gives_a_pack_on_needs_no_combination_of_a_long_chain() {
     // GEN-3b.5, GEN-7b (#2431, #4574): the choices of `T` alone can prove the
     // call. Where they do not, the report names the limit.

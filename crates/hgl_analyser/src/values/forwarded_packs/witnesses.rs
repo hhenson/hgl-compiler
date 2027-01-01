@@ -366,7 +366,7 @@ impl Typer<'_> {
         let (generics, _) = said(asked.signature, &found, &call.type_packs);
         let given = (&generics[..], &call.type_packs[..]);
         if (group.terms.iter())
-            .any(|term| self.condition_refuses(asked.callee, given, &asked.laws, term))
+            .any(|term| self.condition_refuses(asked.callee, given, (&asked.laws, &[]), term))
         {
             return false;
         }

@@ -11,6 +11,7 @@
 
 use super::pending_requires::{Pending, WrittenInput, explicit_slots};
 use crate::body::TokenSite;
+use crate::body::terms::Predicate;
 use crate::declared::names_parameter;
 use crate::hir::TypePackArgument;
 use crate::program::OperatorRef;
@@ -550,15 +551,17 @@ impl<'a> Typer<'a> {
 
     /// GEN-13b, EXPR-5: the type of a value given for `const n: T` is T, which a
     /// literal does not say. So where `condition` asks for `type(n)` while T is
-    /// not known, the value in `generics` is left open.
-    fn leave_types_open(
+    /// not known, that type is unknown: the result has it by the position of n.
+    /// The value stays for what compares it (GEN-3). Only where the query is
+    /// inside another type, `list<type(n)>`, is the value in `generics` left open.
+    fn open_value_types(
         &self,
         signature: &Signature,
         condition: &SourceUse,
         generics: &mut [Argument],
-    ) {
-        let queried: Vec<_> = (condition.operations())
-            .filter_map(|node| queried_option(&node))
+    ) -> Vec<(usize, Type)> {
+        let queries: Vec<_> = (condition.operations())
+            .filter_map(|node| Some((queried_option(&node)?, compared_query(&node))))
             .collect();
         let map: Vec<_> = (signature.generics.iter().zip(&*generics))
             .map(|(generic, argument)| (generic.at, argument))
@@ -566,14 +569,18 @@ impl<'a> Typer<'a> {
         let open: Vec<_> = (signature.generics.iter().enumerate())
             .filter(|(_, generic)| {
                 matches!(&generic.kind, GenericKind::Value(ty) if names_parameter(ty))
-                    && queried.contains(&generic.name)
+                    && queries.iter().any(|(name, _)| *name == generic.name)
                     && declared_value_type(self.env.program, generic, &map).is_none()
             })
-            .map(|(slot, _)| slot)
             .collect();
-        for slot in open {
-            generics[slot] = Argument::Constant(unsaid());
+        for (slot, generic) in &open {
+            if (queries.iter()).any(|(name, compared)| *name == generic.name && !compared) {
+                generics[*slot] = Argument::Constant(unsaid());
+            }
         }
+        (open.into_iter())
+            .map(|(slot, _)| (slot, Type::Unknown))
+            .collect()
     }
 
     /// Whether `guard`, of a declaration, takes the call for `choice`, whatever
@@ -597,22 +604,40 @@ impl<'a> Typer<'a> {
         };
         let callee = (module, declaration);
         let (mut generics, packs) = with_choice((generics, packs), choice);
-        self.leave_types_open(signature, condition, &mut generics);
+        let types = self.open_value_types(signature, condition, &mut generics);
         self.consistent_laws(
             callee,
             laws,
             |typer, laws| {
                 let known = (&generics[..], &packs[..]);
-                if typer.condition_refuses(callee, known, laws, condition) {
+                if typer.condition_refuses(callee, known, (laws, &types), condition) {
                     return Some(Some(false));
                 }
                 // An entry may still give a quantifier what it lacks here.
-                let holds = typer.condition_part_holds(callee, known, (laws, &[]), condition);
+                let facts = (laws, &[][..]);
+                let types = (None, &types[..]);
+                let holds = typer.condition_part_with_reads(callee, known, facts, condition, types);
                 Some(holds.filter(|holds| *holds))
             },
             |verdict| *verdict,
         )
         .flatten()
+    }
+}
+
+/// GEN-3: whether the query `type(n)` is itself an operand of an equality, or
+/// what a membership looks for.
+fn compared_query(query: &SourceUse) -> bool {
+    let Some(relation) = query.parent() else {
+        return false;
+    };
+    let is_query = |operand: &SourceUse| operand.ungrouped().used.term == query.used.term;
+    match (relation.predicate(), relation.predicate_pair()) {
+        (Some(Predicate::Equal | Predicate::NotEqual), Some((left, right))) => {
+            is_query(&left) || is_query(&right)
+        }
+        (Some(Predicate::Membership), Some((sought, _))) => is_query(&sought),
+        _ => false,
     }
 }
 

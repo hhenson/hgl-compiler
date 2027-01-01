@@ -390,7 +390,7 @@ impl Typer<'_> {
                 continue;
             }
             // GEN-3: what is false whatever the entries are.
-            if self.condition_refuses(callee, (generics, packs), &asked.laws, part) {
+            if self.condition_refuses(callee, (generics, packs), (&asked.laws, &[]), part) {
                 self.reject_unmet(at, callee, (generics, packs), asked.condition);
                 return;
             }

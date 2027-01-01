@@ -339,18 +339,20 @@ impl<'a> Typer<'a> {
         facts: (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         part: &SourceUse,
     ) -> Option<bool> {
-        self.condition_part_with_reads(callee, generics, facts, part, None)
+        self.condition_part_with_reads(callee, generics, facts, part, (None, &[]))
     }
 
     /// GEN-2d, GEN-10a: the same trial can trace the predicates reached
-    /// with each bound entry for a default read check.
+    /// with each bound entry for a default read check. GEN-13b: `value_types`
+    /// has what `type(n)` is for a parameter, by its position, where its value
+    /// does not say: an unknown type leaves the query untold.
     pub(in crate::values) fn condition_part_with_reads(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
         (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         part: &SourceUse,
-        reads: Option<&PredicateReads>,
+        (reads, value_types): (Option<&PredicateReads>, &[(usize, Type)]),
     ) -> Option<bool> {
         // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
         let stated = self.stated_parts(callee, generics, part);
@@ -359,6 +361,7 @@ impl<'a> Typer<'a> {
             reads,
             laws,
             options,
+            value_types,
             part: Some(part),
             supplied_packs: true,
             ..TrialFacts::default()
