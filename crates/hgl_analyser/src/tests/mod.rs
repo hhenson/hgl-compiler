@@ -11,7 +11,7 @@ use test_inputs::{built, parsed};
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostics, Location, Severity};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, HasSpan, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -981,21 +981,28 @@ fn readings_do_not_multiply_with_nesting() {
 
     let dependent = nesting::dependent_calls("i64");
     let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
-         fn nested(d: dict<str, i64>) -> dict<str, i64> => NESTED\n";
+         fn nested(d: dict<str, i64>, x: i64) -> dict<str, i64> => NESTED\n";
     let map = "map(same, HELD)";
     for (text, level, innermost, rejected) in [
-        (dependent.as_str(), "pick(taken, 1, HELD)", "x", false),
-        (nesting::LATE_VALUE, "{1: HELD}", "late", false),
-        (mapped, map, "d", false),
-        // A name that is not defined, and a value that `map` does not take.
-        (mapped, map, "missing", true),
-        (mapped, map, "true", true),
+        (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
+        (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        (mapped, map, "d", None),
+        // A name that is not defined, and a value that `map` cannot split (MAP-3).
+        (mapped, map, "missing", Some(codes::NAME_UNKNOWN)),
+        (mapped, map, "x", Some(codes::OPERATOR_NO_CANDIDATE)),
     ] {
         // The readings of Core are in each count.
         let [first, second, third] = [12, 16, 20].map(|depth| {
             let text = nesting::nested(text, (level, innermost), depth);
             let (diagnostics, reads) = analyse_with_core(&text, || READS.set(0), || READS.get());
-            assert_eq!(diagnostics.has_errors(), rejected, "{text}{diagnostics:?}");
+            // No other error stands for the fault, a spent allowance least of all:
+            // it would end the readings early.
+            let mut errors: Vec<_> = (diagnostics.as_slice().iter())
+                .filter(|report| report.severity == Severity::Error)
+                .map(|report| report.code.as_str())
+                .collect();
+            errors.dedup();
+            assert_eq!(errors, Vec::from_iter(rejected), "{text}{diagnostics:?}");
             reads
         });
         assert!(

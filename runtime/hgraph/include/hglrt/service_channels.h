@@ -9,19 +9,16 @@
 // for it.
 //
 // A call is two nodes, `Take` for its result and `Give` for its argument, with
-// no connection and no rank between them: what is sent may depend on what is
-// received in the same cycle (SVC-25). As one node it would be a cycle to
-// hgraph.
+// no connection and no rank between them: an arrival never depends on what is
+// sent in its cycle (SVC-25). In a child both are the child's, which is one
+// node (SVC-40, item 6).
 //
 // The nodes:
 //
 //   - `Take` publishes the arrivals a cycle takes, and `Live` stands for it
 //     where the channel has no result. Either says that the call is live
 //     (CSVC-19).
-//   - `Give` sends the argument (CSVC-20). In a child it is ranked as the child
-//     is, so an argument made outside the child is sent by `GiveBeside`, in the
-//     root graph and ranked after the child: the argument may depend on what the
-//     child gives.
+//   - `Give` sends the argument (CSVC-20).
 //   - `Sent` is the connection that the adaptor reads as what is sent
 //     (CSVC-33).
 //   - `Arrive` holds each tick of what the adaptor assigns, as its delta
@@ -85,7 +82,6 @@ class LinkBook {
     virtual ~LinkBook() = default;
 
     void close_started(Wake close) { close_ = close; }
-    void beside_started(Wake beside) { beside_ = beside; }
     void status_started(Wake status) { status_ = status; }
     void error_started(Wake error) { error_ = error; }
 
@@ -144,7 +140,6 @@ class LinkBook {
     std::uint64_t calls_ = 0;
     std::optional<Live> live_{};
     Wake close_{};
-    Wake beside_{};
     Wake status_{};
     Wake error_{};
     /// The settings made, each with its cycle: at most the last two.
@@ -352,27 +347,6 @@ struct Give {
     }
 };
 
-/// `Give` of a call in a child whose argument is made outside it. The call has
-/// it run in the cycle its child starts.
-template <class S, class R>
-struct GiveBeside {
-    static constexpr auto name = "hgl.service.give_beside";
-
-    using Site = hgraph::Scalar<"site", Shared<Chosen>>;
-
-    static void start(InstanceOf<ChannelBook<S, R>> instance, Site site, hgraph::NodeView node) {
-        if (site.value().book->call) {
-            instance.value().book->beside_started(Wake{node});
-        }
-    }
-    static void eval(InstanceOf<ChannelBook<S, R>> instance, Site site,
-                     hgraph::In<"argument", S, hgraph::InputValidity::Unchecked> argument, hgraph::DateTime now) {
-        if (site.value().book->call) {
-            Give<S, R>::send(*instance.value().book, argument, now);
-        }
-    }
-};
-
 // ---- The nodes of an instance --------------------------------------------------
 
 /// What was last sent, published as a `return` of it is (CSVC-33): a value that
@@ -568,23 +542,10 @@ void set_status(hgraph::Wiring& wiring, std::string_view name,
     detail::add<detail::SetStatus>(wiring, detail::link_of<S, R>(detail::found_channel<S, R>(name)), assigned);
 }
 
-/// Sends `argument` for the call of the channel `name`, which stands in a child
-/// that `wiring` is to compose, and does not read it. The call is that of the
-/// site `site` where the graph has several.
-template <class S, class R>
-void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S>& argument,
-                 std::size_t site = 0) {
-    detail::Instance& instance = detail::found_channel<S, R>(name);
-    const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
-        wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
-    instance.beside.push_back(node.peered_node());
-    detail::note_beside(name, site, instance.beside.back());
-}
-
 /// The call of the channel `name` in the form `F`, as what the compiler calls a
 /// graph with: given the argument where it `sends` one, as not where the channel
-/// has no parameter or `send_beside` sends it. `max_burst` is that of a `burst`,
-/// or none, and `site` the call's place among those of its graph.
+/// has no parameter. `max_burst` is that of a `burst`, or none, and `site` the
+/// call's place among those of its graph.
 ///
 /// An adaptor of HGL is started again by nothing (SVC-47), so a `reset` that the
 /// call is given last does nothing.

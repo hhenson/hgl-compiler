@@ -1,4 +1,4 @@
-//! The cycles of a run's connections (SVC-39 items 1 to 3). Part of
+//! The cycles of a run's connections (SVC-39 items 1 to 3 and 6). Part of
 //! [`super`].
 //!
 //! ```text
@@ -11,23 +11,23 @@
 //! [`Summary`] says of one graph is the steps between them. A feedback, an
 //! arrival and a status are no steps (item 1).
 //!
-//! A target may rank a temporal child as one node, so the same steps are
-//! read again with each outermost child as one vertex
-//! ([`Children::Whole`](super::flow::Children::Whole)). A cycle that is
-//! only there is no failure: it is not written yet (#2601).
+//! A temporal child is one node (item 6): a summary has all it takes lead to
+//! all it gives and sends. A step that only such a child makes names it
+//! ([`Step::through`]), and the report of a cycle through one says what to
+//! write instead.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use petgraph::algo::{astar, tarjan_scc};
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use hgl_analyser::hir::Stmt;
 use hgl_analyser::{InterfaceKind, Program};
-use hgl_diagnostics::{Category, Code, Diagnostic, Location};
+use hgl_diagnostics::{Diagnostic, Location};
 
 use super::admission::failure;
 use super::bodies::{BodyId, OutputKind, Sites, Table};
-use super::flow::{CallId, Certainty, Flow, Flows, Source, Summary};
+use super::flow::{CallId, Certainty, Child, Construct, Flow, Flows, Source, Summary};
 use super::{Delivery, Id, Served, ServicePlan, short};
 use crate::codes;
 use crate::work::{Work, note};
@@ -62,6 +62,49 @@ pub(super) struct Step {
     certainty: Certainty,
     /// The call that sends, or the assignment that gives.
     at: Location,
+    /// The temporal child that makes the step, where no path of connections
+    /// does without it (item 6).
+    through: Option<Child>,
+}
+
+/// How a report names a child that `construct` makes, and what it says to
+/// write instead.
+fn words(construct: Construct) -> (&'static str, &'static str) {
+    match construct {
+        Construct::Return => (
+            "what follows a `return` in a branch",
+            "Sending in one `if` and reading in another, with no such `return` before them, is \
+             accepted",
+        ),
+        Construct::If => (
+            "an `if`",
+            "Sending in one `if` and reading in another is accepted",
+        ),
+        Construct::Switch => (
+            "a `switch`",
+            "Sending in one `switch` and reading in another is accepted",
+        ),
+        Construct::Map => (
+            "a `map`",
+            "Sending in one `map` and reading in another is accepted",
+        ),
+        Construct::Reduce => (
+            "a `reduce`",
+            "Sending in one `reduce` and reading in another is accepted",
+        ),
+        Construct::Capture => (
+            "a `capture`",
+            "Sending in one `capture` and reading in another is accepted",
+        ),
+        Construct::Dispatch => (
+            "a call of a `dispatch` that selects while the graph runs",
+            "Sending in one such call and reading in another is accepted",
+        ),
+        Construct::Given => (
+            "a call that is given a function",
+            "Sending in one such call and reading in another is accepted",
+        ),
+    }
 }
 
 /// The connections of one run.
@@ -110,6 +153,7 @@ impl Connections<'_, '_> {
                         to: Vertex::Host(host),
                         certainty,
                         at,
+                        through: None,
                     });
                 }
                 if kind != InterfaceKind::Feed
@@ -120,6 +164,7 @@ impl Connections<'_, '_> {
                         to: Vertex::Sent(instance),
                         certainty,
                         at,
+                        through: None,
                     });
                 }
             }
@@ -138,6 +183,7 @@ impl Connections<'_, '_> {
                         to,
                         certainty: certainty.min(direct),
                         at,
+                        through: flow.through(source),
                     });
                 }
             }
@@ -251,62 +297,69 @@ impl Connections<'_, '_> {
 
     /// SVC-39: check possible cycles again at construction.
     pub(super) fn has_cycle(&self, steps: &[Step]) -> bool {
-        !self.cycles(steps).is_empty()
+        !cycles(&self.ends(steps), |_| true).is_empty()
     }
 
-    fn certain_cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
-        let certain: Vec<Step> = steps
-            .iter()
-            .filter(|step| step.certainty == Certainty::Certain)
-            .copied()
-            .collect();
-        self.cycles(&certain)
-    }
-
-    /// Only cycles that are already certain fail admission.
+    /// Only cycles that are already certain fail admission: one report for
+    /// each group of vertices in a cycle. Where a group has a cycle that no
+    /// child makes, that is the one told, as writing something else for a
+    /// child would leave it.
     pub(super) fn rejected(&self, steps: &[Step]) -> Vec<Diagnostic> {
-        let report = |cycle: &Vec<Step>| {
-            let text = format!(
-                "the connections of this run form a cycle, and no feedback stands on it: {}",
-                self.text(cycle)
-            );
-            let report = failure(codes::local::CONNECTION_CYCLE, cycle[0].at, text, "SVC-39");
-            self.related(report, cycle)
+        let certain = steps.iter().copied();
+        let certain = certain.filter(|step| step.certainty == Certainty::Certain);
+        let certain: Vec<Step> = certain.collect();
+        let ends = self.ends(&certain);
+        let plain = (0..certain.len()).filter(|&place| certain[place].through.is_none());
+        let plain: Vec<usize> = plain.collect();
+        let plain_ends: Vec<_> = plain.iter().map(|&place| ends[place]).collect();
+        let mut found = cycles(&plain_ends, |_| true);
+        for place in found.iter_mut().flatten() {
+            *place = plain[*place];
+        }
+        if plain.len() < certain.len() {
+            let (all, groups) = grouped_cycles(&ends, |_| true);
+            let told: HashSet<usize> = found.iter().map(|cycle| groups[cycle[0]]).collect();
+            let untold = all.into_iter();
+            found.extend(untold.filter(|cycle| !told.contains(&groups[cycle[0]])));
+            found.sort();
+        }
+        let report = |cycle: &Vec<usize>| {
+            let steps: Vec<Step> = cycle.iter().map(|&place| certain[place]).collect();
+            self.report(&steps)
         };
-        self.certain_cycles(steps).iter().map(report).collect()
+        found.iter().map(report).collect()
     }
 
-    /// A report for each group of `steps` in a cycle, where each outermost
-    /// temporal child is one vertex and the run is admitted.
-    pub(super) fn unwritten(&self, steps: &[Step]) -> Vec<Diagnostic> {
-        let report = |cycle: &Vec<Step>| {
-            let report = Diagnostic::error(
-                Category::Build,
-                Code::Local(codes::local::CHILD_CYCLE),
-                cycle[0].at,
-                format!(
-                    "a part of this run that is built while it runs, a branch of an `if` or a \
-                     member of a `map` say, both sends and reads on a cycle: {}. The compiler \
-                     does not write such a run yet (#2601)",
-                    self.text(cycle)
-                ),
+    /// The failure of the run on `cycle`. Where a temporal child makes one of
+    /// its steps, it names that child (item 6).
+    fn report(&self, cycle: &[Step]) -> Diagnostic {
+        let mut text = format!(
+            "the connections of this run form a cycle, and no feedback stands on it: {}",
+            self.text(cycle)
+        );
+        let child = cycle.iter().find_map(|step| step.through);
+        let named = child.map(|child| (child.at, words(child.construct)));
+        if let Some((_, (name, instead))) = named {
+            text += &format!(
+                ". All that {name} reads comes before all that it sends, as it is one node of \
+                 the graph. {instead}, where no such node holds both and no other cycle is left"
             );
-            self.related(report.with_rule("SVC-39"), cycle)
+        }
+        let report = failure(codes::local::CONNECTION_CYCLE, cycle[0].at, text, "SVC-39");
+        let report = match named {
+            Some((at, (name, _))) => {
+                report.with_related(at, format!("{name} is one node of the graph"))
+            }
+            None => report,
         };
-        self.certain_cycles(steps).iter().map(report).collect()
+        self.related(report, cycle)
     }
 
-    fn cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
-        let ends = steps.iter().map(|step| {
-            (
-                step.from.index(self.table.all.len()),
-                step.to.index(self.table.all.len()),
-            )
-        });
-        let ends: Vec<(usize, usize)> = ends.collect();
-        let found = cycles(&ends, |_| true).into_iter();
-        found
-            .map(|cycle| cycle.into_iter().map(|step| steps[step]).collect())
+    /// The numbers of the vertices that each of `steps` leads between.
+    fn ends(&self, steps: &[Step]) -> Vec<(usize, usize)> {
+        let count = self.table.all.len();
+        let ends = steps.iter();
+        ends.map(|step| (step.from.index(count), step.to.index(count)))
             .collect()
     }
 
@@ -346,6 +399,14 @@ impl Connections<'_, '_> {
 /// as places in `edges` in order round it. Its first edge is one that
 /// `through` holds of; a group with none has no entry.
 pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+    grouped_cycles(edges, through).0
+}
+
+/// [`cycles`], and by the place of each edge the group that its tail is in.
+fn grouped_cycles(
+    edges: &[(usize, usize)],
+    through: impl Fn(usize) -> bool,
+) -> (Vec<Vec<usize>>, Vec<usize>) {
     let mut graph = DiGraph::<(), usize>::new();
     // A vertex that no edge meets is on no cycle, and has no node.
     let mut nodes: HashMap<usize, NodeIndex> = HashMap::new();
@@ -392,12 +453,14 @@ pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) 
     }
     let mut found: Vec<Vec<usize>> = shortest.into_iter().flatten().collect();
     found.sort();
-    found
+    let tails = ends.iter().map(|(from, _)| group[from.index()]).collect();
+    (found, tails)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cycles;
+    use super::{cycles, grouped_cycles};
+    use crate::work::{Work, counted};
 
     /// SVC-39: independent cycles are given in the order of their first edges,
     /// whatever the numbers of their vertices are.
@@ -408,5 +471,19 @@ mod tests {
         // Sparse vertices, and a step before either that is on no cycle.
         let sparse = [(40, 9), (9, 7), (7, 9), (90, 2), (2, 90)];
         assert_eq!(cycles(&sparse, |_| true), [[1, 2], [3, 4]]);
+    }
+
+    /// SVC-39: the group of each edge is told from the vertices that the
+    /// edges meet, however high their numbers are.
+    #[test]
+    fn sparse_vertices_are_grouped_by_the_edges_that_meet_them() {
+        let far = usize::MAX;
+        let edges = [(far, 7), (7, far), (7, 2), (2, 9), (9, 2)];
+        let ((found, groups), met) =
+            counted(Work::CycleVertex, || grouped_cycles(&edges, |_| true));
+        assert_eq!(found, [[0, 1], [3, 4]]);
+        assert_eq!(met, 4);
+        assert!(groups[0] == groups[1] && groups[1] == groups[2]);
+        assert!(groups[3] == groups[4] && groups[3] != groups[0]);
     }
 }

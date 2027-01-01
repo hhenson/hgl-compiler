@@ -664,11 +664,11 @@ test t {{
     );
 }
 
-/// SVC-25, SVC-40, CSVC-39: what is made outside the child of a call is sent
-/// beside it, before it, and the child names the channel it holds. An
-/// instance that nothing calls is opened as such.
+/// SVC-40 item 6, CSVC-39: a call in a child sends there, wherever the
+/// argument is made, and the child names the channel it holds. An instance
+/// that nothing calls is opened as such.
 #[test]
-fn a_channel_call_in_a_child_sends_beside_it() {
+fn a_channel_call_in_a_child_sends_there() {
     let text = written(&format!(
         "{CHANNELS}adaptor calls serves market::heard {{
     let open = opened()
@@ -694,7 +694,7 @@ fn plain() -> i64 => market::ticks()
     in_order(
         &text,
         &[&format!(
-            "::hglrt::channels::Call<::hglrt::channels::Form::plain, {types}, false, false>{{}}(wiring_, "
+            "::hglrt::channels::Call<::hglrt::channels::Form::plain, {types}, true, false>{{}}(wiring_, "
         )],
     );
     in_order(
@@ -704,9 +704,6 @@ fn plain() -> i64 => market::ticks()
             "{wire_called_hgl});",
         ],
     );
-    let send = format!("::hglrt::channels::Beside<{types}>{{}}(wiring_, ");
-    assert_eq!(text.matches(&send).count(), 1);
-    in_order(&text, &[&send, "wire_called_hgl);", "wire_wake_hgl"]);
     in_order(
         &text,
         &["\"market::wire\", true);", "\"market::wire\", false);"],
@@ -802,8 +799,8 @@ test t {{
     in_order(
         &text,
         &[
-            &format!("Form::plain, {types}, false, false>{{0}}(wiring_, "),
-            &format!("Form::conflate, {types}, false, false>{{1}}(wiring_, "),
+            &format!("Form::plain, {types}, true, false>{{0}}(wiring_, "),
+            &format!("Form::conflate, {types}, true, false>{{1}}(wiring_, "),
         ],
     );
     in_order(
@@ -814,8 +811,6 @@ test t {{
             "::hglrt::channels::Form::conflate}};",
             " = sites_",
             ".member(wiring_, {wire_status_hgl_l4_, wire_status_hgl_l7_});",
-            &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
-            &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
         ],
     );
     in_order(
