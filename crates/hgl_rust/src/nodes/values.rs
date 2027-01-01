@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Hold, Otherwise, Over, Pass,
-    ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Function, Hold, Otherwise,
+    Over, Pass, ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -22,6 +22,16 @@ use crate::program::place;
 
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
+
+/// Why [`Writer::selected`] gives no call.
+pub(super) enum Uncalled {
+    /// The function is not lowered. The caller declines.
+    Unlowered,
+    /// It does not take what the call gives it. The caller declines.
+    Unfit,
+    /// `may_call` has declined the call already.
+    Declined,
+}
 
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
@@ -832,6 +842,37 @@ impl Writer<'_> {
             self.piece.unimported.push((module, at));
         }
         true
+    }
+
+    /// The path of the function that lowering selected for a part of a value (OPS-2,
+    /// OPS-4), for a call of it at `at`. `instance` is its position in the instances, and
+    /// `fits` says whether the function takes what the call gives it. The use is noted
+    /// only where there is a call.
+    pub(super) fn selected(
+        &mut self,
+        id: (usize, usize),
+        instance: Option<usize>,
+        at: Location,
+        fits: impl FnOnce(&Self, &Function) -> bool,
+    ) -> Result<String, Uncalled> {
+        let lowered = self.lowered;
+        let instance = instance.and_then(|made| lowered.instances.at(made));
+        let suffix = instance.map(|made| made.suffix.as_str());
+        let Some(function) = lowered.functions.get(id, suffix) else {
+            return Err(Uncalled::Unlowered);
+        };
+        if !self.may_call(id.0, at) {
+            return Err(Uncalled::Declined);
+        }
+        if !fits(self, function) {
+            return Err(Uncalled::Unfit);
+        }
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
+        Ok(self.names.path(self.module, id, instance))
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
