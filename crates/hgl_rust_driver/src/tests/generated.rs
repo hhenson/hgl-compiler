@@ -269,8 +269,8 @@ fn record_fixtures_match_hgraph() {
         (
             "deltas.hgl",
             "demo.composite_deltas",
-            include_str!("../../tests/goldens/deltas.hgl"),
-            include_str!("../../tests/goldens/deltas.txt"),
+            include_str!("../../tests/goldens/deltas/deltas.hgl"),
+            include_str!("../../tests/goldens/deltas/deltas.txt"),
         ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test

@@ -96,6 +96,16 @@ fn relayed(x: i64) -> bool => failed(passed(outcome(x)))
 test a_checked_delta {
     assert eval heard([1, 2, 3], [2, null, _]) == [true, true, false]
     assert eval relayed([1, -1, -1]) == [false, true, true]
+    assert eval reopened([1, -1, 2]) == [1, null, 2]
 }
+
+# ERR-15: where a `T?` is expected, the result that was published gives its value, or null.
+fn opened(r: result<i64, error>) -> i64? {
+    when modified(r) {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
+fn reopened(x: i64) -> i64? => opened(outcome(x))
 
 # eval-run: compiler, 5 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

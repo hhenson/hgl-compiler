@@ -23,7 +23,7 @@ use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::{Entries, Keyed};
 use crate::composites::{ERROR, OUTCOME, PATH, Shape, nullable_scalar};
-use crate::graphs::{STR, scalar_type, single_type};
+use crate::graphs::{STR, single_type};
 
 /// The Rust type of a `bytes`.
 pub(super) const BYTES: &str = "::std::vec::Vec<u8>";
@@ -39,7 +39,7 @@ const DEPTH: usize = 64;
 pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
-    /// ERR-2. A success with a scalar, or a failure as data. A checked read is one
+    /// ERR-2. A success with such a value, or a failure as data. A checked read is one
     /// too, also of the change of an input (ERR-14).
     Checked(Box<Repr>),
     /// ERR-4. An `error`, or the context of one.
@@ -78,10 +78,7 @@ impl Repr {
         *left = left.checked_sub(1)?;
         Some(match ty {
             Type::Result { value, error } if **error == Type::Error => {
-                Self::Checked(Box::new(match &**value {
-                    Type::Delta(_) => Self::read(program, value, left)?,
-                    value => Self::Scalar(scalar_type(value)?),
-                }))
+                Self::Checked(Box::new(Self::read(program, value, left)?))
             }
             Type::Error | Type::ErrorContext => Self::Error,
             Type::Nullable(inner) => Self::Optional(Box::new(Self::read(program, inner, left)?)),
@@ -127,6 +124,8 @@ impl Repr {
         match shape {
             Shape::Leaf(ty) => Self::Scalar(ty),
             Shape::Nullable(ty) => Self::Optional(Box::new(Self::Scalar(ty))),
+            // As value code has it. What is written to it is a value that arrives.
+            Shape::Rolling(_, arrives) => Self::Elements(Box::new(Self::part(arrives))),
             Shape::Members(_) | Shape::List(..) => Self::Composite,
         }
     }
@@ -160,7 +159,7 @@ impl Repr {
         match self {
             Self::Moves(Entries { shape, .. }) | Self::Moved(shape) => 1 + shape.depth(),
             Self::Scalar(_) | Self::Error | Self::Delta(_) | Self::Composite => 1,
-            Self::Checked(of) | Self::Optional(of) | Self::Elements(of) | Self::Members(of) => {
+            Self::Optional(of) | Self::Elements(of) | Self::Members(of) | Self::Checked(of) => {
                 1 + of.depth()
             }
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
@@ -237,10 +236,12 @@ fn key_part(program: &Program, ty: &Type, left: &mut usize) -> Option<Repr> {
     })
 }
 
-/// The Rust type of a scalar, a `bytes` or a member of an enum.
+/// The Rust type of a scalar, a `bytes`, a `tenor` or a member of an enum. No connection
+/// carries a `bytes` or a `tenor`: `graphs::scalar_type` has neither.
 fn scalar(ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
+        Type::Scalar(Scalar::Tenor) => Some("::hgl_value_rules::tenors::Tenor"),
         _ => single_type(ty),
     }
 }

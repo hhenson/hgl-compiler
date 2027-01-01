@@ -24,7 +24,6 @@ const EMIT: &str = "crates/hgl_hgraph/tests/fixtures";
 const PARTS: &str = "crates/hgl_cli/tests/hgraph/part_equality";
 const ANALYSER: &str = "crates/hgl_analyser/tests/analyser/fixtures";
 const LAYOUT: &str = "crates/hgl_format/tests/layout";
-const GOLDENS: &str = "crates/hgl_rust_driver/tests/goldens";
 const CANDIDATE: &str = "crates/hgl_parser/tests/fixtures/slices/candidate.hgl";
 
 fn fixture(path: &Path) -> bool {
@@ -55,7 +54,6 @@ fn program(path: &Path) -> PathBuf {
         || folder == Path::new("crates/hgl_cli/tests/hgraph/fixtures")
         || folder == Path::new(EMIT)
         || folder == Path::new(ANALYSER)
-        || folder == Path::new(GOLDENS)
         || folder == Path::new("crates/hgl_parser/tests/fixtures/slices")
         || folder == Path::new(CLI).join("demo.native_types/alone")
     {
@@ -429,24 +427,6 @@ esac
                 PathBuf::from("crates/hgl_cli/tests/fixtures/good.hgl"),
                 PathBuf::from("runtime/rust/tests/suite"),
             ])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_golden_record_is_checked_without_the_folders_beside_it() -> Result<()> {
-        // UNIT-1: two folders of goldens each have a module `client`.
-        let pack = pack()?;
-        let tree = pack.path();
-        let record = Path::new(GOLDENS).join("deltas.hgl");
-        let folder = Path::new(GOLDENS).join("candidates");
-        let client = folder.join("client.hgl");
-        write(tree, &record.to_string_lossy(), "module deltas")?;
-        write(tree, &client.to_string_lossy(), "module client")?;
-        let diff = format!("{}\0{}\0", record.display(), client.display());
-        assert_eq!(
-            programs(tree, diff.as_bytes()),
-            BTreeSet::from([record, folder])
         );
         Ok(())
     }

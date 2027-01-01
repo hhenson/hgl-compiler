@@ -733,6 +733,12 @@ fn kept(q: Quote, t: i64) -> bool {
 }
 fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_value(r) } }
 fn raised(e: error) -> error { when { return delta_value(e) } }
+fn opened(r: result<i64, error>) -> i64? {
+    when modified(r) {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
 ",
     );
     assert_eq!(said, [""; 0]);
@@ -754,6 +760,9 @@ fn raised(e: error) -> error { when { return delta_value(e) } }
             ),
             "(if r.modified() { Some((r.value().cloned()).ok_or_else(",
             "(if e.modified() { Some((e.value().cloned()).ok_or_else(",
+            // ERR-15. The result that was published is taken apart, a failure as null.
+            "let v: ::std::option::Option<i64> = (((if r.modified() {",
+            ").or_null()",
         ],
     );
 }
@@ -832,6 +841,11 @@ const fn left(name: str) -> set<str> =>
 fn inside(name: str) -> Outer {
     when { return delta<Outer>(inner: delta<Inner>(removed: {name,}), b: 1) }
 }
+struct Priced {
+    id: i64
+    prices: rolling_window<f64, 3>
+}
+fn again(p: Priced) -> Priced { when { return delta_value(p) } }
 ",
     );
     // A value function and a node are not written in the order of the text.
@@ -842,6 +856,7 @@ fn inside(name: str) -> Outer {
             "15: the local type `delta<Outer>`",
             "21: a computed position in a change that is not written at once",
             "23: a computed position in a change that is not written at once",
+            "29: the `delta_value` of an input of the type `Priced`",
             "9: a computed position in a change that is not written at once",
         ]
     );

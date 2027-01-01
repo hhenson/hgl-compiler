@@ -42,9 +42,7 @@ impl Writer<'_> {
         let Some(read) = self.published(input, value.at) else {
             return self.no_delta(input, value.at);
         };
-        // TYPE-16a. An input that is a `result` publishes one, which is no checked read.
-        let own = self.bindings[input].ty.omission_removed() == &value.ty;
-        if own || !matches!(value.ty, Type::Result { .. }) {
+        if self.publishes_itself(input, value) || !matches!(value.ty, Type::Result { .. }) {
             return self.take(read, "value.unset_read", value.at);
         }
         let at = place(self.lowered, self.module, value.at);
@@ -54,7 +52,13 @@ impl Writer<'_> {
         )
     }
 
-    /// ERR-15. The same where a `T?` is expected: null where the input published nothing.
+    /// TYPE-16a. Whether `value`, the `delta_value` of `input`, has the type of that input. One
+    /// that is a `result` publishes one, and its `delta_value` is then no checked read.
+    pub(super) fn publishes_itself(&self, input: LocalId, value: &Value) -> bool {
+        self.bindings[input].ty.omission_removed() == &value.ty
+    }
+
+    /// ERR-15. A checked read where a `T?` is expected: null where the input published nothing.
     pub(super) fn received_or_null(&mut self, input: LocalId, at: Location) -> String {
         match self.published(input, at) {
             Some(read) => read,
@@ -77,12 +81,14 @@ impl Writer<'_> {
         if self.keyed(input).is_some() {
             return Some(format!("{view}.delta()"));
         }
-        if self.entries_of(input).is_some() {
-            return Some(format!("{view}.changes()"));
+        // TYPE-11. The change of a window is what arrived, which no read of a whole change
+        // has here.
+        if let Some(entries) = self.entries_of(input) {
+            let plain = !entries.shape.holds_window();
+            return plain.then(|| format!("{view}.changes()"));
         }
         if let Some(shape) = self.composite(input) {
-            return shape
-                .is_kept()
+            return (shape.is_kept() && !shape.holds_window())
                 .then(|| format!("{PATH}::delta::<{}>(&{view})", shape.places()));
         }
         // What it published is its whole value.
@@ -110,11 +116,14 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         const COMPUTED: &str = "a computed position in a change that is not written at once";
+        if shape.holds_window() {
+            return self.missing(value.at, "this change of what holds a window");
+        }
         let whole = shape.entry_parts();
         let length = match shape {
             Shape::Members(members) => members.len(),
             Shape::List(_, length) => *length,
-            Shape::Leaf(_) | Shape::Nullable(_) => {
+            Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..) => {
                 return self.missing(value.at, "the change of a scalar");
             }
         };
@@ -220,7 +229,7 @@ impl Writer<'_> {
                     shape.places()
                 )
             }
-            (Shape::Leaf(_) | Shape::Nullable(_), _) => {
+            (Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..), _) => {
                 self.missing(at, "a property of the change of a scalar")
             }
         }

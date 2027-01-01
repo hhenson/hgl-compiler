@@ -81,4 +81,9 @@ cell 0 false
 cell 1 true
 cell 2 true
 ended
+eval 99
+cell 0 1
+cell 1 null
+cell 2 2
+ended
 passed

@@ -371,8 +371,9 @@ runner: planned
 hgl-rust: partial
 
 - Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
-- A count or duration window replays and records scalar arrivals. A departure
-  alone gives no trace cell (#4524).
+- A count or duration window replays and records arrivals that are scalars (#4524), members of an
+  enum, or the nullable of one, a null among them (#5316). A departure alone gives no trace cell.
+  Left: arrivals that are collections or composites, and a trace of what holds a window.
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
 - Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a

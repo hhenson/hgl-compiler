@@ -32,9 +32,11 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
 mod forms;
+mod rolled;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
+pub use rolled::Rolled;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -298,6 +300,17 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
         Ok(())
     }
 
+    /// END-9. Takes what is too old out of the windows among the parts, before the body
+    /// reads or writes them. The whole ticks where a value left one.
+    pub fn expire(&mut self) {
+        self.apply(P::Change::default());
+    }
+
+    /// END-9. Asks for a wake when the next value leaves a window among the parts.
+    pub fn exits(&self, wakes: &mut crate::Wakes) {
+        wakes.exit_at(self.output.stored().0.next_exit());
+    }
+
     /// END-4, END-5. Losing a part publishes a change while any part
     /// remains. Losing the last one invalidates the whole.
     fn apply(&mut self, change: P::Change) {
@@ -321,8 +334,8 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
 /// its parts and seen as their views. There is no value of this type.
 pub struct Group<P>(PhantomData<fn(P) -> P>);
 
-/// What the parts of a composite are to the engine: a [`Leaf`], a [`Both`], a
-/// [`Row`], or `()`.
+/// What the parts of a composite are to the engine: a [`Leaf`], a [`Rolled`] window, a
+/// [`Both`], a [`Row`], or `()`.
 pub trait Placed: Stored + Sized {
     /// How many leaves it has.
     const LEAVES: u32;
@@ -641,12 +654,17 @@ impl<T: Stored> Seen for In<'_, T> {
         In::modified(*self) || In::lost(*self)
     }
 
+    // END-9. That of a window asks for its minimum, and its parent's only for a value.
     fn all_valid(&self) -> bool {
-        In::valid(*self)
+        In::value(*self).is_some_and(T::readable)
     }
 
     fn admitted(&self) -> bool {
         T::OPTIONAL || In::valid(*self)
+    }
+
+    fn complete(&self) -> bool {
+        In::value(*self).map_or(T::OPTIONAL, T::readable)
     }
 }
 
