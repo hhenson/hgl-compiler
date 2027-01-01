@@ -1,5 +1,5 @@
 //! What a graph wires to make text: a lifted `write` (OUT-1, DBG-1), and the inputs of a
-//! lifted `format` or `debug_print` that are no scalars (FMT-6, DBG-2). Part of
+//! lifted call that are no scalars (FN-12, FMT-6, DBG-2). Part of
 //! `graphs::lifted`, which writes the piece of each.
 //!
 //! Such an input is read whole in each cycle, as the ordinary value that the writer of
@@ -9,6 +9,8 @@
 //! struct, tuple    a wire a part     Both<f64, Both<f64, ()>>, once every part is valid
 //! an enum          Wire<Member>      the member
 //! ```
+
+use std::fmt::Write as _;
 
 use hgl_analyser::{NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -70,14 +72,13 @@ impl Writer<'_> {
         let shape = Shape::of(self.lowered.program, ty).filter(Shape::is_kept)?;
         let mut read = format!("{}::read(&p{slot})", shape.entry_parts());
         if shape.value() != ordinary {
-            // A list of scalars has another form in an endpoint than in a local.
-            let Shape::List(element, _) = &shape else {
-                return None;
-            };
-            if !matches!(**element, Shape::Leaf(_)) {
-                return None;
+            // TYPE-10. A fixed list has another form in an endpoint than in a local.
+            if shape.is_leaf_list() {
+                read.push_str(".map(|held| held.0.to_vec())");
+            } else {
+                let engine = shape.value();
+                let _ = write!(read, ".map({PATH}::ordinary::<{engine}, {ordinary}>)");
             }
-            read.push_str(".map(|held| held.0.to_vec())");
         }
         let name = format!("default_arg_{slot}");
         let given = (name.as_str(), ty, at);
