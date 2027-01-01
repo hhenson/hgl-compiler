@@ -280,7 +280,6 @@ analyser: partial
 - A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
 - Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
 - Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
-- Left: a `requires` that compares two collections, `requires [N] == ["a"]`, compares their values and selects no declared candidate (GEN-3, #5769).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial

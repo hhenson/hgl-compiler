@@ -47,10 +47,7 @@ fn integration_record(source: &str, name: &str) -> String {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn capabilities_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.txt"),
-    );
+    matches_its_record("capabilities.txt");
 }
 
 /// CAP-3, CAP-4, CAP-6 to CAP-8, FN-9, RUN-6: the clock, the store in every hook, in a

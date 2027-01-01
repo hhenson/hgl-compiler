@@ -306,11 +306,10 @@ fn kept_record_on_the_sdk(
     kept: Option<&Path>,
 ) -> String {
     let source = fs::read_to_string(source).unwrap();
-    let stem = name.rsplit('/').next().unwrap();
-    let directory = scratch(&format!("records_{stem}"));
+    let directory = scratch(&format!("records_{name}"));
     let file = write(
         &directory,
-        &format!("{stem}.hgl"),
+        &format!("{name}.hgl"),
         &format!("{source}{more}"),
     );
     let record = directory.join("record.txt");
