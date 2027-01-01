@@ -780,6 +780,28 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+A node can withdraw the sizes again. A `null` assigned to the field leaves it
+out, so it has no value while the feed is stale. Once the feed is live again,
+the node publishes the list it still holds, though no new one has arrived
+([TIME-7][temporal]):
+
+```hgl
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+```
+
 Without the outer `?`, the feed must supply the levels field. The first
 bid arrives before any levels. The second arrives with a valid report of
 unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],

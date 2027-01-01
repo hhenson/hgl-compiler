@@ -250,7 +250,10 @@ test function_parameters_are_given_on {
 
 # GEN-6d, GEN-31 (#5297). Only the result names the pack. These are the rows of
 # examples/generic-stats, and a pack beside one that the input resolves.
-struct Money { currency: str, minor: i64 }
+struct Money {
+    currency: str
+    minor: i64
+}
 operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
     requires tuple<...Cells> == tuple<str, i64>
 impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
