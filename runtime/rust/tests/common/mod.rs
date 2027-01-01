@@ -23,6 +23,7 @@ pub mod refs_model;
 pub mod refs_ways;
 pub mod said;
 pub mod selects;
+pub mod source_audit;
 #[macro_use]
 pub mod sources;
 pub mod timed;

@@ -1460,6 +1460,8 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
             }
+            // The dictionary is its own, whatever its members give.
+            Job::Beyond(..) => {}
             Job::Describe(node) => *node = Some(self.template.desc),
         }
         Flow::Idle

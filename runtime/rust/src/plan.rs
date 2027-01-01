@@ -192,6 +192,12 @@ impl Plan {
         (seq != UNUSED).then_some(seq)
     }
 
+    /// Calls the node whose output lies at that offset of the frame.
+    pub(crate) fn ask(&self, output: u32, job: Job<'_, '_>) {
+        // The records were added in the order of memory.
+        self.records.call_added(self.layout.number(output), job);
+    }
+
     /// How many of the readers of the node at `seq`, the first ones, hear also of keys
     /// that come or go without a value.
     pub(crate) fn splitters(&self, seq: u32) -> usize {
@@ -385,6 +391,10 @@ impl<P: Piece> Record<P> {
                 Ok(())
             }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
+            Job::Beyond(frame, _, into) => {
+                frame.split(*at).1.own.beyond(consts, links, into);
+                Ok(())
+            }
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())
