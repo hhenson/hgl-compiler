@@ -327,6 +327,12 @@ auto update_taken(const P& child, taking mode) -> std::optional<typename endpoin
 template <class S>
 concept tracked_position = has_parts<S> || sized_entries<S>;
 
+/// A set, whose members `RegrownSets` is about.
+template <class S>
+inline constexpr bool set_position = false;
+template <class K>
+inline constexpr bool set_position<hgraph::TSS<K>> = true;
+
 /// TIME-7, END-5: the first validity of each composite position touched
 /// this cycle. A dropped slot may no longer be addressable by the reader.
 using PositionValues = std::unordered_map<std::size_t, bool>;
@@ -756,9 +762,22 @@ void clear_vacant_sizes(const hgraph::TSOutputView& part);
 
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
-/// (TIME-10, END-10, SET-1, MAP-1). A valid empty child keeps its value if
-/// given again before the writer's evaluation ends (TIME-7, END-5).
+/// (TIME-10, END-10, SET-1, MAP-1). A valid empty child, and a valid set with its
+/// members, keeps its value if given again before the writer's evaluation ends
+/// (TIME-7, END-5).
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
+
+/// What becomes of the members of a set at a position that is dropped and given
+/// again in one evaluation. `Net` leaves them for a caller that then publishes the
+/// position whole or clears it, so that the set ticks for its net change alone
+/// (END-5). `Clear` takes them, for a caller that writes to a new child.
+enum class RegrownSets { Clear, Net };
+
+/// Gives the growing `list` the size `size`. A position dropped earlier in the
+/// cycle comes back as `withdraw_tail` left it, so an empty child given again
+/// stays valid and quiet (TIME-7, END-5). hgraph clears it unless asked to keep
+/// it (hgraph#2687).
+void resize_keeping(const hgraph::TSOutputView& list, std::size_t size, RegrownSets sets = RegrownSets::Clear);
 
 /// Tells the enclosing list that `part`, a position dropped and given again in
 /// one evaluation, lost its earlier value when `withdraw_tail` cleared it
@@ -893,10 +912,10 @@ struct parts<hgraph::TSL<C, N>> {
 };
 
 /// Gives the growing list `out` the size `size` (TYPE-16). hgraph keeps a
-/// position that a smaller size drops until the cycle ends, and gives the same
-/// child back, with what it held, where the list grows over it again.
+/// position that a smaller size drops until the cycle ends, and `resize_keeping`
+/// gives the same child back where the list grows over it again.
 template <class O>
-void resized(const O& out, std::size_t size) {
+void resized(const O& out, std::size_t size, RegrownSets sets = RegrownSets::Clear) {
     if constexpr (staged_place<O>) {
         // An evaluation that holds the list settles its size when it ends.
         out.resize(size);
@@ -906,9 +925,14 @@ void resized(const O& out, std::size_t size) {
         // stays the same. Save validity before they change any positions.
         remember_list_value(out.base());
         withdraw_tail(out.base(), size);
-        out.resize(size);
+        resize_keeping(out.base(), size, sets);
         for (std::size_t index = held; index < size; ++index) {
             revived(out.base().indexed_child_at(index));
+            if constexpr (set_position<typename list_schema<schema_of<O>>::element>) {
+                if (sets == RegrownSets::Net) {
+                    continue;
+                }
+            }
             renewed_child(out[index]);
         }
     }
@@ -1050,7 +1074,7 @@ struct publisher<hgraph::TSL<C, N>> {
     template <class O>
     static void whole(const O& out, const L& value, std::source_location where) {
         if constexpr (Shape::growing) {
-            detail::resized(out, value.size());
+            detail::resized(out, value.size(), detail::RegrownSets::Net);
         } else if constexpr (Shape::size == 0) {
             publish_empty(out);
         }
@@ -1081,10 +1105,10 @@ struct publisher<hgraph::TSL<C, N>> {
     static void change(const O& out, const typename endpoint_read<hgraph::TSL<C, N>>::delta_type& delta,
                        std::source_location where) {
         std::size_t size = 0;
+        [[maybe_unused]] const std::size_t held = out.size();
         if constexpr (Shape::growing) {
-            const std::size_t held = out.size();
             size = detail::growing_size_after(delta, held, where);
-            detail::resized(out, size);
+            detail::resized(out, size, detail::RegrownSets::Net);
             if constexpr (!detail::staged_place<O>) {
                 // TYPE-16: a position grown over and given nothing is not valid,
                 // whatever a dropped one held there, an empty value included. An
@@ -1118,6 +1142,16 @@ struct publisher<hgraph::TSL<C, N>> {
             }
         }
         for (const auto& [index, element] : delta.updated) {
+            if constexpr (Shape::growing && detail::set_position<C> && !detail::staged_place<O>) {
+                // TIME-7: the position is a new one, which holds what the delta adds.
+                // A dropped set can still have its members, so END-5 takes the
+                // net change from them. An evaluation that holds the list nets its own.
+                if (static_cast<std::size_t>(index) >= held) {
+                    publish_part(detail::written_position(out, static_cast<std::size_t>(index)), element.added,
+                                 where);
+                    continue;
+                }
+            }
             change_part(detail::written_position(out, static_cast<std::size_t>(index)), element, where);
         }
     }

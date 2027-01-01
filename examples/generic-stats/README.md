@@ -98,6 +98,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
+  with `requires eq_(U, U) -> bool`: tagged lots are compared without their
+  tags ([GEN-10][generics], [GEN-16][generics]).
 - A graph over a live `Offer`, an abstract struct with a nullable struct
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
@@ -968,6 +971,29 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert same_fill(first, second, 0.5, 0.5)
     assert !same_fill(first, second, 0.5, 0.25)
     assert !same_fill(first, dearer, 0.5, 0.5)
+}
+```
+
+A desk tags its lots, with a purpose and a number for instance.
+`same_tagged_lot` takes the tags as a type pack, `...Tags`, so a lot can
+carry any number of them, of any types ([GEN-10][generics]). Both lots share
+`Tags`, so they have the same number of tags, of the same types in the same
+order. The values of the tags can differ. The `requires` asks for `==` of the
+lot alone ([GEN-16][generics]). Here the lot is a quote with its quantity, or
+a quote by itself:
+
+```hgl
+/** Whether two tagged lots match, whatever their tags say. */
+const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
+    requires eq_(U, U) -> bool => a[0] == b[0]
+
+test tagged_lots_compare_without_their_tags {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    assert same_tagged_lot(((first, 10), "hedge", 1), ((second, 10), "client", 2))
+    assert !same_tagged_lot(((first, 10), "hedge", 1), ((second, 20), "hedge", 1))
+    assert same_tagged_lot((first, "hedge"), (second, "client"))
 }
 ```
 

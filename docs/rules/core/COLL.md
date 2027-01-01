@@ -91,6 +91,12 @@ hgraph: done
 - Of a set or a dictionary input, `key in x` is the lookup of `has`
   (`hglrt::in_input`, #5348). An entry, `(key, value) in x`, reads it whole.
 
+hgl-rust: partial
+
+- Value code asks a list, a set, and a dictionary by its key and by its entry. Tests:
+  `a_dictionary_read_gives_a_result`.
+- Left: a lifted `in_` (#5517).
+
 ## COLL-7
 
 analyser: done

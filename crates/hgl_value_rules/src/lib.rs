@@ -2,8 +2,8 @@
 //! `i64` and `f64` (core's NUM-1 to NUM-3 and NUM-12) here, dates, times and
 //! durations in [`temporal`] (OPS-1, OPS-10), the text of these and of `bool`
 //! and `str` in [`text`] (FMT-5, OPS-6), [`mod@format`] and [`pattern`]
-//! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2). [`structs`] answers
-//! which struct a value holds (EXPR-34.8).
+//! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2). [`slices`] says what a
+//! slice of a row takes (IDX-10), and [`structs`] which struct a value holds (EXPR-34.8).
 //!
 //! It is no stage of the pipeline: it is what a stage calls to compute a
 //! value as the language says. The analyser's constant evaluator calls it,
@@ -31,6 +31,7 @@ pub mod format;
 pub mod mixed;
 pub mod output;
 pub mod pattern;
+pub mod slices;
 pub mod structs;
 pub mod temporal;
 pub mod tenors;

@@ -104,8 +104,8 @@ hgraph: partial
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
-  same way (TYPE-16). An empty child given back by a whole write or delta
-  stays valid and quiet. A final drop or a position left as a gap loses that
+  same way (TYPE-16). An empty child, or a set with the members it had, given
+  back by a whole write or delta stays valid and quiet. A final drop or a position left as a gap loses that
   value (END-5, #3196).
   The writer sees an explicitly removed empty row as absent immediately
   in validity checks and whole reads. Restoring it in the same evaluation
@@ -156,7 +156,9 @@ hgl-rust: partial
   writes `out` still selects from the list read before that write (EXPR-2, #4524).
 - A window input passed on, by its name or by a `let` of it, gives its arrival to the result. A wake with no
   arrival, as where a value only leaves it, writes nothing (TYPE-11, #5252).
-  Left: a window that is a field or an entry, as no connection of a struct or a dictionary holds one (#5316).
+- So does a window that is a field of a struct or an entry of a dictionary, by a `let` of it too, and one
+  written to such a part. A struct or a dictionary that holds one is passed on by its change. A value
+  written there arrives (#5316). Left: a whole value of what holds a window, which has no arrival.
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

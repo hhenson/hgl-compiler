@@ -185,3 +185,118 @@ test nested_sets {
     let made = record(directory.path(), &[("m.hgl", source)]);
     assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }
+
+/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9: core's natives for slices, dictionary reads, the
+/// numbers of an enum and tenors, with their failures. A node keeps a tenor.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn natives_of_core_compile_and_run() {
+    let source = r#"module m
+enum Side { buy = -4, sell, last = 7 }
+const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
+const fn code_of(n: i64) -> str? {
+    let side = read(n)
+    if is_err(side) { return side.error.code }
+    return null
+}
+const fn whole(x: f64, rounding: Rounding) -> i64 =>
+    convert<i64>(x, rounding: rounding, invalid: .fail)
+const fn octets(n: i64, size: i64) -> bytes =>
+    convert<bytes>{size: size, invalid: .fail}(n)
+const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
+const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
+const fn above(a: set<i64>, b: set<i64>) -> bool => a > b
+const fn sum(a: tenor, b: tenor) -> tenor => a + b
+const fn cut(text: str, begin: i64?, end: i64?, step: i64) -> str => text[begin:end:step]
+fn kept(x: date) -> date {
+    state by: tenor = 1M
+    when {
+        by = by + 1D
+        return x + by
+    }
+}
+fn number(side: Side) -> i64 => convert<i64>(side)
+fn name(side: Side) -> str => convert<str>(side)
+fn forced(n: i64) -> Side => convert<Side>(n, invalid: .fail)
+fn head(text: str) -> str => slice(text, 0, 1)
+test enums {
+    assert convert<i64>(Side.sell) == -3
+    assert convert<Side>(7, invalid: .fail) == Side.last
+    assert is_ok(read(-3)) && code_of(-4) == null
+    assert code_of(0) == "convert.invalid"
+    assert raises("convert.invalid") { convert<Side>(1, invalid: .fail) }
+    assert convert<i64>(CmpResult.unordered) == 3
+    assert whole(2.5, .half_even) == 2 && whole(2.5, .half_up) == 3
+    assert convert<i64>(octets(258, 2)) == 258
+    assert raises("convert.invalid") { octets(258, 1) }
+}
+test dictionaries {
+    assert rows({"a": [1, 2]}, "a") == [1, 2]
+    assert raises("value.missing_key") { rows({"a": [1, 2]}, "b") }
+    assert held({"a": null}, "a") && !held({"a": null}, "b")
+    let gone = get({"a": 1}, "b")
+    if is_err(gone) { assert gone.error.message == "the dictionary has no value for the key" }
+    assert is_ok(get(key: "a", store: {"a": 1}))
+    assert above({1, 2}, {3,}) && !above({1, 2}, {2, 1})
+    assert ("a", 1) in {"a": 1} && !(("a", 2) in {"a": 1})
+}
+test tenors {
+    assert sum(6M, 6M) == 1Y && convert<str>(sum(1M, 13D)) == "1M1W6D"
+    assert raises("tenor.mixed_units") { sum(1M, 1B) }
+    assert @2026-01-31 + 1M == @2026-02-28
+    assert @2026-01-02 + 1B == @2026-01-05
+}
+test slices {
+    assert cut("née", null, 2, 1) == "né" && cut("née", null, null, -1) == "eén"
+    assert cut("née", -1, null, 1) == "e"
+    assert slice{closed: .both}(convert<bytes>("PING"), 1, 2) == convert<bytes>("IN")
+    assert raises("numeric.out_of_range") { cut("", null, null, 0) }
+}
+test cells { assert eval kept([@2026-01-31, _, @2026-01-31]) == [@2026-03-01, _, @2026-03-02] }
+test numbers { assert eval number([Side.buy, Side.last]) == [-4, 7] }
+test names { assert eval name([Side.sell]) == ["sell"] }
+test members { assert eval forced([7]) == [Side.last] }
+test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
+"#;
+    let expected = r#"target hgl-rust
+test m::enums
+passed
+test m::dictionaries
+passed
+test m::tenors
+passed
+test m::slices
+passed
+test m::cells
+eval 62
+cell 0 2026-03-01
+cell 2 2026-03-02
+ended
+passed
+test m::numbers
+eval 63
+cell 0 -4
+cell 1 7
+ended
+passed
+test m::names
+eval 64
+cell 0 "sell"
+ended
+passed
+test m::members
+eval 65
+cell 0 Side.last
+ended
+passed
+test m::heads
+eval 66
+cell 0 "n"
+cell 1 "x"
+cell 2 ""
+ended
+passed
+"#;
+    let directory = scratch();
+    assert_eq!(record(directory.path(), &[("m.hgl", source)]), expected);
+}

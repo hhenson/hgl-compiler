@@ -46,7 +46,7 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
         if (!some) {
             return;
         }
-        target.as_list().resize(size);
+        detail::resize_keeping(target, size);
     }
     for (std::size_t at = 0; at < size; ++at) {
         const auto part = parts.indexed_child_at(at);
@@ -336,7 +336,7 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
     if (size < held) {
         withdraw_tail(target, size);
     } else if (size > held) {
-        target.as_list().resize(size);
+        detail::resize_keeping(target, size);
     }
     for (std::size_t at = 0; at < size; ++at) {
         const auto position = static_cast<i64>(at);
@@ -427,7 +427,7 @@ struct PositionList {
         if (size < held) {
             withdraw_tail(target, size);
         } else if (size > held) {
-            target.as_list().resize(size);
+            detail::resize_keeping(target, size);
         }
         for (std::size_t at = 0; at < size; ++at) {
             const hgraph::Value key{static_cast<i64>(at)};
