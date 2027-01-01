@@ -42,6 +42,9 @@ enum Plan {
         cases: Vec<PlannedCase>,
         deferred_harnesses: Vec<String>,
         unexamined_harnesses: usize,
+        /// The edited tests that are ignored, each after its program. The
+        /// step runs none of them (#5821).
+        ignored_edits: Vec<String>,
     },
 }
 
@@ -102,6 +105,14 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
+/// The place of an ignored test from its line of libtest's discovery JSON.
+/// Libtest does not escape the ignore reason, so take that out first.
+fn ignored_case(line: &str) -> Option<Case> {
+    let (head, rest) = line.split_once(r#""ignore_message": ""#)?;
+    let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
+    serde_json::from_str(&format!(r#"{head}"source_path": {place}"#)).ok()
+}
+
 pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
     usable_base(pull_request, resolve_base())
 }
@@ -132,16 +143,21 @@ struct ChangedFile {
     lines: Vec<RangeInclusive<usize>>,
     /// Whether the change touches source of a crate beyond the file's tests.
     edits_source: bool,
-    edited_functions: OnceCell<BTreeSet<usize>>,
+    /// The name of each edited function by the line that it stands on.
+    edited_functions: OnceCell<BTreeMap<usize, String>>,
 }
 
 impl ChangedFile {
     fn edits_function(&self, path: &Path, line: usize) -> Result<bool> {
+        Ok(self.edited_functions(path)?.contains_key(&line))
+    }
+
+    fn edited_functions(&self, path: &Path) -> Result<&BTreeMap<usize, String>> {
         if self.lines.is_empty() {
-            return Ok(false);
+            return Ok(self.edited_functions.get_or_init(BTreeMap::new));
         }
         if let Some(starts) = self.edited_functions.get() {
-            return Ok(starts.contains(&line));
+            return Ok(starts);
         }
         let syntax = syn::parse_file(&fs::read_to_string(path)?).map_err(|error| {
             format!(
@@ -149,16 +165,15 @@ impl ChangedFile {
                 path.display()
             )
         })?;
-        let starts = self.edited_functions.get_or_init(|| {
-            let mut starts = BTreeSet::new();
+        Ok(self.edited_functions.get_or_init(|| {
+            let mut starts = BTreeMap::new();
             EditedFunctions {
                 lines: &self.lines,
                 starts: &mut starts,
             }
             .visit_file(&syntax);
             starts
-        });
-        Ok(starts.contains(&line))
+        }))
     }
 }
 
@@ -260,7 +275,7 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
 // join its discovered tests to function bodies, including tests in nested modules.
 struct EditedFunctions<'a> {
     lines: &'a [RangeInclusive<usize>],
-    starts: &'a mut BTreeSet<usize>,
+    starts: &'a mut BTreeMap<usize, String>,
 }
 
 impl<'ast> Visit<'ast> for EditedFunctions<'_> {
@@ -276,7 +291,9 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             .iter()
             .any(|range| *range.start() <= end && start <= *range.end())
         {
-            self.starts.insert(item.sig.ident.span().start().line);
+            let name = &item.sig.ident;
+            self.starts
+                .insert(name.span().start().line, name.to_string());
         }
         visit::visit_item_fn(self, item);
     }
@@ -297,7 +314,7 @@ impl EditedFunctions<'_> {
                 TokenTree::Ident(name) => {
                     let line = name.span().start().line;
                     if self.lines.iter().any(|range| range.contains(&line)) {
-                        self.starts.insert(line);
+                        self.starts.insert(line, name.to_string());
                     }
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
@@ -328,8 +345,64 @@ impl Case {
     }
 }
 
+/// Whether a changed file of the crate has an edited function of the test's
+/// name. This is for a test whose place libtest did not give.
+fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
+    let function = name.rsplit("::").next().unwrap_or(name);
+    files.iter().any(|(path, file)| {
+        // A file that does not parse is no source of a compiled test.
+        path.starts_with(krate)
+            && file
+                .edited_functions(path)
+                .is_ok_and(|edited| edited.values().any(|name| name == function))
+    })
+}
+
+/// The program's edited tests among its `ignored` ones.
+fn ignored_edits(
+    tree: &Path,
+    program: &Program,
+    source: &Path,
+    files: &ChangedFiles,
+    ignored: &[&str],
+    expired: impl Fn() -> bool,
+) -> Result<Vec<String>> {
+    if ignored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let krate = source.join(&program.crate_dir);
+    let mut command = Command::new(tree.join(&program.path));
+    command
+        .current_dir(&krate)
+        .env("RUSTC_BOOTSTRAP", "1")
+        .args(["-Z", "unstable-options", "--list", "--ignored"])
+        .arg("--format=json");
+    // Libtest panics at a reason with a newline. Use the lines before it: a
+    // test without one is judged by its name, as all are where time ran out.
+    let output = listing_output(&mut command, expired)?.map(|(_, output)| output);
+    let output = String::from_utf8_lossy(output.as_deref().unwrap_or_default());
+    let places: BTreeMap<_, _> = output
+        .lines()
+        .filter_map(ignored_case)
+        .map(|case| (case.name.clone(), case))
+        .collect();
+    let krate_path = krate.canonicalize()?;
+    let mut edits = Vec::new();
+    for &name in ignored {
+        let edited = match places.get(name) {
+            Some(case) => case.in_changed_file(files, source, &krate)? == Some(true),
+            None => edited_by_name(name, files, &krate_path),
+        };
+        if edited {
+            edits.push(format!("{} {name}", program.id()));
+        }
+    }
+    Ok(edits)
+}
+
 /// List the program's cases of changed files and, where modules of its own
-/// changed, the rest with their distance from those (`near`).
+/// changed, the rest with their distance from those (`near`). The names of
+/// its edited tests that are ignored come second.
 fn discover(
     tree: &Path,
     program: &Program,
@@ -337,7 +410,7 @@ fn discover(
     files: &ChangedFiles,
     (index, near): (usize, Option<&Vec<Vec<String>>>),
     deadline: Instant,
-) -> Result<Option<Vec<PlannedCase>>> {
+) -> Result<Option<(Vec<PlannedCase>, Vec<String>)>> {
     let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
@@ -346,10 +419,13 @@ fn discover(
     let Some(ignored) = ignored else {
         return Ok(None);
     };
-    let ignored = std::str::from_utf8(&ignored)?.lines().filter_map(|line| {
-        line.strip_suffix(": test")
-            .or_else(|| line.strip_suffix(": benchmark"))
-    });
+    let ignored: Vec<_> = std::str::from_utf8(&ignored)?
+        .lines()
+        .filter_map(|line| {
+            line.strip_suffix(": test")
+                .or_else(|| line.strip_suffix(": benchmark"))
+        })
+        .collect();
     // Libtest's discovery JSON does not escape ignore reasons. Exclude
     // the ignored names before requesting source locations.
     let mut command = Command::new(tree.join(&program.path));
@@ -366,7 +442,7 @@ fn discover(
                 "--format=json",
                 "--exact",
             ])
-            .args(ignored.flat_map(|name| ["--skip", name])),
+            .args(ignored.iter().flat_map(|&name| ["--skip", name])),
         expired,
     )?;
     let Some(output) = output else {
@@ -389,7 +465,8 @@ fn discover(
             group,
         });
     }
-    Ok(Some(selected))
+    let ignored = ignored_edits(tree, program, source, files, &ignored, expired)?;
+    Ok(Some((selected, ignored)))
 }
 
 /// The output of a listing command, or None where it did not end before
@@ -398,6 +475,25 @@ pub(super) fn discovery_output(
     command: &mut Command,
     expired: impl Fn() -> bool,
 ) -> Result<Option<Vec<u8>>> {
+    let Some((status, output)) = listing_output(command, expired)? else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Err(format!(
+            "could not list {} ({status}): {}",
+            command.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&output)
+        )
+        .into());
+    }
+    Ok(Some(output))
+}
+
+/// The same with the command's status, which may be a failure.
+fn listing_output(
+    command: &mut Command,
+    expired: impl Fn() -> bool,
+) -> Result<Option<(ExitStatus, Vec<u8>)>> {
     if expired() {
         return Ok(None);
     }
@@ -411,15 +507,7 @@ pub(super) fn discovery_output(
     log.rewind()?;
     let mut output = Vec::new();
     log.read_to_end(&mut output)?;
-    if !status.success() {
-        return Err(format!(
-            "could not list {} ({status}): {}",
-            command.get_program().to_string_lossy(),
-            String::from_utf8_lossy(&output)
-        )
-        .into());
-    }
-    Ok(Some(output))
+    Ok(Some((status, output)))
 }
 
 fn filename_filter(
@@ -554,6 +642,7 @@ fn pack_cases_for_diff(
     let list_limit = Duration::from_secs(list_seconds);
     let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::<PlannedCase>::new();
+    let mut ignored_edits = Vec::new();
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     let near = if crate_limit == 0 {
@@ -563,13 +652,14 @@ fn pack_cases_for_diff(
     };
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
-        // Both listing commands share that allowance.
+        // Its listing commands share that allowance.
         let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
         let wanted = (index, near.get(&index));
         let listed = discover(tree, program, source, files, wanted, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
-        if let Some(cases) = listed {
+        if let Some((cases, ignored)) = listed {
             plan.extend(cases);
+            ignored_edits.extend(ignored);
         } else {
             deferred_harnesses.push(program.id());
         }
@@ -624,6 +714,7 @@ fn pack_cases_for_diff(
         cases: plan,
         deferred_harnesses,
         unexamined_harnesses,
+        ignored_edits,
     }
     .write(tree)
 }
@@ -838,7 +929,7 @@ fn record_stopped(
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
-    let plan = match Plan::read(&root.join("tree"))? {
+    let (plan, ignored_edits) = match Plan::read(&root.join("tree"))? {
         Plan::NoBase => {
             println!("no base given: the change's own tests were not run");
             return Ok(0);
@@ -847,6 +938,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             cases,
             deferred_harnesses,
             unexamined_harnesses,
+            ignored_edits,
         } => {
             for harness in &deferred_harnesses {
                 println!("{harness}: its tests were not listed before the discovery deadline");
@@ -857,12 +949,16 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                 );
             }
             if cases.is_empty() {
-                if deferred_harnesses.is_empty() && unexamined_harnesses == 0 {
+                if deferred_harnesses.is_empty()
+                    && unexamined_harnesses == 0
+                    && ignored_edits.is_empty()
+                {
                     println!("No changed Rust tests");
                 }
+                write_edits(io::stdout(), IGNORED, &ignored_edits)?;
                 return Ok(0);
             }
-            cases
+            (cases, ignored_edits)
         }
     };
     let jobs = step_jobs()?;
@@ -900,16 +996,20 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    write_deferred_edits(io::stdout(), &deferred_edits)?;
+    write_edits(io::stdout(), "deferred", &deferred_edits)?;
+    write_edits(io::stdout(), IGNORED, &ignored_edits)?;
     Ok(u8::from(failed))
 }
 
-/// Count and name the edited tests that the deadline left without a result.
-fn write_deferred_edits(mut out: impl Write, deferred: &[String]) -> io::Result<()> {
-    if !deferred.is_empty() {
-        writeln!(out, "Edited tests deferred: {}", deferred.len())?;
+/// Why the step has no result for an edited test that is ignored.
+const IGNORED: &str = "not run here, as they are ignored";
+
+/// Count and name the edited tests without a result, and say `why`.
+fn write_edits(mut out: impl Write, why: &str, edits: &[String]) -> io::Result<()> {
+    if !edits.is_empty() {
+        writeln!(out, "Edited tests {why}: {}", edits.len())?;
     }
-    for line in deferred {
+    for line in edits {
         writeln!(out, "{line}")?;
     }
     Ok(())
@@ -1058,11 +1158,11 @@ mod tests {
     }
 
     #[test]
-    fn deferred_edits_are_counted_and_named() -> Result<()> {
+    fn edits_without_a_result_are_counted_and_named() -> Result<()> {
         let mut out = Vec::new();
-        write_deferred_edits(&mut out, &[])?;
+        write_edits(&mut out, "deferred", &[])?;
         assert!(out.is_empty());
-        write_deferred_edits(&mut out, &["first".into(), "second".into()])?;
+        write_edits(&mut out, "deferred", &["first".into(), "second".into()])?;
         assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
         Ok(())
     }
@@ -1236,6 +1336,7 @@ mod tests {
                 cases: Vec::new(),
                 deferred_harnesses: Vec::new(),
                 unexamined_harnesses: 0,
+                ignored_edits: Vec::new(),
             }
         );
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -1320,6 +1421,52 @@ mod tests {
             .join(crate_dir)
             .join("changed-test-fixture-output");
         assert_eq!(fs::read_to_string(result)?, "selected");
+        Ok(())
+    }
+
+    /// #5821: libtest writes the reason as it is, with its quotes.
+    #[test]
+    fn the_place_of_an_ignored_test_is_read_past_its_reason() {
+        let line = r#"{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "no" reason", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }"#;
+        let case = ignored_case(line).expect("a place");
+        assert_eq!(case.name, "a::b");
+        assert_eq!(case.source_path, Path::new("crates/a/src/b.rs"));
+        assert_eq!(case.start_line, 7);
+        assert!(ignored_case(r#"{ "type": "suite", "event": "completed" }"#).is_none());
+    }
+
+    /// #5821: libtest gives no place for `ignored`, whose reason has a newline.
+    #[test]
+    fn an_edited_test_that_is_ignored_is_named_and_not_planned() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let path = "crates/hgl_build_tool/src/test_pack/changed/fixture.rs";
+        let text = fs::read_to_string(source.join(path))?;
+        for name in ["earlier_ignored", "ignored", "selected"] {
+            let function = format!("fn {name}()");
+            let line = text
+                .lines()
+                .position(|line| line.starts_with(&function))
+                .ok_or("expected the fixture")?
+                + 1;
+            let hunk = format!("@@ -{line} +{line} @@\n");
+            let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
+            pack_cases_for_diff(&tree, &source, &pack, path.as_bytes(), &files, 0)?;
+            let Plan::Compared {
+                cases,
+                ignored_edits,
+                ..
+            } = Plan::read(&tree)?
+            else {
+                panic!("expected a compared plan");
+            };
+            let planned = cases.iter().any(|case| case.group == Group::Edited);
+            assert_eq!(planned, name == "selected");
+            let named = format!("fixture-harness test_pack::changed::fixture::{name}");
+            let expected = if planned { vec![] } else { vec![named] };
+            assert_eq!(ignored_edits, expected);
+        }
         Ok(())
     }
 

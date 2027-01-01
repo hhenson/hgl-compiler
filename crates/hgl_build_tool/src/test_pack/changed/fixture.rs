@@ -25,3 +25,9 @@ fn earlier_in_discovery_order() {
 fn helper() -> usize {
     1
 }
+
+#[test]
+#[ignore = "a \"quoted\" reason"]
+fn earlier_ignored() {
+    panic!("ignored fixture should never run");
+}
