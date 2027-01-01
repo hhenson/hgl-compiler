@@ -376,13 +376,7 @@ impl<'a> Typer<'a> {
                         };
                         // EXPR-9: `{a}` is a block, and `{a,}` the set of one member.
                         let meant = crate::brackets::one_member(node.view(), expected)
-                            .filter(|(sole, member)| {
-                                // GEN-8: a constant's place takes a set of constants.
-                                self.admits(member, &value.ty)
-                                    && (!self.modes.compile_time()
-                                        || self.constant_member(*sole, member))
-                            })
-                            .map(|(sole, _)| sole.text().to_string());
+                            .filter(|(_, member)| self.admits(member, &value.ty));
                         let value = self.with_input_fit_report(fit, |typer| {
                             typer.fit_input(
                                 value,
@@ -390,9 +384,13 @@ impl<'a> Typer<'a> {
                                 "the value of this block",
                             )
                         });
-                        if let Some(sole) = meant
+                        // GEN-8: a constant's place takes a set of constants. That is
+                        // evaluated only for a report: it can follow calls.
+                        if let Some((sole, member)) = meant
                             && self.results.diagnostics.len() == reported + 1
+                            && (!self.modes.compile_time() || self.constant_member(sole, member))
                         {
+                            let sole = sole.text();
                             let report = self.results.diagnostics.as_slice()[reported].clone();
                             self.results.drop_diagnostics(reported);
                             self.results.diagnostics.emit(

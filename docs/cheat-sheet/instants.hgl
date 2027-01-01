@@ -60,7 +60,7 @@ test parts {
     assert offset.hour == 8
     assert written.hour == 12
     assert getattr_(day, "month") == 7
-    assert eval month_of([@2024-02-28, @2024-02-29]) == [2, 2]
+    assert eval month_of([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
 }
 
 fn last_three(price: f64) -> rolling_window<f64, 3> {
