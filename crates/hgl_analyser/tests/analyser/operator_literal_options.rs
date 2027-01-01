@@ -1593,3 +1593,28 @@ fn callback_context_keeps_a_sibling_schema_beside_an_open_member() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// GEN-2, GEN-2b, TYPE-5, TYPE-10: a size that only the candidate gives stays
+/// open beside `{field: value}`, as a type does. It is no reading of the list.
+#[test]
+fn callback_context_keeps_a_sibling_schema_beside_an_open_size() {
+    let mut wrong = Vec::new();
+    for (generics, size, given) in [
+        ("", "1", "[\"a\"]"),
+        ("", "2", "[\"a\", \"b\"]"),
+        (", const N: i64", "N", "[\"a\", \"b\"]"),
+    ] {
+        for callback in ["fn(a) => true", "fn(a: list<f64, 2>) => true"] {
+            let checked = module(&format!(
+                "struct Row {{ value: i64 }}\n\
+                 operator mix<T, R, const N: i64>(f: const fn(T) -> bool, x: tuple<T, R, list<str, N>>, y: T, row: R) -> bool\n\
+                 impl const fn mix<T{generics}>(f: const fn(T) -> bool, x: tuple<T, Row, list<str, {size}>>, y: T, row: Row) -> bool requires T == list<f64, 2> => f(y)\n\
+                 const fn mixed(items: list<f64, 2>, row: Row) -> bool => mix({callback}, ([1, 2], {{value: 1}}, {given}), items, row)\n"
+            ));
+            if !checked.summary().is_empty() {
+                wrong.push(format!("{callback}, {size}, {given}: {}", checked.report));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

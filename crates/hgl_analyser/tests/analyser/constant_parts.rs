@@ -2182,7 +2182,8 @@ fn a_default_reads_a_part_of_the_parameter_it_names() {
              const fn uses() -> i64 => read<{given}>()\n"
         ));
         let generics = common::call_generics(&checked, "uses", "read");
-        if !checked.summary().is_empty() || !generics.iter().all(|all| all[1] == value) {
+        let one = matches!(generics.as_slice(), [all] if all.get(1).is_some_and(|n| n == value));
+        if !checked.summary().is_empty() || !one {
             wrong.push(format!("{ty} {default}: {generics:?} {}", checked.report));
         }
     }

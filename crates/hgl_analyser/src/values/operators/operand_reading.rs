@@ -3,6 +3,8 @@
 //! depend on the other operands (TYPE-5, GEN-8, FN-17).
 
 use super::*;
+use crate::values::inference::partial_bindings;
+use crate::values::unification::incomplete;
 
 impl<'a> Typer<'a> {
     /// TYPE-5: a braced operand can receive a public schema from a written
@@ -74,7 +76,7 @@ impl<'a> Typer<'a> {
                 found
             };
             let found = inferred(&sources);
-            let partial = Self::open_brace_schema(public, slot, &inferred(&firm), written);
+            let partial = Self::open_brace_schema(public, slot, inferred(&firm), written);
             let bindings: Vec<_> = own
                 .iter()
                 .copied()
@@ -99,7 +101,7 @@ impl<'a> Typer<'a> {
     fn open_brace_schema(
         public: &Signature,
         slot: usize,
-        found: &[Option<Argument>],
+        found: Vec<Option<Argument>>,
         written: &[(&Key, Written<'_>, Option<&Expr>)],
     ) -> Option<Type> {
         let (_, literal, _) = written
@@ -108,18 +110,13 @@ impl<'a> Typer<'a> {
         if !contains_field_literal(*literal) {
             return None;
         }
-        let bindings: Vec<_> = public
-            .generics
-            .iter()
-            .zip(found)
-            .map(|(generic, value)| {
-                let settled = value
-                    .as_ref()
-                    .filter(|value| !matches!(value, Argument::Type(ty) if !whole(ty)));
-                let hole = crate::values::inference::unknown_argument(&generic.kind);
-                (generic.at, settled.unwrap_or(hole))
+        let settled: Vec<_> = found
+            .into_iter()
+            .map(|value| {
+                value.filter(|value| !matches!(value, Argument::Type(ty) if incomplete(ty)))
             })
             .collect();
+        let bindings = partial_bindings(&public.generics, &settled);
         let ty = substitute_within(&public.parameters[slot].ty, &bindings);
         settles_field_schemas(*literal, &ty).then_some(ty)
     }
@@ -778,7 +775,7 @@ impl<'a> Typer<'a> {
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
                     // GEN-5: one with a hole leaves the rest to each candidate.
-                    if !probing_callback && whole(schema) {
+                    if !probing_callback && !incomplete(schema) {
                         given.explicit = Some(schema.clone());
                     }
                     given

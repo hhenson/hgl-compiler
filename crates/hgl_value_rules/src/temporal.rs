@@ -3,7 +3,8 @@
 //! OPS-4, OPS-10, OPS-13). The zoned types are not here yet (#2929).
 //!
 //! Each is a count, of days or of microseconds, and nothing else, so two are
-//! ordered as OPS-2 says by their counts. A count outside the type's range
+//! ordered by their counts (OPS-2). For `civil_datetime`, OPS-2 proposes
+//! that the earlier value comes first. A count outside the type's range
 //! cannot be made: a result outside it is a [`Fault::OutOfRange`].
 //!
 //! What core's operators do here has a name of its own, and not Rust's `+`,
