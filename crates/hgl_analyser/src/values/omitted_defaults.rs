@@ -142,6 +142,8 @@ struct PendingDefault {
     value: Expr,
     path: Rc<MakingPath>,
     dependent_calls: Vec<Location>,
+    /// The structs that the types in its selected arms apply (GEN-3).
+    applied: Vec<Made>,
 }
 
 /// Where the reports of one omitted default go.
@@ -210,6 +212,7 @@ fn follow_defaults<'a>(
             (&default.path, &default.dependent_calls),
             made,
         );
+        made.extend(default.applied);
         defaults.containing_default = Some(default.path);
         default
             .value
@@ -685,6 +688,7 @@ impl<'a> Defaults<'a> {
                     value: read.value,
                     path: path(),
                     dependent_calls: dependent_default_call_sites(program, &own, &default.value),
+                    applied: Vec::new(),
                 });
             }
         }
@@ -837,14 +841,25 @@ impl<'a> Defaults<'a> {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
+        let mut applied = Vec::new();
+        let mut arm_fault = false;
         if !reports.has_errors()
             && let Some(written) = written
         {
+            // TST-1: a test's own declaration sees the test's candidates.
+            let unit = &program.modules[owner.0];
+            let test_only = unit.declarations[owner.1].test_only;
+            let scope =
+                crate::TestCandidateScope::of(program, unit, test_only).or(given.test_candidates);
             let given = (generics, type_packs);
             // GEN-7j: a branch that a test of a type selects is judged where it
             // is selected.
             let default = (written, tables::unjudged_branches(program, written.owner));
             check_written_types(program, owner, default, given, &mut reports);
+            if !reports.has_errors() {
+                applied = check_selected_arms(program, owner, written, given, scope, &mut reports);
+                arm_fault = reports.has_errors();
+            }
         }
         let containing = self.containing_default.clone();
         let path = || {
@@ -859,8 +874,9 @@ impl<'a> Defaults<'a> {
                 path: &path,
                 at,
                 field: false,
-                keeps_type_fault: parameter.configuration || generics.is_empty(),
-                pack_condition,
+                keeps_type_fault: !arm_fault && (parameter.configuration || generics.is_empty()),
+                // A fault of a type in an arm is told with the path to it.
+                pack_condition: pack_condition && !arm_fault,
                 extent: written.map(|node| Location {
                     file: default.value.at.file,
                     span: node.span(),
@@ -884,10 +900,17 @@ impl<'a> Defaults<'a> {
             } else {
                 Vec::new()
             };
+            let path = path();
+            for made in &mut applied {
+                let (generics, packs) = (&made.generics, &made.type_packs);
+                let call = MakingCall::new(program, made.callee, generics, packs, made.at);
+                made.via = Some(MakingPath::new(call, Some(Rc::clone(&path))));
+            }
             self.pending.push(PendingDefault {
                 value: specialized.value,
-                path: path(),
+                path,
                 dependent_calls,
+                applied,
             });
         }
     }
@@ -934,6 +957,43 @@ fn check_written_types(
         |ty| packs.project(ty, &map).ok(),
         reports,
     );
+}
+
+/// UNIT-8, GEN-7j: the types in the arms of the default `written` that a test
+/// of a type selects, judged for the call that leaves it out. The instance walk
+/// judges those of the body ([`InstanceBranches::without_defaults`]). Gives the
+/// structs that they apply, whose `requires` the walk reads (GEN-3).
+fn check_selected_arms(
+    program: &Program,
+    owner: (usize, usize),
+    written: Written<'_>,
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    scope: Option<crate::TestCandidateScope>,
+    reports: &mut Diagnostics,
+) -> Vec<Made> {
+    let mut applied = Vec::new();
+    let Detail::Callable(signature) = &program.modules[owner.0].details[owner.1] else {
+        return applied;
+    };
+    let default = tables::place(program, written.site());
+    let arms = program.unjudged_branch_places(written.owner);
+    if !arms.iter().any(|&arm| contains_location(default, arm)) {
+        return applied;
+    }
+    let map: Vec<(Location, &Argument)> = (signature.generics.iter())
+        .map(|generic| generic.at)
+        .zip(generics)
+        .collect();
+    let packs = PackTypes::new(&signature.generics, type_packs);
+    let branches =
+        InstanceBranches::of(program, owner, &map, &packs, &[]).in_default(program, default);
+    let faults = branches.reports(program, owner, &map, &packs);
+    if faults.has_errors() {
+        reports.extend(faults.as_slice().iter().cloned());
+    } else {
+        branches.applied_in_branches(program, scope, (&map, &packs), &mut applied);
+    }
+    applied
 }
 
 /// CTRL-16: the parts of the default of `field` that [`check_written_types`]

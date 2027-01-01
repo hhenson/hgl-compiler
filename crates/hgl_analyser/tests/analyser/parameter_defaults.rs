@@ -2379,3 +2379,53 @@ fn a_generic_default_needs_itself_for_the_types_of_its_call() {
         );
     }
 }
+
+/// UNIT-8, GEN-10c, CTRL-16: the arm of a default that a test of a type
+/// selects is judged for the call that takes the default, at that call, and
+/// for no call that gives the argument.
+#[test]
+fn a_type_test_in_a_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+const fn gives_on<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs, 7)
+const fn leaves_out<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs)
+const fn given_on() -> i64 => gives_on((1,))
+const fn fitting_on() -> i64 => leaves_out((1, 2))
+const fn taken_on() -> i64 => leaves_out((1,)) #! type/generic.argument_count GEN-10
+const fn option<T, ...Ts>{n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }}(x: T, xs: tuple<...Ts>) -> i64 => n
+const fn set_given() -> i64 => option{n: 7}(1, (1,))
+const fn set_taken() -> i64 => option(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-3: so are the `requires` of the structs that the arm applies,
+/// in their fields too.
+#[test]
+fn a_type_test_in_a_default_holds_its_structs_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn direct<T>(x: T, n: i64 = if T is i64 { unit<Text<T>>() } else { 0 }) -> i64 => n
+const fn inner<T>(x: T, n: i64 = if T is i64 { unit<Holds<T>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => direct(1, 7) + inner(1, 7)
+const fn other_arm() -> i64 => direct(true) + inner(true)
+const fn direct_taken() -> i64 => direct(1) #! constraint/requires.unmet GEN-3
+const fn inner_taken() -> i64 => inner(1) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}

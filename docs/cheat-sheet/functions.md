@@ -22,6 +22,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `var n = 5`, `advance_count(n) + n` | Gives `12`. The call increments `n` before the second operand reads it | none | [FN-15][fn] |
 | `operator raise_by<T>(var value: T, by: T)` | Every candidate marks `value`, and a call gives it a place. A candidate that leaves `var` out reports `impl.parameter` | none | [FN-15][fn], [GEN-6c][gen] |
 | `requires raise_by(var T, T)` | The candidate for `T` takes its first argument as a place. `const T` asks for a constant, and no word asks neither | none | [GEN-16g][gen] |
+| `requires raise_by(const{by: 1}(1), T)` | Before settings and a call, `const` is a name and no modifier. The argument is then a value and reports `requirement.operand` | none | [LEX-9][lex], [GEN-16][gen] |
 | `(n, advance_count(n))` | With `n` now at 6, gives `(6, 7)`. The first entry keeps its earlier value | none | [EXPR-2][expr], [FN-15][fn] |
 | `adjust_tick(next_tick, x)` or `adjust_tick(same_tick<i64>, x)` inside a `const fn` | A temporal callback leaves no value candidate and gives `operator.no_candidate` | none | [GEN-6j][gen] |
 | `convert<str>(value)` with `value: str?` | No candidate. A text conversion cannot create a nullable delta from the argument | none | [GEN-5d][gen], [GEN-16][gen] |
@@ -42,6 +43,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `extent([1, 2])`, with candidates for `list<i64, 2>` and `list<i64, n>` | The call takes the candidate that writes the size. `n` takes a list of any other size. A struct’s written argument, `Sc<1>` beside `Sc<k>`, ranks so too | The selected candidate | [GEN-5][gen], [GEN-12][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
+| `n: i64 = count_kind<QuotePair<...Ts>>()` | Only a call that leaves `n` out counts the pack. `quote_kinds((1,))` reports `generic.argument_count`, as `QuotePair` takes two types, and `quote_kinds((1,), 7)` gives 7. A branch on `T is i64` in a default is checked so too | none | [GEN-10c][gen], [UNIT-8][unit] |
 | `fixed_origin<Saved>((1, "east"))` | The point gives the receiving slot type `tuple<i64, str>`, which admits `Saved` declared with that type | none | [GEN-10][gen], [GEN-13a][gen], [EXPR-5][expr] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |

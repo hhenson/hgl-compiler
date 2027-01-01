@@ -22,7 +22,7 @@ use crate::body::terms::{
     Role,
 };
 use crate::body::walk::Edge;
-use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
+use crate::body::{OwnerId, Site, Slot, Term, TermId, TermKey, Use, walk};
 use crate::hir::{ExprKind, Hook, Local, PackInput, PackKey, TypePackArgument, ValueCategory};
 use crate::program::{Binding, LocalKind, Phase, Program};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
@@ -275,7 +275,9 @@ pub(in crate::values) fn check_branch_keys(
             given.push((parameter.at, &unknown));
         }
     }
-    let mut branches = InstanceBranches::of(program, callee, &given, packs, &[]);
+    // UNIT-8: a request makes no call, so it takes no default.
+    let mut branches =
+        InstanceBranches::of(program, callee, &given, packs, &[]).without_defaults(program, callee);
     for (branch, region, pass) in branches.annotation_passes(program) {
         let within = branches.written_in_pass(program, branch, region);
         let map = with_pass(&given, pass);
@@ -598,6 +600,43 @@ impl InstanceBranches {
         branches
     }
 
+    /// UNIT-8: leaves out the branches in the parameters' defaults of
+    /// `callee`. An instance does not tell which of them its call takes, so
+    /// each is judged where a call leaves the argument out
+    /// ([`Self::in_default`]).
+    pub(in crate::values) fn without_defaults(
+        mut self,
+        program: &Program,
+        callee: (usize, usize),
+    ) -> Self {
+        let owner = program.modules[callee.0].declarations[callee.1].typing_owner();
+        let defaults: Vec<_> = (program.body_tree.owner(owner).roots.iter())
+            .filter(|(slot, _)| matches!(slot, Slot::ParamDefault(_) | Slot::ConfigDefault(_)))
+            .map(|(_, root)| {
+                let origin = root.at;
+                tables::place(program, Site { owner, origin })
+            })
+            .collect();
+        let left_out = &mut self.left_out;
+        self.selected.retain(|(branch, _)| {
+            let at = tables::place(program, *branch);
+            let in_default = defaults.iter().any(|default| within(*default, at));
+            if in_default && !left_out.contains(branch) {
+                left_out.push(*branch);
+            }
+            !in_default
+        });
+        self
+    }
+
+    /// UNIT-8: keeps, of the selected branches, those written in `default`,
+    /// which a call takes.
+    pub(in crate::values) fn in_default(mut self, program: &Program, default: Location) -> Self {
+        self.selected
+            .retain(|(branch, _)| within(default, tables::place(program, *branch)));
+        self
+    }
+
     /// Whether the instance reads what is written at `site` in `pass`: every
     /// branch around it is selected there.
     fn reach(&self, program: &Program, site: Site, pass: &Pass) -> Reach {
@@ -765,6 +804,18 @@ impl InstanceBranches {
                 applied_in(program, ty, *at, scope, discovered);
             }
         }
+        self.applied_in_branches(program, scope, (map, packs), discovered);
+    }
+
+    /// GEN-3: the part of [`Self::applied`] that the written types give, with
+    /// the candidates of `scope` in view.
+    pub(in crate::values) fn applied_in_branches(
+        &self,
+        program: &Program,
+        scope: Option<crate::TestCandidateScope>,
+        (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+        discovered: &mut Vec<Made>,
+    ) {
         for (branch, region, pass) in self.annotation_passes(program) {
             let within = self.written_in_pass(program, branch, region);
             let map = with_pass(map, pass);
