@@ -102,7 +102,8 @@ expected output.
 7. **The cheat sheet.** `docs/cheat-sheet.md` is the index, and links each
    topic's page. The pages share the sources, and are one entry in
    `checked_documents`. On each page, the code in the first cell of each
-   table row is in a source, line breaks aside. What the release refuses or the target
+   table row is in a source or an `hgl.toml` of the sources, line breaks
+   aside. What the release refuses or the target
    declines is in the sources named `not_yet_*.hgl`, and a row says "not
    yet" where its code is only there. The pages show no command: the tests
    of their sources run on `hgraph`, where each passes but those of the

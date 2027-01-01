@@ -4,6 +4,8 @@
 use super::*;
 
 mod numbers;
+/// What a slice takes.
+mod slices;
 /// Which struct is held.
 mod structs;
 /// Dates, times and durations.
