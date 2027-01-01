@@ -19,8 +19,7 @@
 //! ([`Reader::plain`]), a member may be missing, or two types are not the same
 //! as written. The next reader then has the whole condition.
 
-use super::pack_view;
-use crate::body::Site;
+use super::{StatedPart, pack_view, stated_answer};
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::MemberTypes;
 use crate::hir::{PackKey, TypePackArgument};
@@ -64,7 +63,7 @@ enum Verdict {
 pub(super) fn listed<'r>(
     program: &'r Program,
     condition: &SourceUse,
-    stated: &'r [Site],
+    stated: &'r [StatedPart],
     (packs, given): (&'r [(Location, &'r TypePackArgument)], &'r Given<'r>),
     arguments: &'r [(Location, &'r Argument)],
 ) -> Option<Option<bool>> {
@@ -109,7 +108,7 @@ fn sources<'t>(
 
 struct Reader<'r> {
     program: &'r Program,
-    stated: &'r [Site],
+    stated: &'r [StatedPart],
     packs: &'r [(Location, &'r TypePackArgument)],
     given: &'r Given<'r>,
     arguments: &'r [(Location, &'r Argument)],
@@ -126,7 +125,7 @@ impl<'r> Reader<'r> {
         stated: bool,
     ) -> Option<Verdict> {
         let node = &node.condition_term();
-        let stated = stated || self.stated.contains(&node.site());
+        let stated = stated || stated_answer(self.stated, node.site()) == Some(true);
         if node.predicate() == Some(Predicate::And) {
             let (left, right) = node.predicate_pair()?;
             // Even after Never, an unlisted right side gives the whole

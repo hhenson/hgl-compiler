@@ -491,3 +491,62 @@ const fn used(xs: list<i64, 2>) -> str => calls(xs)
         assert!(chosen[0].ends_with(", f64)"), "{condition}: {chosen:?}");
     }
 }
+
+/// GEN-5j, GEN-7b: a candidate's relation fails for every size that the
+/// caller admits where the caller's `requires` states its opposite, so the
+/// integer literal is the `f64` of the other candidate (#5244).
+#[test]
+fn the_opposite_of_a_stated_size_excludes_the_integer_reading() {
+    for (condition, stated) in [
+        ("N == 0", "N != 0"),
+        ("0 == N", "N != 0"),
+        ("N == 0", "!(N == 0)"),
+        ("N != 2", "N == 2"),
+        ("N == 0", "N != 0 && N != 1"),
+        ("N == 0", "!(N == 0 || N == 1)"),
+        ("N == 0", "N != 0 && N != 1 || N != 0 && N != 3"),
+        ("N == 0 || N == 1", "N != 0 && N != 1"),
+        ("N in {0, 1}", "!(N in {1, 0})"),
+    ] {
+        let (checked, errors) = checked(&format!(
+            r#"operator sized<X, Y>(xs: X, n: Y) -> str
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: i64) -> str requires {condition} => "none"
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: f64) -> str => "real"
+const fn calls<const N: i64>(xs: list<i64, N>) -> str requires {stated} => sized(xs, 1)
+const fn used(xs: list<i64, 2>) -> str => calls(xs)
+"#
+        ));
+        assert!(
+            errors.is_empty(),
+            "{condition} under {stated}: {}",
+            checked.report
+        );
+        let chosen = selected_in_instances(&checked, "calls");
+        assert_eq!(chosen.len(), 1, "{condition} under {stated}: {chosen:?}");
+        assert!(
+            chosen[0].ends_with(", f64)"),
+            "{condition} under {stated}: {chosen:?}"
+        );
+    }
+}
+
+/// GEN-5j, GEN-7b: a caller that still admits the size leaves the candidate's
+/// condition unknown, so the literal keeps its integer reading (#5244).
+#[test]
+fn a_size_that_the_caller_admits_keeps_the_integer_reading() {
+    for stated in ["N != 1", "N != 0 || N != 1", "!(N == 0 && N == 1)"] {
+        let (checked, errors) = checked(&format!(
+            r#"operator sized<X, Y>(xs: X, n: Y) -> str
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: i64) -> str requires N == 0 => "none"
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: f64) -> str => "real"
+const fn calls<const N: i64>(xs: list<i64, N>) -> str requires {stated} => sized(xs, 1)
+"#
+        ));
+        assert_eq!(
+            errors,
+            ["operator/operator.no_candidate"],
+            "{stated}: {}",
+            checked.report
+        );
+    }
+}

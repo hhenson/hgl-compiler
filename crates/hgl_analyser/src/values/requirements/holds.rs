@@ -18,9 +18,10 @@ pub(in crate::values) struct Condition<'c> {
     /// The value an option has at the call: what the call gives it, or
     /// its default. `None` when it is no constant this pass reads.
     pub(in crate::values) value_of: &'c dyn Fn(&str) -> Option<ConstantValue>,
-    /// GEN-7b: the parts of the condition that the declaration around the
-    /// call states too, which hold for every generic argument it admits.
-    pub(in crate::values) stated: &'c [crate::body::Site],
+    /// GEN-7b: the parts of the condition that the `requires` of the
+    /// declaration around the call settles for every generic argument it
+    /// admits.
+    pub(in crate::values) stated: &'c [StatedPart],
     /// What a constant the condition compares the option named with
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
@@ -141,8 +142,8 @@ pub(in crate::values) type CandidateOption = (String, Type, ConstantValue);
 pub(in crate::values) struct GuardFacts {
     /// GEN-18 answers from the static callbacks.
     pub(in crate::values) laws: Vec<(crate::body::Site, Option<bool>)>,
-    /// GEN-7c parts supplied by the caller's requirements.
-    pub(in crate::values) stated: Vec<crate::body::Site>,
+    /// GEN-7c parts settled by the caller's requirements.
+    pub(in crate::values) stated: Vec<StatedPart>,
     /// GEN-6 option values, including defaults.
     pub(in crate::values) options: Vec<CandidateOption>,
 }
@@ -176,8 +177,8 @@ pub(super) struct Told<'t> {
     pub(super) reads: Option<&'t PredicateReads>,
     /// GEN-10h: try a selected field against its universal predicate.
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
-    /// GEN-7c: the parts of the condition the caller states too.
-    pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c: the parts of the condition the caller's `requires` settles.
+    pub(super) stated: &'t [StatedPart],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -697,7 +698,7 @@ pub(super) struct PackScope<'a> {
     /// A written type that names a generic parameter of the caller.
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
-    pub(super) stated: &'a [crate::body::Site],
+    pub(super) stated: &'a [StatedPart],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.
@@ -849,10 +850,10 @@ fn holds_subtree(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
-    if of.stated.contains(&node.site())
-        || scope.is_some_and(|scope| scope.stated.contains(&node.site()))
-    {
-        return Some(true);
+    let settled =
+        stated_answer(of.stated, node.site()).or_else(|| stated_answer(scope?.stated, node.site()));
+    if settled.is_some() {
+        return settled;
     }
     // GEN-10a: only this pass knows which side the bound entry
     // selects. Record leaves so a skipped subtree contributes no read.
