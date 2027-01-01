@@ -1330,6 +1330,9 @@ impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
 operator scaled<const by: T, T>(x: T) -> T
 impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
+# GEN-2b, GEN-6b. `by` and `x` give T two types.
+# expect-error(operator, "impl.parameter")
+impl const fn scaled<const by: f64>(x: i64) -> i64 => x
 
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0
@@ -1440,6 +1443,19 @@ test collections_in_value_code {
     var lots = {1: "a", 2: "b"}
     remove(lots, len(lots))
     assert lots == {1: "a"}
+}
+
+# TIME-1, COLL-1, COLL-2. Both questions read the whole dictionary in a node.
+fn quote_count(book: dict<str, Quote>) -> i64 { when { return len(book) } }
+fn has_quoted_key(book: dict<str, Quote>) -> bool { when { return has(book, "a") } }
+
+test incomplete_quotes {
+    assert raises("value.unset_read") {
+        eval quote_count(book: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 7)})])
+    }
+    assert raises("value.unset_read") {
+        eval has_quoted_key(book: [delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 7)})])
+    }
 }
 
 const fn nullable_sum(a: i64?, b: i64?) -> i64? {

@@ -10,6 +10,7 @@ struct Quote {
 # for key questions applies to a dictionary of a plain abstract struct.
 fn size(d: dict<str, Quote>) -> i64 { when { return len(d) } }
 fn contains_a(d: dict<str, Quote>) -> bool { when { return has(d, "a") } }
+fn names(d: dict<str, Quote>) -> set<str> { when { return keys(d) } }
 fn each(d: dict<str, Quote>) -> i64 {
     when {
         var n = 0
@@ -25,6 +26,9 @@ test incomplete_entry {
         eval contains_a([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
     }
     assert raises("value.unset_read") {
+        eval names([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
+    }
+    assert raises("value.unset_read") {
         eval each([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(x: 1)})])
     }
 }
@@ -32,4 +36,5 @@ test incomplete_entry {
 test complete_entries {
     assert eval size([{"a": Quote(x: 1, y: 2)}]) == [1]
     assert eval contains_a([{"a": Quote(x: 1, y: 2)}]) == [true]
+    assert eval names([{"a": Quote(x: 1, y: 2)}]) == [{"a",}]
 }

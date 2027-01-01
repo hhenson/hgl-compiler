@@ -28,12 +28,17 @@ fn a_dictionary_read_checks_each_composite_entry() {
         .iter()
         .find(|file| file.text.contains("fn contains_a("))
         .unwrap();
+    assert_eq!(
+        module.text.matches("(d.whole_value()).ok_or_else(").count(),
+        3
+    );
     holds(
         &module.text,
         &[
             "i64::try_from((d.whole_value()).ok_or_else(",
             "let temp3 = (d.whole_value()).ok_or_else(",
             "temp3.has(&temp4)",
+            "?.valid_keys().collect::<",
             "((d.wholes()).ok_or_else(",
         ],
     );
