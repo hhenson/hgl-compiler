@@ -45,6 +45,7 @@ use super::keyed::{id, request_key};
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration, plain_form};
 use crate::runtime;
@@ -444,7 +445,7 @@ impl Family for Nullables {
                 let declared = declared_child(emitter, scope, value)?;
                 let root = value.place_root().local_read()?;
                 if emitter.role(root) == Role::Out {
-                    return Some(emitter.missing(value.at, "a read of a part of `out`"));
+                    return Some(emitter.missing_reason(value.at, &reasons::OUT_PART_READ));
                 }
                 let view = emitter.read_endpoint_view(scope, value)?;
                 scope.read = true;

@@ -336,6 +336,8 @@ fn the_record_fixtures_are_written_whole() {
     });
     files.sort();
     assert!(!files.is_empty());
+    files.push(goldens.join("captures/captures.hgl"));
+    files.push(goldens.join("format/format.hgl"));
     files.push(goldens.join("temporal_records/temporal_records.hgl"));
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(
@@ -412,8 +414,8 @@ fn record_fixtures_match_hgraph() {
         (
             "format.hgl",
             "desk.text",
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.hgl"),
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.txt"),
         ),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test

@@ -157,11 +157,11 @@ impl<T, const N: usize> Spot<Row<T, N>> {
         self.field(offset_of!(Row<T, N>, 0) + nth * size_of::<T>())
     }
 
-    /// The element in which that offset of the frame lies.
-    pub(crate) fn element(self, at: u32) -> Option<usize> {
+    /// The element in which that offset of the frame lies: its number and its place.
+    pub(crate) fn element(self, at: u32) -> Option<(usize, Spot<T>)> {
         let inside = at.checked_sub(self.0.at + offset_of!(Row<T, N>, 0) as u32)?;
         let nth = (inside as usize).checked_div(size_of::<T>())?;
-        (nth < N).then_some(nth)
+        (nth < N).then(|| (nth, self.nth(nth)))
     }
 }
 

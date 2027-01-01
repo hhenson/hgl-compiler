@@ -121,9 +121,11 @@ pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>,
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
 enum HintQueue<'r> { Host(&'r mut Hints), Run(&'r OnceLock<Arc<RunHints>>) }
 pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, HintQueue<'r>)> /* None in the end of an instance */,
-                    of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }
+                    of: Option<(&'r Plan, &'r Shared)> /* None in a test of the engine alone */ }
 pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
-                                                         // what a run is given, in its Sched; every body and every `stop` reaches it, shared
+                                                         // what a run is given
+pub struct Shared { identity: u64, given: Given, state: RunState }      // in the run's Sched; every body and every `stop` reaches it, shared
+pub(crate) struct RunState { books: RefCell<Option<Arc<OwnBooks>>> /* of the instance that is walked, which owns them */, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
 pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
@@ -143,9 +145,9 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
+pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared,  // as built; the rest is later
                    watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
-                   retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
+                   retire: Retire }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
 pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
 pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image(&mut self, seq: u64); fn epoch(&self) -> u64; }
@@ -367,8 +369,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   frame. The budget of a whole member of 10 nodes is 256 bytes (`PLAN.md`, 3). An `Alarm` allocates nothing.
 
 **As built (2c.2, hgl-compiler#3163): what a run is given.**
-- **`Given`** holds the clock, the log, the store and whether the run is in real time. The run's `Sched` owns it, and each
-  `Cx` has it shared, that of a `stop` too. What changes in it lies in cells, so a node may hold its clock while it logs. Nothing
+- **`Given`** holds the clock, the log, the store and whether the run is in real time. The run's `Sched` owns it, in `Shared`
+  beside the `RunState` (books, failed stops), and each `Cx` has it shared, that of a `stop` too. What changes in it lies in cells, so a node may hold its clock while it logs. Nothing
   of it is global or of a thread.
 - **On the wall clock**, `at(t)` asks for the latest of `t`, the clock's time and the first time that can still come;
   `after(d)` counts from the later of the clock's time and the evaluation time. Then it is a wake like any other. In a
@@ -581,8 +583,8 @@ member already failed in evaluation (ERR-8). A panic in node or native code is c
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
 As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
-holds one part. It takes neither `Sched` nor the holder, but only what the run is given (`Given`, section 8), as a `stop` may read
-the clock, log and use the store (2c.2, hgl-compiler#3163). The instance uses its own number to remove its pending hints
+holds one part. It takes neither `Sched` nor the holder, but only what the `Sched` shares with every body (`Shared`, section 8), as a
+`stop` may read the clock, log and use the store (2c.2, hgl-compiler#3163), and its failure is noted there. The instance uses its own number to remove its pending hints
 from the shared queue without consulting the holder or any other instance. Dropping an instance also removes its hints.
 The stop hooks run with the last cycle's time, and values and stamps stay until the instance is dropped (CRUN-6).
 The first failure of a `stop` is returned

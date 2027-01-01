@@ -30,7 +30,7 @@ impl Report {
     }
 
     /// A retry can omit jobs even when all selected programs pass.
-    pub(super) fn is_retry(&self) -> bool {
+    pub(crate) fn is_retry(&self) -> bool {
         self.retry.is_some()
     }
 
