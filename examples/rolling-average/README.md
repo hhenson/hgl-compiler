@@ -28,6 +28,8 @@ reader may also want to know which reading left.
   struct with a window ([GEN-39][generics], [TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
+- Two writes to one window in a step, of which the last arrives
+  ([TIME-7][time], [TYPE-11][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
 - A value function given an operator's window directly or in a dictionary
@@ -479,6 +481,32 @@ fn hall_readings(name: str, reading: f64) -> rolling_window<f64, 3, 2> =>
 
 test another_sensor_adds_no_reading_to_the_hall {
     assert eval hall_readings(name: ["hall", "lab", "hall"], reading: [1.0, 9.0, 3.0]) == [1.0, _, 3.0]
+}
+```
+
+A feed can send a correction in the same step as the reading it corrects.
+Both handlers write the sensor's window, and the window takes one value in
+a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong
+30 never enters the average.
+
+```hgl
+/** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
+fn corrected_by_sensor(
+    name: str, reading: f64, correction: f64,
+) -> dict<str, rolling_window<f64, 3, 2>> {
+    inject out
+    when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
+    when modified(correction) && valid(name) && valid(correction) { out[name] = correction }
+}
+
+/** The average for the sensor, with each reading corrected before it counts. */
+fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
+    latest_average(name, corrected_by_sensor(name, reading, correction))
+
+test a_correction_takes_the_place_of_its_reading {
+    assert eval corrected_average(
+        name: ["hall", "hall", "hall"], reading: [2.0, 30.0, 6.0], correction: [_, 4.0, _],
+    ) == [_, 3.0, 4.0]
 }
 ```
 

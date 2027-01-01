@@ -249,7 +249,12 @@ impl Writer<'_> {
             Collection::Invalidate(None)
                 if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
             {
-                self.and_exits("temp0.invalidate()".to_owned())
+                // END-9. What was to leave a window in an entry wakes the node no more.
+                if self.exits {
+                    "temp0.invalidate_timed(&mut self.temp6)".to_owned()
+                } else {
+                    "temp0.invalidate()".to_owned()
+                }
             }
             // END-4. The engine bars no later write of a whole value: the node does.
             Collection::Invalidate(None) if self.clears => {
@@ -267,18 +272,12 @@ impl Writer<'_> {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
-                self.and_exits(format!("temp0.invalidate_entry({key})"))
+                if self.exits {
+                    format!("temp0.invalidate_timed_entry({key}, &mut self.temp6)")
+                } else {
+                    format!("temp0.invalidate_entry({key})")
+                }
             }
-        }
-    }
-
-    /// END-9. `call` takes entries of the result away, and what was to leave a window in one
-    /// wakes the node no more.
-    fn and_exits(&self, call: String) -> String {
-        if self.exits {
-            format!("{{ {call}; {} }}", super::EXITS.trim_end_matches(';'))
-        } else {
-            call
         }
     }
 

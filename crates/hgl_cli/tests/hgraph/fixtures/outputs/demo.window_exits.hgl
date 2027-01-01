@@ -1,0 +1,59 @@
+module demo.window_exits
+
+# eval-run: compiler, 5 tests: the last arrival at each window on a normal and a failing exit
+# ERR-8, TIME-7: three writes, the last of which can fail. A failure ends the part, and
+# the next input starts a new one, whose window takes the place of the one held.
+fn prices(d: i64) -> list<rolling_window<i64, 3, 1>> {
+    inject out
+    when {
+        out = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 8, 1: 7})
+        out = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 9})
+        return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 12 // d})
+    }
+}
+
+fn report(xs: list<rolling_window<i64, 3, 1>>, e: error) -> str {
+    when valid([]) {
+        if modified(e) {
+            if e.code != "numeric.division_by_zero" { return "other" }
+            if !modified(xs) { return "error only" }
+            if delta_value(xs) == delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 9, 1: 7}, size_modified: 2) { return "first" }
+            if delta_value(xs) == delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 9, 1: 7}) { return "later" }
+            return "wrong delta"
+        }
+        if modified(xs) { return "ok" }
+        return "quiet"
+    }
+}
+fn observed(d: i64) -> str {
+    let pair = capture(prices, d)
+    return report(pair.value, pair.error)
+}
+fn held(w: rolling_window<i64, 3, 1>) -> list<i64> {
+    when all_valid(w) { return w }
+}
+fn old(w: rolling_window<i64, 3, 1>) -> i64 {
+    when modified(w) {
+        let gone: result<i64, error> = removed_value(w)
+        if is_ok(gone) { return gone.value }
+    }
+}
+fn first(d: i64) -> list<i64> => held(capture(prices, d).value[0])
+fn other(d: i64) -> list<i64> => held(capture(prices, d).value[1])
+fn displaced(d: i64) -> i64 => old(capture(prices, d).value[0])
+
+test three_writes {
+    assert eval first([3, 2, 1, 4]) == [[4], [4, 6], [4, 6, 12], [6, 12, 3]]
+}
+test both_exits {
+    assert eval observed([0, 3, 0, 2, 0]) == ["first", "ok", "later", "ok", "later"]
+}
+test a_new_part_has_a_window_of_its_own {
+    assert eval first([3, 0, 2, 1, 0]) == [[4], [4, 9], [6], [6, 12], [6, 12, 9]]
+}
+test kept_sibling {
+    assert eval other([0, 3, 0, 2]) == [[7], [7], [7, 7], [7]]
+}
+test one_exit_per_arrival {
+    assert eval displaced([3, 2, 1, 4, 0]) == [_, _, _, 4, 6]
+}

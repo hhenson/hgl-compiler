@@ -75,12 +75,12 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and fixed lists (#5198), and `ref` results (#5263).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and lists (#5198, #5262), and `ref` results (#5263).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
-- Left: a write and then an invalidation wake a reader of a result with a growing list in it that was not valid (#2026). Unsupported output shapes follow TYPE-9.
+- Left: unsupported output shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -142,7 +142,9 @@ hgraph: partial
   A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
   Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
 - A `ref` result commits its last designation once. Restoring the live one held before wakes no follower (#5263).
-- Left: one net change across all writes of an output that is or holds a growing list or a window (TIME-7, #2026). Unsupported temporal shapes follow TYPE-9.
+- A list that grows commits its length and each position once, and a window in a part its last arrival (TIME-7, #5262).
+  Tests: `demo.cancelled_lists`, `demo.cancelled_windows`.
+- Left: unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 

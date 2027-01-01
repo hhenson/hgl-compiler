@@ -3,9 +3,9 @@
 //! candidate trials.
 
 use crate::body::terms::{
-    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Role,
+    Aggregate, CollectionMode, CoreName, Head, Input, Literal, Match, NameKey, Operand, Role,
 };
-use crate::body::{Term, TokenSite, Use, walk};
+use crate::body::{OwnerBody, Term, TokenSite, Use, WrittenForm, walk};
 pub(super) use crate::written_use::{OperandUses, Written};
 
 /// The parts of a slice as they are written, in brackets or in a call.
@@ -225,11 +225,23 @@ pub(super) fn same_operand(left: Written<'_>, right: Written<'_>) -> bool {
                 && left_inputs.iter().zip(right_inputs).all(|(a, b)| {
                     same_role(&a.role, &b.role)
                         && a.mode == b.mode
+                        && modifier(left.body(), a).map(|word| word.is_var())
+                            == modifier(right.body(), b).map(|word| word.is_var())
                         && same_operand(left.to(a.value), right.to(b.value))
                 })
         }
         _ => false,
     }
+}
+
+/// GEN-16g: the `var` or `const` written before the type that `input` gives
+/// a requirement. Such an argument has a node of its own, which starts with
+/// the word.
+pub(super) fn modifier<'b>(body: &'b OwnerBody, input: &Input) -> Option<&'b TokenSite> {
+    let origin = body.origin(input.at);
+    (origin.form == WrittenForm::ConstraintArg)
+        .then(|| origin.tokens.first().map(|(_, word)| word))
+        .flatten()
 }
 
 /// Count transparent grouping wrappers so `(T)` does not equal `T`.

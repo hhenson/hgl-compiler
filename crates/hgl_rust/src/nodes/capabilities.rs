@@ -143,14 +143,6 @@ impl Given<'_> {
 }
 
 impl Writer<'_> {
-    /// SOURCE-1. The capabilities of a source, none of which is written yet.
-    pub(super) fn refuse_injected(&mut self, node: &Node) {
-        for supplied in &node.injected {
-            let what = format!("the capability `{}`", self.bindings[supplied.local].name);
-            self.decline(supplied.at, what);
-        }
-    }
-
     /// What of the node's capabilities is not written, each where it stands.
     pub(super) fn refuse_capabilities(&mut self, node: &Node, instance: Option<&Instance>) {
         let program = self.lowered.program;
@@ -258,12 +250,17 @@ impl Writer<'_> {
     }
 
     /// What a hook has before its statements: the run, and what woke the node. That is read
-    /// once: a handler can ask for another wake or switch an input (TIME-9).
-    pub(super) fn run_entry(&self, node: &Node, edits: bool) -> String {
+    /// once: a handler can ask for another wake or switch an input (TIME-9). `context` names
+    /// the hook's `Cx`, which the edit of a result with parts borrows where `edits` is set.
+    pub(super) fn run_entry(&self, node: &Node, context: &str, edits: bool) -> String {
         if node.injected.is_empty() {
             return String::new();
         }
-        let run = if edits { "&temp2.aside()" } else { "&*temp2" };
+        let run = if edits {
+            format!("&{context}.aside()")
+        } else {
+            format!("&*{context}")
+        };
         let mut text = format!("            let {CONTEXT} = {run};\n");
         let Some((timer, local)) = node.timer.filter(|_| self.within == Within::Handler) else {
             return text;
@@ -300,7 +297,7 @@ impl Writer<'_> {
             let checks = self.start_checks(3);
             let hook = node.start.as_ref();
             let body = hook.map_or_else(String::new, |start| self.block(&start.code, 3));
-            let entry = self.run_entry(node, false);
+            let entry = self.run_entry(node, "temp2", false);
             let _ = write!(
                 text,
                 "        const STARTS: bool = true;
@@ -313,7 +310,7 @@ impl Writer<'_> {
         if let Some(stop) = &node.stop {
             self.within = Within::Stop;
             let body = self.block(&stop.code, 3);
-            let entry = self.run_entry(node, false);
+            let entry = self.run_entry(node, "temp2", false);
             let _ = write!(
                 text,
                 "        const STOPS: bool = true;

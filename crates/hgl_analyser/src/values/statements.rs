@@ -31,7 +31,7 @@ use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,
 };
-use crate::program::{Binding, DeclarationKind, Injectable, LocalKind, Program};
+use crate::program::{Binding, DeclarationKind, Injectable, LocalKind, OperatorRef, Program};
 use crate::program_tables::Entry;
 use crate::types::Type;
 use crate::{codes, error};
@@ -425,12 +425,24 @@ impl<'a> Typer<'a> {
             self.flow.record_return();
         }
         // A result known at all was checked as the body was read.
-        if !required(result) && required(&given.ty) && !self.modes.graph() {
+        if !required(result) && required(&given.ty) && self.returns_values() {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
         }
         Some(given.ty)
+    }
+
+    /// FN-7: whether each `return` of the body being read gives a value, as
+    /// value code's does. A direct call that a graph does not compose, in its
+    /// condition or a compile-time constant, is a `const fn` there too.
+    fn returns_values(&self) -> bool {
+        !self.modes.graph()
+            || !self.modes.type_query()
+                && self
+                    .anonymous_flow
+                    .as_ref()
+                    .is_some_and(|scope| scope.direct_only)
     }
 
     /// The expression a body ends in: what the function returns, when
@@ -675,7 +687,7 @@ impl<'a> Typer<'a> {
                 // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
                     && required(result)
-                    && !self.modes.graph()
+                    && self.returns_values()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {
                     let report = bare_return(at, result);
@@ -1157,6 +1169,59 @@ impl<'a> Typer<'a> {
                     })
     }
 
+    /// The options that `config`, a compound assignment with configuration,
+    /// gives, as [`Typer::symbol`] takes them (EXPR-18).
+    fn compound_options(
+        &mut self,
+        operator: BinaryOperator,
+        config: Option<&SourceUse>,
+        identity: Option<OperatorRef>,
+    ) -> (Vec<Given>, bool, bool) {
+        let Some(config) = config else {
+            return (Vec::new(), false, false);
+        };
+        // With no identity to ask there is nothing to read an option by.
+        let (entries, faulty) = match identity {
+            Some(identity) => self.configuration(operator.symbol(), config, identity),
+            None => (Vec::new(), true),
+        };
+        (entries, faulty, true)
+    }
+
+    /// EXPR-18, core's ASG-3 and ASG-7: a configured compound assignment of
+    /// an ordinary value has a candidate only for a symbol that gives the
+    /// type of the place. `.error` gives a `result`, so a place that holds
+    /// the plain type has none. `place` is that type, and absent for a
+    /// rebinding, which has the configuration of its symbol, and for one
+    /// with no configuration. Until core declares the compound identities
+    /// (hgl_core#187) the symbol's own candidate stands for theirs (#1051).
+    fn compound_result(
+        &mut self,
+        (operator, at): (BinaryOperator, Location),
+        (kind, result): (ExprKind, Type),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let Some(place) = place.filter(|place| whole(place) && whole(&result) && **place != result)
+        else {
+            return (kind, result);
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                format!(
+                    "no candidate of `{0}=` with this configuration takes a place of `{place}`: \
+                     `{0}` gives `{result}`",
+                    operator.symbol()
+                ),
+                "EXPR-18",
+            )
+            .with_note("a compound assignment gives the place what its type holds"),
+        );
+        (ExprKind::Unread, Type::Unknown)
+    }
+
     /// EXPR-3: "`let` is immutable; `var` may be assigned within the
     /// same category/type ... A compound assignment reads its existing
     /// target."
@@ -1173,7 +1238,7 @@ impl<'a> Typer<'a> {
         }
         // EXPR-15: the compound update shares its left input with the
         // store's place. Read that place once and take only the right input.
-        let (value, operator, operator_at) = if stored.site() == node.site()
+        let (value, operator, configured) = if stored.site() == node.site()
             && let Term::Apply {
                 head: Head::Identity(CoreName::Binary(op)),
                 ..
@@ -1184,9 +1249,11 @@ impl<'a> Typer<'a> {
             };
             let at = super::symbols::symbol_span(&stored)
                 .map_or(node.at(), |span| Location::new(self.env.file, span));
-            (value, Some(*op), at)
+            // EXPR-18: its configuration, where it has one.
+            let configured = stored.configured().then(|| stored.clone());
+            (value, Some(*op), (at, configured))
         } else {
-            (stored, None, node.at())
+            (stored, None, (node.at(), None))
         };
         if place.projection() {
             // SVC-49 item 1: `wire.status = link` of a served channel is
@@ -1196,8 +1263,9 @@ impl<'a> Typer<'a> {
             {
                 return status;
             }
-            return self.place_assignment(node, &place, &value, operator, operator_at);
+            return self.place_assignment(node, &place, &value, operator, configured);
         }
+        let (operator_at, config) = configured;
         // The name written: a `let` that holds an input is no `var` either.
         let local = place
             .is_name()
@@ -1351,11 +1419,14 @@ impl<'a> Typer<'a> {
                     left.clone()
                 };
                 let schema = schema.map(|read| Given::read(0, place.clone(), read));
+                // EXPR-18: "its configuration entries in written order,
+                // then its right operand".
+                let options = self.compound_options(operator, config.as_ref(), identity);
                 let right = self.right_operand(
                     value.clone(),
                     identity,
                     schema.as_ref(),
-                    &[],
+                    &options.0,
                     Some(expected),
                 );
                 // EXPR-3, EXPR-18: the right operand may have assigned
@@ -1379,8 +1450,15 @@ impl<'a> Typer<'a> {
                     (operator, operator_at),
                     identity,
                     (left, right),
-                    (Vec::new(), false, false),
+                    options,
                     Some(expected),
+                );
+                let rebinds = self.modes.graph()
+                    && self.flow.locals()[local].category != ValueCategory::Value;
+                let (kind, result) = self.compound_result(
+                    (operator, operator_at),
+                    (kind, result),
+                    config.as_ref().filter(|_| !rebinds).map(|_| expected),
                 );
                 // What the operator gives is given to the `var`, in the
                 // form the place takes (ERR-15).
@@ -1544,7 +1622,7 @@ impl<'a> Typer<'a> {
         place: &SourceUse,
         value: &SourceUse,
         operator: Option<BinaryOperator>,
-        operator_at: Location,
+        (operator_at, config): (Location, Option<SourceUse>),
     ) -> Stmt {
         // "place = IDENTIFIER, { index_suffix | member_suffix }": the
         // root is the name the chain begins with.
@@ -1783,15 +1861,28 @@ impl<'a> Typer<'a> {
                 // place is the left operand, and has been read.
                 let left = Given::read(0, place.clone(), target.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
-                let right =
-                    self.right_operand(value.clone(), identity, Some(&left), &[], Some(&target.ty));
+                let options = self.compound_options(operator, config.as_ref(), identity);
+                let right = self.right_operand(
+                    value.clone(),
+                    identity,
+                    Some(&left),
+                    &options.0,
+                    Some(&target.ty),
+                );
                 self.report_compound_site(identity, node.at(), operator_at);
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
                     identity,
                     (left, right),
-                    (Vec::new(), false, false),
+                    options,
                     Some(&target.ty),
+                );
+                let rebinds = self.modes.graph()
+                    && self.flow.locals()[local].category != ValueCategory::Value;
+                let (kind, result) = self.compound_result(
+                    (operator, operator_at),
+                    (kind, result),
+                    config.as_ref().filter(|_| !rebinds).map(|_| &target.ty),
                 );
                 let given = Expr {
                     kind,

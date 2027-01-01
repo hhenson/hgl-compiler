@@ -265,11 +265,15 @@ fn field(price: i64) -> Aged {
 fn entry(id: i64, price: i64) -> dict<i64, rolling_window<i64, 2us, 0us>> {
     inject out
     when { out[id] = price }
+    when modified(price) && price < 0 { invalidate(out[id]) }
+    when modified(id) && id < 0 { invalidate(out) }
 }
 ",
     );
     assert_eq!(said, [""; 0]);
     for part in [
+        "temp0.invalidate_timed_entry(",
+        "temp0.invalidate_timed(&mut self.temp6)",
         "{ temp0.expire(&mut self.temp6); if !(",
         "temp6: ::hgl_engine::Exits,",
         "{ Some(self.temp6.wakes()) }",

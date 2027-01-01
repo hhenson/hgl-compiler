@@ -1,9 +1,9 @@
 //! When values leave the windows in the entries of a dictionary (END-9): one wake serves
 //! them all, and each exit looks at the entries that it concerns alone.
 //!
-//! [`Exits`] has the next exit of each entry, by time. An entry is noted where a write
-//! changed it. One that left, lost its value or was written anew can have an older note: it
-//! is dropped when it comes first, as the entry then says another time.
+//! [`Exits`] has the next exit of each entry, by time, and no other: a write of an entry
+//! replaces its exit, and an entry that leaves or loses its value takes it along. So each
+//! write of such a dictionary has a form here, which is given the exits.
 
 use std::collections::BTreeSet;
 
@@ -13,7 +13,7 @@ use crate::composite::{EntryParts, InPlace};
 use crate::piece::{Fault, Place};
 use crate::stored::registered;
 use crate::table::reads::walked;
-use crate::views::{Out, Time};
+use crate::views::{NEVER, Out, Time};
 use crate::wakes::Wakes;
 
 /// The wake of a node that gives a dictionary with windows of a duration in its entries. It
@@ -23,10 +23,12 @@ pub struct Exits {
     pub(crate) wakes: Wakes,
     /// The time of an exit and the slot of its entry.
     due: BTreeSet<(Time, u32)>,
+    /// The time that is in `due` for each slot, or `NEVER`.
+    noted: Vec<Time>,
 }
 
 registered! {
-    [] Exits { Self { wakes, due } }
+    [] Exits { Self { wakes, due, noted } }
 }
 
 impl Exits {
@@ -43,6 +45,27 @@ impl Exits {
     /// Whether an exit is due in this evaluation.
     pub fn delivered(&self) -> bool {
         self.wakes.delivered()
+    }
+
+    /// Notes the next exit of the entry in a slot, in place of the one before.
+    fn set(&mut self, at: u32, next: Option<Time>) {
+        let slot = at as usize;
+        if self.noted.len() <= slot {
+            self.noted.resize(slot + 1, NEVER);
+        }
+        let before = std::mem::replace(&mut self.noted[slot], next.unwrap_or(NEVER));
+        if before != NEVER {
+            self.due.remove(&(before, at));
+        }
+        if let Some(next) = next {
+            self.due.insert((next, at));
+        }
+    }
+
+    /// Asks for a wake at the first exit.
+    fn wake(&mut self) {
+        let next = self.due.first().map(|&(time, _)| time);
+        self.wakes.exit_at(next);
     }
 }
 
@@ -66,7 +89,7 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
     ) -> Result<(), Fault> {
         self.change_entry(key.clone(), change, at)?;
         self.note(&key, exits);
-        self.exits(exits);
+        exits.wake();
         Ok(())
     }
 
@@ -78,12 +101,38 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         exits: &mut Exits,
     ) -> Result<(), Fault> {
         let keys: Vec<K> = delta.updated.iter().map(|(key, _)| key.clone()).collect();
+        // A key that leaves and comes back in one change has another slot.
+        let slots = self.stored().slots();
+        let left: Vec<u32> = (delta.removed.iter())
+            .filter_map(|key| slots.member(key))
+            .collect();
         self.change(delta, at)?;
+        for at in left {
+            exits.set(at, None);
+        }
         for key in &keys {
             self.note(key, exits);
         }
-        self.exits(exits);
+        exits.wake();
         Ok(())
+    }
+
+    /// The same of [`invalidate`](Out::invalidate): every entry goes.
+    pub fn invalidate_timed(&mut self, exits: &mut Exits) {
+        self.invalidate();
+        exits.due.clear();
+        exits.noted.clear();
+        exits.wake();
+    }
+
+    /// The same of [`invalidate_entry`](Self::invalidate_entry).
+    pub fn invalidate_timed_entry(&mut self, key: K, exits: &mut Exits) {
+        let at = self.stored().slots().member(&key);
+        self.invalidate_entry(key);
+        if let Some(at) = at {
+            exits.set(at, None);
+        }
+        exits.wake();
     }
 
     /// Takes what is too old out of the windows in its entries, before the body reads or
@@ -95,10 +144,8 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         while let Some(&(time, at)) = exits.due.first()
             && time <= now
         {
-            exits.due.pop_first();
-            if dict.exit_of(at) == Some(time) {
-                keys.push(dict.key(at));
-            }
+            exits.set(at, None);
+            keys.push(dict.key(at));
         }
         if !keys.is_empty() {
             let dict = self.edit();
@@ -110,28 +157,14 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
                 self.note(key, exits);
             }
         }
-        self.exits(exits);
-    }
-
-    /// Asks for a wake at the first exit that is still to come, also after entries left.
-    pub fn exits(&self, exits: &mut Exits) {
-        let dict = self.stored();
-        while let Some(&(time, at)) = exits.due.first()
-            && dict.exit_of(at) != Some(time)
-        {
-            exits.due.pop_first();
-        }
-        let next = exits.due.first().map(|&(time, _)| time);
-        exits.wakes.exit_at(next);
+        exits.wake();
     }
 
     /// Notes the next exit of the entry of `key`, which a write changed.
     fn note(&self, key: &K, exits: &mut Exits) {
         let dict = self.stored();
-        if let Some(at) = dict.slots().member(key)
-            && let Some(time) = dict.exit_of(at)
-        {
-            exits.due.insert((time, at));
+        if let Some(at) = dict.slots().member(key) {
+            exits.set(at, dict.exit_of(at));
         }
     }
 }
@@ -141,7 +174,7 @@ mod tests {
     use super::*;
     use crate::composite::{Moved, Rolled};
     use crate::memory::Stamped;
-    use crate::views::{Evaluation, In, NEVER};
+    use crate::views::{Evaluation, In};
     use crate::window::TimeWindow;
 
     const AT: Place = Place {
@@ -165,7 +198,7 @@ mod tests {
         (place, exits)
     }
 
-    /// END-9. Each wake changes one entry of many, and looks at no other but the next.
+    /// END-9. Each wake changes one entry of many, and looks at no other.
     #[test]
     fn an_exit_looks_at_its_own_entry() {
         const COUNT: i64 = 64;
@@ -180,7 +213,7 @@ mod tests {
         }
         assert_eq!(exits.wakes.pending, NEVER);
         let visits = crate::trial::counts().walked;
-        assert!(visits <= 4 * COUNT as usize, "{visits} visits");
+        assert!(visits <= 2 * COUNT as usize, "{visits} visits");
     }
 
     /// END-9, END-11. An entry that left or lost its value wakes the node no more, and one
@@ -188,22 +221,57 @@ mod tests {
     #[test]
     fn an_entry_takes_its_exit_with_it() {
         let (mut place, mut exits) = staggered(3);
+        let removes = |key| DictDelta {
+            updated: Vec::new(),
+            removed: vec![key],
+        };
         let mut out = Evaluation::new(&mut place, 4);
-        out.remove(1);
-        out.exits(&mut exits);
+        out.change_timed(removes(1), AT, &mut exits).unwrap();
         assert_eq!(exits.wakes.pending, 103);
-        out.invalidate_entry(2);
-        out.exits(&mut exits);
+        out.invalidate_timed_entry(2, &mut exits);
         assert_eq!(exits.wakes.pending, 104);
         drop(out);
         let mut out = Evaluation::new(&mut place, 5);
-        let updated = vec![(1, Moved::Given(7)), (3, Moved::Given(8))];
-        let removed = Vec::new();
-        out.change_timed(DictDelta { updated, removed }, AT, &mut exits)
-            .unwrap();
+        let delta = DictDelta {
+            updated: vec![(1, Moved::Given(7)), (3, Moved::Given(8))],
+            removed: Vec::new(),
+        };
+        out.change_timed(delta, AT, &mut exits).unwrap();
         assert_eq!(exits.wakes.pending, 104);
-        out.remove(3);
-        out.exits(&mut exits);
+        out.change_timed(removes(3), AT, &mut exits).unwrap();
         assert_eq!(exits.wakes.pending, 106);
+        out.invalidate_timed(&mut exits);
+        assert_eq!(exits.wakes.pending, NEVER);
+        assert!(exits.due.is_empty());
+    }
+
+    /// END-9, END-11. An entry that comes and goes before another one's exit leaves nothing
+    /// behind, whether it loses its value or its key. That exit looks at its own entry.
+    #[test]
+    fn a_superseded_exit_is_not_kept() {
+        for invalidates in [false, true] {
+            let (mut place, mut exits) = staggered(1);
+            for now in 2..=101 {
+                let mut out = Evaluation::new(&mut place, now);
+                out.expire(&mut exits);
+                if now % 2 == 0 {
+                    out.change_timed_entry(2, Moved::Given(now), AT, &mut exits)
+                        .unwrap();
+                } else if invalidates {
+                    out.invalidate_timed_entry(2, &mut exits);
+                } else {
+                    let (updated, removed) = (Vec::new(), vec![2]);
+                    out.change_timed(DictDelta { updated, removed }, AT, &mut exits)
+                        .unwrap();
+                }
+                assert!(exits.due.len() <= 2);
+                assert_eq!(exits.wakes.pending, 102);
+            }
+            assert_eq!(exits.due.len(), 1);
+            crate::trial::counts();
+            Evaluation::new(&mut place, 102).expire(&mut exits);
+            assert!(crate::trial::counts().walked <= 2);
+            assert!(exits.due.is_empty());
+        }
     }
 }
