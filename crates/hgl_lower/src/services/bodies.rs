@@ -862,7 +862,7 @@ impl<'a, 't> Walk<'a, 't> {
             self.nodes(alone, None);
             let found = std::mem::replace(&mut self.returning, around);
             // CTRL-5, CTRL-6: a selected arm can end the enclosing block.
-            if crate::graphs::always_returns(program, alone) {
+            if crate::graphs::always_returns(alone) {
                 return;
             }
             if let Some(child) = found.filter(|_| nested_return(program, alone)) {
