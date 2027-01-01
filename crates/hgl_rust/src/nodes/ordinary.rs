@@ -87,21 +87,10 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        // EXPR-9. Index immutable parameters on demand. The entries stay in
-        // iteration order, and collecting positions retains the last value.
-        let lookup = if let ValueKind::Read(local) = of.of.kind
-            && self.dictionaries.contains(&local)
-            && !key.changes
-            && !matches!(*held, Repr::Scalar("f64"))
-        {
-            self.indexed.insert(local);
-            format!(
-                "positions_{local}.get_or_init(|| temp3.iter().enumerate()\
-                 .map(|(i, entry)| (&entry.0, i)).collect::<::std::collections::HashMap<_, _>>())\
-                 .get(&temp4).map(|&i| temp3[i].1.clone())"
-            )
+        let lookup = if self.property_place(&of.of).is_some() && !key.changes {
+            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
         } else {
-            "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned()
+            format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
         };
         let key = self.fitted(key, Some(&*held), depth);
         let found = self.take(lookup, "value.missing_key", value.at);

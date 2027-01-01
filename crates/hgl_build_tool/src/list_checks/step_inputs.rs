@@ -378,7 +378,10 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
         .filter(|path| path.starts_with("runtime/rust/"))
         .collect();
     assert!(!excluded.is_empty());
+    let changed = Filter::new(&step(&tests, "test-changed")["paths"]);
     for path in &excluded {
+        // An engine test that starts no gate still runs when it changes (#5418).
+        assert!(changed.has(path), "{path} does not start test-changed");
         assert!(
             path.starts_with("runtime/rust/tests/")
                 && !path.starts_with("runtime/rust/tests/baseline/")
