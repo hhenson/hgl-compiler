@@ -10,8 +10,8 @@
 //! In a pass the name is a constant. A body that reads it only as an ordinary
 //! value is the same in every pass, and stays one loop, which the target
 //! unrolls. A body that uses it where a constant decides something, a tuple's
-//! index, a generic argument, a `switch` label or the condition of an `if`,
-//! is read once for each pass by [`super::control`]. Where a bound names a
+//! index, a generic argument, a type's size, a `switch` label or the condition
+//! of an `if`, is read once for each pass by [`super::control`]. Where a bound names a
 //! generic value parameter, the passes are each instance's (GEN-7j).
 
 use hgl_diagnostics::{Category, Location};
@@ -23,7 +23,10 @@ use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
     Use,
-    terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Role, Term},
+    terms::{
+        CollectionMode, CoreName, Head, Match, Operand, Predicate, Primitive, ReadMode, Role, Term,
+        TypeConstructor,
+    },
     walk,
 };
 use crate::hir::{Expr, LocalId, PackKey, ValueCategory};
@@ -329,6 +332,13 @@ impl Typer<'_> {
                 }
             }
             Term::Apply { head, inputs } => {
+                // TYPE-10, TYPE-11: the sizes of a type, wherever it is written.
+                let sized = matches!(
+                    head,
+                    Head::Primitive(Primitive::Type(
+                        TypeConstructor::List | TypeConstructor::RollingWindow
+                    ))
+                );
                 if inputs.iter().any(|input| {
                     let generic = match &input.role {
                         Role::Generic => true,
@@ -337,7 +347,8 @@ impl Typer<'_> {
                         }
                         _ => false,
                     };
-                    generic && uses(&part.to(input.value))
+                    let size = sized && input.mode != ReadMode::Type;
+                    (generic || size) && uses(&part.to(input.value))
                 }) {
                     return true;
                 }
