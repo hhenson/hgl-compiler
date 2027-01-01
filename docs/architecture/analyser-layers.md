@@ -88,7 +88,8 @@ reason = "R3: ..."
 
 A door's uses keep their row and stay in every total but one:
 `largest_cycle_without_doors` leaves them out, so it shows what moving code can
-still fix. A dependency is left out only when all its uses are doors' calls. The
+still fix. A dependency is left out only when all its uses are doors' calls. A function
+given by name is a use and no call, so no door covers it. The
 guard fails where a door's call is no longer made, is made more often, or does
 not go to a higher layer; the same call from another function is no door. A new
 door, or a new use of one, needs the architect. `check-analyser-layers` also

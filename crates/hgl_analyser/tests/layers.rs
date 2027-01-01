@@ -218,7 +218,8 @@ fn the_analyser_matches_its_layer_table() {
 fn every_upward_use_is_the_call_of_a_door() {
     let (report, text) = real();
     let doors = Table::parse(&text).expect("the table").doors;
-    // The test above holds each door to its exact number of calls.
+    // The test above holds each door to its exact number of calls, and a function given
+    // by name is no call.
     assert_eq!(
         report.found.exceptions.values().sum::<u64>(),
         doors.iter().map(|door| door.uses).sum::<u64>(),
@@ -446,6 +447,30 @@ fn a_door_does_not_hide_another_use_of_the_same_unit() {
         "top",
     );
     assert_eq!(problems(&files, &table), Vec::<String>::new());
+}
+
+/// A function given by name is a use the door does not cover: alone it leaves the door
+/// without its call, and beside the call it keeps the units in a cycle.
+#[test]
+fn a_door_does_not_cover_a_function_given_by_name() {
+    let given = cycle_sources("pub fn up() {\n    let _later = crate::high::top;\n}\n");
+    let cycle = [("largest_cycle", 2)];
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &cycle),
+        "up",
+        "top",
+    );
+    let found = problems(&given, &table);
+    assert!(has(&found, "no such call"), "{found:?}");
+    let both = cycle_sources(
+        "pub fn up() {\n    let _later = crate::high::top;\n    crate::high::top();\n}\n",
+    );
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 2)], &cycle),
+        "up",
+        "top",
+    );
+    assert_eq!(problems(&both, &table), Vec::<String>::new());
 }
 
 #[test]

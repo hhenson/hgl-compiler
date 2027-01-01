@@ -36,7 +36,6 @@ const STD_METHODS: &[&str] = &[
     "iter",
     "iter_mut",
     "into_iter",
-    "into_keys",
     "clone",
     "contains",
     "contains_key",
@@ -266,6 +265,9 @@ pub(crate) struct Facts {
     /// matched with. The function is named as [`super::measure::called`] names one, and is
     /// empty for a use outside every function.
     pub(crate) named: BTreeMap<(usize, String, DefId), u64>,
+    /// Those of `named` that call the definition: a function given by name is a use and
+    /// no call, so no door covers it.
+    pub(crate) calls: BTreeMap<(usize, String, DefId), u64>,
     /// For each type, what writes one of its fields, as [`Crate::writer_of`] names it.
     pub(crate) writers: BTreeMap<DefId, BTreeSet<String>>,
     /// Method calls on a value of unknown type that several units could define: not counted.
@@ -369,6 +371,12 @@ impl<'c, 'a> Walker<'c, 'a> {
         }
     }
 
+    /// Records that this unit calls `to`, whose use [`Self::used`] records.
+    fn called(&mut self, to: DefId) {
+        let call = (self.unit(), self.function.clone(), to);
+        *self.facts.calls.entry(call).or_default() += 1;
+    }
+
     fn local(&self, name: &str) -> Option<&Ty> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
@@ -439,6 +447,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             Ty::Def(t) => match self.cx.methods.get(&(*t, name.to_string())) {
                 Some(&m) => {
                     self.used(m);
+                    self.called(m);
                     self.cx.defs[m].ret.clone()
                 }
                 None if matches!(
@@ -472,6 +481,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             return Ty::Unknown;
         }
         self.used(first);
+        self.called(first);
         if found.len() == 1 {
             self.cx.defs[first].ret.clone()
         } else {
@@ -503,7 +513,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             Expr::Path(p) if p.qself.is_none() => self.infer_path(p),
             Expr::Path(p) => {
                 let q = p.qself.as_ref().expect("a qualified path");
-                self.qualified(q, &p.path);
+                self.qualified(q, &p.path, false);
                 Ty::Unknown
             }
             Expr::Field(f) => self.infer_field(f, write),
@@ -713,6 +723,7 @@ impl<'c, 'a> Walker<'c, 'a> {
                 if segs.len() == 1 && self.local(&segs[0]).is_some() {
                     // A local closure.
                 } else if let Res::Def(d) = self.record_path(&segs) {
+                    self.called(d);
                     ret = match self.cx.defs[d].kind {
                         Kind::Fn | Kind::Method => self.cx.defs[d].ret.clone(),
                         Kind::Struct | Kind::Enum => Ty::Def(d),
@@ -728,7 +739,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
             Expr::Path(p) => {
                 let q = p.qself.as_ref().expect("a qualified path");
-                ret = self.qualified(q, &p.path);
+                ret = self.qualified(q, &p.path, true);
             }
             other => {
                 self.infer(other, false);
@@ -792,8 +803,9 @@ impl<'c, 'a> Walker<'c, 'a> {
     }
 
     /// A path with a written type, `<Ty>::item` or `<Ty as Trait>::item`: a use of the
-    /// trait's path, and of the method or constant the type's impl defines.
-    fn qualified(&mut self, q: &syn::QSelf, path: &syn::Path) -> Ty {
+    /// trait's path, and of the method or constant the type's impl defines. `call` says
+    /// that the item is called.
+    fn qualified(&mut self, q: &syn::QSelf, path: &syn::Path, call: bool) -> Ty {
         self.visit_type(&q.ty);
         let segs = segments(path);
         let (trait_part, item) = segs.split_at(q.position.min(segs.len()));
@@ -813,6 +825,9 @@ impl<'c, 'a> Walker<'c, 'a> {
             Ty::Def(d) => match self.cx.methods.get(&(*d, name.clone())) {
                 Some(&m) => {
                     self.used(m);
+                    if call {
+                        self.called(m);
+                    }
                     self.cx.defs[m].ret.clone()
                 }
                 None => Ty::Unknown,

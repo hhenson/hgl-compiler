@@ -120,7 +120,7 @@ fn without_doors(
     let mut uses = facts.uses.clone();
     for door in doors {
         let mut calls = 0;
-        for ((from, function, def), &n) in &facts.named {
+        for ((from, function, def), &n) in &facts.calls {
             let to = krate.modules[krate.defs[*def].module].unit;
             if krate.units[*from] == door.from
                 && *function == door.function
@@ -129,7 +129,7 @@ fn without_doors(
                 && called(krate, *def) == door.call
             {
                 calls += n;
-                *uses.get_mut(&(*from, to)).expect("a named use is a use") -= n;
+                *uses.get_mut(&(*from, to)).expect("a call is a use") -= n;
             }
         }
         if calls == 0 {
