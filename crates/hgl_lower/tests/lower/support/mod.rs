@@ -6,7 +6,9 @@
 
 use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Expr, Stmt};
-use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, analyse};
+use hgl_analyser::{
+    CORE_FILES, Detail, Kept, Module, ParsedFile, Program, Signature, analyse_with,
+};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
@@ -36,6 +38,9 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     analysed_with(files, true)
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// [`analysed`], with core only where `core` says so.
 pub(crate) fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
@@ -63,7 +68,7 @@ pub(crate) fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, P
         supply_core(&mut sources, &mut diagnostics)
     };
     parsed.extend(supplied.expect("core fits in the map"));
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
         "{}",

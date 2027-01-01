@@ -22,6 +22,7 @@
 //! and callable heads so a new core declaration does not renumber them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 use hgl_analyser::Detail;
 use hgl_diagnostics::Diagnostics;
