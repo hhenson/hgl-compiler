@@ -3120,7 +3120,20 @@ pub(super) fn packed_value_pattern(
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
 ) -> Type {
+    let (ty, undecided) = with_decided_packs(pattern, generics, packs);
+    if undecided { Type::Unknown } else { ty }
+}
+
+/// GEN-10, GEN-13: `pattern` with each pack that the call has decided
+/// expanded, and whether it names one that is still undecided, which stays
+/// as it is written.
+pub(super) fn with_decided_packs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+) -> (Type, bool) {
     let mut sequences = Vec::new();
+    let mut undecided = false;
     for (index, generic) in generics.iter().enumerate() {
         let at = generic.at;
         if !matches!(generic.kind, GenericKind::Pack { .. })
@@ -3137,15 +3150,17 @@ pub(super) fn packed_value_pattern(
                 && !pack.infer_from_arguments
                 && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
         }) else {
-            return Type::Unknown;
+            undecided = true;
+            continue;
         };
         sequences.push((at, pack.types.clone()));
     }
-    if sequences.is_empty() {
+    let ty = if sequences.is_empty() {
         pattern.clone()
     } else {
         with_written_packs(pattern, &[], &sequences)
-    }
+    };
+    (ty, undecided)
 }
 
 /// A `ty` with the arguments of `map` in place, and each

@@ -7,7 +7,7 @@ use crate::constant::{Refused, Typed};
 use crate::hir::UnaryOperator;
 use crate::services::placed_value_patterns;
 use crate::values::dependent_packs::given_generic;
-use crate::values::shared_packs::packed_value_pattern;
+use crate::values::shared_packs::{packed_value_pattern, with_decided_packs};
 use crate::values::unification::{binding_pattern, result_match};
 
 /// The type of `generic`, a parameter that nothing in its signature gives
@@ -36,6 +36,22 @@ fn written_value_patterns(program: &Program, signature: &Signature, slot: usize)
 /// (ERR-9).
 fn has_unknown(ty: &Type) -> bool {
     ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+}
+
+/// ERR-9: whether a part of the place `declared` was reported: a part that is
+/// declared, or one that the call gives it by a generic argument or an entry
+/// of a pack. A pack still undecided has reported nothing.
+fn place_reported(
+    declared: &Type,
+    generics: &[GenericParameter],
+    packs: &[hir::TypePackArgument],
+    found: &[Option<Argument>],
+) -> bool {
+    has_unknown(&with_decided_packs(declared, generics, packs).0)
+        || generics.iter().zip(found).any(|(generic, given)| {
+            matches!(given, Some(Argument::Type(given)) if has_unknown(given))
+                && mentions(declared, &[generic.at])
+        })
 }
 
 impl<'a> Typer<'a> {
@@ -349,18 +365,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let reported = self.results.diagnostics.len();
-            // ERR-9: a place with a reported part, declared or given by the
-            // call, is not one still to be inferred.
-            let place_reported = |ty: &Type| {
-                has_unknown(ty)
-                    || generics.iter().zip(&*found).any(|(generic, given)| {
-                        matches!(given, Some(Argument::Type(given)) if has_unknown(given))
-                            && mentions(ty, &[generic.at])
-                    })
-            };
             let context = if whole(&expected) {
                 &expected
-            } else if place_reported(&declared[chosen.unwrap_or(0)]) {
+            } else if place_reported(&declared[chosen.unwrap_or(0)], generics, packs, found) {
                 &Type::Unknown
             } else {
                 &Type::Hole
@@ -765,7 +772,8 @@ thread_local! {
 /// GEN-8, GEN-13, GEN-13b, ERR-9: a call reads a value, written by position
 /// or by name, at a hole where its parameter has no type and nothing was
 /// reported of it. It reads one at an unknown type where the declared type, a
-/// part of it, or the parameter's kind was reported.
+/// part of it, the parameter's kind, or an entry of a pack it spreads was
+/// reported.
 #[test]
 fn a_written_value_is_read_at_a_hole_unless_its_parameter_was_reported() {
     let (reports, places) = crate::tests::analyse_with_core(
@@ -777,6 +785,7 @@ const fn clash<Clash>(x: Clash) -> list<i64, Clash> => [1]
 const fn given<Given>() -> i64 requires Given == 1 => 1
 const fn kept<const Kept: i64>() -> i64 => 1
 const fn partly<const Partly: list<Missing>>() -> i64 => 1
+const fn spread<const Spread: tuple<...Ts>, ...Ts>(xs: ...Ts) -> i64 => 1
 const fn a() -> i64 => open<1>()
 const fn b() -> i64 => stated<1>()
 const fn c() -> i64 => typed<1>()
@@ -785,6 +794,7 @@ const fn e() -> list<i64, 1> => clash<1>(1)
 const fn f() -> i64 => given(Given: 1)
 const fn g() -> i64 => kept(Kept: 1)
 const fn h() -> i64 => partly(Partly: [1])
+const fn i(x: Missing) -> i64 => spread(1, x, Spread: (1, 2))
 ",
         || WRITTEN_VALUE_PLACES.with_borrow_mut(Vec::clear),
         || WRITTEN_VALUE_PLACES.take(),
@@ -801,6 +811,7 @@ const fn h() -> i64 => partly(Partly: [1])
         ("Given", Type::Hole),
         ("Kept", Type::Scalar(Scalar::I64)),
         ("Partly", Type::Unknown),
+        ("Spread", Type::Unknown),
     ] {
         let read: Vec<_> = (places.iter())
             .filter(|(parameter, _)| parameter == name)
@@ -808,5 +819,52 @@ const fn h() -> i64 => partly(Partly: [1])
             .collect();
         assert!(!read.is_empty(), "`{name}` is read: {places:?}");
         assert!(read.iter().all(|ty| **ty == expected), "{name}: {read:?}");
+    }
+}
+
+/// GEN-10, ERR-9: an unknown entry of a pack that the place spreads was
+/// reported. A pack still undecided, and one the place does not name, say
+/// nothing of it.
+#[test]
+fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
+    use hgl_source::{SourceMap, Span};
+    let file = SourceMap::new().add("m.hgl", "Ts Us").unwrap();
+    let generics = [("Ts", 0), ("Us", 3)].map(|(name, start)| GenericParameter {
+        name: name.into(),
+        at: Location::new(file, Span::new(start, start + 2)),
+        kind: GenericKind::Pack {
+            minimum: 0,
+            maximum: None,
+        },
+        inferred_list_size: false,
+        stated_types: None,
+        result_only: false,
+        keyed_by_name: false,
+    });
+    let spread = |generic: &GenericParameter| Type::Parameter {
+        name: generic.name.as_str().into(),
+        at: generic.at,
+    };
+    let first = Type::Tuple(vec![spread(&generics[0])]);
+    let both = Type::Tuple(generics.iter().map(spread).collect());
+    let whole_entry = Type::Scalar(Scalar::I64);
+    let reported = hir::TypePackArgument::positional(0, vec![whole_entry.clone(), Type::Unknown]);
+    let known = hir::TypePackArgument::positional(0, vec![whole_entry]);
+    let other = hir::TypePackArgument::positional(1, vec![Type::Unknown]);
+    let pending = hir::TypePackArgument {
+        infer_from_arguments: true,
+        ..reported.clone()
+    };
+    for (place, packs, expected) in [
+        (&first, vec![reported.clone()], true),
+        (&both, vec![reported], true),
+        (&first, vec![known.clone()], false),
+        (&both, vec![known.clone()], false),
+        (&first, vec![known, other], false),
+        (&first, vec![pending], false),
+        (&first, Vec::new(), false),
+    ] {
+        let read = place_reported(place, &generics, &packs, &[None, None]);
+        assert_eq!(read, expected, "{place:?} of {packs:?}");
     }
 }
