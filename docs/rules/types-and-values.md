@@ -1073,7 +1073,8 @@ hgl-rust: partial
   `size_modified` (`table::endpoint::positions`, #5192).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
-  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
+  whole a part that lost its last value (#5667). A trace takes parts away too, and its record names them
   (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
   of `size_modified`, a change of a dictionary of anything else, and one of a list that

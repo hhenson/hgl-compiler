@@ -1428,13 +1428,13 @@ fn late_graph_callback_decides_size() {
 }
 
 /// EXPR-9: check the inferred column types as well as acceptance.
-fn assert_dictionary(body: &Body, entries: &str, expected: &str) {
-    let dictionary = body
+fn assert_collection(body: &Body, entries: &str, expected: &str) {
+    let collection = body
         .locals
         .iter()
         .find(|local| local.name == "d")
         .expect("local d");
-    assert_eq!(dictionary.ty.to_string(), expected, "{entries}");
+    assert_eq!(collection.ty.to_string(), expected, "{entries}");
 }
 
 /// EXPR-9, TYPE-14: a whole sibling supplies a nested null's place
@@ -1459,7 +1459,7 @@ fn late_graph_dictionary_tuple_context() {
                       return chosen"
             ),
         );
-        assert_dictionary(
+        assert_collection(
             &settled_graph(&checked),
             entries,
             "dict<i64, tuple<i64, i64?>>",
@@ -1482,7 +1482,7 @@ fn direct_dictionary_tuple_context() {
         assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
         let direct = body(&checked, "direct");
         assert_settled(direct, entries);
-        assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+        assert_collection(direct, entries, "dict<i64, tuple<i64, i64?>>");
     }
 }
 
@@ -1540,7 +1540,7 @@ fn late_graph_dictionary_call_context() {
             "i64",
             &format!("let d = {{{entries}}}\nreturn 0"),
         );
-        assert_dictionary(&settled_graph(&checked), entries, result);
+        assert_collection(&settled_graph(&checked), entries, result);
     }
 }
 
@@ -1555,7 +1555,7 @@ fn late_graph_dictionary_pending_null() {
         "i64",
         &format!("let x = {{1: 1.5, 2: null}}\nlet d = {{{entries}}}\nreturn 0"),
     );
-    assert_dictionary(
+    assert_collection(
         &settled_graph(&checked),
         entries,
         "dict<i64, tuple<f64, dict<i64, f64?>>>",
@@ -1811,6 +1811,7 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
 /// The struct of two fields and the calls that the cases below read.
 const PLACES: &str = "\
 const fn lost<V, W>(a: V) -> W? => null
+const fn no_entries<W>() -> list<W> => []
 struct Two<V> {
     first: V
     second: V
@@ -1887,31 +1888,80 @@ fn a_late_place_decides_open_results_and_disagreeing_branches() {
     }
 }
 
-/// GEN-8, EXPR-9 (#4693): an open result cannot be its own witness.
+/// GEN-8, EXPR-9 (#4693, #5295): an open result cannot be its own witness. The
+/// set holds a call that is never null: a nullable element is a fault of its
+/// own, whatever its type is (TYPE-14).
 #[test]
-fn a_dictionary_without_a_result_witness_reports_the_missing_type() {
-    for checked in both_readings(&[("1.5", "let d = {1: lost(1)}")]) {
-        assert_unresolved(&checked, "W");
+fn a_collection_without_a_result_witness_reports_the_missing_type() {
+    for entries in ["{1: lost(1)}", "[lost(1)]", "{no_entries(),}"] {
+        for checked in both_readings(&[("1.5", &format!("let d = {entries}"))]) {
+            assert_unresolved(&checked, "W");
+        }
     }
 }
 
-/// EXPR-9, TYPE-14 (#4693): the open result's question mark belongs
-/// to the call. Only an actual null here makes the column nullable.
+/// EXPR-9, TYPE-14 (#4693, #5295): the open result's question mark belongs
+/// to the call. Only an actual null here makes the collection nullable. In
+/// composition a connection among the entries fixes the length of a list.
 #[test]
-fn an_open_result_does_not_make_the_dictionary_nullable() {
-    for (entries, expected) in [
-        ("1: chosen, 2: lost(1)", "dict<i64, f64>"),
-        ("1: lost(1), 2: chosen", "dict<i64, f64>"),
-        ("1: lost(1), 2: chosen, 3: null", "dict<i64, f64?>"),
+fn an_open_result_does_not_make_the_collection_nullable() {
+    let pairs = "list<tuple<i64, f64>>";
+    for (chosen, entries, now, late) in [
+        ("1.5", "{1: chosen, 2: lost(1)}", "dict<i64, f64>", None),
+        ("1.5", "{1: lost(1), 2: chosen}", "dict<i64, f64>", None),
+        (
+            "1.5",
+            "{1: lost(1), 2: chosen, 3: null}",
+            "dict<i64, f64?>",
+            None,
+        ),
+        (
+            "1.5",
+            "[chosen, lost(1)]",
+            "list<f64>",
+            Some("list<f64, 2>"),
+        ),
+        (
+            "1.5",
+            "[lost(1), chosen]",
+            "list<f64>",
+            Some("list<f64, 2>"),
+        ),
+        (
+            "1.5",
+            "[lost(1), chosen, null]",
+            "list<f64?>",
+            Some("list<f64?, 3>"),
+        ),
+        ("1", "{lost(1), chosen}", "set<i64>", None),
+        // The call is in an entry that takes its type from its place whole.
+        (
+            "1.5",
+            "[(1, lost(1)), (2, chosen)]",
+            pairs,
+            Some("list<tuple<i64, f64>, 2>"),
+        ),
+        (
+            "1.5",
+            "[(2, chosen), (1, lost(1))]",
+            pairs,
+            Some("list<tuple<i64, f64>, 2>"),
+        ),
+        (
+            "1.5",
+            "[[lost(1)], [chosen]]",
+            "list<list<f64>>",
+            Some("list<list<f64, 1>, 2>"),
+        ),
     ] {
-        let statements = format!("let d = {{{entries}}}");
-        let [direct, graph] = both_readings(&[("1.5", &statements)]);
+        let statements = format!("let d = {entries}");
+        let [direct, graph] = both_readings(&[(chosen, &statements)]);
         for checked in [&direct, &graph] {
             assert_eq!(checked.summary(), NONE, "{entries}\n{}", checked.report);
         }
-        assert_dictionary(body(&direct, "direct_0"), entries, expected);
+        assert_collection(body(&direct, "direct_0"), entries, now);
         let instance = instance_called_by(&graph, body(&graph, "run_0"));
-        assert_dictionary(&instance, entries, expected);
+        assert_collection(&instance, entries, late.unwrap_or(now));
         assert_settled(&instance, entries);
     }
 }
@@ -2270,7 +2320,7 @@ fn a_nested_column_decides_the_calls_inside_its_entries() {
         }
         let instance = instance_called_by(&graph, body(&graph, "run_0"));
         for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
-            assert_dictionary(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
+            assert_collection(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
             let mut calls = super::called(checked, read);
             calls.retain(|call| call.starts_with("mk(") || call.starts_with("id("));
             calls.sort();
