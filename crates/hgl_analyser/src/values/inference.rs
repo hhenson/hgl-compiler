@@ -1374,6 +1374,15 @@ impl<'a> Typer<'a> {
                                     self.results
                                         .diagnostics
                                         .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                } else if crate::constant::unselected(&read.value) {
+                                    // GEN-8c, OPS-12: core's order would be
+                                    // a guess.
+                                    faulty = true;
+                                    let place = format!("`{}`", generic.name);
+                                    let why = crate::constant::Refused::NoConstant(
+                                        "this compiler does not work out the `compare_` it selects",
+                                    );
+                                    self.results.diagnostics.emit(why.report(*at, &place));
                                 }
                                 let value = match (sources[position], &generic.kind) {
                                     (Some(node), GenericKind::Value(expected)) => self
