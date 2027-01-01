@@ -30,6 +30,7 @@ mod maps;
 mod nodes;
 mod ordinary;
 mod reductions;
+mod references;
 mod shapes;
 mod signals;
 mod sinks;

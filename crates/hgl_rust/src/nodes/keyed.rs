@@ -17,7 +17,7 @@ use hgl_lower::nodes::Role;
 
 use super::moves::Written;
 use super::repr::Repr;
-use super::{CLEARED, Writer, indent};
+use super::{CLEARED, FOLLOWS, Writer, indent};
 use crate::collections::{Keyed, PATH, hashed};
 use crate::program::place;
 
@@ -298,7 +298,13 @@ impl Writer<'_> {
             }
             // END-4. The engine bars no later write of a whole value: the node does.
             Collection::Invalidate(None) if self.clears => {
-                format!("{{ {CLEARED}.set(true); temp0.invalidate() }}")
+                // FN-16. A result that is cleared follows nothing.
+                let left = if self.keeps_path() {
+                    format!("self.{FOLLOWS} = 0; ")
+                } else {
+                    String::new()
+                };
+                format!("{{ {CLEARED}.set(true); {left}temp0.invalidate() }}")
             }
             Collection::Invalidate(None) => {
                 self.missing(value.at, "an `invalidate` of this result here")
