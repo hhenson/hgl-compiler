@@ -132,7 +132,7 @@ std::size_t match_size(const hgraph::TSOutputView& target, const hgraph::TSInput
     if (size != held && source.schema()->is_unbounded_tsl()) {
         detail::withdraw_tail(target, size);
         if (size > held) {
-            target.as_list().resize(size);
+            detail::resize_keeping(target, size);
         }
     }
     return size;
@@ -686,7 +686,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
             const auto size = source.data_view().indexed_child_count();
             if (schema->is_unbounded_tsl()) {
                 detail::withdraw_tail(target, size);
-                target.as_list().resize(size);
+                detail::resize_keeping(target, size);
             }
             for (std::size_t i = 0; i < size; ++i) {
                 const auto child = source.indexed_child_at(i);
@@ -772,7 +772,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         const auto size = source.data_view().indexed_child_count();
         if (target.schema()->is_unbounded_tsl() && size != target.data_view().indexed_child_count()) {
             detail::withdraw_tail(target, size);
-            target.as_list().resize(size);
+            detail::resize_keeping(target, size);
         }
         for (std::size_t i = 0; i < size; ++i) {
             const auto child = source.indexed_child_at(i);

@@ -367,7 +367,7 @@ selects its own candidate for it, `i64`'s or `f64`'s ([GEN-7][generics]):
 export const fn at_least<T>(value: T, least: T) -> T
     requires T in {i64, f64}
     expect value >= least raises "order.minimum"
-=> value
+    => value
 
 /** An order's size and price, each at least the desk's minimum: a round lot of 100 and 0.5. */
 export const fn ticket(order: Order) -> str =>
@@ -418,7 +418,7 @@ const fn valid_sizes(book: dict<str, i64>) -> bool {
 
 const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
     expect valid_sizes(book) raises "order.lot"
-=> book[instrument]
+    => book[instrument]
 
 # expect-error(constraint, "order.lot")
 const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
@@ -439,6 +439,7 @@ export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
 
 # CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
 const ONE_CHECK: bool = true &&{lenient: true} false
+
 const fn decision(passed: bool) -> str {
     switch passed {
         case ONE_CHECK: return "accept"
@@ -557,15 +558,18 @@ export fn largest_accepted(first: atomic<Order>, second: atomic<Order>) -> i64 {
 
 ```hgl
 test a_refusal_at_one_desk_leaves_the_other {
-    assert eval largest_accepted(first: [
-        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
-        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
-        Order(id: "a3", instrument: "AAPL", quantity: 500, limit: 2.5),
-    ], second: [
-        Order(id: "b1", instrument: "MSFT", quantity: 100, limit: 1.0),
-        Order(id: "b2", instrument: "MSFT", quantity: 200, limit: 1.0),
-        _,
-    ]) == [3, 4, 5]
+    assert eval largest_accepted(
+        first: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            Order(id: "a3", instrument: "AAPL", quantity: 500, limit: 2.5),
+        ],
+        second: [
+            Order(id: "b1", instrument: "MSFT", quantity: 100, limit: 1.0),
+            Order(id: "b2", instrument: "MSFT", quantity: 200, limit: 1.0),
+            _,
+        ],
+    ) == [3, 4, 5]
 }
 ```
 
@@ -580,11 +584,14 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
-    assert eval watched_market(order: [
-        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
-        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
-        _,
-    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
+    assert eval watched_market(
+        order: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            _,
+        ],
+        market: [2.0, _, 2.2],
+    ) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),

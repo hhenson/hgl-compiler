@@ -262,6 +262,7 @@ forwards the feed, only the latest arrival enters that window. The skipped
 fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
     when all_valid(r) && valid(take) { if take { return r } }
 }
+
 fn accepted_mean(reading: f64, take: bool) -> f64 =>
     mean_of(accepted_feed(feed(reading), take).kept)
 
@@ -278,6 +279,7 @@ two, so the average waits for the second reading that is taken:
 fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
     when { if take { return readings } }
 }
+
 fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
 
 test a_skipped_reading_stays_out_of_its_window {
@@ -293,13 +295,16 @@ and 20, and the next reading joins them ([TYPE-11][types]):
 
 ```hgl
 abstract struct Place { name: str }
+
 struct Hall : Place {}
 struct Garden : Place {}
 struct Relay : Place { source: atomic<Place?> = null }
 
 /** The feed of `place`. A relay gives the feed of its source (GEN-39g, TYPE-11). */
 dispatch feed_of(place: atomic<Place>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => hall
+
 impl fn feed_of(place: atomic<Garden>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => garden
+
 impl fn feed_of(place: atomic<Relay>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> =>
     feed_of(not_null(place.source), hall, garden)
 
@@ -310,10 +315,10 @@ test a_relay_gives_the_readings_its_source_already_has {
     let to_hall = Relay(name: "desk", source: Hall(name: "hall"))
     let to_garden = Relay(name: "desk", source: Garden(name: "garden"))
     assert eval followed_mean(
-        place: [to_hall, _, to_garden, _],
-        hall: [2.0, 4.0, _, 6.0],
-        garden: [10.0, 20.0, _, 30.0],
-    ) == [2.0, 3.0, 15.0, 20.0]
+        place:  [to_hall,    _, to_garden,    _],
+        hall:   [    2.0,  4.0,         _,  6.0],
+        garden: [   10.0, 20.0,         _, 30.0],
+    ) ==        [    2.0,  3.0,      15.0, 20.0]
 }
 ```
 
@@ -323,7 +328,10 @@ pairs of the batches held, and the fourth batch pushes out the first:
 ```hgl
 test a_batch_of_pairs_is_one_value_of_the_window {
     assert eval indoor_gap(batch: [
-        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+        [(20.0, 10.0)],
+        [(21.0, 11.0), (24.0, 8.0)],
+        [(20.0, 16.0)],
+        [(10.0, 10.0), (12.0, 12.0)],
     ]) == [10.0, 12.0, 10.0, 6.0]
 }
 ```
@@ -464,6 +472,26 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 }
 ```
 
+A node can pass one sensor's window on by its name. It gives each reading
+that arrives for that sensor, and a reading of the lab adds nothing to the
+hall ([TIME-7][time], [ERR-14][errors]):
+
+```hgl
+fn hall_window(readings: dict<str, rolling_window<f64, 3, 2>>) -> rolling_window<f64, 3, 2> {
+    when valid(readings["hall"]) {
+        let hall = readings["hall"]
+        return hall
+    }
+}
+
+fn hall_readings(name: str, reading: f64) -> rolling_window<f64, 3, 2> =>
+    hall_window(by_sensor(name, reading))
+
+test another_sensor_adds_no_reading_to_the_hall {
+    assert eval hall_readings(name: ["hall", "lab", "hall"], reading: [1.0, 9.0, 3.0]) == [1.0, _, 3.0]
+}
+```
+
 A feed can send a correction in the same step as the reading it corrects.
 Both handlers write the sensor's window, and the window takes one value in
 a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong
@@ -472,7 +500,9 @@ a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong
 ```hgl
 /** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
 fn corrected_by_sensor(
-    name: str, reading: f64, correction: f64,
+    name: str,
+    reading: f64,
+    correction: f64,
 ) -> dict<str, rolling_window<f64, 3, 2>> {
     inject out
     when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
@@ -485,8 +515,10 @@ fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
 
 test a_correction_takes_the_place_of_its_reading {
     assert eval corrected_average(
-        name: ["hall", "hall", "hall"], reading: [2.0, 30.0, 6.0], correction: [_, 4.0, _],
-    ) == [_, 3.0, 4.0]
+        name:       ["hall", "hall", "hall"],
+        reading:    [   2.0,   30.0,    6.0],
+        correction: [     _,    4.0,      _],
+    ) ==            [     _,    3.0,    4.0]
 }
 ```
 
