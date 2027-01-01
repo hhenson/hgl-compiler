@@ -22,7 +22,7 @@ use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
     examples_index, index, links, pages, part_links, run_commands, shown_code, shown_places,
-    sources_accepted, table_code, unregistered,
+    sources_accepted, table_code, unmet_tests, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use markdown::read_text;
@@ -436,4 +436,39 @@ wrong output
     assert_eq!(problems.len(), 2, "{problems:?}");
     rejects(&problems, "exited with status 2, and the document shows 0");
     rejects(&problems, "printed other output than the document shows");
+}
+
+/// #5295: each named test is to pass, a rejection among them. One in a source
+/// that the release cannot run is to be declined, and no other. A test of the
+/// same name in another module says nothing of it.
+#[test]
+fn a_named_test_that_did_not_pass_is_a_problem() {
+    let output = "\
+passed   executable  sheet.values::holds
+passed   rejection   sheet.values::rejected
+not run  executable  sheet.not_yet_run::later
+not run  executable  sheet.values::declined
+passed   executable  sheet.not_yet_run::runs_now
+passed   executable  sheet.values::smoke
+not run  executable  sheet.units::smoke
+";
+    let problems = |names: &[&str]| unmet_tests(output, names);
+    assert_none(problems(&[
+        "sheet.values::holds",
+        "sheet.values::rejected",
+        "sheet.not_yet_run::later",
+        "sheet.values::smoke",
+    ]));
+    for name in [
+        "sheet.values::declined",
+        "sheet.values::missing",
+        "sheet.values::old",
+        "sheet.units::smoke",
+        "holds",
+    ] {
+        rejects(&problems(&[name]), &format!("`{name}` did not pass"));
+    }
+    rejects(&problems(&["sheet.not_yet_run::runs_now"]), "it runs now");
+    let failed = "FAILED   executable  sheet.values::holds: 1 == 2\n";
+    assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }

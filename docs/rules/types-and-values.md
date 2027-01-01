@@ -106,6 +106,10 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
+  Where the parent is reached through the fields of imported structs, the header of the
+  module that uses them registers the leaf, for its tests and for an application (#5579).
+  Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
+  `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
   and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
   own or a parent's, is one too: its separate bundle names its parents
@@ -697,7 +701,7 @@ analyser: partial
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
-- A maximum or minimum that reads the name of a graph range over constant bounds is resolved in each pass, and held there to the kinds and bounds (CTRL-16, `Typer::pass_size`, #3961). One that also reads a connection stays live, of its type's kind. Tests: `range_passes`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`rolling_window.size_kind`).
+- A maximum or minimum that reads the name of a graph range over constant bounds is resolved in each pass, and held there to the kinds and bounds (CTRL-16, `Typer::pass_size`, #3961). One that also reads a connection stays live, of its type's kind, and the other size is held to that kind, in an instance too. Tests: `range_passes`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`rolling_window.size_kind`). A live size that reads no such name is not judged in a branch that only an instance selects (#5719).
 - A window's maximum or minimum whose evaluation fails is `constant.failure`, as a list's size is (ERR-9)
 - A generic hook checks a plain delta read when the instance supplies the window type or its maximum, for a whole input or a child such as `d["a"]`. Nullable and result places admit the read (GEN-7, ERR-14, #4744).
 - An omission-optional window parameter or field selects the list candidate

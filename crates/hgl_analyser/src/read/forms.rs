@@ -685,7 +685,11 @@ impl Reader<'_> {
                 }))
             }
             // TYPE-12 takes precedence over key.form.
-            Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,
+            Type::Atomic(_)
+            | Type::Signal
+            | Type::RollingWindow { .. }
+            | Type::Unknown
+            | Type::Hole => base,
             Type::Nullable(inner) => Type::Nullable(Box::new(Type::Keyed(inner, parts))),
             _ => Type::Keyed(Box::new(base), parts),
         }
@@ -917,7 +921,9 @@ impl Reader<'_> {
         let ty = read.ty()?;
         match ty {
             Type::Scalar(scalar) if kinds.contains(scalar) => return None,
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => return None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => {
+                return None;
+            }
             _ => {}
         }
         // A lone name: a generic value parameter, or a constant of a

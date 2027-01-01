@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::constant::{Fault, Refused};
-use crate::values::sizes::PassSize;
+use crate::values::sizes::{PassSize, WindowSizeKind};
 use crate::values::type_queries::{InstanceQueries, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
@@ -96,22 +96,27 @@ impl<'a> Typer<'a> {
     }
 
     /// TYPE-10, TYPE-11, TYPE-18: a list's size, which is a count, and both
-    /// window bounds can contain a deferred query, or a range's name.
+    /// window bounds can contain a deferred query, or a range's name. Gives the
+    /// kind of a window's size that stays live, too.
     fn resolve_size(
         &mut self,
         at: Location,
         size: &Constant,
         expected: Option<&Type>,
         place: &str,
-    ) -> Constant {
+    ) -> (Constant, Option<WindowSizeKind>) {
         if !deferred_size(size) {
-            return size.clone();
+            return (size.clone(), None);
         }
+        let mut live = None;
         let value = match self.open_size(&size.value, expected, place) {
             PassSize::Constant => {
                 self.resolve_deferred_value(at, &size.value, expected, Some(place))
             }
-            PassSize::Live => ConstantValue::Unevaluated,
+            PassSize::Live(kind) => {
+                live = Some(kind);
+                ConstantValue::Unevaluated
+            }
             PassSize::Refused(report) => {
                 // A pass can have the fault of another one (ERR-9).
                 if !self.results.diagnostics.as_slice().contains(&report) {
@@ -120,10 +125,8 @@ impl<'a> Typer<'a> {
                 ConstantValue::Unknown
             }
         };
-        Constant {
-            text: size.text.clone(),
-            value,
-        }
+        let text = size.text.clone();
+        (Constant { text, value }, live)
     }
 
     /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
@@ -185,10 +188,24 @@ impl<'a> Typer<'a> {
     }
 
     /// CTRL-16, TYPE-10, TYPE-11: holds `resolved`, a list or a window, to the
-    /// rules of the sizes that this pass gives it, those `given` says.
-    fn check_pass_sizes(&mut self, at: Location, resolved: &Type, given: (bool, bool)) {
+    /// rules of the sizes that this pass gives it, those `given` says. `live` has
+    /// the kinds of a window's sizes that stay live.
+    fn check_pass_sizes(
+        &mut self,
+        at: Location,
+        resolved: &Type,
+        given: (bool, bool),
+        live: (Option<WindowSizeKind>, Option<WindowSizeKind>),
+    ) {
+        // ERR-9: outside an instance the check of the written type reports
+        // live sizes of two kinds.
+        let live = if self.env.instance().is_empty() {
+            (None, None)
+        } else {
+            live
+        };
         if !self.flow.field_passes().is_empty()
-            && let Some(report) = crate::values::sizes::pass_fault(at, resolved, given)
+            && let Some(report) = crate::values::sizes::pass_fault(at, resolved, given, live)
             && !self.results.diagnostics.as_slice().contains(&report)
         {
             self.results.diagnostics.emit(report);
@@ -225,11 +242,12 @@ impl<'a> Typer<'a> {
                 let integer = Type::Scalar(crate::types::Scalar::I64);
                 let element = Box::new(self.resolve_deferred_in_type_inner(at, element));
                 let given = size.as_ref().is_some_and(deferred_size);
-                let size = size
-                    .as_ref()
-                    .map(|size| self.resolve_size(at, size, Some(&integer), "a list's size"));
+                let size = size.as_ref().map(|size| {
+                    self.resolve_size(at, size, Some(&integer), "a list's size")
+                        .0
+                });
                 let resolved = Type::List { element, size };
-                self.check_pass_sizes(at, &resolved, (given, false));
+                self.check_pass_sizes(at, &resolved, (given, false), (None, None));
                 resolved
             }
             Type::RollingWindow {
@@ -242,18 +260,25 @@ impl<'a> Typer<'a> {
                     deferred_size(maximum),
                     minimum.as_ref().is_some_and(deferred_size),
                 );
-                let maximum = self.resolve_size(at, maximum, None, "a window's size");
+                let (maximum, live_maximum) =
+                    self.resolve_size(at, maximum, None, "a window's size");
+                let mut live_minimum = None;
                 // TYPE-11: a minimum equal to the maximum is an omitted one.
                 let minimum = minimum
                     .as_ref()
-                    .map(|minimum| self.resolve_size(at, minimum, None, "a window's minimum size"))
+                    .map(|minimum| {
+                        let (minimum, live) =
+                            self.resolve_size(at, minimum, None, "a window's minimum size");
+                        live_minimum = live;
+                        minimum
+                    })
                     .filter(|minimum| *minimum != maximum);
                 let resolved = Type::RollingWindow {
                     value,
                     maximum,
                     minimum,
                 };
-                self.check_pass_sizes(at, &resolved, given);
+                self.check_pass_sizes(at, &resolved, given, (live_maximum, live_minimum));
                 resolved
             }
             Type::PackMember {
