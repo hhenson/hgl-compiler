@@ -199,6 +199,12 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     }
 }
 
+/// ERR-2: true when a branch's value, found as [`branch_takes_its_type`]
+/// finds it, is an `ok(...)` or an `err(...)`.
+pub(super) fn branch_is_tagged(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, |tail| tail.result_tag().is_some())
+}
+
 /// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
 pub(super) fn contextual_leaf(node: Written<'_>) -> bool {
     let leaf = node.ungrouped();
