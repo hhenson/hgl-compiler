@@ -1491,6 +1491,18 @@ fn hidden_captures(
 ) -> (Vec<(usize, Callee)>, Option<Vec<PackInput>>) {
     let mut functions = inputs.functions.to_vec();
     let mut entries = inputs.pack_inputs.map(<[PackInput]>::to_vec);
+    // FN-17e.1: an entry that is a function parameter of the caller is not
+    // known before the caller is given it. Its slot is the caller's, and would
+    // name another parameter here, so only its kind is kept.
+    for function in (entries.iter_mut().flatten()).filter_map(|entry| entry.function.as_mut()) {
+        if let Callee::Parameter { temporal, .. } = **function {
+            *function = std::sync::Arc::new(if temporal {
+                Callee::UnreadWithConnection
+            } else {
+                Callee::Unread
+            });
+        }
+    }
     // `Arc::make_mut` copies a function that something else holds too.
     let packed = (entries.iter_mut().flatten()).filter_map(|entry| {
         let function = std::sync::Arc::make_mut(entry.function.as_mut()?);
