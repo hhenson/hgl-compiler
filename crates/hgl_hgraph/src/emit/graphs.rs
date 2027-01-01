@@ -1030,8 +1030,7 @@ impl<'a> Printer<'a> {
                 if [&fold.member, fold.gives.ty(&scope.body.locals)]
                     .iter()
                     .any(|ty| {
-                        emitter.keeps_given(ty)
-                            && (!emitter.plain_abstract(ty) || fold.gaps_as_null)
+                        emitter.keeps_given(ty) && (!emitter.crosses_given(ty) || fold.gaps_as_null)
                     }) =>
             {
                 Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
