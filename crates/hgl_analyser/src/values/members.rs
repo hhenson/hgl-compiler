@@ -27,7 +27,7 @@ use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
 use super::forms::{atomic_payload, index_collection, index_result, received_type};
-use super::held::held_type;
+use super::held::{held_type, struct_with_a_window};
 use super::pack_lengths::pack_member_at;
 use super::read_state::{BoundPack, PackSlice};
 use super::requirements::{HasPart, PartUse};
@@ -1238,7 +1238,16 @@ impl<'a> Typer<'a> {
                         && !self.is_reference(pack)
                         && fixed_list_result == Some(&ty);
                     let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
-                    self.pack_input_read(pack, key, node, needs_all_valid);
+                    // ERR-14: an inferred `let` that keeps the entry's endpoint
+                    // reads nothing. Each use of the name is judged
+                    // ([`Typer::held_entry_read`]).
+                    let holds_endpoint = self.modes.binding_child() == Some(at)
+                        && key.is_some()
+                        && !self.is_reference(pack)
+                        && !matches!(struct_with_a_window(self.env.program, &ty), Ok(None));
+                    if !holds_endpoint {
+                        self.pack_input_read(pack, key, node, needs_all_valid);
+                    }
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }

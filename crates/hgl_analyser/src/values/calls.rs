@@ -864,17 +864,21 @@ impl<'a> Typer<'a> {
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
         // ERR-9: a rejected input cannot make an instance from the
         // expected result alone.
+        // GEN-8 (#5188): a parameter that no input names is open all the same,
+        // where each argument with a fault inside still has a type.
+        let open = leaves_an_unnamed_parameter(call.signature, &read.read.found);
         if judgement.invalid_positions
             || read.read.unknown
                 && read.read.arguments.iter().any(|argument| {
                     self.flow.reads_rejected_local(&argument.value)
-                        || self.results.diagnostics.as_slice().iter().any(|report| {
-                            report.severity == hgl_diagnostics::Severity::Error
-                                && super::requirements::contains_location(
-                                    argument.value.at,
-                                    report.primary,
-                                )
-                        })
+                        || !(open && whole(&argument.value.ty))
+                            && self.results.diagnostics.as_slice().iter().any(|report| {
+                                report.severity == hgl_diagnostics::Severity::Error
+                                    && super::requirements::contains_location(
+                                        argument.value.at,
+                                        report.primary,
+                                    )
+                            })
                 })
         {
             return (unread_call_kind(read.read.arguments), Type::Unknown);
@@ -1991,6 +1995,24 @@ impl<'a> Typer<'a> {
             .fold(report, |report, note| report.with_note(note));
         self.results.diagnostics.emit(report);
     }
+}
+
+/// GEN-8: true where the call has a type parameter still open that none of its
+/// inputs names. What the arguments come to cannot say what that parameter is,
+/// so the call reports it once the others have settled.
+fn leaves_an_unnamed_parameter(signature: &Signature, found: &[Option<Argument>]) -> bool {
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .any(|(generic, found)| {
+            found.is_none()
+                && matches!(generic.kind, GenericKind::Plain | GenericKind::Type)
+                && !signature
+                    .parameters
+                    .iter()
+                    .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+        })
 }
 
 /// GEN-13: take each written value once, when its place is known.

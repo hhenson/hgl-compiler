@@ -24,7 +24,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `n in [1, 2]`, `n in {1, 2}`, `key in limits`, `(key, n) in limits` | Calls `in_`. Tests a list item, set member, dictionary key or complete entry. A graph checks again when either input ticks. Negate with `!(day in closed)` | [EXPR-21][expr], [COLL-6][coll], [GEN-5][gen], [FN-6][fn] |
 | `spread({1, 2})`, `Limits(sizes: {"a": 1})` | Braces write a set or a dictionary. Given to a `set<T>` or a `dict<K, T>`, their entries say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
-| `let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]` | The tuple's second position supplies the type of the block's `null`. An inferred list with no context for the null reports `null.context_type`. A written nonnullable position reports `type.mismatch` | [EXPR-9][expr], [TYPE-14][types] |
+| `let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]`<br>`takes_rows([(lots, null), (lots, 1)])` | The tuple's second position supplies the type of the block's `null`. An inferred list with no context for the null, as in the second line, reports `null.context_type`, also in a generic graph where `lots` settles in the instance. A written nonnullable position reports `type.mismatch` | [EXPR-9][expr], [TYPE-14][types], [GEN-7][gen] |
 | `const FIRST_LADDER: Ladder = ladder_of(2 + 3)`<br>`ladder_of(5) == FIRST_LADDER` | A constant that a call gives. Two structs are equal where each field is, collections in them too | [UNIT-13][unit], [OPS-2][ops] |
 | `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked. A default can test one too, `round: bool = T is Round` | [CTRL-16][ctrl] |
@@ -41,7 +41,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
 | `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
 | `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
-| `has_shape(circle as Shape)` | `[true]` for a complete round passed as `Shape?` | [EXPR-34][expr] |
+| `has_shape(circle as Shape)` | `[true]` once the round has an area. A `Shape?` has the fields of `Shape`, each valid on its own | [EXPR-34][expr] |
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
@@ -127,7 +127,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false`. The checker accepts it. Execution on hgraph is **not yet** supported ([5241][i5241]) | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
+| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false` | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
+| `struct Ending<...Ts> { change: delta<Ts[LAST]> }`<br>`Ending<i64, rolling_window<f64, 3>>(change: 2.5)` | With `LAST` as -1, the last type of the pack: the field holds one arrival, `2.5` | [GEN-17][gen], [TYPE-16][types] |
+| `samples: T`, `newest: delta<T>` in `struct Sampled<T>`<br>`delta<Sampled<rolling_window<f64, 3>>>(samples: 1.5, newest: 2.5)` | For a window `T`, `samples` holds its list and `newest` one arrival. The delta of each is an arrival. A connection of `Sampled<rolling_window<f64, 3>>` is **not yet** supported on hgraph ([1831][i1831]) | [TYPE-11][types], [TYPE-16][types] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `struct Kept<T> { value: T }`, `kept: Kept<delta<set<str>>>` | A delta as the type argument. As a connection, `kept.value` carries each change whole | [TYPE-16][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
@@ -203,4 +205,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
-[i5241]: https://github.com/hhenson/hgl-compiler/issues/5241
+[i1831]: https://github.com/hhenson/hgl-compiler/issues/1831
