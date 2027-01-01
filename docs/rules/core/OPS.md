@@ -124,7 +124,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The native table binds `date` to `datetime` and `datetime` to `date` through
-  UTC. Both directions have shared cases. Temporal emission still waits.
+  UTC. Both directions have shared cases.
+- Value code converts a member of an enum and a value of parts to `str` (FMT-5).
 
 ## OPS-5
 

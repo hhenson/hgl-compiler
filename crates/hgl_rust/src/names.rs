@@ -49,6 +49,7 @@ const WRITTEN: &[&str] = &[
     "_graph",
     "at",
     "cases",
+    "cycle_now",
     "failed",
     "settings_value",
     "settings_key",

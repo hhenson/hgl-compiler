@@ -6,14 +6,14 @@
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::{LocalId, Stmt};
-use hgl_analyser::{Detail, Type};
+use hgl_analyser::{Detail, Injectable, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, STR, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
@@ -26,8 +26,13 @@ mod lists;
 mod ordinary;
 mod parts;
 mod repr;
+mod texts;
 mod values;
-pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
+pub(crate) use format::CYCLE;
+pub(crate) use functions::{
+    Code, boolean_equality, constant, expression, function, lifted_expression, test_code,
+};
+pub(crate) use texts::{OUTPUT, stream};
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
@@ -64,6 +69,7 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        cycle: false,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -77,12 +83,17 @@ pub(crate) fn write(
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
         let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
-        if ty == crate::graphs::STR {
-            writer.decline(parameter.at, "a text setting in a written node");
-        }
         let name = &writer.locals[local];
         parameters[local] = format!("{name}: {ty}");
         settings.push((local, ty));
+    }
+    let texts = settings.iter().any(|(_, ty)| *ty == STR);
+    // Rust compares tuples of up to twelve values.
+    if texts && settings.len() > 12 {
+        writer.decline(
+            node.at,
+            "a node with a text among more than twelve settings",
+        );
     }
     for (slot, input) in node.inputs.iter().enumerate() {
         let parameter = &signature.parameters[input.local];
@@ -161,11 +172,16 @@ pub(crate) fn write(
     }
 
     writer.inline_time = inline_time;
+    writer.cycle = writer.formats();
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     let body = writer.handlers();
     let edited = writer.edited();
-    let context = if edited.is_some() { "temp2" } else { "_" };
+    let context = if edited.is_some() || writer.cycle {
+        "temp2"
+    } else {
+        "_"
+    };
     let mut cells = writer.cells();
     let mut wakes = "";
     let mut expire = String::new();
@@ -206,11 +222,17 @@ pub(crate) fn write(
     };
     let parameters = parameters.join(", ");
     let endpoints = endpoints.join(", ");
-    let setting_bits = settings
+    let setting_bits: Vec<_> = settings
         .iter()
-        .map(|&(local, _)| format!("Wiring::setting_bits({})", writer.locals[local]))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(|&(local, ty)| {
+            let name = &writer.locals[local];
+            if ty == STR {
+                format!("{name}.clone()")
+            } else {
+                format!("Wiring::setting_bits({name})")
+            }
+        })
+        .collect();
     let _ = writeln!(
         text,
         "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{{}}} }}",
@@ -222,15 +244,19 @@ pub(crate) fn write(
     let desc = place(lowered, module, node.at);
     let name = &declared.name;
     let mut given = String::new();
-    for &(local, _) in &settings {
+    for &(local, ty) in &settings {
         let name = &writer.locals[local];
-        let from = if settings.len() == 1 {
+        let from = if settings.len() == 1 && ty == STR {
+            "temp1".to_owned()
+        } else if settings.len() == 1 {
             "*temp1".to_owned()
         } else {
             format!("temp1.{name}")
         };
-        let _ = writeln!(given, "            let {name} = {from};");
+        let clone = if ty == STR { ".clone()" } else { "" };
+        let _ = writeln!(given, "            let {name} = {from}{clone};");
     }
+    let start = writer.start(&given);
     // TIME-6. A first value can read a setting.
     let (consts, set) = if cells.first.is_empty() {
         ("_", "")
@@ -251,7 +277,7 @@ pub(crate) fn write(
 {set}{first}            Ok(Self {{{names}}})
         }}
 
-{wakes}        fn run(
+{start}{wakes}        fn run(
             &mut self,
             temp1: &Self::Consts,
             {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
@@ -261,6 +287,9 @@ pub(crate) fn write(
 "
     );
     text.push_str(&expire);
+    if writer.cycle {
+        let _ = writeln!(text, "            let {CYCLE} = temp2.now();");
+    }
     text.push_str(&given);
     if let Some(shape) = edited {
         let leaves = shape.leaves().len();
@@ -270,9 +299,19 @@ pub(crate) fn write(
         );
     }
     text.push_str(&body);
-    let mut wired = format!(
-        "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"
-    );
+    let mut wired = if texts {
+        // FN-3. A text has no bits to compare, so the key holds it. The function is
+        // told apart by its name, of which a crate has one.
+        let key = tuple(setting_bits.into_iter());
+        format!(
+            "{{ let settings_key = {key}; wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
+        )
+    } else {
+        let bits = setting_bits.join(", ");
+        format!(
+            "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
+        )
+    };
     if let Some(window) = window.filter(|w| w.timed() && !inline_time) {
         wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
     }
@@ -351,6 +390,8 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// FMT-9. The code has the time of its cycle, as [`CYCLE`].
+    cycle: bool,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -391,7 +432,10 @@ impl Writer<'_> {
                 format_args!("the `{kind}` cell `{}`", self.bindings[cell.local].name),
             );
         }
-        for supplied in &node.injected {
+        // FMT-6, CAP-3. The `format` of a graph gives its clock to the text alone.
+        let formats = self.formats();
+        let declined = |kind: Injectable| !(formats && kind == Injectable::Clock);
+        for supplied in node.injected.iter().filter(|of| declined(of.kind)) {
             let form = if node.timer.is_some_and(|(_, local)| local == supplied.local) {
                 "timer"
             } else {
@@ -405,7 +449,9 @@ impl Writer<'_> {
         for check in &node.checks {
             self.decline(check.line.at, "an `expect` check");
         }
-        if let Some(start) = &node.start {
+        if let Some(start) = &node.start
+            && !formats
+        {
             self.decline(start.source.at, "a `start` hook");
         }
         if let Some(stop) = &node.stop {
@@ -418,6 +464,32 @@ impl Writer<'_> {
             };
             self.decline(refusal.at, what);
         }
+    }
+
+    /// FMT-6, FMT-8, CORE-11. Whether this is a node by which core writes the `format` of
+    /// a graph. What it injects and its `start` hook are written for it alone so far.
+    fn formats(&self) -> bool {
+        let Some(node) = self.node.filter(|_| self.names.core == Some(self.module)) else {
+            return false;
+        };
+        let (module, declaration) = node.of.declaration;
+        let name = &self.lowered.program.modules[module].declarations[declaration].name;
+        name.starts_with("_format_on_")
+    }
+
+    /// TIME-5, FMT-8. The `start` hook of such a node, which checks a setting. Empty
+    /// where there is none.
+    fn start(&mut self, given: &str) -> String {
+        let node = self.node.expect("node context");
+        let Some(start) = node.start.as_ref().filter(|_| self.formats()) else {
+            return String::new();
+        };
+        let body = self.block(&start.code, 3);
+        format!(
+            "        const STARTS: bool = true;\n\n        \
+             fn start(&mut self, temp1: &Self::Consts, _: &mut Cx<'_>) -> Result<(), Fault> {{\n\
+             {given}{body}            Ok(())\n        }}\n\n"
+        )
     }
 
     /// TIME-5, TIME-6: each cell is a field of the piece, which the engine makes at

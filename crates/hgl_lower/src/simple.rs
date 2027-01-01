@@ -414,3 +414,33 @@ impl Operand {
         Some((crate::code::locals(&body), value))
     }
 }
+
+impl crate::statement::Ordinary {
+    /// FN-3. The value as value code of its own, which reads the ordinary `locals` of
+    /// the graph around it. `None` where a part of it wires.
+    pub fn lowered(
+        &self,
+        lowered: &crate::Lowered,
+        locals: &[hgl_analyser::hir::Local],
+    ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
+        if !self.inside.is_empty() {
+            return None;
+        }
+        let body = hgl_analyser::hir::Body {
+            locals: locals.to_vec(),
+            statements: Vec::new(),
+        };
+        let copies = crate::copies::Copies::of(lowered.program, &body);
+        let pending = crate::code::Pending::default();
+        let values = crate::code::Values::settled(
+            lowered.program,
+            &body,
+            &lowered.instances,
+            &lowered.operations,
+            &copies,
+            &pending,
+        );
+        let value = values.value(&self.value);
+        Some((crate::code::locals(&body), value))
+    }
+}

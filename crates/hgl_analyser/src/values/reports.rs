@@ -820,3 +820,19 @@ pub(super) fn unresolved_call<'n>(
         "GEN-8",
     )
 }
+
+/// GEN-8: true where both reports are of [`unresolved_call`] and name the same
+/// parameters. The callee's name is left out: a call through an alias has the
+/// alias where the body is declared, and the declared name in an instance.
+pub(super) fn same_unresolved(
+    left: &hgl_diagnostics::Diagnostic,
+    right: &hgl_diagnostics::Diagnostic,
+) -> bool {
+    let parameters = |report: &hgl_diagnostics::Diagnostic| {
+        (report.code.as_str() == crate::codes::GENERIC_UNRESOLVED && report.rule == Some("GEN-8"))
+            .then(|| report.message.split_once("` leaves "))
+            .flatten()
+            .map(|(_, parameters)| parameters.to_string())
+    };
+    parameters(left).is_some_and(|left| parameters(right) == Some(left))
+}

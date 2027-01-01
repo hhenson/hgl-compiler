@@ -162,6 +162,13 @@ crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
 result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
 
+Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
+dates, times, durations, enums, and lists, sets, dictionaries and tuples of these, and a struct by its own
+`convert` (#5201). In a graph it has them over scalars, with `require_valid`, `sample`, `not_valid` and
+`ticked`, and over a set, a dictionary of scalars, an enum, a struct, a tuple and a fixed list. A `convert` that can
+fail gives its error where the result is read. Reported with their place: a call with a `trigger` or with no
+connection in a graph, the text of a delta, an `error`, a result, a `Type` or a tenor, and every zone.
+
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.
 

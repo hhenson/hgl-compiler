@@ -2,6 +2,9 @@
 //! OUT-2).
 
 use std::io::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::temporal::DateTime;
 
 /// The stream that `write` writes to: core's enum `Stream`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +27,16 @@ pub fn write(text: &str, stream: Stream, flush: bool) {
         Stream::Out => put(&mut std::io::stdout().lock(), text, flush),
         Stream::Err => put(&mut std::io::stderr().lock(), text, flush),
     }
+}
+
+/// The time on the clock of the process, for the place `{wall_time}` of a text (FMT-9):
+/// down to the microsecond. A clock that is set before 1970 gives the start of that year.
+pub fn wall_time() -> DateTime {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let micros = since.map_or(0, |since| i64::try_from(since.as_micros()).unwrap_or(0));
+    DateTime::from_micros(micros)
+        .or_else(|| DateTime::from_micros(0))
+        .expect("the epoch is a datetime")
 }
 
 /// [`write`] to any stream: a test gives one it can read.

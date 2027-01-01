@@ -47,6 +47,7 @@ mod lifted;
 mod maps;
 mod structs;
 mod test_body;
+mod texts;
 
 pub(crate) use structs::{WIRE as STRUCT_WIRE, given_apart, put_together, uncarried};
 
@@ -234,6 +235,8 @@ pub(crate) struct Writer<'a> {
     text_locals: Vec<bool>,
     /// The type of each of them.
     types: Vec<Type>,
+    /// The locals themselves, for a value that is worked out as the graph is built.
+    bindings: Vec<Local>,
     /// Where the selections are whose branch is being written, the outermost first.
     around: Vec<Location>,
     /// The `var`s that the branch at hand has of the graph around it.
@@ -271,6 +274,7 @@ impl<'a> Writer<'a> {
             structs: Vec::new(),
             text_locals: Vec::new(),
             types: Vec::new(),
+            bindings: Vec::new(),
             around: Vec::new(),
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
@@ -328,6 +332,7 @@ impl<'a> Writer<'a> {
             .map(|local| structs::struct_of(&local.ty).is_some())
             .collect();
         self.types = locals.iter().map(|local| local.ty.clone()).collect();
+        self.bindings = locals.to_vec();
     }
 
     /// The Rust function of a graph, whose text begins with `name`. Its locals are named.
@@ -828,6 +833,9 @@ impl<'a> Writer<'a> {
         }
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
+            if selected.is_some_and(natives::is_write) {
+                return self.write_call(lifted);
+            }
             if selected.is_some_and(natives::is_length)
                 && let Some(made) = self.window_length(lifted)
             {
@@ -1059,6 +1067,7 @@ impl<'a> Writer<'a> {
             }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
+                .or_else(|| self.built_text(operand, value))
                 .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
             Operand::Default { value, .. } => {
                 if let Some(literal) = operand.simple() {

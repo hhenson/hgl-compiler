@@ -36,6 +36,7 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            cycle: false,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
@@ -213,6 +214,21 @@ pub(crate) fn expression(
     holds: &Value,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// FMT-9. The same for a node of a graph, whose code has the time of its cycle under the
+/// name [`CYCLE`](super::CYCLE).
+pub(crate) fn lifted_expression(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    module: usize,
+    locals: &[Local],
+    holds: &Value,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.cycle = true;
     writer.piece.text = writer.value(holds, 2);
     writer.finish()
 }

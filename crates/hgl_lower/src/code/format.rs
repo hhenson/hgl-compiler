@@ -12,7 +12,7 @@ use crate::nodes::Local;
 use crate::wire::Lifted;
 use hgl_analyser::Type;
 use hgl_analyser::formatting::{self, Piece};
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
 
 /// What remains of a renderer whose arguments could not be bound.
@@ -104,6 +104,17 @@ pub struct FormatArgument {
     pub conversion: Option<Box<FormatConversion>>,
     /// What is evaluated, once, however many places name it.
     pub value: Value,
+}
+
+impl FormatArgument {
+    /// FMT-7, TIME-9. The endpoint that the argument names whole, if it does: a place
+    /// then reads it, and nothing is evaluated before.
+    pub fn endpoint(&self) -> Option<LocalId> {
+        match self.value.expression()?.kind {
+            ExprKind::EndpointOf(local) => Some(local),
+            _ => None,
+        }
+    }
 }
 
 /// One piece of a pattern (FMT-2).

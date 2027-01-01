@@ -44,23 +44,20 @@ const fn twice(x: i64) -> str => format(\"{a} {a}\", a: x + 1)
     assert_eq!(text.matches("::format_i64(").count(), 2, "{text}");
 }
 
-/// FMT-4, FMT-5, FMT-9: what the value rules do not write is named where it
-/// stands.
+/// FMT-4, FMT-5: what the value rules do not write is named where it stands.
 #[test]
 fn what_is_not_written_is_named() {
     let (_, said) = module(
         "module m
 const fn quoted(x: str) -> str => format(\"{:>10?}\", x)
-const fn items(x: list<i64>) -> str => format(\"{}\", x)
-const fn now() -> str => format(\"{wall_time}\")
+const fn moved(x: tenor) -> str => format(\"{}\", x)
 ",
     );
     assert_eq!(
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            "3: the type `list<i64>` in `format`",
-            "4: the place `{wall_time}` in `format`",
+            "3: the type `tenor` in `format`",
         ]
     );
 }
@@ -166,4 +163,90 @@ const fn repeated(source: str, n: i64) -> str {
     );
     assert!(text.contains("held.clone()"), "{text}");
     assert!(text.contains("text.push_str(&temp0)"), "{text}");
+}
+
+/// FMT-5, OPS-4: a part is written by the conversion that its own type selects, from
+/// where it lies.
+#[test]
+fn a_value_of_parts_is_written_part_by_part() {
+    let (text, said) = module(
+        r#"module m
+enum Side { buy, sell }
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str => "lot"
+const fn sides(x: list<Side?>) -> str => format("{}", x)
+const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for expected in [
+        "for (temp4, temp5) in temp3.iter().enumerate() { \
+         if temp4 > 0 { temp2.push_str(\", \"); } \
+         match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][*temp5]); } \
+         None => { temp2.push_str(\"null\"); } } } temp2.push(']'); ",
+        "if temp3.is_empty() { temp2.push(':'); } for (temp4, (temp5, temp6)) in ",
+        "temp2.push_str(&crate::convert(temp6.clone())?); ",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+/// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
+#[test]
+fn a_failed_conversion_has_the_line_of_its_read() {
+    let (text, said) = module(
+        r#"module m
+const fn read(text: str) -> i64 {
+    let found: result<i64, error> = convert<i64>(text)
+    return found
+}
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for expected in [
+        ".map_err(|fault| crate::failed(fault, crate::at(3)))",
+        ".map_err(|fault| ::hgl_engine::Fault { at: crate::at(4), ..fault })?",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+/// FN-3, FMT-6: two structs with fields of the same types have each its own text.
+#[test]
+fn the_types_of_connections_tell_two_lifted_calls_apart() {
+    let keys = keys(
+        "module m
+struct One { value: f64 }
+struct Two { value: f64 }
+impl const fn convert(value: One) -> str => \"one\"
+impl const fn convert(value: Two) -> str => \"two\"
+fn one(x: One) -> str => format(\"{}\", x)
+fn two(x: Two) -> str => format(\"{}\", x)
+",
+    );
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert_ne!(keys[0], keys[1]);
+}
+
+/// OUT-1, OUT-2, DBG-2: `write` in value code, and as a node where a graph calls it. A
+/// `debug_print` of a set is one too.
+#[test]
+fn a_line_is_written_where_it_is_called() {
+    let (text, said) = module(
+        r#"module m
+const fn now(text: str) { write(text, .err) }
+fn later(text: str) { write(text, flush: true) }
+fn names(held: set<str>) { debug_print("{}", held) }
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for expected in [
+        "let temp4: usize = 1_usize; let temp5: bool = false; \
+         ::hgl_value_rules::output::write(&temp3, if temp4 == 0 { ",
+        "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
+        "Settings0 { p1: true, p2: true, }",
+        "held.members().collect::<::std::vec::Vec<_>>()",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
 }
