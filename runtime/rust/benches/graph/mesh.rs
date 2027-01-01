@@ -4,8 +4,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use hgl_engine::mesh::{Change, Graphs, Instances, Member, Mesh, Output, Sample};
-use hgl_engine::{Time, Wiring};
+use hgl_engine::Time;
+use hgl_engine::mesh::{Change, Member, Mesh, Output, Sample};
+
+use super::common::mesh::{Book, book};
 
 struct Chain;
 
@@ -81,29 +83,13 @@ fn plans(size: i64, rounds: i64) {
     let mut start = f64::INFINITY;
     let mut tick = f64::INFINITY;
     for _ in 0..rounds {
-        let mut names = Instances::new(3);
-        let [leaf, middle, top] =
-            [0, 1, 2].map(|level| names.intern("chain", "", level, "bench").unwrap().0);
-        let mut host = Graphs::new(move |instance, key: &i64| {
-            if instance == leaf {
-                usize::from(*key != 0)
-            } else if instance == middle {
-                2
-            } else {
-                3
-            }
-        });
-        host.implementation(
-            Wiring::mesh_plan::<i64, _>(|w, _| w.replay((0..=TICKS).map(|n| (n, n + 1)).collect())),
-            |_| -1_i64,
-        );
-        host.implementation(Wiring::mesh_plan::<i64, _>(|_, key| key), |_| -1_i64);
-        for below in [leaf, middle] {
-            host.implementation(
-                Wiring::mesh_plan::<i64, _>(|w, key| w.ask(below, key, |v: &i64| v + 1)),
-                |_| -1_i64,
-            );
-        }
+        let Book {
+            mut host,
+            leaf,
+            middle,
+            top,
+            ..
+        } = book(TICKS);
         for key in 0..size / 3 {
             host.request(top, key);
         }
