@@ -690,4 +690,4 @@ hgraph: partial
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
 - A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice selects the tuple's own positions with no node, which are invalid while it holds null (#3771, #3935). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
-- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351).
+- A slice of a nullable fixed list selects the held positions (`demo.nullable_collections`, #2351, TIME-9).

@@ -531,9 +531,10 @@ hgraph: partial
   bundled list's element, or as that of a window inside a field's tuple, list or
   dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
-  in tuple fields of structs, a nullable list, set or
-  dictionary (#2351, #2587), nullable
-  aggregate connections other than a bundled struct whose fields (at any depth)
+  in tuple fields of structs, a nullable set,
+  dictionary or list inside another value, crossing an interface, or
+  holding a window or an atomic, nullable
+  struct or tuple connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
   structs, and a tuple (including `tuple<>` and nested empty tuple positions)
   whose positions (at any depth) are scalars other than `timezone`,
@@ -618,7 +619,7 @@ hgraph: partial
   including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
 - Left: a fixed-size connection given to an unsized input of a node or a graph
-  is reported (`WIRE_FIXED_LIST`, #1045).
+  is reported even when the input is nullable (`WIRE_FIXED_LIST`, #1045, #2587).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
@@ -825,6 +826,10 @@ hgraph: partial
   replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes `set<T>?`, `dict<K, V>?` and both `list<T>?` and `list<T, N>?` as `hglrt::null_or<S>`, a
+  mark that a null is held beside the collection's own form, whose parts stay
+  endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
+  null, and refine and widen in a graph with no node (ERR-12, #2587, #2351).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
   `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
@@ -861,8 +866,7 @@ hgraph: partial
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, and its `timezone`, `zoned_time` and `any`
-  positions, optional or not, are declined. Lifting T to `T?` is for a scalar
-  and an enum. See TYPE-3 for generic applications that would nest nullability.
+  positions, optional or not, are declined. A scalar, enum or supported collection can widen to `T?`. See TYPE-3 for generic applications that would nest nullability.
 
 hgl-rust: partial
 
@@ -909,6 +913,9 @@ hgraph: partial
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
+- Publishing null clears a list, set or dictionary. Repeated nulls tick (ERR-15).
+  An empty growing-list delta then gives a valid empty list. A fixed list
+  regains only the positions that an update supplies (TIME-7, #2587, #2351).
 - A partial delta published to an invalid or null nullable struct makes the fields
   it names valid, and one that sets no field leaves the endpoint unchanged
   (TYPE-16, TIME-7, TIME-9, #1605).

@@ -268,7 +268,7 @@ impl Emitter<'_> {
                         } else {
                             invoke
                         };
-                        format!("({payload}).as<{schema}>()")
+                        self.widened_port(ty, &payload, &schema)
                     }
                     _ => format!("::hglrt::dispatch_result<{schema}>(wiring_, {invoke})"),
                 }
