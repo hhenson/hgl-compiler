@@ -258,6 +258,19 @@ impl Inferred {
             }
         }
     }
+
+    /// GEN-2, GEN-7: the graph instance decides the reopened parameters, so
+    /// the call leaves them unknown.
+    fn leave_reopened(&mut self, generics: &[GenericParameter]) {
+        for (generic, found) in generics.iter().zip(&mut self.found) {
+            if self.reopened.contains(&generic.at) {
+                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
+                // even though a nested input can still widen this binding.
+                self.unknown = true;
+                *found = None;
+            }
+        }
+    }
 }
 
 impl<'a> Typer<'a> {
@@ -531,15 +544,7 @@ impl<'a> Typer<'a> {
             read.reopen_list_sizes(&places);
         }
         let defaults = places.defaults;
-        // GEN-2, GEN-7: the graph instance decides these.
-        for (generic, found) in generics.iter().zip(&mut read.found) {
-            if read.reopened.contains(&generic.at) {
-                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
-                // even though a nested input can still widen this binding.
-                read.unknown = true;
-                *found = None;
-            }
-        }
+        read.leave_reopened(generics);
         let taken = read.omitted.defaults();
         let unstated = self.unstated_laws(call.callee, signature, &read.arguments, &taken);
         let (inferred, bound) = if unstated.is_empty() {

@@ -1751,18 +1751,7 @@ impl<'a> Typer<'a> {
             places.generics,
         ));
         if self.modes.defer_parts() {
-            // FN-17, CTRL-12: this reading, kept while part checks wait,
-            // keeps no callback its packs rejected, so that a kept
-            // lambda's replay does not check it, while another reading,
-            // as a field loop's for another field, keeps its own
-            // ([`Typer::check_selected_callback`], #1786).
-            for position in unchecked {
-                if let Some(argument) = &mut placed.arguments[position]
-                    && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
-                {
-                    argument.value.kind = hir::ExprKind::Unread;
-                }
-            }
+            unread_rejected(&mut placed.arguments, &unchecked);
         }
         let unknown = given
             .assigned
@@ -4054,6 +4043,21 @@ struct PlacedArguments {
     checked: super::arguments::CheckedArguments,
     contextual: Vec<hir::ContextualArgument>,
     missing_pack_context: Vec<usize>,
+}
+
+/// FN-17, CTRL-12: a reading kept while part checks wait keeps no
+/// callback its packs rejected, one of the positions `rejected`, so that
+/// a kept lambda's replay does not check it, while another reading, as a
+/// field loop's for another field, keeps its own
+/// ([`Typer::check_selected_callback`], #1786).
+fn unread_rejected(arguments: &mut [Option<hir::Argument>], rejected: &[usize]) {
+    for &position in rejected {
+        if let Some(argument) = &mut arguments[position]
+            && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
+        {
+            argument.value.kind = hir::ExprKind::Unread;
+        }
+    }
 }
 
 /// Where each generic parameter that nothing is `found` for is declared.
