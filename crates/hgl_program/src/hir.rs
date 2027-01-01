@@ -2385,6 +2385,12 @@ pub struct ReflectedInputs {
     /// Each fixed input's original key and type. An unapplied template
     /// can leave a name unknown until the static function is supplied.
     pub prefix: Vec<(Option<PackKey>, Type)>,
+    /// GEN-17a: a position among the keys is an input's place among all the
+    /// inputs reflected, names included, as where a function type does not
+    /// name it: `const fn(scale: f64, i64)` has the keys `scale, 1`. Where
+    /// false, it is an entry's place in the function's own pack:
+    /// `total(scale: f64, values: ...f64)` has the keys `scale, 0`.
+    pub numbered_by_place: bool,
     /// The name of the pack the function given forwards, when it forwards
     /// one: what follows the types of this reflection (GEN-17).
     pub forwarded: Option<String>,

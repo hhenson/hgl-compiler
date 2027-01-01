@@ -8,6 +8,9 @@
 //! statements of its function that are read again, and asks for the
 //! same diagnostics each time.
 
+#[path = "../../src/tests/nesting.rs"]
+mod nesting;
+
 use crate::common;
 
 use common::check;
@@ -440,4 +443,48 @@ fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
             .expect("a thread starts");
         worker.join().expect("the analyser fits the stack");
     }
+}
+
+/// The findings of `text`, which nests `depth` levels of `level` around
+/// `innermost`, as the analyser's unit tests count its readings.
+fn nested_findings(text: &str, level: (&str, &str), depth: usize) -> Vec<String> {
+    on_sized_stack(format!("module m\n{}", nesting::nested(text, level, depth)))
+}
+
+/// EXPR-5, FN-8 (#5298): an entry of a pack declared for a function that has a
+/// type of its own is read once. Two readings at each of 40 levels would not
+/// end in the life of the test.
+#[test]
+fn calls_nested_in_a_pack_for_a_function_are_read_once() {
+    assert_eq!(
+        nested_findings(
+            &nesting::dependent_calls("i64"),
+            ("pick(taken, 1, HELD)", "x"),
+            40
+        ),
+        [""; 0]
+    );
+}
+
+/// EXPR-5, FN-8 (#5298): an entry that is typed by its place is read again, and
+/// the construct's allowance bounds how often.
+#[test]
+fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
+    let text = nesting::dependent_calls("list<i64>");
+    let level = ("pick(taken, 1, [HELD])", "x");
+    assert_eq!(nested_findings(&text, level, 4), [""; 0]);
+    assert_eq!(
+        nested_findings(&text, level, 40),
+        ["m.hgl:4:10 type/reading.limit EXPR-5"]
+    );
+}
+
+/// EXPR-5, EXPR-9 (#5298): a dictionary whose types are still open reads each
+/// entry once, at any depth.
+#[test]
+fn dictionaries_nested_around_a_late_value_are_read_once() {
+    assert_eq!(
+        nested_findings(nesting::LATE_VALUE, ("{1: HELD}", "late"), 40),
+        [""; 0]
+    );
 }

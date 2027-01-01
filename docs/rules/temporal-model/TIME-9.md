@@ -64,8 +64,7 @@ hgraph: partial
   write reached and that holds no value is not valid (#2081).
 - Asks a child of `out` through the view that its writes go to, so the answer has the writes so far.
   A node that asks `last_modified` of one holds its writes, a single one too, as a write published where it
-  is made would move the time (#4602). Left: that question where no evaluation holds the writes: a result
-  with a growing list or a window in it (#2026). A part of a `ref` result has the time of the reference (#5263).
+  is made would move the time (#4602), for every form of a result (#5262). A part of a `ref` result has the time of the reference (#5263).
   A core native borrows a child of `out`
   through the same view. Tests: `review.own_tick`, `demo.cancelled_parts`, `demo.cancelled_references`.
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in

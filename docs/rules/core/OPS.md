@@ -222,6 +222,11 @@ hgraph: done
 
 - Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, which a difference negates, and with neither valid it invalidates its output. A null operand of a `T?` gives way to the other side. With no value on either side and a null on one, the result is null. Tests, of `i64` and `i64?`: `lifted_observations::an_identity_sum_admits_one_operand`, `an_identity_difference_negates_a_right_operand_alone`, `an_identity_operation_of_nullables_gives_null_for_no_value`.
 
+hgl-rust: partial
+
+- Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
+
 ## OPS-10
 
 analyser: partial
@@ -343,3 +348,7 @@ hgraph: partial
 
 - The SDK case in `window_values` checks a tick window and its eviction.
   Duration windows through `convert` still need coverage.
+
+hgl-rust: partial
+
+- `convert` of a scalar connection to a window, by ticks and by a duration, from core's HGL (#5303). Left: a value with parts or a nullable, a `result` of which has no form here, and a window that is passed on (#5252).

@@ -67,7 +67,7 @@ impl<T: Recorded> Recording<T> {
                 let after = Recorded::text(&Duration::from_micros(time - self.start));
                 format!("{after} from the start")
             } else {
-                format!("@{}", Recorded::text(&instant(time)))
+                Recorded::text(&instant(time))
             };
             let text = |value: Option<&T>| value.map_or_else(|| "nothing".to_owned(), T::text);
             let numbers = match within {

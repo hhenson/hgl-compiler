@@ -6,16 +6,6 @@ module sheet.not_yet_checked
 # expect-error(type, "format.unused")
 fn whole(book: dict<str, i64>) -> str => format{print_delta: false}("{}", book)
 
-# EXPR-18, ASG-2 (#1051): the braces are read as the right operand, a
-# dictionary whose key is the name `zero`.
-test assignments {
-    var n = 7
-    # expect-error(operator, "operator.no_candidate")
-    # expect-error(parse, "syntax.expected_token")
-    # expect-error(name, "name.unknown")
-    n //={zero: .fail} 2
-}
-
 # `log` is to come with a standard library, which is not written.
 # expect-error(name, "name.unknown")
 const fn decades(value: f64) -> f64 => log{base: 10}(value)

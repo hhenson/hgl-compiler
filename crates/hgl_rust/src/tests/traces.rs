@@ -346,7 +346,7 @@ test parts {
 }
 test times {
     var t = 1us
-    assert eval price(x: [1.0]) =={abs: 0.5} [t: 1.0]
+    assert eval price(x: [0us: 1.0]) =={abs: 0.5} [t: 1.0]
 }
 ",
     );

@@ -813,8 +813,11 @@ enum Holds {
 /// GEN-10: an expansion is written on a generic input, but its type
 /// belongs directly to the enclosing tuple or application. Other
 /// wrappers, such as a function parameter, supply their own context.
-fn direct_input(input: &crate::body::terms::Input) -> bool {
-    input.at == input.value.at || input.role == crate::body::terms::Role::Generic
+/// GEN-16g: a modifier before a requirement's argument supplies none.
+fn direct_input(body: &OwnerBody, input: &crate::body::terms::Input) -> bool {
+    input.at == input.value.at
+        || input.role == crate::body::terms::Role::Generic
+        || body.origin(input.at).form == WrittenForm::ConstraintArg
 }
 
 /// What holds a written node, as the parser's tree had it.
@@ -959,7 +962,7 @@ impl<'a> Reader<'a> {
                     && by_term(parent.term) == Holds::PredicateCall
                 {
                     Holds::PredicateCall
-                } else if !direct_input(input) {
+                } else if !direct_input(body, input) {
                     // An input with a node of its own: a function type's
                     // `-> T` holds its result; the others (an argument, a
                     // parameter) hold no rule's operand.
@@ -1039,7 +1042,7 @@ impl<'a> Reader<'a> {
     /// is, the relation it is compared in.
     fn parent_use(&self, used: Use) -> Option<Use> {
         match self.around(used) {
-            Around::Input { parent, input } if direct_input(input) => Some(parent),
+            Around::Input { parent, input } if direct_input(self.body(), input) => Some(parent),
             Around::Edge { parent, .. } => Some(parent),
             _ => None,
         }

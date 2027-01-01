@@ -607,6 +607,28 @@ fn nullable_and_fixed_results_keep_their_publications() {
     assert!(text.contains("passed 0\n"), "{text}");
 }
 
+/// TST-4, TYPE-14. A date, a time and an instant are recorded as their literals, as hgraph
+/// records them: no seconds where they are zero, no zeros at the end of a fraction.
+#[test]
+fn temporal_values_are_recorded_as_literals() {
+    const DAY: i64 = 86_400_000_000;
+    let morning = 34_200_000_000; // 09:30
+    let date = Date::from_days(1).unwrap();
+    let time = |micros| ClockTime::from_micros(micros).unwrap();
+    let at = |micros| DateTime::from_micros(DAY + micros).unwrap();
+    assert_eq!(Recorded::text(&date), "@1970-01-02");
+    assert_eq!(Recorded::text(&time(morning)), "@09:30");
+    assert_eq!(Recorded::text(&time(morning + 250_000)), "@09:30:00.25");
+    assert_eq!(Recorded::text(&at(morning)), "@1970-01-02T09:30Z");
+    assert_eq!(
+        Recorded::text(&at(morning + 1)),
+        "@1970-01-02T09:30:00.000001Z"
+    );
+    assert_eq!(Recorded::text(&Some(at(morning))), "@1970-01-02T09:30Z");
+    assert_eq!(Recorded::text(&None::<DateTime>), "null");
+    assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
+}
+
 /// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
 /// time, and ends at its bound by the clock.
 #[test]

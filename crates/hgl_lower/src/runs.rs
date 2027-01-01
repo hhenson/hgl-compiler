@@ -779,7 +779,7 @@ impl Runs {
                     ..Values::settled(program, body, instances, operations, &copies, &pending)
                 };
                 let mut plan = TestPlan {
-                    locals: crate::code::locals(body),
+                    locals: crate::code::locals(program, body),
                     ..TestPlan::default()
                 };
                 // SVC-11: the analyser keeps bindings outside the body.

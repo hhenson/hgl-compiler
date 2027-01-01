@@ -389,10 +389,7 @@ impl<'a> Typer<'a> {
             .filter_map(|generic| {
                 (matches!(generic.kind, GenericKind::Pack { .. })
                     && learned.late.contains(&generic.at)
-                    && !given
-                        .source_contexts
-                        .iter()
-                        .any(|ty| mentions(ty, &[generic.at])))
+                    && !given.reads_at_source(generic.at))
                 .then_some(generic.at)
             })
             .collect();
@@ -410,7 +407,7 @@ impl<'a> Typer<'a> {
                 matches!(generics[index].kind, GenericKind::Type)
                     && learned.found[index].is_none()
                     && learned.late.contains(&at)
-                    && !given.source_contexts.iter().any(|ty| mentions(ty, &[at]))
+                    && !given.reads_at_source(at)
             })
             .collect();
         let open: Vec<_> = (0..generics.len())

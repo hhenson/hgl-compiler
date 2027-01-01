@@ -2394,7 +2394,7 @@ impl<'a> Typer<'a> {
     /// named arguments of a call of it: to the operator's parameters
     /// and the options its candidates declare (GEN-6), with their
     /// roles, defaults, and ordinary argument checks."
-    fn configuration(
+    pub(super) fn configuration(
         &mut self,
         symbol: &str,
         config: &SourceUse,
