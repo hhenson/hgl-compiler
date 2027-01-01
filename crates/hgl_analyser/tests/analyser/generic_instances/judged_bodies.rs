@@ -694,9 +694,10 @@ fn the_fragments_rejected_at_their_declaration() {
 /// candidates of `ratio`: "The first candidate admits each listed value,
 /// and the instance that `ratio_in(a, b, z: .nan)` makes selects it.
 /// Deliberate rejections, at the declaration (`operator.no_candidate`):
-/// the same with no `requires`, as no candidate admits every `z`. The
-/// `.error` candidate supplies an `f64` or raises where an `f64` is
-/// expected (ERR-15)."
+/// the same with no `requires`, as no candidate admits every `z`. In a graph
+/// the `.error` candidate gives a connection of a `result<f64, error>`, which
+/// meets no request for an `f64` (GEN-5c, condition 3), so a listed `.error`
+/// rejects at the declaration too (GEN-7b), though nothing calls it.
 #[test]
 fn the_proposed_option_fragment_is_held_to_its_words() {
     let checked = module(concat!(
@@ -715,7 +716,10 @@ fn the_proposed_option_fragment_is_held_to_its_words() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:54 operator/operator.no_candidate GEN-5"],
+        [
+            "m.hgl:10:54 operator/operator.no_candidate GEN-5",
+            "m.hgl:12:38 operator/operator.no_candidate GEN-5",
+        ],
         "{}",
         checked.report
     );

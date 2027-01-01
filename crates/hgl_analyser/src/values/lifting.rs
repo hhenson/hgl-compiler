@@ -904,9 +904,7 @@ pub(super) fn report_instance_checks(
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            if !diagnostics.as_slice().contains(&here) {
-                diagnostics.emit(here);
-            }
+            diagnostics.emit(here);
         }
     }
 }
@@ -1446,7 +1444,7 @@ pub(super) fn record_with(
                 }) => {
                     settling |= settle_loop_bindings(program, locals, sequence, names);
                     match ty {
-                        Type::Unknown => {
+                        Type::Unknown | Type::Hole => {
                             let over = category(program, locals, sequence);
                             let result = join_categories(over, category(program, locals, entry));
                             if result == Unsettled {
@@ -1739,7 +1737,7 @@ fn first_values(locals: &[Local], statements: &[Stmt]) -> Vec<Option<Location>> 
 /// previously known positions, including members typed by an annotation.
 pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
     match (current, inferred) {
-        (current @ Type::Unknown, inferred) if inferred != Type::Unknown => {
+        (current @ (Type::Unknown | Type::Hole), inferred) if inferred != Type::Unknown => {
             *current = inferred;
             true
         }

@@ -1388,11 +1388,7 @@ pub(crate) fn reread_instance_expectations(
                     }
                 });
             }
-            for report in reports.as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(reports.as_slice().iter().cloned());
             dropped.extend(condition_drops(facts));
             (!failed).then_some(lines)
         },

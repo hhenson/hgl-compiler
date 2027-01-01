@@ -642,7 +642,8 @@ pub type CompareConstants = fn(
 /// A scoped selection reused by all comparisons of one type.
 #[derive(Clone, Debug)]
 pub enum ComparisonSelection {
-    /// Core structural equality compares each part.
+    /// Core structural equality compares each part. Of two scalars, core's
+    /// own equality or order is the one selected.
     Structural,
     /// A selected compare_ candidate and the site of the comparison probe.
     Selected(Answer, Location),
@@ -661,7 +662,8 @@ pub struct ComparisonSelections {
 
 /// The result of checking a constant comparison in its candidate scope.
 pub enum Comparison {
-    /// Core equality may compare the fields directly.
+    /// Core equality may compare the fields directly, and core's order two
+    /// scalars.
     Structural,
     /// The selected candidate returned a value.
     Value(ConstantValue),
@@ -673,6 +675,9 @@ pub enum Comparison {
 
 /// An operator, with the candidates in view.
 type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
+
+/// Declarations, each by its module and its position there.
+type Declared = Arc<[(usize, usize)]>;
 
 /// The selections of [`ConstantComparisons`] for types of one key.
 type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
@@ -689,12 +694,42 @@ pub struct ConstantComparisons {
     selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
     /// Whether a view has a candidate outside core for an operator.
     declared: RefCell<HashMap<Comparing, bool>>,
+    /// The candidates of `compare_` outside core, in every view.
+    outside: RefCell<Option<Declared>>,
+    /// The types of the scalars being compared, one inside another.
+    comparing: RefCell<Vec<Type>>,
 }
 
 impl ConstantComparisons {
     /// Keep what is selected from now on.
     pub fn settle(&mut self) {
         self.settled = true;
+    }
+
+    /// The candidates of `compare_` that the program declares outside core, by
+    /// module and declaration, which `find` looks for the first time.
+    pub fn outside_core(&self, find: impl FnOnce() -> Vec<(usize, usize)>) -> Declared {
+        let kept = self.outside.borrow().clone();
+        kept.unwrap_or_else(|| {
+            let found: Declared = find().into();
+            if self.settled {
+                *self.outside.borrow_mut() = Some(found.clone());
+            }
+            found
+        })
+    }
+
+    /// What `compare` gives for two scalars of `ty`. `None` while two of that
+    /// type are being compared: a `requires` of a candidate may compare two
+    /// (GEN-3), and its own selection would ask for it again without end.
+    pub fn compare_scalars<R>(&self, ty: &Type, compare: impl FnOnce() -> R) -> Option<R> {
+        if self.comparing.borrow().contains(ty) {
+            return None;
+        }
+        self.comparing.borrow_mut().push(ty.clone());
+        let compared = compare();
+        self.comparing.borrow_mut().pop();
+        Some(compared)
     }
 
     /// What was selected for two values of `ty` in `view`.

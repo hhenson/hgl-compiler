@@ -51,7 +51,7 @@ pub(super) enum OutputForm {
     /// An ordinary value, which the place reads (ERR-12, ERR-15).
     Value,
     /// A connection, taken as ERR-15's table has it. `makes_success` is false
-    /// where the operator itself declares a result, which the candidate then
+    /// where the operator itself declares a result whose success the candidate
     /// guarantees instead (condition 4).
     Connection { makes_success: bool },
 }

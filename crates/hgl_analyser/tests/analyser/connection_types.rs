@@ -140,6 +140,9 @@ fn success_binding(x: i64) -> result<i64, error> {
 fn nullable_success(p: i64?) -> result<i64?, error> => p
 fn nullable_argument(p: i64?) -> result<i64?, error> => keep_nullable(p)
 fn tested(r: result<i64?, error>) -> bool => r == null
+fn nested(r: result<i64, error>) -> result<result<i64, error>, error> => r
+fn relay<T>(r: result<result<T, error>, error>) -> result<result<T, error>, error> => r
+fn nested_argument(r: result<i64, error>) -> result<result<i64, error>, error> => relay(r)
 fn explicit(p: i64?) -> result<i64?, error> => ok(p)
 
 # "A connection of T given where `result<T?, error>` is expected is not
@@ -159,6 +162,21 @@ fn narrowed_payload(p: i64?) -> result<i64, error> {
 fn other_payload(r: result<i64, error>) -> result<i64?, error> {
     # expect-error(type, "type.mismatch")
     return r
+}
+fn nested_payload(r: result<i64, error>) -> result<result<i64?, error>, error> {
+    # expect-error(type, "type.mismatch")
+    return r
+}
+# TYPE-16: an `i64` is a value of a `delta<i64?>`, and is not that type.
+fn widened_delta(x: i64) -> result<delta<i64?>, error> {
+    # expect-error(type, "type.mismatch")
+    return x
+}
+operator change<A>(p: A) -> i64
+impl const fn change(p: result<delta<i64?>, error>) -> i64 => 1
+fn widened_candidate(x: i64) -> i64 {
+    # expect-error(operator, "operator.no_candidate")
+    return change(x)
 }
 "#,
     );
@@ -259,6 +277,60 @@ fn direct(given: {wrapper}) -> {result} => given{read} #! type/type.mismatch {ru
     }
 }
 
+/// GEN-7, ERR-15: what an operation the graph requires gives is a connection
+/// in one instance and an ordinary value in another. Each instance fits it:
+/// a place makes a success of the connection, and of no ordinary value.
+#[test]
+fn a_success_is_made_where_an_instance_gives_a_connection() {
+    for (given, place) in [
+        ("i64", "result<i64, error>"),
+        ("i64?", "result<i64?, error>"),
+    ] {
+        for (body, kept) in [
+            ("return picked", ""),
+            ("let held: PLACE = picked\n    return held", ""),
+            ("return keep(picked)", "fn keep(r: PLACE) -> PLACE => r\n"),
+        ] {
+            let source = format!(
+                r#"module m
+operator pick<T>(items: T) -> {given}
+impl const fn pick(items: list<i64>) -> {given} => 1
+impl fn pick(items: list<f64>) -> {given} {{ when valid(items) {{ return 2 }} }}
+{kept}
+fn read_of<T>() -> PLACE requires pick(list<T>) -> {given} {{
+    let items: list<T> = []
+    let picked = pick(items)
+    {body}
+}}
+fn ordinary() -> PLACE => read_of<i64>() #! type/type.mismatch EXPR-5
+fn temporal() -> PLACE => read_of<f64>()
+"#
+            );
+            marked(&[("m.hgl", &source.replace("PLACE", place))]);
+        }
+    }
+}
+
+/// GEN-7, ERR-15: a `T?` takes an ordinary `result<T?, error>` as its T, and a
+/// connection of one as the `T?`, so neither instance rejects.
+#[test]
+fn a_nullable_takes_a_nullable_success_in_either_instance() {
+    annotated(
+        r#"
+operator pick<T>(items: T) -> result<i64?, error>
+impl const fn pick(items: list<i64>) -> result<i64?, error> => ok(1)
+impl fn pick(items: list<f64>) -> result<i64?, error> { when valid(items) { return ok(2) } }
+fn read_of<T>() -> i64? requires pick(list<T>) -> result<i64?, error> {
+    let items: list<T> = []
+    let picked = pick(items)
+    return picked
+}
+fn ordinary() -> i64? => read_of<i64>()
+fn temporal() -> i64? => read_of<f64>()
+"#,
+    );
+}
+
 /// GEN-5c, GEN-5d: a connection that does not fit rules the candidate out,
 /// by an argument (A5) or by what its place asks of the result (A4), before
 /// the rest are ranked.
@@ -303,6 +375,53 @@ fn beside_a_nullable(l: i64, r: i64?) -> i64 {
 fn beside_a_result(l: i64, r: result<i64, error>) -> i64 {
     # expect-error(operator, "operator.no_candidate")
     return ra(l, r)
+}
+
+# OPS-9, TADD-2: two operands of one type, though `Amount` has the arithmetic.
+struct Amount { size: i64 }
+impl const fn add_(lhs: Amount, rhs: Amount) -> Amount => rhs
+impl const fn sub_(lhs: Amount, rhs: Amount) -> Amount => rhs
+impl const fn neg_(value: Amount) -> Amount => value
+fn sum_with_a_nullable(l: Amount, r: Amount?) {
+    # expect-error(operator, "operator.no_candidate")
+    let combined = l +{invalid: .identity} r
+}
+fn sum_of_a_nullable(l: Amount?, r: Amount) {
+    # expect-error(operator, "operator.no_candidate")
+    let combined = l +{invalid: .identity} r
+}
+fn difference_with_a_nullable(l: Amount, r: Amount?) {
+    # expect-error(operator, "operator.no_candidate")
+    let combined = l -{invalid: .identity} r
+}
+fn difference_of_a_nullable(l: Amount?, r: Amount) {
+    # expect-error(operator, "operator.no_candidate")
+    let combined = l -{invalid: .identity} r
+}
+
+# EXPR-12: a checked division gives a `result<f64, error>`.
+fn divided(a: f64, b: f64) -> f64 {
+    # expect-error(operator, "operator.no_candidate")
+    return a /{zero: .error} b
+}
+fn divided_by_name(a: f64, b: f64) -> f64 {
+    # expect-error(operator, "operator.no_candidate")
+    return div_(a, b, zero: .error)
+}
+# GEN-7b: a listed option with no candidate rejects where it is declared.
+fn divided_as_listed<const z: ZeroPolicy>(a: f64, b: f64) -> f64
+    requires z in {.ieee, .error} {
+    # expect-error(operator, "operator.no_candidate")
+    return a /{zero: z} b
+}
+fn named_as_listed<const z: ZeroPolicy>(a: f64, b: f64) -> f64
+    requires z in {.ieee, .error} {
+    # expect-error(operator, "operator.no_candidate")
+    return div_(a, b, zero: z)
+}
+fn divided_as_a_nullable<const z: ZeroPolicy>(a: f64, b: f64) -> f64?
+    requires z in {.ieee, .error} {
+    return a /{zero: z} b
 }
 
 operator wrap<P, A>(arg: A) -> P

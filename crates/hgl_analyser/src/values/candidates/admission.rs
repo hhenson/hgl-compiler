@@ -134,12 +134,11 @@ impl<'a> Typer<'a> {
         let temporal = candidate.kind.role() == Some(Role::Temporal);
         let form = match self.output_form(temporal, given, requirement_probe) {
             // GEN-5c, condition 4: a candidate that guarantees the success of
-            // the result its operator declares is asked for that alone.
+            // the result its operator declares is asked for that alone. One
+            // that gives the result is asked as any other is.
             OutputForm::Connection { .. } => OutputForm::Connection {
-                makes_success: !matches!(
-                    not_null(public.result.as_ref()),
-                    Some(Type::Result { .. })
-                ),
+                makes_success: matches!(signature.result, Some(Type::Result { .. }))
+                    || !matches!(not_null(public.result.as_ref()), Some(Type::Result { .. })),
             },
             form => form,
         };

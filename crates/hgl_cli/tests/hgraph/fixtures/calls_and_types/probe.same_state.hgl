@@ -4,12 +4,12 @@ module probe.same_state
 # GEN-4, GEN-5, TST-1, ERR-12
 
 operator counted<T>(v: T) -> i64
-impl fn counted(v: i64) -> i64 {
+impl fn counted(v: i64?) -> i64 {
     state n: i64 = 0
     when { n += 1
         return n }
 }
-impl fn counted(v: str) -> i64 {
+impl fn counted(v: str?) -> i64 {
     state n: i64 = 0
     when { n += 10
         return n }
@@ -23,18 +23,7 @@ test first_alone { assert eval numbers(v: [5, 5]) == [1, 2] }
 test second_alone { assert eval words(v: ["a", "b"]) == [10, 20] }
 
 # ERR-15: each candidate is given a result as its `T?`.
-operator tallied<T>(v: T) -> i64
-impl fn tallied(v: i64?) -> i64 {
-    state n: i64 = 0
-    when { n += 1
-        return n }
-}
-impl fn tallied(v: str?) -> i64 {
-    state n: i64 = 0
-    when { n += 10
-        return n }
-}
-fn both_read(x: result<i64, error>, y: result<str, error>) -> i64 => tallied(x) + tallied(y)
+fn both_read(x: result<i64, error>, y: result<str, error>) -> i64 => counted(x) + counted(y)
 test readers_of_a_result { assert eval both_read(x: [ok(1), ok(2)], y: [ok("a"), ok("b")]) == [11, 22] }
 
 operator sized<T>(v: T) -> i64

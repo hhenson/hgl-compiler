@@ -19,7 +19,9 @@
 //! taken as the table of that rule has it ([`Typer::connection_taken`]):
 //! as it is, as a `T?`, or made a success, none of which can fail. Any
 //! other place rejects it. One whose category only settles with the graph
-//! is checked then (`lifting::connection_reads`).
+//! is checked then: its place is fitted again in each instance where a
+//! connection would take another form ([`Typer::waits_for_connection`]), and
+//! a read left in the graph is rejected (`lifting::connection_reads`).
 
 use hgl_diagnostics::{Category, Location};
 
@@ -138,6 +140,25 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-7, ERR-15: whether what a place that expects `expected` takes of
+    /// `value` waits for an instance. What an operation the graph requires
+    /// gives is a connection in one instance and an ordinary value in
+    /// another, and ERR-15 gives the two other forms here.
+    pub(super) fn waits_for_connection(&self, expected: &Type, value: &Expr) -> bool {
+        !self.omission_waits(&value.ty)
+            && (self.connection_taken(expected, &value.ty))
+                .is_some_and(|taken| self.taken(expected, &value.ty) != Some(taken))
+            && self.category_waits(value)
+    }
+
+    /// GEN-7: whether only an instance says if `value` is a connection.
+    fn category_waits(&self, value: &Expr) -> bool {
+        self.in_composition()
+            && !self.env.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && self.category(value) == ValueCategory::Unsettled
+    }
+
     /// TYPE-9, TYPE-14: whether only an instance says if the `?` of an
     /// `atomic<T>?` marks omission, which publishes no null, or is that of a
     /// T that is a scalar. The instance judges what its place takes of it
@@ -153,8 +174,9 @@ impl<'a> Typer<'a> {
     /// T is made a success where a `result<T, error>` is expected, and a
     /// `T?` where a `result<T?, error>` is: "A connection of T given where
     /// `result<T?, error>` is expected is not widened first and then made a
-    /// success". `None` where the place takes the connection itself, or
-    /// where it rejects it.
+    /// success". So the payload is the type given itself, which may be a
+    /// result (TYPE-13). `None` where the place takes the connection itself,
+    /// or where it rejects it.
     fn connection_taken(&self, expected: &Type, ty: &Type) -> Option<Taken> {
         // TYPE-14: a `?` that marks omission is no part of what is published.
         let given = super::held::omission_removed(self.env.program, ty);
@@ -170,10 +192,11 @@ impl<'a> Typer<'a> {
                 self.admits(inner, success).then_some(Taken::Nullable)
             }
             (Type::Result { value, error }, given)
+                // Each admits the other where neither is widened: an i64 is
+                // a `delta<i64?>` (TYPE-16), which is no i64.
                 if **error == Type::Error
-                    && !matches!(given, Type::Result { .. })
                     && self.admits(value, given)
-                    && !self.widened_payload(value, given) =>
+                    && self.admits(given, value) =>
             {
                 Some(Taken::Success)
             }
@@ -181,22 +204,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether `payload`, the type of a success, takes a `given` only by
-    /// widening it: to a `T?`, to `any` or to a struct it inherits from.
-    fn widened_payload(&self, payload: &Type, given: &Type) -> bool {
-        match (payload, given) {
-            (Type::Nullable(payload), Type::Nullable(given)) => {
-                self.widened_payload(payload, given)
-            }
-            (Type::Nullable(_), _) => true,
-            (Type::Scalar(Scalar::Any), given) => *given != Type::Scalar(Scalar::Any),
-            _ => self.widens(given, payload),
-        }
-    }
-
     /// The part of a parameter's `pattern` that `value`, of type `actual`,
     /// says the generics of: of a `result<T, error>` its T, where `value` is
-    /// a connection that the place makes a success (GEN-5d, ERR-15).
+    /// a connection that the place makes a success (GEN-5d, ERR-15), or may
+    /// be one in an instance (GEN-7). A result is one itself, unless the
+    /// pattern holds a result in a result and it does not (TYPE-13).
     pub(super) fn success_pattern<'p>(
         &self,
         pattern: &'p Type,
@@ -209,8 +221,8 @@ impl<'a> Typer<'a> {
                 error,
             } if **error == Type::Error
                 && whole(actual)
-                && !matches!(actual.omission_removed(), Type::Result { .. })
-                && self.composes(value) =>
+                && results_deep(pattern) > results_deep(actual.omission_removed())
+                && (self.composes(value) || self.category_waits(value)) =>
             {
                 success
             }
@@ -293,19 +305,15 @@ impl<'a> Typer<'a> {
             }
             (Taken::Success, ty) => {
                 let success = super::held::omission_removed(self.env.program, &ty).clone();
-                return Expr {
-                    kind: ExprKind::Tagged {
-                        success: true,
-                        payload: Box::new(value),
-                    },
-                    ty: Type::Result {
-                        value: Box::new(success),
-                        error: Box::new(Type::Error),
-                    },
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
+                let kind = ExprKind::Tagged {
+                    success: true,
+                    payload: Box::new(value),
                 };
+                let ty = Type::Result {
+                    value: Box::new(success),
+                    error: Box::new(Type::Error),
+                };
+                (kind, ty)
             }
             _ => return value,
         };
@@ -315,7 +323,8 @@ impl<'a> Typer<'a> {
                 Taken::Value => Read::ResultValue,
                 Taken::Nullable => Read::ResultNullable,
                 Taken::Read => Read::NullableValue,
-                Taken::ValueRead | Taken::Success => unreachable!("handled above"),
+                Taken::Success => Read::Success,
+                Taken::ValueRead => unreachable!("handled above"),
             };
             reports.push(super::read_results::Event::Read(at, read));
         }
@@ -528,6 +537,16 @@ impl<'a> Typer<'a> {
             ),
         );
     }
+}
+
+/// How many results `ty` is, each the success of the one around it.
+fn results_deep(mut ty: &Type) -> usize {
+    let mut deep = 0;
+    while let Type::Result { value, .. } = ty {
+        ty = value;
+        deep += 1;
+    }
+    deep
 }
 
 /// What raises a failure where `raise` says it goes, for a report.
