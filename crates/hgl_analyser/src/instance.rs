@@ -397,11 +397,7 @@ impl Program {
         crate::values::record(self, &mut body, false);
         let mut default = DefaultExpr::from_body(body);
         let reports = reports.into_inner();
-        for report in reports.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(reports.as_slice().iter().cloned());
         if !reports.has_errors() {
             default.value = crate::values::fit_operator_default(
                 self,

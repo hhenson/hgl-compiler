@@ -22,7 +22,7 @@ use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, Use};
 use crate::forms::native_hooks;
 use crate::ordinary::{Ask, never};
 use crate::program::{Binding, Declaration, InterfaceKind, Module, Program, Served};
-use crate::services::{Shape, kind_of, reported, sent, signature_of};
+use crate::services::{Shape, kind_of, sent, signature_of};
 use crate::types::{Signature, Type};
 use crate::{codes, error, local_error};
 
@@ -90,7 +90,7 @@ impl Shape<'_> {
                 Carried::Received => self.body.root(Slot::Result).map(|result| self.at(result)),
             };
             let at = at.unwrap_or(self.declaration.at);
-            if !reported(self.diagnostics, at) {
+            if !self.diagnostics.rejected_within(at) {
                 let name = &self.declaration.name;
                 let what = format!("the {} of `{name}`", part.as_str());
                 self.diagnostics.emit(carried_report(at, &what, ty, why));

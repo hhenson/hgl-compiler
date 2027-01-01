@@ -1346,6 +1346,7 @@ fn open_type(ty: &hgl_analyser::Type) -> bool {
     matches!(
         ty,
         Type::Unknown
+            | Type::Hole
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::Scalar(Scalar::Any)

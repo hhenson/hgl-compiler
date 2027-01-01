@@ -17,7 +17,7 @@ pub struct ParsedFile {
     pub(super) bundled: Option<Arc<CoreInput>>,
     /// The file.
     pub file: FileId,
-    /// The root of its syntax tree, as `hgl_parser::parse` gives it for a
+    /// The root of its syntax tree, as `hgl_parser::parse_file` gives it for a
     /// whole file.
     pub root: SyntaxNode,
     /// GEN-14 comparison trees retained across rollback.

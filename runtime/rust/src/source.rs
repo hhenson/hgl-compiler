@@ -8,6 +8,38 @@ use hgl_value_rules::temporal::{DateTime, Duration};
 use crate::stored::registered;
 use crate::{Cx, Fault, Place, Stored, Time, Wakes};
 
+/// TYPE-16f. The change of a `yield` that names a computed position or field. That is looked
+/// up where the change is made, from what the `yield` evaluated, and one that the type does
+/// not have fails only the write, which can come later or never (SOURCE-2, SOURCE-3).
+pub enum Late<T> {
+    /// The type has each of them.
+    Fits(T),
+    /// It has not. In a box, so that what waits stays small.
+    Fails(Box<Fault>),
+}
+
+registered! {
+    [T: Stored] Late<T> { Self::Fits(change), Self::Fails(fault) }
+}
+
+impl<T> Late<T> {
+    /// A change, or the failure of the look-up in it.
+    pub fn new(change: Result<T, Fault>) -> Self {
+        match change {
+            Ok(change) => Late::Fits(change),
+            Err(fault) => Late::Fails(Box::new(fault)),
+        }
+    }
+
+    /// Call as the change is written.
+    pub fn take(self) -> Result<T, Fault> {
+        match self {
+            Late::Fits(change) => Ok(change),
+            Late::Fails(fault) => Err(*fault),
+        }
+    }
+}
+
 enum When {
     After(Time),
     At(Time),

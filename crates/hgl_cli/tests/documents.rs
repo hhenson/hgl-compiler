@@ -22,7 +22,7 @@ use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
     examples_index, index, links, pages, part_links, run_commands, shown_code, shown_places,
-    sources_accepted, table_code, unregistered,
+    sources_accepted, table_code, unmet_tests, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use markdown::read_text;
@@ -143,10 +143,10 @@ fn architecture_index_links_every_stage_document() {
     ));
 }
 
-/// TEN-9, #5569: value code writes the text of a tenor, so the plan of hgl-rust lists
-/// a tenor as reported on a connection alone, and not among the texts.
+/// TEN-9, #5569, #5630: value code writes the text of a tenor, so the plan of hgl-rust
+/// lists a tenor once, as reported on a connection or as a setting of a lifted call.
 #[test]
-fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
+fn the_rust_plan_reports_a_tenor_in_a_graph_alone() {
     let plan = read_text(&workspace().join("docs/design/hgl-rust/PLAN.md"));
     let plan = plan.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, reported) = plan
@@ -155,13 +155,15 @@ fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
     let (reported, _) = reported.split_once(". ").expect("the list ends");
     let tenors: Vec<_> = reported
         .split(';')
+        .map(str::trim)
         .filter(|item| item.contains("tenor"))
         .collect();
-    assert!(
-        tenors
-            .iter()
-            .all(|item| item.trim().starts_with("a tenor on a connection")),
-        "{tenors:?}"
+    assert_eq!(
+        tenors,
+        [concat!(
+            "a tenor on a connection or as a setting of a lifted call, ",
+            "as value code alone writes its text"
+        )]
     );
 }
 
@@ -436,4 +438,39 @@ wrong output
     assert_eq!(problems.len(), 2, "{problems:?}");
     rejects(&problems, "exited with status 2, and the document shows 0");
     rejects(&problems, "printed other output than the document shows");
+}
+
+/// #5295: each named test is to pass, a rejection among them. One in a source
+/// that the release cannot run is to be declined, and no other. A test of the
+/// same name in another module says nothing of it.
+#[test]
+fn a_named_test_that_did_not_pass_is_a_problem() {
+    let output = "\
+passed   executable  sheet.values::holds
+passed   rejection   sheet.values::rejected
+not run  executable  sheet.not_yet_run::later
+not run  executable  sheet.values::declined
+passed   executable  sheet.not_yet_run::runs_now
+passed   executable  sheet.values::smoke
+not run  executable  sheet.units::smoke
+";
+    let problems = |names: &[&str]| unmet_tests(output, names);
+    assert_none(problems(&[
+        "sheet.values::holds",
+        "sheet.values::rejected",
+        "sheet.not_yet_run::later",
+        "sheet.values::smoke",
+    ]));
+    for name in [
+        "sheet.values::declined",
+        "sheet.values::missing",
+        "sheet.values::old",
+        "sheet.units::smoke",
+        "holds",
+    ] {
+        rejects(&problems(&[name]), &format!("`{name}` did not pass"));
+    }
+    rejects(&problems(&["sheet.not_yet_run::runs_now"]), "it runs now");
+    let failed = "FAILED   executable  sheet.values::holds: 1 == 2\n";
+    assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }

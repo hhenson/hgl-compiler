@@ -3238,9 +3238,7 @@ pub(crate) fn check_instance_switch_labels(
             match seen.iter().find(|(other, _)| *other == value) {
                 Some((_, first)) => {
                     let report = duplicate_switch_label(case.label.at, *first);
-                    if !diagnostics.as_slice().contains(&report) {
-                        diagnostics.emit(report);
-                    }
+                    diagnostics.emit(report);
                 }
                 None => seen.push((value, case.label.at)),
             }

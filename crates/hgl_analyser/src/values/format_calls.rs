@@ -654,7 +654,9 @@ const fn show() -> str => format(P, 1)
         .observe(Some(&reports), crate::selections::Part::Body);
     let expected = Type::Scalar(Scalar::Str);
     let mark = typer.mark();
-    let (_, clean) = typer.trial_expression(&call, &expected).unwrap();
+    let (_, clean) = typer
+        .trial_reading(&call, &expected, super::read_state::ExpressionFit::Value)
+        .unwrap();
     assert!(clean);
     assert_eq!(program.pattern_mark(), 1);
     // GEN-5: verify the journal itself, before any grouping by source.

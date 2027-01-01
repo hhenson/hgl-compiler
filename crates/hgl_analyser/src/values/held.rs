@@ -18,6 +18,8 @@ use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
+// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) use crate::substitution::plain_struct;
 use crate::substitution::{Specialization, WEIGHT, weight};
 use crate::type_facts::{
     StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
@@ -535,17 +537,6 @@ fn outside_a_delta(
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
     })
-}
-
-/// EXPR-34.8: only a bare struct connection carries a build-time shape.
-pub(super) fn plain_struct(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        }
-    )
 }
 
 /// TIME-9a.3: these core calls can use the structure of a list or

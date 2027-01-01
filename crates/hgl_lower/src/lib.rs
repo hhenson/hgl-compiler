@@ -11,18 +11,21 @@
 //! for, what a type holds, and what a node's handlers and a graph's
 //! branches need. A transpiler asks it, and writes what the answers mean
 //! on its target; no two targets work them out twice.
-//! Lowering applies the instancing limits supplied by the target.
+//! Lowering applies the [`limits`] that its caller gives.
 //!
 //! It reads only the analysed program (`hgl_analyser`) and the
 //! diagnostics model (`hgl_diagnostics`), and depends on no target.
 //!
-//! [`lower`] is the one entry: it makes a [`Lowered`], which a
-//! transpiler takes in place of the analysed program.
+//! [`Lowered::of`] is the one entry: it makes a [`Lowered`], which a
+//! transpiler takes in place of the analysed program. [`lower`] is the same
+//! with the limits apart.
 //!
 //! * [`copies`]: where a value is copied, and which structs are values
 //!   (the owner's rule on the compiler's issue 151; FN-13, FN-15);
 //! * [`instances`]: which instances of generic declarations a program
 //!   asks for, and what an eval's run is wired with (GEN-2, CEVAL-1);
+//! * [`limits`]: how much lowering writes out for one program, and the check
+//!   of a program that no target writes (FN-17, CTRL-5);
 //! * [`calls`]: what a call gives a parameter it leaves out, and a
 //!   field's default (UNIT-7, UNIT-8, TYPE-5);
 //! * [`facts`]: names, kinds, fields and signatures of declarations, with no
@@ -93,6 +96,7 @@ pub mod equality;
 pub mod facts;
 pub mod graphs;
 pub mod instances;
+pub mod limits;
 pub mod meshes;
 pub mod nodes;
 mod numbered;
@@ -109,6 +113,8 @@ pub mod selection;
 pub mod services;
 pub mod simple;
 mod sinks;
+#[cfg(any(test, feature = "test_hooks"))]
+pub mod sized_stack;
 pub mod statement;
 pub mod store;
 pub mod text;
@@ -125,6 +131,7 @@ use hgl_diagnostics::Diagnostics;
 use crate::body::Graphs;
 use crate::facts::Facts;
 use crate::instances::Instances;
+pub use crate::limits::Limits;
 use crate::meshes::Meshes;
 use crate::runs::Runs;
 use crate::services::Services;
@@ -133,16 +140,18 @@ use crate::wire::readers::{Collector, Readers};
 /// What lowering makes of an analysed program: the one value a
 /// transpiler takes (#1942).
 ///
-/// It holds the program, the instances the program asks for under a
-/// target's limits, the input variants its nodes are read with, and the
+/// It holds the program, the instances the program asks for under the
+/// caller's limits, the input variants its nodes are read with, and the
 /// plan of each eval's run and of each application's run statement. A
 /// transpiler reads them and asks the other [`hgl_lower`](crate) passes
 /// what it needs; it does not make them itself.
 ///
-/// The struct is `#[non_exhaustive]`: only [`lower`] makes one, and a
+/// The struct is `#[non_exhaustive]`: only [`Lowered::of`] makes one, and a
 /// field added later breaks no reader.
 #[non_exhaustive]
 pub struct Lowered<'a> {
+    /// What [`Lowered::limits`] gives.
+    limits: Limits,
     /// UNIT-14: the caller's inventory, before selecting the first view.
     inventory: &'a Program,
     /// UNIT-14: the remaining applications when module values differ.
@@ -182,6 +191,71 @@ pub struct Lowered<'a> {
 }
 
 impl<'a> Lowered<'a> {
+    /// Lowers `program` under the caller's `limits` (FN-17, CTRL-5, CTRL-14).
+    ///
+    /// The analyser's monomorphisation pass makes the instances first and
+    /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
+    /// lowering then names them and collects reader variants while wiring runs
+    /// and graph bodies, before planning the nodes that use those variants.
+    /// The services of a run are planned with the instances, as each asks
+    /// for the other. A run that fails admission is reported to `diagnostics`
+    /// (RUN-2, SVC-11).
+    ///
+    /// A graph past [`Limits::returning_passes`] is a refusal in
+    /// [`Lowered::graphs`], and is not in `diagnostics`: the target reports it
+    /// where it writes the graph.
+    ///
+    /// A request that [`Limits::callable`] declines (FN-17) is not in
+    /// `diagnostics`: the instance is simply absent, and the target asks
+    /// [`Instances::callable_limit`] which limit declined it where a call
+    /// finds none, and reports it in its own terms.
+    pub fn of(program: &'a Program, limits: &Limits, diagnostics: &mut Diagnostics) -> Self {
+        let inventory = program;
+        let (program, others) = program
+            .application_views
+            .split_first()
+            .unwrap_or((program, &[]));
+        let GraphPlans {
+            instances,
+            services,
+            meshes,
+            mut runs,
+            graphs,
+            readers,
+            operations,
+        } = graph_plans(program, limits, diagnostics);
+        let readers = readers.finish();
+        let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
+        let functions = code::Functions::of(program, &instances, &operations);
+        let constants = code::Functions::constants(program, &instances, &operations);
+        graphs.mark_runs(program, &instances, &mut runs);
+        Self {
+            limits: *limits,
+            inventory,
+            other_applications: others
+                .iter()
+                .map(|view| in_view(diagnostics, |local| Self::of(view, limits, local)))
+                .collect(),
+            program,
+            instances,
+            readers,
+            runs,
+            services,
+            meshes,
+            graphs,
+            nodes,
+            functions,
+            constants,
+            operations,
+        }
+    }
+
+    /// The limits the program was lowered under. A transpiler reads them here
+    /// and has none of its own.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     /// What the program's declarations are: names, kinds, fields and
     /// signatures, and no body. For a target's writers, in place of
     /// [`Lowered::program`].
@@ -190,68 +264,19 @@ impl<'a> Lowered<'a> {
     }
 }
 
-/// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
-/// passes it can write of a graph's loops that return. The same limit
-/// separately bounds extra copies of continuations per graph (CTRL-5, CTRL-14).
-///
-/// The analyser's monomorphisation pass makes the instances first and
-/// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
-/// lowering then names them and collects reader variants while wiring runs
-/// and graph bodies, before planning the nodes that use those variants.
-/// The services of a run are planned with the instances, as each asks
-/// for the other. A run that fails admission is reported to `diagnostics`
-/// (RUN-2, SVC-11).
-///
-/// A graph past `passes` is a refusal in [`Lowered::graphs`], and is not in
-/// `diagnostics`: the target reports it where it writes the graph.
-///
-/// A request the limits decline (FN-17) is not in `diagnostics`: the
-/// instance is simply absent, and the target asks
-/// [`Instances::callable_limit`] which limit declined it where a call
-/// finds none, and reports it in its own terms.
+/// [`Lowered::of`] with the two limits apart, for the callers that do not
+/// have a [`Limits`] yet.
 pub fn lower<'a>(
     program: &'a Program,
     limits: CallableLimits,
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
-    let inventory = program;
-    let (program, others) = program
-        .application_views
-        .split_first()
-        .unwrap_or((program, &[]));
-    let GraphPlans {
-        instances,
-        services,
-        meshes,
-        mut runs,
-        graphs,
-        readers,
-        operations,
-    } = graph_plans(program, limits, passes, diagnostics);
-    let readers = readers.finish();
-    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
-    let functions = code::Functions::of(program, &instances, &operations);
-    let constants = code::Functions::constants(program, &instances, &operations);
-    graphs.mark_runs(program, &instances, &mut runs);
-    Lowered {
-        inventory,
-        other_applications: others
-            .iter()
-            .map(|view| in_view(diagnostics, |local| lower(view, limits, passes, local)))
-            .collect(),
-        program,
-        instances,
-        readers,
-        runs,
-        services,
-        meshes,
-        graphs,
-        nodes,
-        functions,
-        constants,
-        operations,
-    }
+    let limits = Limits {
+        callable: limits,
+        returning_passes: passes,
+    };
+    Lowered::of(program, &limits, diagnostics)
 }
 
 /// UNIT-14, ERR-9: keep a shared module's report once when planning
@@ -267,24 +292,19 @@ fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics)
     result
 }
 
-/// Checks graph call statements (ERR-10) and the meshes that each application
-/// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
-/// program and writes none.
+/// [`limits::check`] with the two limits apart, for the callers that do not
+/// have a [`Limits`] yet.
 pub fn check_program(
     program: &Program,
     limits: CallableLimits,
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) {
-    if program.application_views.is_empty() {
-        graph_plans(program, limits, passes, diagnostics);
-    } else {
-        for view in &program.application_views {
-            in_view(diagnostics, |local| {
-                check_program(view, limits, passes, local)
-            });
-        }
-    }
+    let limits = Limits {
+        callable: limits,
+        returning_passes: passes,
+    };
+    limits::check(program, &limits, diagnostics);
 }
 
 struct GraphPlans {
@@ -297,13 +317,9 @@ struct GraphPlans {
     operations: operations::Operations,
 }
 
-fn graph_plans(
-    program: &Program,
-    limits: CallableLimits,
-    passes: usize,
-    diagnostics: &mut Diagnostics,
-) -> GraphPlans {
-    let (made, mut services) = Services::of(program, limits, diagnostics);
+fn graph_plans(program: &Program, limits: &Limits, diagnostics: &mut Diagnostics) -> GraphPlans {
+    let passes = limits.returning_passes;
+    let (made, mut services) = Services::of(program, limits.callable, diagnostics);
     let meshes = Meshes::of(program, &made, &mut services);
     let instances = Instances::of(program, made);
     services.time(program, &instances, &meshes, diagnostics);

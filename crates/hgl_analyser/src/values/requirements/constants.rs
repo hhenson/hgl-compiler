@@ -113,6 +113,8 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unworked(value)),
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
+        // OPS-12: one still held waits for the candidate that it selects.
+        ConstantValue::Binary(crate::hir::BinaryOperator::Compare, _, _) => true,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Compared(operand)
         | ConstantValue::Boxed(_, operand, _)

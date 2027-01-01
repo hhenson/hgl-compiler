@@ -125,10 +125,19 @@ The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
   recorded in `.hgl-rust-sources.json`. Older workspaces lack that record, so
   their unrecorded sources stay in place.
 - **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
-  with `--jobs` passed on. The driver forces panic unwinding and sets
-  `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
-  Generated crates use `opt-level` 0, 2 or 3 for `none`, `normal` or `full`.
-  Carried crates use level 3.
+  with `--jobs` passed on. The driver sets
+  `CARGO_ENCODED_RUSTFLAGS`, which masks ambient Rust flags.
+  The workspace's manifest states the whole profile. `none` and `normal` are
+  Cargo's `dev` profile with generated crates at `opt-level` 0 or 2 and carried
+  crates at 3. `full` is a `release` build: level 3 for every crate, link-time
+  optimisation, one codegen unit and no debug assertions. Overflow checks,
+  unwinding and line tables are on at each level. All but the line tables are
+  also passed as `--config` options, which go before the profile's settings in a
+  Cargo configuration file and before `CARGO_PROFILE_*` variables. Overflow
+  checks and debug assertions are passed as compiler flags too, and for `full`
+  the level and the codegen unit, so a package's own settings in a configuration
+  file do not change them. In a `dev` build such a package setting can still
+  change a crate's level and codegen units.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 
@@ -211,6 +220,12 @@ A plain line ends with the phase's time; a line printed while the phase
 goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
 build was reused, then each phase's time and the whole.
+
+In every form, `off` too, `hgl` says on standard error that a first stop
+waits for the native tool under way, and that it waits for another command
+which uses the same workspace. Both lines are a best effort. That of the stop
+can be missing where the tool ends right after it. That of the workspace can
+come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports

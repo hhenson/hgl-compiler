@@ -29,7 +29,8 @@ use std::borrow::Cow;
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, GenericKind, GenericParameter, PackPositions, Type,
+    Argument, Constant, ConstantValue, Detail, EnumOf, GenericKind, GenericParameter, NamedKind,
+    PackPositions, StructType, Type,
 };
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
@@ -1051,6 +1052,87 @@ fn normalize_named_keys(program: &Program, ty: &mut Type) {
     });
 }
 
+/// True for a struct's type that is not nullable.
+pub(crate) fn plain_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// The constants held by their names that an application of `read` gives its
+/// value parameters: the place of each among `arguments`, and the type of its
+/// parameter there. GEN-13: that type can name another parameter of `read`,
+/// the `T` of `<T, const s: T>`, which the application gives.
+pub(crate) fn named_arguments(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<(usize, Type)> {
+    let named = |argument: &Argument| {
+        matches!(argument, Argument::Constant(constant)
+            if matches!(constant.value, ConstantValue::Named { .. }))
+    };
+    if !arguments.iter().any(named) {
+        return Vec::new();
+    }
+    let given = read.single_arguments_in(arguments, widths);
+    (read.generics.iter().enumerate())
+        .filter_map(|(slot, generic)| {
+            let GenericKind::Value(declared) = &generic.kind else {
+                return None;
+            };
+            let place = match widths {
+                Some(widths) => widths.get(..slot)?.iter().sum::<usize>(),
+                None => read.taken(slot, arguments.len()).next()?,
+            };
+            (arguments.get(place).is_some_and(named))
+                .then(|| (place, substitute_within(declared, &given)))
+        })
+        .collect()
+}
+
+/// UNIT-13, GEN-13: puts the fields of each constant of
+/// [`Program::struct_constants`] in the place of its name where an
+/// application in `ty` gives it to a parameter of a struct type.
+fn give_struct_fields(program: &Program, ty: &mut Type) {
+    if let Type::Named {
+        module,
+        declaration,
+        arguments,
+        widths,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+        && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+    {
+        for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
+            if plain_struct(&slot)
+                && let Argument::Constant(constant) = &mut arguments[place]
+                && let ConstantValue::Named {
+                    module,
+                    declaration,
+                    ..
+                } = &constant.value
+                && let Some(fields) = program.struct_constants.get(&(*module, *declaration))
+            {
+                constant.value = fields.clone();
+            }
+        }
+    }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, ty),
+        TypePart::Constant(constant) => {
+            if let ConstantValue::Type(ty) = &mut constant.value {
+                give_struct_fields(program, ty);
+            }
+        }
+    });
+}
+
 /// Puts what `rewrite` gives in the place of each constant in `ty`, at any
 /// depth. `None` leaves a constant as it is.
 fn rewrite_constants(ty: &mut Type, rewrite: &dyn Fn(&ConstantValue) -> Option<ConstantValue>) {
@@ -1093,9 +1175,15 @@ impl Program {
     /// TYPE-25.8: a struct whose parameter stands in no key is one with the
     /// key's parts and without them. Each application in `ty` keeps only the
     /// parts that its declaration uses.
+    ///
+    /// UNIT-13: so is one that takes a struct constant by its name and by its
+    /// fields, once the slot is known to be a struct's.
     pub(crate) fn normalize_keys(&self, mut ty: Type) -> Type {
         if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             normalize_named_keys(self, &mut ty);
+        }
+        if !self.struct_constants.is_empty() {
+            give_struct_fields(self, &mut ty);
         }
         ty
     }

@@ -7,6 +7,7 @@
 #include <hglrt/keyed.h>
 #include <hglrt/part_writes.h>
 #include <hglrt/testing.h>
+#include <hglrt/value_text.h>
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <ostream>
 #include <tuple>
 #include <vector>
 
@@ -182,6 +184,11 @@ struct Woken {
     std::optional<typename hglrt::endpoint_read<S>::delta_type> delta;
 
     friend bool operator==(const Woken&, const Woken&) = default;
+    /// What doctest prints of one where a check fails.
+    friend std::ostream& operator<<(std::ostream& out, const Woken& woken) {
+        return out << "at " << hglrt::text_of(woken.at) << (woken.valid ? ", valid, " : ", not valid, ")
+                   << hglrt::text_of(woken.delta);
+    }
 };
 
 template <class S>
@@ -269,7 +276,7 @@ struct WriteGrown {
     }
 };
 
-TEST_CASE("a list that grows is given its length and each position once (TIME-7, TYPE-16, END-5, END-6)") {
+TEST_CASE("a list that grows is given its length and each position once (TIME-7, TYPE-16e.6, END-5, END-6)") {
     using hglrt_test::start;
     using namespace std::chrono_literals;
     WatchList<Grown>::seen.clear();
@@ -288,7 +295,9 @@ TEST_CASE("a list that grows is given its length and each position once (TIME-7,
                                           {1, start + 6us}});
     const auto& seen = WatchList<Grown>::seen;
     REQUIRE(seen.size() >= 4);
-    CHECK(seen[0] == Woken<Grown>{start + 1us, true, GrownDelta{.updated = {{0, 10}, {1, 20}}, .size_modified = 2}});
+    // TYPE-16e.6: the shrink from three positions names the one it drops, which held no value.
+    CHECK(seen[0] == Woken<Grown>{start + 1us, true,
+                                  GrownDelta{.updated = {{0, 10}, {1, 20}}, .removed = {2}, .size_modified = 2}});
     CHECK(seen[1] == Woken<Grown>{start + 3us, true, GrownDelta{.updated = {{1, 20}}}});
     CHECK(seen[2] == Woken<Grown>{start + 4us, true, GrownDelta{.removed = {1}}});
     CHECK(seen.back() == Woken<Grown>{start + 6us, true, GrownDelta{.updated = {{0, 7}}, .size_modified = 1}});

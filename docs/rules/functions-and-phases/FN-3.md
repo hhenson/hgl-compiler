@@ -34,6 +34,11 @@ hgraph: partial
   given a saved `quote(x)` are one (#4585), and so are two such calls of a value function,
   where the nullable has a connection of its own (#4826). Two uses of a result from elsewhere as its
   nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Equal reads of one connection that cannot fail share one node too: a property of a scalar,
+  `trade.month` (IDX-8), a tag test (ERR-3) and a part of an error, `failure.message`
+  (ERR-4). Two equal calls given such a read are then one (#5530). Tested in the hgraph
+  test `shared_results`. A read that can fail keeps a node for each place, which its
+  failure names (ERR-17).
 - Left: a branch or another child that is given a result, and its nullable as another
   input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant
@@ -89,5 +94,13 @@ hgl-rust: partial
 - A resultless node stays in the plan, including through a direct graph call
   whose result is unread. Its inputs stay live. An unused result-bearing node
   has no plan record (hgl_spec#643).
-- Left: other node kinds, non-scalar configuration and ordinary values wired
-  as constant connections.
+- A graph runs its ordinary statements where they stand, from the plan that lowering gives
+  each (`Evaluate::plan`), and its settings are of any ordinary type. A failure ends the
+  construction at its own place, and nothing after it is wired. Tested in
+  `a_graph_runs_its_ordinary_code_once` (#5310).
+- An ordinary value that is worked out is a connection that publishes once at graph start. A
+  struct, a tuple or a fixed list has a connection for each part (`graphs::constants`).
+- A node and a lifted call take a scalar, an enum or a list of these as a setting, and
+  compare each element in the key of equal calls.
+- Left: other node kinds, a statement that wires within its value, and a setting of a node
+  or a lifted call of another type.

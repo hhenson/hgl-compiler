@@ -10,8 +10,9 @@
 //! to the call, or the written application, that makes the instance
 //! (GEN-7p).
 //!
-//! A parameter's default is not read here. UNIT-8 judges one only for the
-//! call that leaves it out, and this pass is not told which do.
+//! The instance walk does not read a default. UNIT-8 judges one only for the
+//! call or the construction that leaves it out, so `omitted_defaults` asks
+//! for its types there, through [`branch_types`].
 //!
 //! What a body does with a `signal` in its expressions, an entry of a
 //! tuple or `delta_value` of it, is judged by reading the body again
@@ -123,9 +124,10 @@ pub(crate) fn instance_types(
     types_stand(program, written, &signals, project, diagnostics);
 }
 
-/// [`instance_types`] of `types`, each where a branch that a test of a type
-/// selects writes it, which are judged for the instance that selects it
-/// (GEN-7j). `map` and `packs` are what that gives the generic parameters.
+/// [`instance_types`] of `types`, each where it is written: in a branch that
+/// a test of a type selects, judged for the instance that selects it
+/// (GEN-7j), or in a default, judged for the call that leaves it out
+/// (UNIT-8). `map` and `packs` are what that gives the generic parameters.
 pub(super) fn branch_types<'t>(
     program: &Program,
     types: impl Iterator<Item = (Location, &'t Type)>,
