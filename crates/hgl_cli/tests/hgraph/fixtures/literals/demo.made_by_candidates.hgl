@@ -1,5 +1,5 @@
 module demo.made_by_candidates
-# eval-run: compiler, 5 tests: a set and a dictionary written with connections that select a program's candidate, on the hgraph runtime
+# eval-run: compiler, 10 tests: a set and a dictionary written with connections that select a program's candidate, on the hgraph runtime
 
 # EXPR-33, GEN-4a: a candidate that GEN-5 selects "gives the form what it
 # gives". Core's is selected for every other type.
@@ -41,3 +41,57 @@ fn keyed(value: i64) -> dict<i64, i64> => {5: value}
 
 test an_ordinary_set_is_no_call { assert plain() == {1, 2} }
 test ordinary_keys_are_no_call { assert eval keyed(value: [6]) == [{5: 6}] }
+
+# EXPR-33, EXPR-9: each part of a pair is taken as its column's type.
+fn optional(name: str, bid: f64) -> dict<str, f64?> => {name: bid}
+fn with_null(name: str, other: str) -> dict<str, i64?> => {name: 1, other: null}
+
+test a_pair_of_cores_candidate_is_widened {
+    assert eval optional(name: ["a"], bid: [1.5]) == [{"a": 1.5}]
+    assert eval with_null(name: ["a"], other: ["b"]) == [{"a": 1, "b": null}]
+}
+
+# GEN-7: only the instance says whether `pick(x)` is a connection.
+operator pick<T>(x: T) -> i64
+impl fn pick(const x: i64) -> i64 { yield 0s: x }
+impl const fn pick(x: str) -> i64 => 3
+fn picked<T>(const x: T) -> set<i64> requires pick(T) -> i64 => {pick(x), 2}
+fn picked_source() -> set<i64> => picked(5)
+fn picked_value() -> set<i64> => picked("a")
+
+test an_instance_says_whether_a_set_is_a_call {
+    assert eval picked_source() == [{7,}]
+    assert eval picked_value() == [{2, 3}]
+}
+
+# GEN-7, FN-11: where an instance selects core's, a pair is two parts, and the
+# ordinary one configures the node.
+fn keyed_by<K, V>(key: K, const held: V) -> dict<K, V> => {key: held}
+fn keyed_numbers(key: i64) -> dict<i64, i64> => keyed_by(key, 4)
+fn keyed_lists(key: str) -> dict<str, list<i64>> => keyed_by(key, [1, 2])
+
+test an_instance_splits_cores_pair {
+    assert eval keyed_numbers(key: [5]) == [{1: 2}]
+    assert eval keyed_lists(key: ["a"]) == [{"a": [1, 2]}]
+}
+
+# EXPR-33, GEN-7: the keys alone make a dictionary a call. A connection beside
+# an ordinary key is its value.
+fn late<T>(const x: T, v: i64) -> dict<i64, i64> requires pick(T) -> i64 => {pick(x): v}
+fn late_source(v: i64) -> dict<i64, i64> => late(5, v)
+fn late_value(v: i64) -> dict<i64, i64> => late("a", v)
+
+test an_instance_asks_the_keys_alone {
+    assert eval late_source(v: [6]) == [{1: 2}]
+    assert eval late_value(v: [6]) == [{3: 6}]
+}
+
+# GEN-7, FN-12: a window waits for its key, and is the list a call takes.
+fn recent_lots(lots: i64) -> rolling_window<i64, 2> { when { return lots } }
+fn late_window<T>(const x: T, w: rolling_window<i64, 2>) -> dict<i64, list<i64>>
+    requires pick(T) -> i64 => {pick(x): w}
+fn recent_of(lots: i64) -> dict<i64, list<i64>> => late_window(5, recent_lots(lots))
+
+test a_window_waits_for_its_key {
+    assert eval recent_of(lots: [1, 2]) == [_, {5: [1, 2]}]
+}
