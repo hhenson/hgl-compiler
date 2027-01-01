@@ -1,8 +1,10 @@
 //! Connects `hgl format` to the formatter.
 //!
 //! The formatter gives a file's new text (`hgl_format`). This module finds
-//! the files, and replaces the ones that change.
+//! the files and the width their `hgl.toml` sets, and replaces the files that
+//! change.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -15,15 +17,19 @@ use hgl_driver::source::{discover_sources, read_source};
 use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, out, outln};
 use hgl_format::{Options, Outcome};
+use hgl_manifest::{Manifest, Parsed, WIDTHS, find_manifest};
 use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
+
+use crate::project::{failure, in_cache, own_roots};
 
 /// Arguments of `hgl format`.
 #[derive(Args)]
 pub(crate) struct FormatArgs {
     /// The files to format, and the directories to search for `.hgl` files.
-    #[arg(value_name = "PATH", required_unless_present = "stdin")]
+    /// With none, the `source` and `tests` of the hgl.toml here or above.
+    #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
     /// Write nothing. Name each file that would change, and exit with
@@ -36,7 +42,8 @@ pub(crate) struct FormatArgs {
     #[arg(long, conflicts_with = "paths")]
     stdin: bool,
 
-    /// The name that diagnostics give the text of `--stdin`.
+    /// The path of the text of `--stdin`, for diagnostics and to find its
+    /// hgl.toml.
     #[arg(
         long,
         value_name = "NAME",
@@ -46,14 +53,77 @@ pub(crate) struct FormatArgs {
     name: String,
 
     /// The columns a line may take, from 40 to 400. Lines are broken and
-    /// joined to fit.
+    /// joined to fit. Without it, the `width` under `[format]` in the nearest
+    /// hgl.toml at or above each file, or 120.
     #[arg(
         long,
         value_name = "COLUMNS",
-        default_value_t = 120,
-        value_parser = clap::value_parser!(u16).range(40..=400)
+        value_parser = clap::value_parser!(u16).range(WIDTHS)
     )]
-    width: u16,
+    width: Option<u16>,
+}
+
+/// The width of each file.
+struct Widths {
+    /// `--width`, which replaces what any manifest sets.
+    given: Option<u16>,
+    /// What each manifest read so far sets, by its path. `None` for one that
+    /// is refused.
+    read: HashMap<PathBuf, Option<Options>>,
+}
+
+impl Widths {
+    /// The options for the file at `path`. `None` where its manifest cannot be
+    /// read, for which the reason has been printed.
+    fn of(&mut self, path: &Path) -> Option<Options> {
+        if let Some(width) = self.given {
+            return Some(options(Some(width)));
+        }
+        let directory = match path.parent() {
+            Some(directory) if !directory.as_os_str().is_empty() => directory,
+            _ => Path::new("."),
+        };
+        // An editor may name a file in a directory that is not there yet.
+        if !directory.is_dir() {
+            return Some(Options::default());
+        }
+        let file = match find_manifest(directory) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Some(Options::default()),
+            Err(error) => {
+                eprintln!("hgl: {error}");
+                return None;
+            }
+        };
+        if let Some(known) = self.read.get(&file) {
+            return *known;
+        }
+        match Manifest::read(&file) {
+            Ok(parsed) => Some(self.add(&parsed)),
+            Err(error) => {
+                eprintln!("hgl: {error}");
+                self.read.insert(file, None);
+                None
+            }
+        }
+    }
+
+    /// Keeps what a manifest sets, and prints its warnings (LIB-6).
+    fn add(&mut self, parsed: &Parsed) -> Options {
+        for warning in &parsed.warnings {
+            eprintln!("hgl: {warning}");
+        }
+        let set = options(parsed.manifest.format.width);
+        self.read.insert(parsed.manifest.file.clone(), Some(set));
+        set
+    }
+}
+
+/// The formatter's options with `width`, or with its default.
+fn options(width: Option<u16>) -> Options {
+    width.map_or_else(Options::default, |width| Options {
+        width: usize::from(width),
+    })
 }
 
 /// What became of the files, for the last line and the exit status.
@@ -70,25 +140,35 @@ struct Counts {
 /// `hgl format`: a file with a syntax error is reported and left as it is,
 /// and the others are formatted all the same.
 pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
-    let options = Options {
-        width: usize::from(arguments.width),
+    let mut widths = Widths {
+        given: arguments.width,
+        read: HashMap::new(),
     };
     if arguments.stdin {
-        return standard_input(arguments, options);
+        return match widths.of(Path::new(&arguments.name)) {
+            Some(options) => standard_input(arguments, options),
+            None => ExitCode::from(EXIT_FAILED),
+        };
     }
-    let roots: Vec<SourcePath> = arguments
-        .paths
-        .iter()
-        .cloned()
-        .map(SourcePath::given)
-        .collect();
+    let roots: Vec<SourcePath> = if arguments.paths.is_empty() {
+        match project_roots(arguments.check, &mut widths) {
+            Ok(roots) => roots,
+            Err(status) => return status,
+        }
+    } else {
+        let given = arguments.paths.iter().cloned();
+        given.map(SourcePath::given).collect()
+    };
     let sources = match discover_sources(&roots, |_, _, _| {}) {
         Ok(sources) => sources,
         Err(status) => return status,
     };
     let mut counts = Counts::default();
     for source in &sources {
-        one_file(&source.path, arguments.check, options, &mut counts);
+        match widths.of(&source.path) {
+            Some(options) => one_file(&source.path, arguments.check, options, &mut counts),
+            None => counts.failed += 1,
+        }
     }
     if arguments.check {
         print_counts(&counts);
@@ -100,6 +180,26 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The roots of the project found from the current directory: its `source`
+/// and its `tests`, and no library.
+fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, ExitCode> {
+    let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
+        return Err(failure(
+            "no hgl.toml was found here or in any parent directory: give a PATH to format",
+        ));
+    };
+    let parsed = Manifest::read(&file).map_err(failure)?;
+    let project = &parsed.manifest;
+    if !check && in_cache(project) {
+        return Err(failure(format!(
+            "{}: a fetched library's tree is never changed (LIB-11)",
+            project.directory().display()
+        )));
+    }
+    widths.add(&parsed);
+    own_roots(project).map_err(failure)
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.

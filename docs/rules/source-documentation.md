@@ -78,7 +78,7 @@ formatter: partial
 - A `\` at the end of a line goes (LEX-26). The lines of a text block move together (LEX-25)
 - The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own
 - Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
-- Left: `[format]` in `hgl.toml` is not read, and `hgl format` needs a path (#4659)
+- `width` under `[format]` in the nearest `hgl.toml` sets the width, and with no path `hgl format` takes the project's `source` and `tests`. The examples are kept in the layout by a test, `the_examples_have_the_layout` (#4659)
 - Left: the generic arguments of a type are not broken
 
 ## SDOC-6

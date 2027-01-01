@@ -49,6 +49,34 @@ other = { path = "../other" }
 }
 
 #[test]
+fn the_width_of_the_layout_is_read() {
+    assert_eq!(manifest("[format]\nwidth = 40\n").format.width, Some(40));
+    assert_eq!(manifest("[format]\nwidth = 400\n").format.width, Some(400));
+    assert_eq!(manifest("[format]\n").format.width, None);
+    assert_eq!(manifest("").format.width, None);
+
+    // A later compiler may have more settings (LIB-6).
+    let parsed = parse("[format]\nindent = 2\nwidth = 80\n").expect("reads");
+    assert_eq!(parsed.manifest.format.width, Some(80));
+    assert_eq!(parsed.warnings.len(), 1);
+    assert_eq!(parsed.warnings[0].key, "format.indent");
+}
+
+#[test]
+fn a_wrong_width_is_refused_naming_the_key() {
+    for value in ["39", "401", "-80", "65616", "80.0", "\"80\"", "true"] {
+        assert_eq!(
+            refused(&format!("[format]\nwidth = {value}\n")),
+            "/p/hgl.toml: `format.width`: must be a whole number from 40 to 400"
+        );
+    }
+    assert_eq!(
+        refused("format = 80\n"),
+        "/p/hgl.toml: `format`: must be a table"
+    );
+}
+
+#[test]
 fn there_is_no_default_source() {
     // LIB-6
     let m = manifest("");

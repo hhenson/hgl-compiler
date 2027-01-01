@@ -543,20 +543,34 @@ that adds a file to core fails it until the list has the file.
 
 ## Formatting
 
-`hgl format PATH...` rewrites source files in one layout. A path is a file, or
-a directory searched as [above](#finding-source-files). Each file is read on
-its own: no program, manifest or core is needed.
+`hgl format [PATH...]` rewrites source files in one layout. A path is a file, or
+a directory searched as [above](#finding-source-files). With none, the
+`source` and `tests` directories of the nearest `hgl.toml` are formatted, and
+none of its libraries. Each file is read on its own: no program or core is
+needed.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
   them.
 - `--stdin` reads one file from standard input and writes the result to
-  standard output. `--name` is its name in diagnostics.
-- `--width` is the only setting: 40 to 400 columns, 120 by default. Lines are
+  standard output. `--name` is its path, for diagnostics and to find its
+  `hgl.toml`.
+- The width is the only setting: 40 to 400 columns, 120 by default. Lines are
   broken and joined to it. The item below a line `# format: off` stays as it is.
 
+The nearest `hgl.toml` at or above a file sets its width:
+
+```toml
+[format]
+width = 100
+```
+
+Any other value is an error at `format.width`, for each command that reads the
+manifest. `--width` replaces the setting for one run.
+
 The exit status is 1 where a file has a syntax error, or with `--check` would
-change. It is 2 where a file cannot be read, formatted or written. A file with
+change. It is 2 where a file or its `hgl.toml` cannot be read, or a file cannot
+be formatted or written. A file with
 a syntax error is reported and not touched, and the others are formatted.
 
 A file is replaced as a whole by a new one with its permissions. Other hard

@@ -143,7 +143,7 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
 }
 
 /// Whether `project` is a library's tree in the cache, entered by hand.
-fn in_cache(project: &Manifest) -> bool {
+pub(super) fn in_cache(project: &Manifest) -> bool {
     let canonical = |path: &Path| path.canonicalize().ok();
     let cache = Cache::from_environment().ok();
     cache
@@ -155,6 +155,19 @@ fn in_cache(project: &Manifest) -> bool {
 pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("hgl: {message}");
     ExitCode::from(EXIT_FAILED)
+}
+
+/// The project's own roots, `source` and `tests`, without its libraries.
+pub(super) fn own_roots(project: &Manifest) -> Result<Vec<SourcePath>, String> {
+    let roots = |kind, paths: &[PathBuf]| -> Vec<SourcePath> {
+        let tree = Arc::new(tree(project, kind, None, BTreeSet::new()));
+        paths.iter().map(|path| root(&tree, path)).collect()
+    };
+    let mut own = roots(TreeKind::Project, source(project)?);
+    if let Some(tests) = &project.tests {
+        own.extend(roots(TreeKind::Tests, tests));
+    }
+    Ok(own)
 }
 
 /// LIB-12: include test roots and test-only libraries only for `hgl test`.

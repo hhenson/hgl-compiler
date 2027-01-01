@@ -318,7 +318,7 @@ hgl format [PATH...] [--check] [--width COLUMNS]
 hgl format --stdin [--name PATH]
 ```
 
-With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
+With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. The width is that of the nearest `hgl.toml` at or above each file. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
 
 | | Exit 0 | Exit 1 | Exit 2 |
 | --- | --- | --- | --- |

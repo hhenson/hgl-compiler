@@ -178,6 +178,11 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("format"),
+        tests: &["the_examples_have_the_layout"],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("hgraph"),
         tests: &["documents::every_checked_document_has_an_ignored_test"],
     },
