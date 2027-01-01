@@ -234,8 +234,18 @@ passed
     assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
 }
 
+/// TST-14, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before this one
+/// checks, and the target writes it.
+#[test]
+fn natives_of_core_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, NATIVES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
 /// What `natives_of_core_compile_and_run` runs.
-pub(super) const NATIVES: &str = r#"module m
+const NATIVES: &str = r#"module m
 enum Side { buy = -4, sell, last = 7 }
 const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
 const fn code_of(n: i64) -> str? {

@@ -1064,7 +1064,7 @@ impl Writer<'_> {
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         };
-        // An ordinary collection has an index, which an edit does not take.
+        // COLL-1, COLL-2. Value code holds an index beside them, and the edit does not.
         let made = |_: &Self, whole: &str| {
             Some(format!("{}({whole}.into_vec())", keyed.made("Edit::Whole")))
         };

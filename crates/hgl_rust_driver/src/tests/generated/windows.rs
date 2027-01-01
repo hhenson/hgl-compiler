@@ -62,6 +62,16 @@ fn a_window_in_a_part_takes_and_gives_arrivals() {
     record(scratch().path(), &[("parts.hgl", PARTS)]);
 }
 
+/// TST-14, TYPE-9, TYPE-11. The program of the test before this one checks, and the target
+/// writes it.
+#[test]
+fn a_window_in_a_part_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, PARTS).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
 /// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by
 /// each member and a window sampled by a member joining on an exit.
 #[test]
@@ -146,7 +156,7 @@ test arrivals {
 ";
 
 /// What `a_window_in_a_part_takes_and_gives_arrivals` runs.
-pub(super) const PARTS: &str = "module parts
+const PARTS: &str = "module parts
 struct Recent { prices: rolling_window<i64, 3, 1> }
 struct Kept { recent: Recent }
 fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
