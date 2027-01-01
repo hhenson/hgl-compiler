@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::common::captures::passed_on;
-use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives};
+use crate::common::branch_parts::tell;
+use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives, said};
 use crate::common::{Alone, Step, Ticks, branches::Check};
 use crate::{CapturedError, Dict, In, Join, Wiring, trial};
 
@@ -100,11 +100,19 @@ fn paused_map_finishes_each_due_member_once() {
     }
 }
 
-/// ERR-7, TIME-3. A tick of one part wakes no node of the other one.
+/// ERR-7, TIME-3. A tick of one part wakes no node of the other one. Both tick at first,
+/// then the second alone, then the first alone.
 #[test]
 fn a_part_wakes_its_own_readers() {
     let mut w = Wiring::new();
-    passed_on(&mut w);
+    let x = w.replay(vec![(0, 1), (2, 2)]);
+    let y = w.replay(vec![(0, 7), (1, 8)]);
+    let c = w.capture(MAP, |p| [p.outer(x), p.outer(y)]);
+    for (number, part) in c.value.into_iter().enumerate() {
+        tell(&mut w, number as i64, part);
+    }
+    w.result(x);
+    said();
     let mut nodes = Vec::new();
     drive(
         w,
@@ -117,4 +125,5 @@ fn a_part_wakes_its_own_readers() {
     // Both sources and the host, then for each part its node and its reader. Later the
     // source that ticks, the host, and the two of its part.
     assert_eq!(nodes, [7, 4, 4]);
+    assert_eq!(said(), ["0 1", "1 7", "1 8", "0 2"]);
 }

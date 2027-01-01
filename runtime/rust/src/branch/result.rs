@@ -30,8 +30,9 @@ pub struct Told {
     /// (TIME-3). Without `lists` nobody asks.
     pub(crate) parts: Vec<u32>,
     lists: bool,
-    /// Which leaves changed, by number.
-    pub(crate) touched: Touched,
+    /// Which leaves changed, by number. Only the host of a `capture` asks: see
+    /// [`touching`](Self::touching).
+    pub(crate) touched: Option<Touched>,
     /// The number of the leaf that comes next, in the order of [`Placed`].
     next: usize,
     /// Whether a part was published, and not only lost.
@@ -44,9 +45,17 @@ impl Told {
             news: News::None,
             parts: Vec::new(),
             lists,
-            touched: Touched::default(),
+            touched: None,
             next: 0,
             ticked: false,
+        }
+    }
+
+    /// The same, and it collects the leaves that change.
+    pub(crate) fn touching(lists: bool) -> Self {
+        Told {
+            touched: Some(Touched::default()),
+            ..Told::new(lists)
         }
     }
 
@@ -57,7 +66,9 @@ impl Told {
     }
 
     fn part(&mut self, leaf: usize, offset: u32, ticked: bool) {
-        self.touched.set(leaf, true);
+        if let Some(touched) = &mut self.touched {
+            touched.set(leaf, true);
+        }
         self.news = News::Value;
         self.ticked |= ticked;
         if self.lists {

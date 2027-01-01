@@ -91,7 +91,7 @@ needs = ["tool:tar"]
 [[step]]
 name = "test-changed"
 on = ["workflow-dispatch"]
-paths = ["crates/*/tests/**", "crates/*/src/**"]
+paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed changed"
 parallel_safe = true
 memory_per_job_mib = 448
@@ -743,7 +743,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "pr-test-changed"
 on = ["pull-request"]
-paths = ["crates/*/tests/**", "crates/*/src/**"]
+paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request changed"
 parallel_safe = true
 memory_per_job_mib = 448
