@@ -80,8 +80,8 @@ const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
 /// the document, the module and the applications. Of UNIT-14's two modules,
 /// one has an entry whose setting the application gives, and the other an
 /// operator for which the application declares a candidate. The text has that
-/// candidate rejected, with no annotation (UNIT-16): the compiler accepts it
-/// until #5575, whose change states the rejection in `example_lists.toml`.
+/// candidate rejected, with no annotation (UNIT-16): `example_lists.toml` states
+/// that, and lists the module as pending until #5575.
 const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[
     (
         "hgl_spec/spec/language/units-and-names.md",

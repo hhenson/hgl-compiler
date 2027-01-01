@@ -38,6 +38,7 @@ The generated program still has to match hgraph.
 | G2 members | 0 allocations for a start into a slab with room and for a stop; binds at a start == 0; bytes copied == frame size; hooks run == hooks declared; plan equal at 1 and 100,000 members; host <= 96 B a member | Start of a member of 10: 500 ns; a stop no more than a start |
 | G3 memory | G1 and G2; `reduce` <= 16 B a key; one hint a node; K keys added, removed and added again take the slots of the first round and add no chunk; a table 8 B a slot beside key and entry; an empty collection no heap | 256 B a member of 10; resident memory at 1,000,000 members |
 | G4 scheduling | Members visited == due; nodes evaluated == due; words read to find a due member <= levels + 1; a tick and a quiet cycle allocate nothing; one change costs the same work at 10,000 and 1,000,000 within a factor of two | One key due of 1,000,000: 1 us; all due: 10 ns a node; a quiet map: 10 ns |
+| G5 mesh | On the book of chains that the bench times, no more than the limits in `runtime/rust/tests/counts/mesh.rs`, which may only fall: allocations of a steady tick, a stop and a start into a slab with room; bytes a member beside its key and frame, and bytes an ask. A quiet cycle allocates nothing. The aim is `map`'s: 0 allocations, host <= 96 B a member | Start a member and a tick of three at 1,000 and 100,000 members (bench), no budget yet |
 
 ## 4. Right from the first slice, because it cannot be added later
 | What | Why |

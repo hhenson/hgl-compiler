@@ -62,7 +62,7 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
                     if wiring.failure().is_some() {
                         return wiring.replay::<i64>(vec![]);
                     }
-                    return twice;
+                    twice
                 }
             })
         });
@@ -98,7 +98,7 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
                 if wiring.failure().is_some() {
                     return wiring.replay::<i64>(vec![]);
                 }
-                return twice;
+                twice
             }
         });
     })

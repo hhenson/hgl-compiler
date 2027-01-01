@@ -236,7 +236,7 @@ fn trace_cell_type(cell: &Type, cells: &[hir::Cell]) -> Type {
     // target's dictionary supplies the parameter's member type from
     // its entries (#838).
     // An `any` cell already has a type: each publication is boxed on its own.
-    let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
+    let infer_cell = matches!(cell, Type::Unknown | Type::Hole | Type::Dict { .. }) && !whole(cell);
     if infer_cell {
         let known: Vec<&Type> = cells
             .iter()
