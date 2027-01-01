@@ -531,8 +531,8 @@ test a_snapshot_and_a_forwarded_change {
 
 # TYPE-14, TIME-9a.3. An omitted list never publishes a length.
 struct Recent { prices: rolling_window<i64, 2> }
-# TIME-7, TYPE-11. Forward the arrival to another window.
-fn forward_recent(r: Recent) -> Recent { when all_valid(r) { return r } }
+# TIME-7, TIME-9, TYPE-11. The field is valid on tick one. Its window needs two samples.
+fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices) { return r } }
 fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
 fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
 
