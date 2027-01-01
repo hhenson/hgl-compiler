@@ -65,7 +65,7 @@ Rules for every stage:
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo. Its macro `fixture!` embeds a fixture by its path from the root of the repository. Shares tree traversal and timed file copies between the Rust driver's test fixtures and release packaging | implemented |
-| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
+| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, [judges](architecture/runner.md#the-judge) a target's records by expected ones, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: [SDOC-5](rules/source-documentation.md#sdoc-5) lists what is left. See [Formatting](architecture/cli.md#formatting) |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
@@ -291,7 +291,8 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
-| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job |
+| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, and makes the named pipe to which a test program writes the times of its tests |
+| `wait4` | `hgl_build_tool` on Unix | measures the processor time of each test program, where others run beside it |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
