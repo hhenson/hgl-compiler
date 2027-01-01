@@ -44,7 +44,8 @@ use super::inference::{
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
-use super::unification::{infer, mentions_any, mentions_open_type};
+use super::shared_packs::{named_packs, with_written_packs};
+use super::unification::{expanded_pack, infer, mentions_any, mentions_open_type};
 use super::{SourceUse, Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
@@ -403,6 +404,7 @@ fn place_values(
     let body = program.body_tree.owner(check.owner);
     let slots = signature.written_generics();
     let given = arguments.to_vec();
+    let written = Closed::written(signature, &given);
     let map: Vec<_> = (slots.iter())
         .map(|&slot| signature.generics[slot].at)
         .zip(&given)
@@ -420,50 +422,168 @@ fn place_values(
         else {
             continue;
         };
-        let types: Vec<_> = callable_value_patterns(program, signature, slot)
-            .iter()
-            .map(|ty| substitute_within(ty, &map))
-            .collect();
+        let node = program.operand_use(check.owner, entry);
         // GEN-3c, GEN-2d: `requires` or a default can still give the type.
         if !matches!(constant.value, ConstantValue::Unknown)
-            && types.iter().any(|ty| mentions(ty, &omitted))
+            && callable_value_patterns(program, signature, slot)
+                .iter()
+                .any(|ty| mentions(ty, &omitted))
         {
-            waiting.push((slot, program.operand_use(check.owner, entry).retain()));
+            waiting.push((slot, node.retain()));
             continue;
         }
         if *marked != Type::Unknown {
             continue;
         }
         let at = crate::read::entry_location(body, entries, index, check.at);
-        let node = program.operand_use(check.owner, entry);
         let place = format!("`{}` of `{}`", generic.name, callee.name);
+        let types: Vec<_> = spread_places(typer, node, signature, slot, &written.type_packs)
+            .iter()
+            .map(|ty| substitute_within(ty, &map))
+            .collect();
         let types = known_places(signature, slot, types);
         hold_to_places(typer, (at, node), &place, &types, constant);
     }
     waiting
 }
 
-/// GEN-13a, TYPE-10: the types that its places give the plain parameter at
-/// `slot`: `types`, one for each struct that takes it, and `i64` where it is
-/// the size of a list. Those known in full come first. One with an open part
-/// still says the rest of it.
-fn known_places(signature: &Signature, slot: usize, types: Vec<Type>) -> Vec<Type> {
-    let packs: Vec<_> = (signature.generics.iter())
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
+/// GEN-10, GEN-13a: the types that its places give the value parameter at
+/// `slot`, with the types that a request writes for a pack, `packs`, in place.
+/// GEN-8: a pack that it leaves out stays open, so what `node` is says how many
+/// entries the pack has there, and the fixed ones keep their positions.
+fn spread_places(
+    typer: &Typer<'_>,
+    node: Written<'_>,
+    signature: &Signature,
+    slot: usize,
+    packs: &[hir::TypePackArgument],
+) -> Vec<Type> {
+    let generics = &signature.generics;
+    let types = callable_value_patterns(typer.env.program, signature, slot);
+    if !(types.iter()).any(|ty| named_packs(ty, generics, &[]).next().is_some()) {
+        return types;
+    }
+    let written: Vec<_> = (packs.iter())
+        .filter(|pack| !pack.types.is_empty())
+        .map(|pack| (generics[pack.parameter].at, pack.types.clone()))
         .collect();
+    let actual = typer.own_constant_type(node);
+    (types.iter())
+        .map(|ty| {
+            let ty = with_written_packs(ty, &[], &written);
+            spread_open(&ty, generics, actual.as_ref())
+        })
+        .collect()
+}
+
+/// GEN-8, GEN-10: `ty` with open entries for each pack of `generics` that it
+/// still names, as many as a value of the type `actual` has there. A part that
+/// names one where no tuple spreads it is open.
+fn spread_open(ty: &Type, generics: &[GenericParameter], actual: Option<&Type>) -> Type {
+    let inside = |ty: &Type, actual: Option<&Type>| Box::new(spread_open(ty, generics, actual));
+    let actual = actual
+        .map(crate::constant::non_null)
+        .filter(|ty| !crate::constant::unknown(ty));
+    match ty {
+        Type::Nullable(inner) => Type::Nullable(inside(inner, actual)),
+        Type::List { element, size } => {
+            let own = match actual {
+                Some(Type::List { element, .. }) => Some(&**element),
+                _ => None,
+            };
+            Type::List {
+                element: inside(element, own),
+                size: size.clone(),
+            }
+        }
+        Type::Set(element) => Type::Set(match actual {
+            // EXPR-9: brackets read with no type expected are a list.
+            Some(Type::Set(own) | Type::List { element: own, .. }) => {
+                inside(element, Some(own.as_ref()))
+            }
+            _ => inside(element, None),
+        }),
+        Type::Dict { key, value } => {
+            let (own_key, own_value) = match actual {
+                Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                _ => (None, None),
+            };
+            Type::Dict {
+                key: inside(key, own_key),
+                value: inside(value, own_value),
+            }
+        }
+        Type::Tuple(types) => {
+            let Some(entries) = spread_entries(types, generics, actual) else {
+                return Type::Hole;
+            };
+            let own = match actual {
+                Some(Type::Tuple(own)) => own.as_slice(),
+                _ => &[],
+            };
+            let entry = |(index, ty): (usize, &Type)| spread_open(ty, generics, own.get(index));
+            Type::Tuple(entries.iter().enumerate().map(entry).collect())
+        }
+        _ if named_packs(ty, generics, &[]).next().is_some() => Type::Hole,
+        _ => ty.clone(),
+    }
+}
+
+/// The entries `types` of a tuple for [`spread_open`]. `None` where a pack is
+/// spread among them and nothing says what the value is.
+fn spread_entries(
+    types: &[Type],
+    generics: &[GenericParameter],
+    actual: Option<&Type>,
+) -> Option<Vec<Type>> {
+    let packs: Vec<_> = (types.iter().enumerate())
+        .filter_map(|(index, ty)| Some((index, expanded_pack(ty, generics)?)))
+        .collect();
+    let (Some(&(first, pack)), Some(&(last, _))) = (packs.first(), packs.last()) else {
+        return Some(types.to_vec());
+    };
+    // What is no tuple fits none, however many entries this one has.
+    let count = match actual? {
+        Type::Tuple(own) => own.len(),
+        _ => types.len(),
+    };
+    let fixed = types.len() - packs.len();
+    let spread = count.saturating_sub(fixed);
+    if packs.iter().all(|(_, other)| *other == pack) {
+        // GEN-10: one pack has one width wherever it is spread.
+        let open = vec![Type::Hole; spread / packs.len()];
+        let whole = Type::Tuple(types.to_vec());
+        return match with_written_packs(&whole, &[], &[(generics[pack].at, open)]) {
+            Type::Tuple(entries) => Some(entries),
+            _ => None,
+        };
+    }
+    // Which of several packs takes an entry is open, so only the fixed entries
+    // before the first one and after the last one have a known position.
+    let (before, after) = (&types[..first], &types[last + 1..]);
+    let between = fixed + spread - before.len() - after.len();
+    let open = std::iter::repeat_n(Type::Hole, between);
+    Some(
+        (before.iter().cloned().chain(open))
+            .chain(after.iter().cloned())
+            .collect(),
+    )
+}
+
+/// GEN-13a, TYPE-10: what is known of the types that its places give the plain
+/// parameter at `slot`: `types`, one for each struct that takes it, and `i64`
+/// where it is the size of a list.
+fn known_places(signature: &Signature, slot: usize, types: Vec<Type>) -> Vec<Type> {
     let size = signature.generics[slot]
         .inferred_list_size
         .then_some(Type::Scalar(Scalar::I64));
     let mut known = Vec::new();
     for ty in size.into_iter().chain(types) {
-        if !crate::constant::unknown(&ty) && !mentions(&ty, &packs) && !known.contains(&ty) {
+        if !crate::constant::unknown(&ty) && !known.contains(&ty) {
             known.push(ty);
         }
     }
-    let (mut settled, open): (Vec<_>, Vec<_>) = known.into_iter().partition(closed);
-    settled.extend(open);
-    settled
+    known
 }
 
 /// Whether no part of `ty` is open or a generic parameter.
@@ -471,11 +591,11 @@ fn closed(ty: &Type) -> bool {
     whole(ty) && !names_parameter(ty)
 }
 
-/// GEN-13a, EXPR-5: reads the value that a request writes at `node` in the
-/// first of `types`, its places ([`known_places`]), puts it in `constant`, and
-/// holds it to every other one. One argument has one type, so the places have
-/// to agree on it too: no `1` is both an `i64` and an `f64`. What does not fit
-/// is reported once. A value with no known place has its own type.
+/// GEN-13a, EXPR-5: reads the value that a request writes at `node` in the one
+/// type that `types`, its places ([`known_places`]), all admit, and puts it in
+/// `constant`. One argument has one type: no `1` is both an `i64` and an `f64`.
+/// What does not fit is reported once. A value with no known place has its own
+/// type.
 fn hold_to_places(
     typer: &mut Typer<'_>,
     (at, node): (Location, Written<'_>),
@@ -483,14 +603,37 @@ fn hold_to_places(
     types: &[Type],
     constant: &mut Constant,
 ) {
-    let first = types.first();
-    let settled = first.filter(|ty| closed(ty));
+    let mut joined: Option<Type> = None;
+    for ty in types {
+        let common = match &joined {
+            Some(known) => common_place(typer, node, known, ty),
+            None => Some(ty.clone()),
+        };
+        if common.is_none() {
+            // A place that the value does not fit says more than two places
+            // that have no type in common.
+            let misfit = types.iter().find_map(|ty| {
+                let fault = typer.read_in_open_type(node, ty).err()?;
+                fault.report(at, place, ty)
+            });
+            let known = joined.as_ref().map(crate::constant::non_null);
+            let apart = || Fault::Mismatch(known.cloned().map(Box::new)).report(at, place, ty);
+            if let Some(report) = misfit.or_else(apart) {
+                typer.results.diagnostics.emit(report);
+            }
+            constant.value = ConstantValue::Unknown;
+            return;
+        }
+        joined = common;
+    }
+    let joined = joined.as_ref();
+    let settled = joined.filter(|ty| closed(ty));
     let mut told = crate::constant::worked_out(&constant.value);
-    if first.is_none() && told {
+    if joined.is_none() && told {
         return;
     }
     if settled.is_none()
-        && let Some(ty) = first
+        && let Some(ty) = joined
     {
         match typer.read_in_open_type(node, ty) {
             Ok(value) if typer.settled_constant(&value) => {
@@ -510,39 +653,144 @@ fn hold_to_places(
     if settled.is_some() || !told {
         constant.value = typer.resolve_deferred_constant(at, Some(node), settled, Some(place));
     }
-    if matches!(constant.value, ConstantValue::Unknown) {
-        return;
+    if !matches!(constant.value, ConstantValue::Unknown) {
+        // EXPR-9: the signature alone can make the brackets a set or a dictionary.
+        typer.warn_constant_brackets(node, joined);
     }
-    for (index, ty) in types.iter().enumerate().skip(1) {
-        let fault = match typer.read_in_open_type(node, ty) {
-            Err(fault) => Some(fault),
-            Ok(_) => (types[..index].iter())
-                .find(|other| !one_type(other, ty))
-                .map(|other| {
-                    let other = crate::constant::non_null(other).clone();
-                    Fault::Mismatch(Some(Box::new(other)))
-                }),
-        };
-        if let Some(report) = fault.and_then(|fault| fault.report(at, place, ty)) {
-            typer.results.diagnostics.emit(report);
-            constant.value = ConstantValue::Unknown;
-            return;
-        }
-    }
-    // EXPR-9: the signature alone can make the brackets a set or a dictionary.
-    typer.warn_constant_brackets(node, first);
 }
 
-/// TYPE-3, TYPE-10, TYPE-14: whether a value that fits a place of each of two
-/// types can have one type that both admit, as far as they are known. Two
-/// structs can have a common child: the reading at each place has told whether
-/// the value is one.
-fn one_type(left: &Type, right: &Type) -> bool {
-    use crate::constant::struct_place;
-    use crate::declared::forwards;
-    (struct_place(left) && struct_place(right))
-        || forwards(left, right, &[])
-        || forwards(right, left, &[])
+/// TYPE-3, TYPE-8, TYPE-10, TYPE-14: the widest type whose values the places
+/// `left` and `right` both admit, as far as they are known: `list<i64, 2>` for
+/// a `list<i64, 2>?` and a `list<i64>`. `None` where there is none. Of two
+/// structs it is the one that inherits from the other, or the type of the value
+/// at `node` where that inherits from both, so a `null` is of no two others.
+fn common_place(typer: &Typer<'_>, node: Written<'_>, left: &Type, right: &Type) -> Option<Type> {
+    use crate::constant::{non_null, struct_place};
+    let is_any = |ty: &Type| *non_null(ty) == Type::Scalar(Scalar::Any);
+    match (is_any(left), is_any(right)) {
+        (true, false) => return Some(right.clone()),
+        (false, true) => return Some(left.clone()),
+        _ => {}
+    }
+    let (one, other) = (non_null(left), non_null(right));
+    let common = common_part(one, other).or_else(|| {
+        if !struct_place(one) || !struct_place(other) {
+            return None;
+        }
+        if typer.inherits(one, other) {
+            return Some(one.clone());
+        }
+        if typer.inherits(other, one) {
+            return Some(other.clone());
+        }
+        let own = typer.own_constant_type(node)?;
+        let own = non_null(&own);
+        (typer.inherits(own, one) && typer.inherits(own, other)).then(|| own.clone())
+    })?;
+    let both = matches!((left, right), (Type::Nullable(_), Type::Nullable(_)));
+    Some(match both {
+        true => Type::Nullable(Box::new(common)),
+        false => common,
+    })
+}
+
+/// [`common_place`] of a part, which has one type in both but for the length of
+/// a list (TYPE-10) and for what is open in either.
+fn common_part(left: &Type, right: &Type) -> Option<Type> {
+    let part = |left: &Type, right: &Type| common_part(left, right).map(Box::new);
+    match (left, right) {
+        _ if crate::constant::unknown(left) => Some(right.clone()),
+        _ if crate::constant::unknown(right) => Some(left.clone()),
+        (Type::Nullable(left), Type::Nullable(right)) => Some(Type::Nullable(part(left, right)?)),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other,
+                size: other_size,
+            },
+        ) => {
+            let size = match (size, other_size) {
+                (Some(one), Some(two)) => match one.value.same(&two.value) {
+                    Some(false) => return None,
+                    _ if crate::constant::contains_unknown(&one.value) => Some(two),
+                    _ => Some(one),
+                },
+                (one, two) => one.as_ref().or(two.as_ref()),
+            };
+            Some(Type::List {
+                element: part(element, other)?,
+                size: size.cloned(),
+            })
+        }
+        (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => {
+            let entries = left.iter().zip(right);
+            let entries: Option<_> = entries.map(|(a, b)| common_part(a, b)).collect();
+            entries.map(Type::Tuple)
+        }
+        _ => (crate::declared::same_type(left, right) != Some(false)).then(|| filled(left, right)),
+    }
+}
+
+/// `left` with what is open in it as `right` has it, a type that agrees with it.
+/// TYPE-3: nothing widens in a set, a dictionary or a struct's arguments.
+fn filled(left: &Type, right: &Type) -> Type {
+    let part = |left: &Type, right: &Type| Box::new(filled(left, right));
+    match (left, right) {
+        _ if crate::constant::unknown(left) => right.clone(),
+        (Type::Nullable(left), Type::Nullable(right)) => Type::Nullable(part(left, right)),
+        (Type::Set(left), Type::Set(right)) => Type::Set(part(left, right)),
+        (Type::List { element, size }, Type::List { element: other, .. }) => Type::List {
+            element: part(element, other),
+            size: size.clone(),
+        },
+        (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => {
+            let entries = left.iter().zip(right);
+            Type::Tuple(entries.map(|(a, b)| filled(a, b)).collect())
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => Type::Dict {
+            key: part(key, other_key),
+            value: part(value, other_value),
+        },
+        (
+            Type::Named {
+                widths,
+                name,
+                module,
+                declaration,
+                arguments,
+                kind,
+            },
+            Type::Named {
+                arguments: others, ..
+            },
+        ) if arguments.len() == others.len() => {
+            let argument = |(one, other): (&Argument, &Argument)| match (one, other) {
+                (Argument::Type(one), Argument::Type(other)) => Argument::Type(filled(one, other)),
+                (Argument::Constant(constant), _)
+                    if crate::constant::contains_unknown(&constant.value) =>
+                {
+                    other.clone()
+                }
+                _ => one.clone(),
+            };
+            Type::Named {
+                widths: widths.clone(),
+                name: name.clone(),
+                module: *module,
+                declaration: *declaration,
+                arguments: arguments.iter().zip(others).map(argument).collect(),
+                kind: *kind,
+            }
+        }
+        _ if whole(left) => left.clone(),
+        _ => right.clone(),
+    }
 }
 
 /// GEN-3c, GEN-13a, EXPR-5: reads each of `waiting`, values that a request of
@@ -561,6 +809,7 @@ fn fit_operator_values(
         fixed,
         mut type_packs,
     } = Closed::written(signature, arguments);
+    let written = type_packs.clone();
     type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.iter().any(Type::is_untold));
     let mut held = Vec::new();
     let mut found: Vec<_> = (signature.generics.iter().enumerate())
@@ -581,7 +830,8 @@ fn fit_operator_values(
     if !typer.fit_by_requirement(callee, signature, packs, &mut found, &mut values) {
         return;
     }
-    read_unfitted(typer, (&callee.name, signature), &waiting, &mut found);
+    let callee = (callee.name.as_str(), signature);
+    read_unfitted(typer, callee, &written, &waiting, &mut found);
     for (slot, argument) in signature.written_generics().into_iter().zip(arguments) {
         if waiting.iter().any(|(given, _)| *given == slot)
             && let Some(value) = &found[slot]
@@ -598,6 +848,7 @@ fn fit_operator_values(
 fn read_unfitted(
     typer: &mut Typer<'_>,
     (callee, signature): (&str, &Signature),
+    packs: &[hir::TypePackArgument],
     written: &[(usize, SourceUse)],
     found: &mut [Option<Argument>],
 ) {
@@ -610,19 +861,28 @@ fn read_unfitted(
         let Some(Argument::Constant(constant)) = &found[*slot] else {
             continue;
         };
-        let types: Vec<_> = callable_value_patterns(typer.env.program, signature, *slot)
-            .iter()
-            .map(|ty| generic_value_place(ty, &own, found))
-            .collect();
-        // One whose places are all known has been fitted to them.
-        if crate::constant::worked_out(&constant.value) && types.iter().all(whole) {
+        let (patterns, node) = (
+            callable_value_patterns(typer.env.program, signature, *slot),
+            source.view(),
+        );
+        let place_type = |ty: &Type| generic_value_place(ty, &own, found);
+        // One whose structs' places are all known has been fitted to them. The
+        // size of a list is no such place (TYPE-10).
+        if crate::constant::worked_out(&constant.value)
+            && !signature.generics[*slot].inferred_list_size
+            && patterns.iter().all(|ty| {
+                whole(&place_type(ty)) && named_packs(ty, &signature.generics, &[]).next().is_none()
+            })
+        {
             continue;
         }
+        let types: Vec<_> = (spread_places(typer, node, signature, *slot, packs).iter())
+            .map(place_type)
+            .collect();
         let place = format!("`{}` of `{callee}`", signature.generics[*slot].name);
         let mut constant = constant.clone();
         let types = known_places(signature, *slot, types);
-        let written = (source.at(), source.view());
-        hold_to_places(typer, written, &place, &types, &mut constant);
+        hold_to_places(typer, (source.at(), node), &place, &types, &mut constant);
         found[*slot] = Some(Argument::Constant(constant));
     }
 }
@@ -838,7 +1098,7 @@ fn with_defaults(
             .complete_function_bindings(at, callee, signature, given, &mut found, Some(values))
             .is_empty();
         if typer.results.diagnostics.len() == reported {
-            read_unfitted(typer, (&name, signature), &written, &mut found);
+            read_unfitted(typer, (&name, signature), type_packs, &written, &mut found);
         }
         if typer.results.diagnostics.len() > reported {
             return None;

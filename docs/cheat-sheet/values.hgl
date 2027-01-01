@@ -2004,8 +2004,15 @@ const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =
 const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
     cleared<([F] == [Floor.north])>(lots)
 
+# GEN-7: the instance says which enum the two are of too.
+const fn from_each<T, const A: T, const B: T>(lots: i64) -> Cleared<([A] == [B])>
+    requires T in {Pool, Floor} => cleared<([A] == [B])>(lots)
+
 test a_type_compares_lists_by_their_parts {
     let pools: Cleared<true> = from_pool<(Pool.south)>(3)
     let floors: Cleared<false> = from_floor<(Floor.south)>(3)
     assert pools.lots == floors.lots
+    let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
+    let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
+    assert each_pool.lots == each_floor.lots
 }

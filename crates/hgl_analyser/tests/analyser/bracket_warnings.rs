@@ -467,7 +467,11 @@ fn a_requests_brackets_warn_in_the_type_of_their_place() {
          const fn tags<N>() -> Held<set<str>, N>? => null\n\
          instantiate tags<‹[\"a\"]|{\"a\",}›>\n\
          const fn rows<N>() -> Held<list<str>, N>? => null\n\
-         instantiate rows<[\"a\"]>\n",
+         instantiate rows<[\"a\"]>\n\
+         const fn open_first<T, U, N>() -> tuple<Held<tuple<T, str>, N>, Held<tuple<set<str>, U>, N>>? => null\n\
+         instantiate open_first<_, _, (‹[\"a\"]|{\"a\",}›, \"b\")>\n\
+         const fn open_last<T, U, N>() -> tuple<Held<tuple<set<str>, U>, N>, Held<tuple<T, str>, N>>? => null\n\
+         instantiate open_last<_, _, (‹[\"a\"]|{\"a\",}›, \"b\")>\n",
         &[],
     );
 }

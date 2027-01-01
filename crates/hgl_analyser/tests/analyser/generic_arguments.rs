@@ -1136,6 +1136,84 @@ instantiate whole<2>
     );
 }
 
+/// TYPE-10, TYPE-14: two places can each admit more than the other, and the
+/// value has the type that both admit, whichever comes first (#5885).
+#[test]
+fn an_instantiated_value_takes_the_type_that_two_places_share() {
+    placed(
+        r#"const fn optional_first<N>() -> tuple<Held<list<i64, 2>?, N>, Held<list<i64>, N>>? => null
+const fn optional_last<N>() -> tuple<Held<list<i64>, N>, Held<list<i64, 2>?, N>>? => null
+instantiate optional_first<[1, 2]>, optional_last<[1, 2]>
+instantiate optional_first<[1]> #! type/type.mismatch EXPR-5
+instantiate optional_last<[1]> #! type/type.mismatch EXPR-5
+instantiate optional_first<null> #! type/type.mismatch EXPR-5
+const fn open_parts<T, U, N>() -> tuple<Held<tuple<T, str>, N>, Held<tuple<i64, U>, N>>? => null
+instantiate open_parts<_, _, (1, "a")>
+instantiate open_parts<_, _, ("a", "a")> #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-13a, TYPE-3, TYPE-14: a `null` is of one type too. A value of a struct
+/// that inherits from two is of both, and a `null` says no such struct (#5885).
+#[test]
+fn an_instantiated_null_is_of_no_two_unrelated_structs() {
+    placed(
+        r#"abstract struct Left {}
+abstract struct Right {}
+struct One: Left { x: i64 }
+struct Two: Right { x: i64 }
+struct Joint: Left, Right { x: i64 }
+const JOINT: Joint = Joint(x: 1)
+const ONE: One = One(x: 1)
+const fn apart<N>() -> tuple<Held<One?, N>, Held<Two?, N>>? => null
+instantiate apart<null> #! type/type.mismatch EXPR-5
+const fn related<N>() -> tuple<Held<Left?, N>, Held<One?, N>>? => null
+const fn same<N>() -> tuple<Held<One?, N>, Held<One?, N>>? => null
+instantiate related<null>, related<ONE>, same<null>
+const fn parents<N>() -> tuple<Held<Left?, N>, Held<Right?, N>>? => null
+instantiate parents<JOINT>
+instantiate parents<ONE> #! type/type.mismatch EXPR-5
+instantiate parents<null> #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-8, GEN-10, GEN-13a: a pack that a request leaves out is open, and the
+/// entries beside it are not. One that it writes has its types (#5885).
+#[test]
+fn a_pack_in_a_place_hides_no_wrong_fixed_entry() {
+    placed(
+        r#"const fn first<N, ...Ts>() -> Held<tuple<str, ...Ts>, N>? => null
+instantiate first<(7, 1)> #! type/type.mismatch EXPR-5
+instantiate first<("a", 1)>, first<("a",)>, first<("a", 1, true)>
+instantiate first<("a", 1), i64>
+instantiate first<("a", 1), str> #! type/type.mismatch EXPR-5
+instantiate first<("a", 1), i64, i64> #! type/type.mismatch EXPR-5
+instantiate first<1> #! type/type.mismatch EXPR-5
+const fn last<N, ...Ts>() -> Held<tuple<...Ts, str>, N>? => null
+instantiate last<(1, 7)> #! type/type.mismatch EXPR-5
+instantiate last<(1, 7, "a")>, last<("a",)>
+const fn bound<N, T, ...Ts>() -> Held<tuple<T, ...Ts>, N>? requires T == str => null
+instantiate bound<(7, 1)> #! type/type.mismatch EXPR-5
+instantiate bound<("a", 1)>
+"#,
+    );
+}
+
+/// GEN-3c, GEN-13a, TYPE-10: the size of a list is an `i64` also where the
+/// `requires` types the value's other place (#5885).
+#[test]
+fn a_list_size_is_checked_beside_a_place_typed_by_requires() {
+    placed(
+        r#"const fn mixed<N, X, T>(x: X) -> tuple<list<i64, N>, Held<T, N>>? requires T == f64 => null
+instantiate mixed<2, _> #! type/type.mismatch EXPR-5
+const fn whole<N, X, T>(x: X) -> tuple<list<i64, N>, Held<T, N>>? requires T == i64 => null
+instantiate whole<2, _>
+"#,
+    );
+}
+
 /// GEN-8, GEN-13a, EXPR-5: an open `_` leaves the rest of the place's type to
 /// hold the value to (#5885).
 #[test]

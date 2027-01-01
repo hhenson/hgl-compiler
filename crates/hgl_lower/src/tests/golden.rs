@@ -240,7 +240,7 @@ fn keyed(x: i64) -> i64 {
     );
 }
 
-/// EXPR-3, TIME-7. A typed key on the way to a place counts the same where the assignment
+/// EXPR-3, FN-16, TIME-7. A typed key on the way to a place counts the same where the assignment
 /// is typed with a plan and where it is lowered itself (#5559). Only the statement leaves.
 #[test]
 fn a_typed_key_of_a_place_counts_in_a_lowered_assignment_too() {
@@ -259,16 +259,21 @@ fn published(x: i64) -> dict<tuple<i64, i64>, i64> {
     inject out
     when { out[(x, 2)] = x }
 }
+fn named(x: i64, held: dict<tuple<i64, i64>, i64>) -> ref i64 {
+    when { return held[(x, 2)] }
+}
 ",
     )]);
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let module = program.module_index("m").unwrap();
-    // The keys: three of the local, where it is made, assigned and read, and one of `out`.
+    // The keys: three of the local, where it is made, assigned and read, one of `out`,
+    // and one of a designation (FN-16).
     for (name, place, form, keys) in [
         ("assigned", 1, "statement set part", 3),
         ("published", 0, "statement publish", 1),
+        ("named", 0, "statement designate", 1),
     ] {
         let id = (module, super::declaration(&program.modules[module], name));
         let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {

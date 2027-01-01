@@ -229,12 +229,13 @@ pub(super) fn declared_result(
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
 /// parameter of another type that the source tells apart does not take them,
 /// nor does one that needs more than the two operands ([`takes_operands_alone`]).
-/// What its `requires` says is left to the typing pass.
+/// What its `requires` says is left to the typing pass. With no `candidates`,
+/// one of any view counts, as in [`may_select`].
 pub(super) fn may_compare(
     program: &Program,
     equality: bool,
     operands: [&Type; 2],
-    candidates: &Candidates,
+    candidates: Option<&Candidates>,
 ) -> bool {
     may_compare_by(program, equality, operands, candidates, &|_, _| true)
 }
@@ -254,9 +255,13 @@ pub(super) fn may_compare_required_boxes(
     // A part that is an `any?` itself is taken as it is.
     let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
     let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
-    may_compare_by(program, true, operands, candidates, &|operator, body| {
-        holds_optional || Some(operator) == order || !takes_optional_boxes(body)
-    })
+    may_compare_by(
+        program,
+        true,
+        operands,
+        Some(candidates),
+        &|operator, body| holds_optional || Some(operator) == order || !takes_optional_boxes(body),
+    )
 }
 
 /// [`may_compare`] with the candidates that `counts` keeps, each given with the
@@ -265,7 +270,7 @@ fn may_compare_by(
     program: &Program,
     equality: bool,
     operands: [&Type; 2],
-    candidates: &Candidates,
+    candidates: Option<&Candidates>,
     counts: &dyn Fn(Id, &OwnerBody) -> bool,
 ) -> bool {
     let name = match equality {
@@ -274,26 +279,26 @@ fn may_compare_by(
         false => BinaryOperator::Compare,
     };
     comparison_operators(program, name, equality).any(|operator| {
-        candidates
-            .of(program, operator)
-            .iter()
-            .filter(|id| id.0 != operator.0)
-            .any(|id| {
-                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
-                    return true;
-                };
-                let body = program.body_tree.owner(of);
-                let parameters = &body.declaration.parameters;
-                let alone = takes_operands_alone(program, operator, (of, body));
-                alone
-                    && counts(operator, body)
-                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
-                        let taken = parameter
-                            .annotation
-                            .and_then(|used| written_type(program, (of, body), used));
-                        taken.is_none_or(|taken| may_take(taken.shape, ty))
-                    })
-            })
+        let listed = match candidates {
+            Some(seen) => seen.of(program, operator),
+            None => outside_core(program, operator)[..].into(),
+        };
+        (listed.iter()).filter(|id| id.0 != operator.0).any(|id| {
+            let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                return true;
+            };
+            let body = program.body_tree.owner(of);
+            let parameters = &body.declaration.parameters;
+            let alone = takes_operands_alone(program, operator, (of, body));
+            alone
+                && counts(operator, body)
+                && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                    let taken = parameter
+                        .annotation
+                        .and_then(|used| written_type(program, (of, body), used));
+                    taken.is_none_or(|taken| may_take(taken.shape, ty))
+                })
+        })
     })
 }
 
@@ -424,7 +429,8 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
         match (taken.map(|taken| taken.shape), compared) {
             (None, _) => true,
             (Some(taken), Some(compared)) => taken == compared,
-            (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
+            // GEN-7: an instance may give a collection, as it may a scalar.
+            (Some(_), None) => true,
         }
     };
     // The others are options or have a default.
