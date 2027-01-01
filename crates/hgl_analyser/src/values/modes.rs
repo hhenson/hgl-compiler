@@ -57,6 +57,10 @@ pub(super) struct Modes {
     evaluating: bool,
     /// The cold operand of `type(...)` asks for declared types (TYPE-18).
     type_query: bool,
+    /// A query in a hook sees its payload types without reading endpoints (TYPE-18).
+    query_payload: bool,
+    /// Result tails of a dictionary entry with partial tuple context (EXPR-9, CTRL-10).
+    inferred_tuple: Option<Rc<[Location]>>,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
@@ -157,6 +161,10 @@ impl Modes {
     pub(super) const EVALUATING: Position<bool> = Position(|modes| &mut modes.evaluating);
     /// The cold operand of `type(...)` (TYPE-18).
     const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
+    /// A dictionary entry with partial tuple context (EXPR-9).
+    pub(super) const INFERRED_TUPLE: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.inferred_tuple);
     /// A child endpoint being named (TIME-9).
     pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
     /// A value given to a `ref` result (FN-16).
@@ -244,6 +252,18 @@ impl Modes {
     /// In the cold operand of `type(...)` (TYPE-18).
     pub(super) fn type_query(&self) -> bool {
         self.type_query
+    }
+
+    /// Whether the enclosing hook supplies the query's local types (FN-12).
+    pub(super) fn query_payload(&self) -> bool {
+        self.query_payload
+    }
+
+    /// Whether the tuple has only its siblings to supply context (EXPR-9).
+    pub(super) fn inferred_tuple(&self, at: Location) -> bool {
+        self.inferred_tuple
+            .as_ref()
+            .is_some_and(|tails| tails.contains(&at))
     }
 
     /// The child endpoint being named (TIME-9).
@@ -470,9 +490,12 @@ impl Typer<'_> {
 
     /// Reads a cold operand outside any hook or initializer (TYPE-18).
     pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_position(Modes::TYPE_QUERY, true, |typer| {
-            typer.with_position(Modes::HOOK, None, |typer| {
-                typer.with_position(Modes::INITIALIZER, None, read)
+        let payload = self.modes.hook().is_some() || self.modes.query_payload();
+        self.with_position(Modes::QUERY_PAYLOAD, payload, |typer| {
+            typer.with_position(Modes::TYPE_QUERY, true, |typer| {
+                typer.with_position(Modes::HOOK, None, |typer| {
+                    typer.with_position(Modes::INITIALIZER, None, read)
+                })
             })
         })
     }

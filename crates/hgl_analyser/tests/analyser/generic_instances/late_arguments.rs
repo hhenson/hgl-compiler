@@ -1004,7 +1004,7 @@ fn late_graph_uncalled_callback() {
         ),
         (tag, positional, "1", "return ap(gid<1>, chosen)", &NONE),
         (
-            "const fn gid<const N: i64>(x: U) -> U => x\n",
+            "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
             positional,
             "1",
             "return ap(gid<1>, chosen)",
@@ -1482,6 +1482,27 @@ fn direct_dictionary_tuple_context() {
         let direct = body(&checked, "direct");
         assert_settled(direct, entries);
         assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+    }
+}
+
+/// CTRL-10, EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
+/// second tuple with the same hole supplies a type for a null.
+#[test]
+fn dictionary_tuple_positions_without_context() {
+    for (entries, count) in [
+        ("1: (1, null)", 1),
+        ("1: (1, null), 2: (2, null)", 2),
+        ("1: { let n = 1\n (n, null) }", 1),
+        ("1: if flag { (1, null) } else { (2, null) }", 2),
+    ] {
+        let checked = super::module(&format!(
+            "const fn direct(flag: bool) -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
+        ));
+        assert_eq!(checked.findings.len(), count, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "type/null.context_type", "{}", checked.report);
+            assert_eq!(finding.primary, "null");
+        }
     }
 }
 

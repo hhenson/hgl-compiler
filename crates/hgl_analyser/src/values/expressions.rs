@@ -17,6 +17,7 @@ use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 
 use super::lifting::sequence_element;
+use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::terms::{Literal, Operand, Predicate};
 use hgl_diagnostics::{Category, Location};
@@ -30,7 +31,8 @@ use super::held::{
     connection_in_ordinary, held_type, plain_struct, struct_with_a_window, trace_result,
 };
 use super::operands::{
-    Read, branch_is_null, branch_needs_context, branch_takes_its_type, contextual_leaf,
+    Read, branch_has_tail, branch_is_null, branch_needs_context, branch_takes_its_type,
+    contextual_leaf,
 };
 use super::references::RefRead;
 use super::{Fact, Typer};
@@ -1079,7 +1081,18 @@ impl<'a> Typer<'a> {
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
-                held_type(self.env.program, self.omission_removed(&ty))
+                let payload = held_type(self.env.program, self.omission_removed(&ty));
+                // TYPE-18, GEN-7d: a single admitted type fixes the
+                // descriptor even before the hook is instantiated.
+                if self.modes.type_query()
+                    && let Type::Parameter { at, .. } = &payload
+                    && let Some([Argument::Type(only)]) =
+                        self.finite_domains().parameter_choices(*at)
+                {
+                    only.clone()
+                } else {
+                    payload
+                }
             }
         } else {
             ty
@@ -1244,6 +1257,7 @@ impl<'a> Typer<'a> {
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
         let mut needs_context = [false; 2];
+        let mut tuple_source = [None; 2];
         let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
@@ -1252,7 +1266,13 @@ impl<'a> Typer<'a> {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
                     let entry = self.expression(&part, Some(&Type::Unknown));
-                    needs_context[side] = needs_context[side] || self.needs_sibling(&entry);
+                    if self.needs_sibling(&entry) {
+                        needs_context[side] = true;
+                    } else if matches!(entry.ty, Type::Tuple(_)) {
+                        // GEN-7a, EXPR-9: even a late tuple can supply
+                        // fixed positions to a sibling that needs them.
+                        tuple_source[side].get_or_insert(read[side].len());
+                    }
                     read[side].push(entry);
                 }
             }
@@ -1285,6 +1305,7 @@ impl<'a> Typer<'a> {
                 entries
                     .iter()
                     .position(|ty| whole(ty))
+                    .or(tuple_source[side])
                     .or_else(|| {
                         read[side]
                             .iter()
@@ -1299,7 +1320,8 @@ impl<'a> Typer<'a> {
                 not_null(of.as_ref()),
                 Some(Type::Tuple(_) | Type::Dict { .. } | Type::List { .. } | Type::Set(_))
             );
-            if waits[side] && !(nested && of.as_ref().is_some_and(whole)) {
+            let tuple_context = needs_context[side] && tuple_source[side] == Some(first);
+            if waits[side] && !tuple_context && !(nested && of.as_ref().is_some_and(whole)) {
                 of.map(|ty| match ty {
                     Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -1570,24 +1592,44 @@ impl<'a> Typer<'a> {
                 if !whole(value_type) {
                     self.retain_entry(&value);
                 }
-                // EXPR-9, TYPE-14: an incomplete inferred column gives
-                // no context to a null nested inside an entry. A null
-                // entry itself can still take its type from a sibling.
+                // EXPR-9, TYPE-14: a tuple supplies its known positions
+                // independently. A null entry can use the whole column.
                 let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool, waits: bool| {
                     *has_null |= branch_is_null(part);
                     // GEN-8, EXPR-9: a pending column supplies an open
                     // place to a call, just like a pending parameter.
-                    if waits
+                    let waiting_result = waits
                         && !whole(ty)
                         && !self.env.signature.generics.is_empty()
-                        && super::inference::contextual_result(self.env.program, part)
-                    {
-                        return self.read_waiting_result(part, |typer| {
+                        && super::inference::contextual_result(self.env.program, part);
+                    let read_placed = |typer: &mut Self| {
+                        if waiting_result {
+                            typer.read_waiting_result(part, |typer| {
+                                typer.read_source_with_fit(part, Some(ty), fit)
+                            })
+                        } else {
                             typer.read_source_with_fit(part, Some(ty), fit)
-                        });
-                    }
+                        }
+                    };
                     let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
-                    self.read_source_with_fit(part, placed.then_some(ty), fit)
+                    if !placed && matches!(ty, Type::Tuple(_)) {
+                        // CTRL-10: only the result tails inherit this context.
+                        let mut tails = Vec::new();
+                        branch_has_tail(part, |tail| {
+                            tails.push(tail.at());
+                            false
+                        });
+                        return self.with_position(
+                            Modes::INFERRED_TUPLE,
+                            Some(tails.into()),
+                            read_placed,
+                        );
+                    }
+                    if placed || waiting_result {
+                        read_placed(self)
+                    } else {
+                        self.read_source_with_fit(part, None, fit)
+                    }
                 };
                 let key = read(&key, key_type, &mut key_null, waiting[0]);
                 let value = read(&value, value_type, &mut value_null, waiting[1]);
@@ -1712,6 +1754,11 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
+                    // EXPR-9, TYPE-14: a hole in an inferred dictionary
+                    // column supplies no place for this tuple entry.
+                    if self.modes.inferred_tuple(node.at()) && !whole(ty) {
+                        return self.expression(item, None);
+                    }
                     let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }
