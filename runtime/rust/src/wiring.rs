@@ -405,11 +405,12 @@ thread_local! {
 /// together.
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
-    /// What the node hands to [`notify`](crate::plan::notify), whole. For an output
-    /// with parts it is grouped by part, so no range of it is a list of nodes.
+    /// What the node hands to [`notify`](crate::plan::notify). For an output with parts
+    /// it is grouped by part. Then only `named` counts in it.
     pub(crate) all: &'a [u32],
-    /// Each of them once, never grouped. The counts below are of this list.
-    pub(crate) plain: &'a [u32],
+    /// How many, the last ones, hear of a name alone and not of the value. In a grouped
+    /// list they are a group of their own, the last one, if there are any.
+    pub(crate) named: usize,
     /// How many, the first ones, hear also of keys that come or go without a
     /// value.
     pub(crate) splitters: usize,

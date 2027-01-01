@@ -39,6 +39,8 @@ use hgl_test_host::{escaped, published, simulate};
 )]
 mod common;
 
+#[path = "baseline/captures.rs"]
+mod captures;
 #[path = "baseline/w107.rs"]
 mod w107;
 

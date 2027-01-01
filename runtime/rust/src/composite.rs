@@ -176,9 +176,12 @@ impl<P: Placed> Default for InPlace<P> {
 pub(crate) struct Touched([u64; 16]);
 
 impl Touched {
-    fn set(&mut self, index: usize, changed: bool) {
+    pub(crate) fn set(&mut self, index: usize, changed: bool) {
         let bit = 1 << (index % 64);
-        let word = &mut self.0[index / 64];
+        // A leaf past the limit has no bit, and `has` says that it changed.
+        let Some(word) = self.0.get_mut(index / 64) else {
+            return;
+        };
         if changed {
             *word |= bit;
         } else {
@@ -187,7 +190,8 @@ impl Touched {
     }
 
     pub(crate) fn has(&self, index: usize) -> bool {
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        let word = self.0.get(index / 64);
+        word.is_none_or(|word| word & (1 << (index % 64)) != 0)
     }
 }
 

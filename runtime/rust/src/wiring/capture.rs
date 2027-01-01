@@ -9,6 +9,7 @@ use crate::branch::{BranchResult, BranchWires};
 use crate::capture::{Host, State};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, Layout, Link, Node, Off, Records, Room, Stored};
+use crate::plan::UNUSED;
 use crate::{CapturedError, NodeDesc};
 
 /// The two independent outputs of [`Wiring::capture`]. `W` is the connection of the
@@ -139,13 +140,15 @@ impl<V: BranchResult> Kind for Hosts<V> {
         let ports = child.capture_ports(from);
         let mut plan = child.plan();
         let result = plan.has_result().then(|| plan.take_result());
-        // Error, key, value. Every combination the host can announce
-        // is one contiguous range, including a failure after a write.
-        // ERR-7. A list grouped by part has no such ranges. The plain one wakes
-        // the reader of each part, and `PartLeaf` drops what another part did.
-        let errors = readers.plain.len() - readers.values;
-        let mut ordered = readers.plain.to_vec();
-        ordered.rotate_right(errors);
+        // Every combination the host can announce is one contiguous range,
+        // including a failure after a write: error, key, value, or for an
+        // output with parts the groups of the value and then that of the error.
+        let errors = readers.named;
+        let grouped = readers.all.first() == Some(&UNUSED);
+        let mut ordered = readers.all.to_vec();
+        if !grouped {
+            ordered.rotate_right(errors);
+        }
         to.push(
             Host::<V> {
                 desc: host.desc,
@@ -155,6 +158,7 @@ impl<V: BranchResult> Kind for Hosts<V> {
                 plan,
                 ports,
                 errors,
+                grouped,
                 splitters: readers.splitters,
             },
             &ordered,

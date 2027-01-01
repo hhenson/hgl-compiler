@@ -22,7 +22,10 @@ pub(crate) struct Host<V: BranchResult> {
     pub(crate) plan: Plan,
     pub(crate) result: Option<V::Links>,
     pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
+    /// How many readers the error has.
     pub(crate) errors: usize,
+    /// Whether the readers are grouped by part, for [`notify`](crate::plan::notify).
+    pub(crate) grouped: bool,
     pub(crate) splitters: usize,
 }
 
@@ -142,6 +145,29 @@ impl<V: BranchResult> Host<V> {
             .unwrap_or(NEVER)
     }
 
+    /// ERR-7, ERR-8. Those of `readers` that hear of `news` of the value, and of the
+    /// error if the part `failed`. The groups of a value stay whole.
+    fn hearing<'p>(&self, readers: &'p [u32], news: News, failed: bool) -> &'p [u32] {
+        if self.grouped {
+            // The error's group is the last one: its number, its length, its readers.
+            let errors = readers.len() - self.errors;
+            return match (news, failed) {
+                (News::None, false) => &[],
+                (News::None, true) => &readers[errors..],
+                (_, true) => readers,
+                (_, false) if self.errors == 0 => readers,
+                (_, false) => &readers[..errors - 2],
+            };
+        }
+        let first = if failed { 0 } else { self.errors };
+        let end = match news {
+            News::None => self.errors,
+            News::Keys => self.errors + self.splitters,
+            News::Value => readers.len(),
+        };
+        &readers[first..end]
+    }
+
     fn run<'p>(
         &self,
         host: Lower<'_>,
@@ -185,10 +211,12 @@ impl<V: BranchResult> Host<V> {
         let news = told.news;
         if V::PARTS {
             cx.record_parts(&told.parts);
+            // TIME-3. `notify` wakes the readers of these parts alone.
+            cx.parts = Some(told.touched);
         } else if news != News::None {
             cx.record(self.at.link(), news);
         }
-        let mut first = self.errors;
+        let mut failed = false;
         match walked {
             Ok(Walked::Waits) => return Flow::Waits,
             Ok(Walked::Done) => state.wakes.pending = self.next(part),
@@ -204,19 +232,13 @@ impl<V: BranchResult> Host<V> {
                 error.mesh_result(&host, self.at.second());
                 error.write(CapturedError::caught(failure, now));
                 cx.record(self.at.second(), News::Value);
-                first = 0;
+                failed = true;
             }
         }
         state.wakes.after(now + 1, cx);
-        let end = match news {
-            News::None => self.errors,
-            News::Keys => self.errors + self.splitters,
-            News::Value => readers.len(),
-        };
-        if end == first {
-            Flow::Idle
-        } else {
-            Flow::Ran(&readers[first..end])
+        match self.hearing(readers, news, failed) {
+            [] => Flow::Idle,
+            hearing => Flow::Ran(hearing),
         }
     }
 }

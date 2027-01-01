@@ -86,7 +86,8 @@ hgl-rust: partial
 
 - Hand-wired graphs expose a captured value and error as independent
   connections. An outputless graph of sinks exposes only its error.
-  Every part of a composite value ticks (#5375). Tests: `graph/capture.rs`,
+  Every part of a composite value ticks, and wakes its own readers alone (#5375).
+  Tests: `graph/capture.rs`, `hgl_build_tool` `tests/baseline/captures.rs`,
   `generated::captures::a_captured_composite_gives_all_its_parts`.
 - Generated graphs have `capture` of a graph, a node, a lifted call and a `map`, with a
   scalar, an enum, a nullable, an `error`, a `result`, a struct, a tuple, a fixed list, a
