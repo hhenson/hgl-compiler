@@ -15,7 +15,8 @@
 # `examples.whole_keys` is TYPE-1: "Each `set<Instrument>` here is warned of".
 # `examples.charges.retail` is UNIT-14, with the code of UNIT-16: "The application
 # rejects where it is compiled, before any run, at the `charge` of its `impl`."
-# `examples.return_labels` is CTRL-6: "The `return` in `chosen` is warned of".
+# `examples.return_labels` is CTRL-6: "The `return case` in `named` and the one in
+# `chosen` are warned of".
 stated_in_prose = [
     "examples.charges.retail | 5 | operator/application.implementation",
     "examples.eval_placement | 12 | phase/run.position",
@@ -32,6 +33,7 @@ stated_in_prose = [
     "examples.requirement_not_used | 8 | warning/requires.unused",
     "examples.requirement_repeat | 19 | warning/requires.unused",
     "examples.return_labels | 17 | warning/switch.return_value",
+    "examples.return_labels | 8 | warning/switch.return_value",
     "examples.test_value_code | 8 | function-kind/call.role",
     "examples.whole_keys | 17 | warning/key.unstable_struct",
     "examples.whole_keys | 23 | warning/key.unstable_struct",

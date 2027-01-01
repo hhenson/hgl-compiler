@@ -20,7 +20,7 @@ It is built in passes:
 | Written types | What each written type means; each declaration's signature or fields; what a type may be made of | UNIT-4, UNIT-8, TYPE-10, TYPE-11, TYPE-12, TYPE-14, GEN-2, GEN-13 | done |
 | Declared types | Struct parents and fields; structs that hold themselves; enum numbering | TYPE-3, TYPE-4, TYPE-6, TYPE-7 | done |
 | Generic kinds | Whether a plain generic parameter is a type or a value; each generic argument against its parameter's kind | GEN-13, GEN-14 | done |
-| Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates | GEN-13, GEN-6, GEN-3 | done |
+| Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates. Each `requires` clause is read into a typed tree, `Module::requires`, which no pass reads yet | GEN-13, GEN-6, GEN-3 | done |
 | Documentation | Checks structured keys against parameters, generic parameters, the written requirement and operator property names. Fields use their own comments. | SDOC-3, SDOC-6 | done |
 | Value expressions | Types of expressions in value and temporal function bodies and in constant initializers; typed bodies record expression categories and which calls lift in composition | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-3, FN-4, FN-6, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
@@ -718,7 +718,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-15 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -1263,21 +1263,11 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
-`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
-the other reading, a bare `return` and the label `case default:`, and the
-builder lists each such `return` in its owner (`label_returns`). Where an
-accepted program has one, `return_labels` has the builder make the store in
-which that `return` ends before the name, and has the passes read it. Only the
-file that holds it is built again. An accepted reading is warned of
-(`switch.return_value`).
-
-Each `return` is judged alone, with the others as they stand. Several ended
-together would show nothing of each: what one of them conflicts with can go away
-with any of the others. Its function is to the rest of the program what the item
-of a rejection case is (TST-13). So the bodies that it neither reaches nor
-changes are left unread, and all are read where a store key may have another
-type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
-leaves none unread: what a module's test needs is in the test's own body.
+`return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
+each `return` that takes a name with a label behind it on the same line in its
+owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
+The form of the line alone decides, so nothing is analysed for it, and a
+program that is read once for each application (UNIT-14) is asked once.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

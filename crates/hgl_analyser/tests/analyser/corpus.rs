@@ -296,6 +296,47 @@ fn whole_abstract_keys_match_the_pinned_example() {
     assert_eq!(found, expected, "{}", checked.report);
 }
 
+/// UNIT-14, UNIT-16: the text has the candidate that `examples.charges.retail`
+/// declares rejected, with no annotation. The list states that at the candidate,
+/// and has the module as pending for as long as the compiler does not report it.
+#[test]
+fn a_candidate_in_the_pinned_application_is_rejected_or_pending() {
+    let applications: Vec<common::Sample> = spec_hgl()
+        .into_iter()
+        .filter(|sample| sample.text.trim_start().starts_with("application "))
+        .collect();
+    let samples = example_modules();
+    let groups = programs(&samples, &applications);
+    let (_, files) = groups
+        .iter()
+        .find(|(_, files)| header(files[0].1).0 == "examples.charges")
+        .expect("the example of charges");
+    let [_, (application, text)] = files.as_slice() else {
+        panic!("the module and its application: {files:?}");
+    };
+    let line = split_lines(text)
+        .iter()
+        .position(|line| line.starts_with("impl const fn charge("))
+        .expect("the candidate")
+        + 1;
+    let lists = ExampleLists::read();
+    let checked = check_broken(files);
+    let (expected, found) = stated_and_found(files, &checked, &lists);
+    assert_eq!(
+        expected,
+        [format!(
+            "{application}:{line} operator/application.implementation"
+        )]
+    );
+    let pending = (lists.pending_modules.iter()).any(|[_, name, _]| name == "examples.charges");
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    if pending {
+        assert!(found.is_empty(), "{}", checked.report);
+    } else {
+        assert_eq!(found, expected, "{}", checked.report);
+    }
+}
+
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the
 /// `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`, which
