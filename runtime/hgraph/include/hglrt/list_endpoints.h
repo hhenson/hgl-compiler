@@ -114,7 +114,6 @@ i64 list_place(const E& values, i64 index, std::source_location where = std::sou
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
 auto child(const E& values, i64 index, std::source_location where = std::source_location::current()) {
-    using Shape = detail::list_schema<schema_of<E>>;
     using View = std::remove_cvref_t<decltype(std::declval<const detail::viewed_t<E>&>()[std::size_t{}])>;
     const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
     const auto position = static_cast<std::uint64_t>(list_place(values, index, where));
