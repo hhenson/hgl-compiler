@@ -7,8 +7,10 @@
 
 use std::collections::HashSet;
 
+use crate::program::{OperatorRef, Program};
 use crate::program_tables::Key;
-use crate::types::{GenericKind, Pack, Signature};
+use crate::test_candidates::{TestCandidateScope, operator_candidates};
+use crate::types::{Detail, GenericKind, Pack, Signature};
 
 /// The names available before selection, across the operator and its candidates.
 pub struct OperatorOptions<'a> {
@@ -46,6 +48,24 @@ impl OperatorOptions<'_> {
             Key::Callback(_) | Key::Position(_) | Key::ForwardedPosition(_) => false,
         }
     }
+}
+
+/// Every candidate of `operator`, a value or a temporal one, that the view
+/// `scope` has (TST-1, UNIT-14), with its module and declaration.
+pub fn visible_candidates(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    operator: OperatorRef,
+) -> Vec<(usize, usize, &Signature)> {
+    operator_candidates(program, operator, true)
+        .filter(|&(module, _, one)| TestCandidateScope::sees(program, scope, module, one))
+        .filter_map(
+            |(module, index, _)| match program.modules[module].details.get(index) {
+                Some(Detail::Callable(signature)) => Some((module, index, signature)),
+                _ => None,
+            },
+        )
+        .collect()
 }
 
 /// The options of the operator `public` with these candidates, each with its

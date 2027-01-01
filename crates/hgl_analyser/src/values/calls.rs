@@ -518,6 +518,10 @@ impl<'a> Typer<'a> {
                 .collect(),
         };
         let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        // FN-4: the name can be another function's too.
+        let site = crate::near_names::call_site(list.owner, list.used);
+        let reports = &mut self.results.diagnostics;
+        reports.name_callee(reported, site, (module, declaration));
         *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
@@ -710,6 +714,10 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
+        // FN-4: the name can be another function's too.
+        let site = crate::near_names::call_site(list.owner, list.used);
+        let reports = &mut self.results.diagnostics;
+        reports.name_callee(reported, site, (module, declaration));
         let ty = signature.result.as_ref().map_or(Type::Unknown, known);
         if computed {
             return (unread_call_kind(arguments), ty);

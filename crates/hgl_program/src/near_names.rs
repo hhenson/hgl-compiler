@@ -9,15 +9,19 @@
 //! [`Diagnostic::seeking`]: hgl_diagnostics::Diagnostic::seeking
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hgl_diagnostics::nearest::{Allowance, CANDIDATE, nearest};
 use hgl_diagnostics::{Among, CallNames, CallSite, Diagnostics, Location, Section, Sought};
 
-use crate::body::terms::{Head, NameKey, Operand, Primitive, Role, Term, TypeConstructor};
+use petgraph::Direction::Incoming;
+use petgraph::graph::{DiGraph, NodeIndex};
+
+use crate::body::terms::{Head, Literal, NameKey, Operand, Primitive, Role, Term, TypeConstructor};
 use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, TermId, Use, walk};
-use crate::candidate_options::{OperatorOptions, options_of};
-use crate::program::{Binding, DeclarationKind, OperatorRef};
-use crate::types::{Detail, Signature, StructType, Type};
+use crate::candidate_options::{OperatorOptions, options_of, visible_candidates};
+use crate::program::{Binding, DeclarationKind, DependentPack, OperatorRef};
+use crate::types::{Detail, GenericKind, GenericParameter, Signature, StructType, Type};
 use crate::{Program, TestCandidateScope, resolve};
 
 /// Adds to each report of an unknown name the note that says which one was
@@ -51,8 +55,10 @@ pub fn suggest(
         program,
         allowance,
         read: HashMap::new(),
-        options: HashMap::new(),
+        callees: HashMap::new(),
+        given: HashMap::new(),
         scopes: HashMap::new(),
+        imports: None,
         importers: HashMap::new(),
     };
     diagnostics.settle_suggestions(|at, sought| {
@@ -112,6 +118,7 @@ pub fn among_call(
         call: call_site(owner, used),
         section,
         taken: None,
+        forwarded: None,
     }))
 }
 
@@ -131,6 +138,7 @@ pub fn among_given(
         call: (owner.0, 0),
         section,
         taken: Some(taken),
+        forwarded: None,
     }))
 }
 
@@ -163,8 +171,9 @@ struct Written<'a> {
     positions: usize,
     /// True where a spread gives arguments too: which ones is not written.
     spread: bool,
-    /// True where it writes generic arguments.
-    generics: bool,
+    /// For each generic argument it writes, whether it gives one: `_` leaves
+    /// it out (GEN-8).
+    generics: Vec<bool>,
     /// The reference of its callee, if that is a name.
     callee: Option<Use>,
 }
@@ -182,31 +191,82 @@ enum Target<'a> {
     Option(&'a str),
 }
 
-/// A callee, and what the call has given it.
-struct Receiver<'a, 'f> {
+/// A function or an operator, as its calls name its parameters.
+struct Callee<'a> {
     signature: &'a Signature,
-    options: &'f OperatorOptions<'a>,
-    taken: HashSet<Target<'a>>,
+    /// The signatures of an operator's candidates.
+    candidates: Vec<&'a Signature>,
+    options: OperatorOptions<'a>,
+    /// The ordinary parameters that are no pack, by name.
+    ordinary: HashMap<&'a str, usize>,
+    /// Where a pack is for a function that the call is given, the parameter
+    /// that takes the function (FN-8).
+    function: Option<Option<usize>>,
 }
 
-impl<'a> Receiver<'a, '_> {
+impl<'a> Callee<'a> {
     /// EXPR-10: configuration names bind first, then generic value
     /// parameters, then ordinary ones.
     fn target(&self, name: &str, brace: bool) -> Option<Target<'a>> {
-        let options = self.options;
+        let options = &self.options;
         if brace && let Some(name) = options.configuration.get(name).copied() {
             return Some(Target::Configuration(name));
         }
         if let Some(name) = options.selecting.get(name).copied() {
             return Some(Target::Generic(name));
         }
-        let mut ordinary = self.signature.positional_parameters();
-        ordinary
-            .find(|(_, parameter)| parameter.name == name)
-            .map(|(index, _)| Target::Parameter(index))
-            .or_else(|| options.ordinary.get(name).copied().map(Target::Option))
+        let ordinary = self.ordinary.get(name).copied().map(Target::Parameter);
+        ordinary.or_else(|| options.ordinary.get(name).copied().map(Target::Option))
+    }
+
+    /// GEN-8: the generic value parameters that the call's `<...>` gives. A
+    /// type pack takes what the parameters after it leave, and how many that
+    /// are only its types say: those after it count as given.
+    fn generics(&self, written: &[bool]) -> impl Iterator<Item = Target<'a>> {
+        let generics = &self.signature.generics;
+        let pack = |one: &GenericParameter| matches!(one.kind, GenericKind::Pack { .. });
+        let fixed = generics.iter().position(pack).unwrap_or(generics.len());
+        let given = (generics.iter().enumerate()).filter(move |(index, _)| {
+            let index = *index;
+            written.get(index).copied().unwrap_or(false) && index < fixed
+                || index >= fixed && written.len() > fixed
+        });
+        given
+            .filter(|(_, one)| matches!(one.kind, GenericKind::Value(_)))
+            .map(|(_, one)| Target::Generic(one.name.as_str()))
+    }
+
+    /// GEN-6f: the candidate-only options that no candidate has free, once the
+    /// call has given the names in `taken` and `positions` arguments without
+    /// one. Each candidate takes those in its own order.
+    fn options_taken(&self, taken: &HashSet<Target<'a>>, positions: usize) -> Vec<Target<'a>> {
+        let mut free = HashSet::new();
+        for candidate in &self.candidates {
+            let public = self.signature.candidate_parameters(candidate);
+            let shared: HashMap<usize, usize> = (public.enumerate())
+                .filter_map(|(public, own)| Some((own?, public)))
+                .collect();
+            let left = candidate.positional_parameters().filter(|(index, one)| {
+                !taken.contains(&match shared.get(index) {
+                    Some(&public) => Target::Parameter(public),
+                    None => Target::Option(one.name.as_str()),
+                })
+            });
+            let own = left
+                .skip(positions)
+                .filter(|(index, _)| !shared.contains_key(index));
+            free.extend(own.map(|(_, one)| one.name.as_str()));
+        }
+        let options = self.options.ordinary.iter().copied();
+        options
+            .filter(|name| !free.contains(name))
+            .map(Target::Option)
+            .collect()
     }
 }
+
+/// A callee in a view (TST-1).
+type CalleeKey = (usize, usize, Option<TestCandidateScope>);
 
 /// The search for what was meant, and what it has worked out so far.
 struct Finder<'a> {
@@ -214,10 +274,14 @@ struct Finder<'a> {
     allowance: &'a Allowance,
     /// Each call asked about.
     read: HashMap<CallSite, Written<'a>>,
-    /// The options of each operator asked about, in each view.
-    options: HashMap<(usize, usize, Option<TestCandidateScope>), OperatorOptions<'a>>,
+    /// Each function and operator asked about.
+    callees: HashMap<CalleeKey, Rc<Callee<'a>>>,
+    /// What each such call gives its callee.
+    given: HashMap<(CallSite, CalleeKey), Rc<HashSet<Target<'a>>>>,
     /// The view of each owner of such a call.
     scopes: HashMap<OwnerId, Option<TestCandidateScope>>,
+    /// The imports of the program (UNIT-3).
+    imports: Option<DiGraph<(), ()>>,
     /// For a module, those that import it, themselves or through others.
     importers: HashMap<usize, HashSet<usize>>,
 }
@@ -262,27 +326,41 @@ impl<'a> Finder<'a> {
     fn module(&mut self, at: Location, name: &str) -> Option<String> {
         let program = self.program;
         let own = self.module_at(at)?;
-        let importers = self.importers.entry(own).or_insert_with(|| {
-            let mut found = HashSet::from([own]);
-            loop {
-                let before = found.len();
-                for (index, module) in program.modules.iter().enumerate() {
-                    let mut imports = module.files.iter().flat_map(|file| &file.imports);
-                    if imports.any(|import| import.module.is_some_and(|of| found.contains(&of))) {
-                        found.insert(index);
-                    }
-                }
-                if found.len() == before {
-                    return found;
-                }
-            }
-        });
+        if !self.importers.contains_key(&own) {
+            let found = self.importers_of(own)?;
+            self.importers.insert(own, found);
+        }
+        let importers = &self.importers[&own];
         let modules = program.modules.iter().enumerate();
         let modules =
             modules.filter(|(index, module)| !module.application && !importers.contains(index));
         let paths = modules.map(|(_, module)| module.path.as_str());
         nearest(name, paths, self.allowance, |_| true)
             .map(|near| format!("a source file declares module `{near}`"))
+    }
+
+    /// The module `own` and those that import it, themselves or through others.
+    /// `None` once the allowance is spent.
+    fn importers_of(&mut self, own: usize) -> Option<HashSet<usize>> {
+        let (program, allowance) = (self.program, self.allowance);
+        let graph = self.imports.get_or_insert_with(|| {
+            let files = program.modules.iter().flat_map(|module| &module.files);
+            allowance.take(files.map(|file| CANDIDATE * (1 + file.imports.len())).sum());
+            crate::imports::import_graph(program)
+        });
+        let mut found = HashSet::from([own]);
+        let mut waiting = vec![own];
+        while let Some(module) = waiting.pop() {
+            for importer in graph.neighbors_directed(NodeIndex::new(module), Incoming) {
+                if !allowance.take(CANDIDATE) {
+                    return None;
+                }
+                if found.insert(importer.index()) {
+                    waiting.push(importer.index());
+                }
+            }
+        }
+        Some(found)
     }
 
     /// UNIT-2: the near one of the exports of module `target` that a `use` of
@@ -332,15 +410,15 @@ impl<'a> Finder<'a> {
         let program = self.program;
         let owner = OwnerId(call.call.0);
         // What the call itself writes counts only where it gives the names.
-        let (bound, generics) = if call.taken.is_some() {
-            (None, false)
+        let bound = if call.taken.is_some() {
+            None
         } else {
             let written = self.written(call.call);
-            // What a spread gives is not written, and may be the near name.
-            if written.spread {
+            // A spread can give the near name (FN-19).
+            if written.spread && call.forwarded.is_none() {
                 return None;
             }
-            (written.callee, written.generics)
+            written.callee
         };
         let binding = bound.and_then(|callee| program.binding_of(owner, callee));
         let callees = match (call.callee, binding) {
@@ -360,39 +438,39 @@ impl<'a> Finder<'a> {
         let &(module, declaration) = callees.first()?;
         if let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) {
             let written = &self.read[&call.call];
-            let free = |near: &str| written.names.iter().all(|&(_, name)| name != near);
+            let forwarded = call.forwarded.as_deref().unwrap_or_default();
+            let free = |near: &str| {
+                written.names.iter().all(|&(_, name)| name != near)
+                    && forwarded.iter().all(|name| name != near)
+            };
             return (call.section == Section::Arguments)
                 .then(|| self.field(read, name, free))
                 .flatten()
                 .map(|near| format!("{} has a field `{near}`", call.of));
         }
         let scope = self.scope(owner);
-        for &callee in &callees {
-            self.read_options(callee, scope);
-        }
-        // Of a pair (FN-4) the call may take either, and both have the name.
-        let receivers: Option<Vec<Receiver<'_, '_>>> = callees
+        // Of a pair of which none was chosen (FN-4), both have the name.
+        let receivers: Option<Vec<_>> = callees
             .iter()
-            .map(|&callee| self.receiver(callee, scope, call))
+            .map(|&(module, declaration)| self.receiver((module, declaration, scope), call))
             .collect();
         let receivers = receivers?;
-        let first = receivers.first()?;
+        let (first, _) = receivers.first()?;
         let brace = matches!(
             call.section,
             Section::Braces | Section::Configuration | Section::Options
         );
         let kind = program.modules[module].declarations[declaration].kind;
         let admits = |near: &str| {
-            receivers.iter().all(|receiver| {
-                receiver.target(near, brace).is_some_and(|target| {
+            receivers.iter().all(|(callee, taken)| {
+                callee.target(near, brace).is_some_and(|target| {
                     let stands = match (&target, call.section) {
                         (Target::Configuration(_), _) => true,
-                        // Its generic arguments give these already (GEN-8).
+                        // These give no generic argument (GEN-8).
                         (
                             Target::Generic(_),
                             Section::Options | Section::Callback | Section::Reference,
                         ) => false,
-                        (Target::Generic(_), _) => !generics,
                         // The operands give these.
                         (Target::Parameter(_), Section::Configuration) => false,
                         // A service's are its call's, and an adaptor is never
@@ -401,11 +479,11 @@ impl<'a> Finder<'a> {
                         (Target::Option(_), Section::Options | Section::Callback) => false,
                         _ => true,
                     };
-                    stands && !receiver.taken.contains(&target)
+                    stands && !taken.contains(&target)
                 })
             })
         };
-        let options = first.options;
+        let options = &first.options;
         let ordinary = first.signature.positional_parameters();
         let names = ordinary
             .map(|(_, parameter)| parameter.name.as_str())
@@ -417,69 +495,78 @@ impl<'a> Finder<'a> {
             .map(|near| format!("{} has {noun} `{near}`", call.of))
     }
 
-    /// The callee `id` with what `call` gives it. `None` where a name in the
-    /// parentheses is for the function the call is given (FN-18).
+    /// The callee `id`, and what `call` gives it. `None` where a name in the
+    /// parentheses is for the function the call is given (FN-18), and once the
+    /// allowance is spent.
     fn receiver(
-        &self,
-        id: (usize, usize),
-        scope: Option<TestCandidateScope>,
+        &mut self,
+        id: CalleeKey,
         call: &CallNames,
-    ) -> Option<Receiver<'a, '_>> {
-        let unit = &self.program.modules[id.0];
-        let Some(Detail::Callable(signature)) = unit.details.get(id.1) else {
-            return None;
-        };
-        let parameters = &signature.parameters;
-        let dependent = (parameters.iter()).find_map(|one| unit.dependent_packs.get(&one.at));
-        if dependent.is_some() && call.section == Section::Arguments {
+    ) -> Option<(Rc<Callee<'a>>, Rc<HashSet<Target<'a>>>)> {
+        let callee = self.callee(id)?;
+        if callee.function.is_some() && call.section == Section::Arguments {
             return None;
         }
-        let mut receiver = Receiver {
-            signature,
-            options: self.options.get(&(id.0, id.1, scope))?,
-            taken: HashSet::new(),
-        };
-        let (names, positions): (Vec<(bool, &str)>, usize) = match &call.taken {
-            Some((names, positions)) => {
-                let names = names.iter().map(|name| (false, name.as_str()));
-                (names.collect(), *positions)
+        // A call can have many unknown names: what it gives is read once.
+        let key = (call.call, id);
+        if call.taken.is_none()
+            && let Some(given) = self.given.get(&key)
+        {
+            return Some((callee, given.clone()));
+        }
+        let given = Rc::new(self.read_given(&callee, call)?);
+        if call.taken.is_none() {
+            self.given.insert(key, given.clone());
+        }
+        Some((callee, given))
+    }
+
+    /// What `call` gives `callee`, by name and in position.
+    fn read_given(&self, callee: &Callee<'a>, call: &CallNames) -> Option<HashSet<Target<'a>>> {
+        let mut taken = HashSet::new();
+        let positions;
+        let named = match &call.taken {
+            Some((names, count)) => {
+                positions = *count;
+                taken.extend(names.iter().filter_map(|name| callee.target(name, false)));
+                names.len()
             }
             None => {
                 let written = &self.read[&call.call];
-                (written.names.clone(), written.positions)
+                positions = written.positions;
+                let names = written.names.iter();
+                taken.extend(names.filter_map(|&(brace, name)| callee.target(name, brace)));
+                taken.extend(callee.generics(&written.generics));
+                written.names.len()
             }
         };
-        // One call can have many unknown names: reading it again for each costs.
+        let forwarded = call.forwarded.as_deref().unwrap_or_default();
+        taken.extend(
+            forwarded
+                .iter()
+                .filter_map(|name| callee.target(name, false)),
+        );
+        let signatures = callee.candidates.iter().copied().chain([callee.signature]);
+        let parameters: usize = signatures.map(|one| one.parameters.len()).sum();
         if !self
             .allowance
-            .take(CANDIDATE * (names.len() + parameters.len()))
+            .take(CANDIDATE * (named + forwarded.len() + parameters))
         {
             return None;
         }
-        for (brace, name) in names {
-            let target = receiver.target(name, brace);
-            receiver.taken.extend(target);
-        }
+        taken.extend(callee.options_taken(&taken, positions));
         // EXPR-2: the arguments with no name take the first parameters left,
         // and after the function they are the function's own (FN-18).
-        let last = dependent.and_then(|pack| {
-            let mut parameters = parameters.iter();
-            parameters.position(|one| one.at == pack.function)
-        });
-        let fixed = signature.positional_parameters();
-        let left: Vec<usize> = fixed
+        let last = callee.function.flatten();
+        let occupied: Vec<_> = (callee.signature.positional_parameters())
             .map(|(index, _)| index)
             .filter(|index| last.is_none_or(|last| *index <= last))
-            .filter(|index| !receiver.taken.contains(&Target::Parameter(*index)))
+            .map(Target::Parameter)
+            .filter(|target| !taken.contains(target))
+            .take(positions)
             .collect();
-        // Further ones can take a candidate's options, whichever it is (GEN-6).
-        if positions > left.len() {
-            let ordinary = receiver.options.ordinary.iter().copied();
-            receiver.taken.extend(ordinary.map(Target::Option));
-        }
-        let occupied = left.into_iter().take(positions);
-        receiver.taken.extend(occupied.map(Target::Parameter));
-        Some(receiver)
+        taken.extend(occupied);
+        Some(taken)
     }
 
     /// The near one of the inputs of the function type that the parameter
@@ -518,15 +605,17 @@ impl<'a> Finder<'a> {
     }
 
     /// The near one of `inputs`, all there are, that the call gives neither by
-    /// name nor in position. None of them is named in braces (EXPR-10).
+    /// name nor in position. A brace entry can name one too (EXPR-10).
     fn left(&self, call: &CallNames, inputs: Vec<&str>, name: &str) -> Option<String> {
         let written = &self.read[&call.call];
-        let cost = (inputs.len() + 1) * (written.names.len() + 1);
-        if call.section != Section::Arguments || !self.allowance.take(cost) {
+        let forwarded = call.forwarded.as_deref().unwrap_or_default();
+        let cost = CANDIDATE * (inputs.len() + written.names.len() + forwarded.len());
+        if !self.allowance.take(cost) {
             return None;
         }
-        let taken = |near: &str| written.names.iter().any(|&(_, name)| name == near);
-        let free = inputs.into_iter().filter(|name| !taken(name));
+        let names = written.names.iter().map(|&(_, name)| name);
+        let taken: HashSet<&str> = names.chain(forwarded.iter().map(String::as_str)).collect();
+        let free = inputs.into_iter().filter(|name| !taken.contains(name));
         nearest(name, free.skip(written.positions), self.allowance, |_| true)
             .map(|near| format!("{} has a parameter `{near}`", call.of))
     }
@@ -557,36 +646,50 @@ impl<'a> Finder<'a> {
         scope
     }
 
-    /// Reads the options of the callee `id`, once for each view: those of an
-    /// operator's candidates, and of a function its own.
-    fn read_options(&mut self, id: (usize, usize), scope: Option<TestCandidateScope>) {
-        let (program, allowance) = (self.program, self.allowance);
-        let unit = &program.modules[id.0];
-        let Some(Detail::Callable(public)) = unit.details.get(id.1) else {
-            return;
+    /// The function or operator `id`, read once for each view.
+    fn callee(&mut self, id: CalleeKey) -> Option<Rc<Callee<'a>>> {
+        if let Some(known) = self.callees.get(&id) {
+            return Some(known.clone());
+        }
+        let (module, declaration, scope) = id;
+        let program = self.program;
+        let unit = &program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+            return None;
         };
-        self.options.entry((id.0, id.1, scope)).or_insert_with(|| {
-            let mut candidates = Vec::new();
-            let kind = unit.declarations[id.1].kind;
-            if kind == DeclarationKind::Operator || kind.chooses_per_program() {
-                let operator = OperatorRef {
-                    module: id.0,
-                    declaration: id.1,
-                };
-                for (module, unit) in program.modules.iter().enumerate() {
-                    allowance.take(unit.declarations.len());
-                    for (index, one) in unit.declarations.iter().enumerate() {
-                        if matches!(one.kind.candidate(), Some((_, Some(of))) if of == operator)
-                            && TestCandidateScope::sees(program, scope, module, one)
-                            && let Some(Detail::Callable(signature)) = unit.details.get(index)
-                        {
-                            candidates.push((module, index, signature));
-                        }
-                    }
-                }
-            }
-            options_of(public, &candidates)
+        let kind = unit.declarations[declaration].kind;
+        let candidates = if kind == DeclarationKind::Operator || kind.chooses_per_program() {
+            let declared = program
+                .modules
+                .iter()
+                .map(|module| module.declarations.len());
+            self.allowance.take(declared.sum());
+            let operator = OperatorRef {
+                module,
+                declaration,
+            };
+            visible_candidates(program, scope, operator)
+        } else {
+            Vec::new()
+        };
+        let parameters = signature.parameters.iter();
+        let pack = (parameters.clone()).find_map(|one| unit.dependent_packs.get(&one.at));
+        let function = |pack: &DependentPack| {
+            let mut parameters = parameters.clone();
+            parameters.position(|one| one.at == pack.function)
+        };
+        let ordinary = signature.positional_parameters();
+        let callee = Rc::new(Callee {
+            signature,
+            options: options_of(signature, &candidates),
+            candidates: candidates.into_iter().map(|(_, _, one)| one).collect(),
+            ordinary: ordinary
+                .map(|(index, one)| (one.name.as_str(), index))
+                .collect(),
+            function: pack.map(function),
         });
+        self.callees.insert(id, callee.clone());
+        Some(callee)
     }
 }
 
@@ -630,7 +733,10 @@ fn read_call(body: &OwnerBody, term: TermId) -> Written<'_> {
             }
             Role::Positional => written.positions += 1,
             Role::Spread => written.spread = true,
-            Role::Generic => written.generics = true,
+            Role::Generic => {
+                let absent = matches!(body.term(input.value.term), Term::Atom(Literal::Absent));
+                written.generics.push(!absent);
+            }
             Role::Param(..) | Role::Binder | Role::Operand(_) => {}
         }
     }

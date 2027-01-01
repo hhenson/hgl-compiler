@@ -39,6 +39,7 @@ impl<'a> Typer<'a> {
         let mut names = HashSet::new();
         let mut filled = HashSet::new();
         let mut arguments = Vec::new();
+        let reported = self.results.diagnostics.len();
         let fixed = public.positional_parameters().count();
         let has_named_pack = public
             .parameters
@@ -262,6 +263,13 @@ impl<'a> Typer<'a> {
                 entry
             });
             arguments.push((key, value, forwarded));
+        }
+        if !before_spread && self.results.diagnostics.len() != reported {
+            let forwarded = arguments.iter().filter(|(_, _, value)| value.is_some());
+            let names: Vec<String> = forwarded
+                .filter_map(|(key, ..)| key.name().map(String::from))
+                .collect();
+            self.note_forwarded(reported, list, &names);
         }
         // UNIT-8: a `null` that leaves its input out has taken its place,
         // as it does in a function's call (`assign`). Every key is a name or

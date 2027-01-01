@@ -611,6 +611,8 @@ enum Place {
     Assigned,
     /// The receiver of `.member`: a value, or an enum (TYPE-7).
     Receiver,
+    /// What brackets index or slice: a value, or a pack (FN-19, EXPR-35).
+    Indexed,
     /// An argument: a value, or a function or an operator (FN-17).
     Argument,
     /// A spread argument: a pack, or a value that is spread (FN-19).
@@ -622,23 +624,27 @@ enum Place {
     Function,
     /// What an `instantiate` item asks for (GEN-8).
     Instantiation,
-    /// A written type with no generic arguments. The type of a parameter has
-    /// forms of its own (TYPE-12).
+    /// A written type with no generic arguments.
     Type {
-        /// True where it is the whole type of a parameter.
-        parameter: bool,
+        /// True where it is the whole type of an input, which can be a
+        /// `signal` (TYPE-12).
+        signal: bool,
     },
     /// A written type with generic arguments.
     AppliedType {
-        /// True where it is the whole type of a parameter.
-        parameter: bool,
+        /// True where it is the whole type of a parameter that can take an
+        /// endpoint (TYPE-12).
+        endpoint: bool,
     },
     /// A generic argument: a type or a constant (GEN-14).
     Generic,
     /// A type pack that is expanded, `...Ts` (GEN-10).
     Expansion,
     /// The element type of a pack parameter: a type or a type pack (FN-8).
-    PackElement,
+    PackElement {
+        /// True where the pack can be one of signals.
+        signal: bool,
+    },
     /// A parent of a struct (TYPE-5).
     Parent,
     /// What a `bind` names (SVC-11).
@@ -652,12 +658,12 @@ impl Place {
     fn words(self) -> Vec<&'static str> {
         let whole = Scalar::ALL.into_iter().map(Scalar::as_str);
         match self {
-            Place::Type { parameter } => whole
+            Place::Type { signal } | Place::PackElement { signal } => whole
                 .chain(["Type", "error"])
-                .chain(parameter.then_some("signal"))
+                .chain(signal.then_some("signal"))
                 .collect(),
-            Place::Generic | Place::PackElement => whole.chain(["Type", "error"]).collect(),
-            Place::AppliedType { parameter } => [
+            Place::Generic => whole.chain(["Type", "error"]).collect(),
+            Place::AppliedType { endpoint } => [
                 "atomic",
                 "tuple",
                 "list",
@@ -668,7 +674,7 @@ impl Place {
                 "delta",
             ]
             .into_iter()
-            .chain(parameter.then_some("endpoint"))
+            .chain(endpoint.then_some("endpoint"))
             .collect(),
             _ => Vec::new(),
         }
@@ -4002,18 +4008,23 @@ impl<'a> Resolver<'a> {
             structure && of_type.iter().all(pack)
                 || matches!(kind, DeclarationKind::Enum | DeclarationKind::NativeType)
         };
-        // SVC-10: an adaptor reads and assigns through an interface's name.
-        let served =
-            || kind.interface().is_some() && self.body().declaration.role == OwnerRole::Adaptor;
+        // SVC-10: an adaptor assigns through the name of an interface that it
+        // serves, and reads through that and the name of a channel it calls.
+        let held = |served: bool| {
+            kind.interface().is_some()
+                && self.body().declaration.role == OwnerRole::Adaptor
+                && (self.held_names.iter())
+                    .any(|held| (held.served || !served) && *held.token.text == *declared.name)
+        };
         match place {
-            Place::Value | Place::Spread => constant,
-            Place::Assigned => served(),
-            Place::Receiver => constant || kind == DeclarationKind::Enum || served(),
+            Place::Value | Place::Spread | Place::Indexed => constant,
+            Place::Assigned => held(true),
+            Place::Receiver => constant || kind == DeclarationKind::Enum || held(false),
             Place::Argument => constant || names_callable(kind),
             Place::Callee => names_callable(kind) || structure || kind == DeclarationKind::Enum,
             Place::Function => names_callable(kind),
             Place::Instantiation => names_callable(kind) || structure,
-            Place::Type { .. } | Place::PackElement => bare(),
+            Place::Type { .. } | Place::PackElement { .. } => bare(),
             Place::AppliedType { .. } => structure && !of_type().is_empty(),
             Place::Generic => constant || bare(),
             Place::Parent => structure && bare(),
@@ -4028,13 +4039,13 @@ impl<'a> Resolver<'a> {
         if kind == LocalKind::GenericParameter {
             let policy = self.generic_policy(at);
             return match place {
-                Place::Value | Place::Receiver | Place::Argument => {
+                Place::Value | Place::Receiver | Place::Indexed | Place::Argument => {
                     policy == Some(Policy::GenericValue)
                 }
                 Place::Type { .. } => {
                     !matches!(policy, Some(Policy::GenericValue | Policy::GenericPack))
                 }
-                Place::PackElement => policy != Some(Policy::GenericValue),
+                Place::PackElement { .. } => policy != Some(Policy::GenericValue),
                 Place::Generic => policy != Some(Policy::GenericPack),
                 Place::Expansion => policy == Some(Policy::GenericPack),
                 _ => false,
@@ -4054,7 +4065,7 @@ impl<'a> Resolver<'a> {
             Place::Value => !pack && !function && (out || kind.injected().is_none()),
             Place::Receiver => !pack && !function,
             Place::Argument => !pack,
-            Place::Spread => !function && kind.injected().is_none(),
+            Place::Spread | Place::Indexed => !function && kind.injected().is_none(),
             Place::Assigned => {
                 let var = binder.is_some_and(|binder| binder.passing == Passing::Var);
                 out || var || matches!(kind, LocalKind::Var | LocalKind::State | LocalKind::Cache)
@@ -4104,6 +4115,48 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// What `written`, the whole type of a parameter or of its pack's entries,
+    /// can be beside an ordinary type (TYPE-12): a `signal`, an `endpoint<T>`.
+    /// The last says whether the parameter is a pack. None of it where
+    /// `written` is no such type.
+    fn input_forms(&self, written: TermId) -> (bool, bool, bool) {
+        let body = self.body();
+        // `...{T}` holds the type of an entry (FN-19).
+        let element = body.parents.parent(written).map(|(pack, _)| pack.term);
+        let element = element.filter(|&pack| {
+            matches!(
+                body.term(pack),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
+                    ..
+                }
+            )
+        });
+        let whole = |one: &&Binder| {
+            one.annotation
+                .is_some_and(|of| of.term == written || Some(of.term) == element)
+        };
+        let Some(parameter) = parameters(body).into_iter().find(whole) else {
+            return (false, false, false);
+        };
+        let owner = Some(self.owner());
+        let mut declarations = self.module.declarations.iter();
+        let declared = declarations.find(|declared| declared.owner == owner);
+        let value =
+            declared.is_some_and(|declared| declared.kind.role() == Some(crate::Role::Value));
+        let free = parameter.passing != Passing::Const;
+        // SVC-7, SVC-10: an interface's or an adaptor's option is a value.
+        let role = body.declaration.role;
+        let option = parameter.policy == Policy::Configuration
+            && matches!(
+                role,
+                OwnerRole::Interface | OwnerRole::Adaptor | OwnerRole::NativeAdaptor
+            );
+        let signal = !value && free && !option;
+        let endpoint = value && free && role == OwnerRole::NativeFunction;
+        (signal, endpoint, parameter.policy == Policy::Pack)
+    }
+
     /// What the form around the reference `key` lets stand there.
     fn place_of(&self, key: Option<TermKey>) -> Place {
         use walk::{Edge, Holder};
@@ -4117,26 +4170,19 @@ impl<'a> Resolver<'a> {
         };
         let typed = type_position(body, site);
         let written = if typed {
-            Place::Type { parameter: false }
+            Place::Type { signal: false }
         } else {
             Place::Value
-        };
-        // The whole type of a parameter, and whether that is a pack.
-        let of_parameter = |term: TermId| {
-            let mut parameters = parameters(body).into_iter();
-            parameters
-                .find(|one| one.annotation.is_some_and(|written| written.term == term))
-                .map(|one| one.policy == Policy::Pack)
         };
         let (parent, edge) = match body.parents.holder(walk::outer_term(body, term)) {
             Some((Holder::Root(Slot::Base(_)), _)) => return Place::Parent,
             Some((Holder::Root(Slot::Served(_)), _)) => return Place::Interface,
             Some((Holder::Root(Slot::ParamType(_) | Slot::ConfigType(_)), _)) => {
-                return match of_parameter(term) {
-                    Some(true) => Place::PackElement,
-                    parameter => Place::Type {
-                        parameter: parameter.is_some(),
-                    },
+                let (signal, _, pack) = self.input_forms(term);
+                return if pack {
+                    Place::PackElement { signal }
+                } else {
+                    Place::Type { signal }
                 };
             }
             Some((Holder::Term { parent, edge }, _)) => (parent, edge),
@@ -4182,11 +4228,13 @@ impl<'a> Resolver<'a> {
             (
                 Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
                 InputRole::Operand(Operand::ElementType),
-            ) => Place::PackElement,
+            ) => Place::PackElement {
+                signal: self.input_forms(parent.term).0,
+            },
             (Head::Primitive(Primitive::Specialize), InputRole::Operand(Operand::Callee)) => {
                 if typed {
                     Place::AppliedType {
-                        parameter: of_parameter(parent.term) == Some(false),
+                        endpoint: self.input_forms(parent.term).1,
                     }
                 } else {
                     Place::Function
@@ -4206,6 +4254,10 @@ impl<'a> Resolver<'a> {
             (Head::Identity(CoreName::GetAttr), InputRole::Operand(Operand::Base)) => {
                 Place::Receiver
             }
+            (
+                Head::Identity(CoreName::GetItem | CoreName::Slice),
+                InputRole::Operand(Operand::Base),
+            ) => Place::Indexed,
             (Head::Callable(_), _) if !typed => Place::Argument,
             _ => written,
         }

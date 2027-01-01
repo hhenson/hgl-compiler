@@ -63,11 +63,7 @@ const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
 
 ```text
 error[name/member.unknown]: `Quote` has no field `bdi`
-    ┌─ ./pricing.hgl:471:49
-    │
-471 │ const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
-    │                                                 ^^^
-    │
+    ...
     = rule EXPR-7
     = `Quote` has a field `bid`
 ```

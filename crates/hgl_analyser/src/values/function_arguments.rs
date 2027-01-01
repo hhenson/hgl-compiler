@@ -12,7 +12,7 @@ use super::fit::{
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
-use crate::near_names::among_given;
+use crate::near_names::{among_call, among_given};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -1596,13 +1596,24 @@ impl<'a> Typer<'a> {
             if let Some(given) = given
                 && !names(given.text.as_ref())
             {
-                self.results.diagnostics.emit(unknown(
-                    given.text.as_ref(),
-                    Location::new(self.env.file, given.span),
-                ));
+                let at = Location::new(self.env.file, given.span);
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(given.text.as_ref(), at);
+                self.results
+                    .diagnostics
+                    .emit(report.seeking(&given.text, near));
             }
         }
         if self.results.diagnostics.len() != before {
+            let entries = self.forwarded_arguments(list).into_iter();
+            let names: Vec<String> = entries
+                .filter_map(|entry| match entry.key {
+                    crate::hir::PackKey::Name(name) => Some(name),
+                    crate::hir::PackKey::Position(_) => None,
+                })
+                .collect();
+            self.note_forwarded(before, list, &names);
             return (ExprKind::Unread, Type::Unknown);
         }
         if template.named_pack.is_none()

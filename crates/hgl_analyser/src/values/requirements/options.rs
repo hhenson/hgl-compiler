@@ -4,6 +4,7 @@
 
 use super::{OperatorRef, RequirementType, SourceUse, names_value_parameter};
 use crate::body::{TokenSite, terms::Role as InputRole};
+use crate::candidate_options::visible_candidates;
 use crate::constant::{Fault, Typed};
 use crate::near_names::among_call;
 use crate::program::{Binding, DeclarationKind, Phase, Program};
@@ -102,7 +103,7 @@ pub(super) fn declared(
     else {
         return Declared::Nowhere;
     };
-    let candidates = candidates(program, scope, operator);
+    let candidates = visible_candidates(program, scope, operator);
     let key = options_of(public, &candidates).name_key(name, true);
     match &key {
         Key::Generic(_) => {
@@ -126,27 +127,6 @@ pub(super) fn declared(
     }
 }
 
-/// Every visible candidate of `operator` (TST-1, UNIT-14). A requirement's options
-/// are read from what each declares, whether or not it answers.
-fn candidates(
-    program: &Program,
-    scope: Option<TestCandidateScope>,
-    operator: OperatorRef,
-) -> Vec<(usize, usize, &Signature)> {
-    let mut found = Vec::new();
-    for (module, unit) in program.modules.iter().enumerate() {
-        for (index, declaration) in unit.declarations.iter().enumerate() {
-            if matches!(declaration.kind.candidate(), Some((_, Some(of))) if of == operator)
-                && TestCandidateScope::sees(program, scope, module, declaration)
-                && let Some(Detail::Callable(signature)) = unit.details.get(index)
-            {
-                found.push((module, index, signature));
-            }
-        }
-    }
-    found
-}
-
 /// Whether `operator`, or a candidate of it, marks a parameter `var` (FN-15).
 pub(super) fn takes_place(
     program: &Program,
@@ -160,7 +140,7 @@ pub(super) fn takes_place(
         Some(Detail::Callable(public)) => Some(public),
         _ => None,
     };
-    candidates(program, scope, operator)
+    visible_candidates(program, scope, operator)
         .into_iter()
         .map(|(_, _, signature)| signature)
         .chain(public)
@@ -622,7 +602,7 @@ impl Typer<'_> {
         if options.is_empty() {
             return Vec::new();
         }
-        let candidates = candidates(self.env.program, self.env.test_candidates, operator);
+        let candidates = visible_candidates(self.env.program, self.env.test_candidates, operator);
         let known = options_of(public, &candidates);
         options
             .iter()
@@ -755,11 +735,12 @@ impl Typer<'_> {
     fn literal_option(&self, operator: OperatorRef, given: &Given) -> Option<Type> {
         let float = Type::Scalar(Scalar::F64);
         let name = given.key.name()?;
-        let mut declaring = candidates(self.env.program, self.env.test_candidates, operator)
-            .into_iter()
-            .flat_map(|(_, _, signature)| &signature.parameters)
-            .filter(|parameter| parameter.name == name)
-            .peekable();
+        let mut declaring =
+            visible_candidates(self.env.program, self.env.test_candidates, operator)
+                .into_iter()
+                .flat_map(|(_, _, signature)| &signature.parameters)
+                .filter(|parameter| parameter.name == name)
+                .peekable();
         (is_integer_literal(&given.value)
             && declaring.peek().is_some()
             && declaring.all(|parameter| not_null(Some(&parameter.ty)) == Some(&float)))

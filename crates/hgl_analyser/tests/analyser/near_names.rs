@@ -172,6 +172,117 @@ fn an_operator_and_an_option_of_its_candidate() {
     assert_eq!(option.notes, ["`merged` has a parameter `scale`"]);
 }
 
+/// GEN-6f: an argument with no name takes one option of a candidate, and
+/// leaves the others.
+#[test]
+fn an_option_given_in_position_leaves_the_others() {
+    notes(
+        "operator merged(left: i64, right: i64) -> i64\n\
+         impl const fn merged(left: i64, right: i64, scale: i64 = 1, offset: i64 = 0) -> i64 =>\n\
+         left * scale + right + offset\n\
+         const fn free() -> i64 => merged(1, 2, 3, offest: 4)\n\
+         const fn taken() -> i64 => merged(1, 2, 3, scael: 4)\n",
+        &[
+            ("offest", Some("`merged` has a parameter `offset`")),
+            ("scael", None),
+        ],
+    );
+}
+
+/// FN-4: of a pair, the function that the call chose has the parameter.
+#[test]
+fn a_parameter_of_the_chosen_function_of_a_pair() {
+    notes(
+        "const fn pick(price: i64) -> i64 => price\n\
+         fn pick(stream: i64) -> i64 { when { return stream } }\n\
+         const fn called() -> i64 => pick(prcie: 1)\n",
+        &[("prcie", Some("`pick` has a parameter `price`"))],
+    );
+}
+
+/// GEN-8: a generic argument that the call writes gives its own parameter.
+#[test]
+fn a_generic_value_that_the_call_leaves_is_a_candidate() {
+    notes(
+        "const fn sized<T, const width: i64 = 1>(value: T) -> i64 => width\n\
+         const fn free() -> i64 => sized<i64>(1, widht: 2)\n\
+         const fn taken() -> i64 => sized<i64, 3>(1, wdith: 2)\n",
+        &[
+            ("widht", Some("`sized` has a parameter `width`")),
+            ("wdith", None),
+        ],
+    );
+}
+
+/// FN-19: what a call writes binds before the entries of a positional pack.
+#[test]
+fn a_name_beside_a_spread() {
+    notes(
+        "const fn less(first: i64, second: i64 = 1) -> i64 => first - second\n\
+         const fn through<...Ts>(rest: ...Ts) -> i64 => less(...rest, secnod: 2)\n\
+         const fn indexed<...Ts>(values: ...Ts) -> i64 => less(vlaues[0])\n",
+        &[
+            ("secnod", Some("`less` has a parameter `second`")),
+            ("vlaues", Some("`values` is a parameter, at line 4")),
+        ],
+    );
+}
+
+/// FN-17, EXPR-10: braces can name an input of a function type.
+#[test]
+fn an_input_of_a_function_type() {
+    notes(
+        "const fn named(callback: const fn(price: i64) -> i64) -> i64 => callback(prcie: 1)\n\
+         const fn braced(callback: const fn(price: i64) -> i64) -> i64 => callback{pirce: 1}()\n",
+        &[
+            ("prcie", Some("`callback` has a parameter `price`")),
+            ("pirce", Some("`callback` has a parameter `price`")),
+        ],
+    );
+}
+
+/// TYPE-12: only an input is a `signal`, and only a native value function
+/// takes an `endpoint<T>`.
+#[test]
+fn a_form_of_an_input() {
+    let signal = Some("`signal` is a type of the language");
+    let endpoint = Some("`endpoint` is a type of the language");
+    notes(
+        "fn ticked(x: singal) -> i64 { when { return 1 } }\n\
+         const fn held(x: sginal) -> i64 => 1\n\
+         native const fn watched(x: endpiont<i64>) -> bool\n\
+         const fn plain(x: endpoitn<i64>) -> i64 => 1\n",
+        &[
+            ("singal", signal),
+            ("sginal", None),
+            ("endpiont", endpoint),
+            ("endpoitn", None),
+        ],
+    );
+}
+
+/// SVC-10: an adaptor assigns through the interface that it serves, and one
+/// that it does not serve is no candidate.
+#[test]
+fn an_interface_of_an_adaptor() {
+    notes(
+        "feed ticks() -> i64\n\
+         feed tocks() -> i64\n\
+         adaptor made serves ticks { tikcs = 1 }\n\
+         adaptor other serves ticks {\n\
+         ticks = 1\n\
+         tokcs = 1\n\
+         }\n",
+        &[
+            (
+                "tikcs",
+                Some("`ticks` is declared in this module, at line 2"),
+            ),
+            ("tokcs", None),
+        ],
+    );
+}
+
 /// FN-8: an argument that reaches a function given to the call. What the
 /// pack's `without` keeps from it is no candidate.
 #[test]
@@ -411,4 +522,28 @@ fn many_unknown_arguments_are_all_reported() {
     assert_eq!(first.notes, ["`wide` has a parameter `parameter0001`"]);
     let last = &checked.findings[count - 1];
     assert!(last.notes.is_empty(), "{:?}", last.notes);
+}
+
+/// One call with many unknown names is read once, whatever its callee has.
+#[test]
+fn many_unknown_names_of_one_call_are_all_reported() {
+    let count = 2_000;
+    let parameters: Vec<String> = (0..500)
+        .map(|index| format!("parameter{index:04}: i64 = 1"))
+        .collect();
+    let arguments: Vec<String> = (0..count)
+        .map(|index| format!("unheard{index:04}: 1"))
+        .collect();
+    let source = format!(
+        "module m\nconst fn wide({}) -> i64 => parameter0000\n\
+         const fn called() -> i64 => wide(paramteer0001: 1, {})\n",
+        parameters.join(", "),
+        arguments.join(", ")
+    );
+    let checked = check(&[("m.hgl", &source)]);
+    assert_eq!(checked.findings.len(), count + 1);
+    assert_eq!(
+        checked.findings[0].notes,
+        ["`wide` has a parameter `parameter0001`"]
+    );
 }

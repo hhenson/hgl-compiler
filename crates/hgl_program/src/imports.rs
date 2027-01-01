@@ -519,7 +519,7 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
 /// The imports of `program`: a node for each module and an edge for each
 /// module another imports, in the order first written. `petgraph` numbers
 /// nodes in the order they are added, so node `n` is module `n`.
-fn import_graph(program: &Program) -> DiGraph<(), ()> {
+pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
     let mut graph: DiGraph<(), ()> = DiGraph::new();
     for _ in &program.modules {
         graph.add_node(());

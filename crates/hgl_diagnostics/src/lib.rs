@@ -236,6 +236,9 @@ pub struct CallNames {
     /// The names that are taken and the number of arguments without one, where
     /// they are not those that the call writes for the callee.
     pub taken: Option<(Vec<String>, usize)>,
+    /// The names that the call's spreads give. `None` where the call has a
+    /// spread whose names are not known.
+    pub forwarded: Option<Vec<String>>,
 }
 
 /// Where a call writes an argument's name.
@@ -534,17 +537,34 @@ impl Diagnostics {
     }
 
     /// Says that the unknown names of `call`, among the diagnostics after the
-    /// first `from`, are of the declaration `callee`. For a struct that its
-    /// place names and the call does not.
+    /// first `from`, are of the declaration `callee`: of a struct that its
+    /// place names and the call does not, or of a pair the one that was chosen.
     pub fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
-        for item in self.items.iter_mut().skip(from) {
-            if let Some(Suggestion::Sought(sought)) = item.suggestion.0.as_deref_mut()
-                && let Among::Call(names) = &mut sought.among
-                && names.call == call
-            {
-                names.callee.get_or_insert(callee);
-            }
+        for names in self.names_of(from, call) {
+            names.callee.get_or_insert(callee);
         }
+    }
+
+    /// Says which names the spreads of `call` give, for its unknown names among
+    /// the diagnostics after the first `from`.
+    pub fn name_forwarded(&mut self, from: usize, call: CallSite, forwarded: &[String]) {
+        for names in self.names_of(from, call) {
+            names.forwarded = Some(forwarded.to_vec());
+        }
+    }
+
+    /// The unknown names of `call` that the diagnostics after the first `from`
+    /// seek.
+    fn names_of(&mut self, from: usize, call: CallSite) -> impl Iterator<Item = &mut CallNames> {
+        self.items.iter_mut().skip(from).filter_map(move |item| {
+            let Some(Suggestion::Sought(sought)) = item.suggestion.0.as_deref_mut() else {
+                return None;
+            };
+            match &mut sought.among {
+                Among::Call(names) if names.call == call => Some(&mut **names),
+                _ => None,
+            }
+        })
     }
 
     /// Looks for each name still sought, and adds what `find` says of it to
