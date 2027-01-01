@@ -217,7 +217,8 @@ struct Judgement {
     resolved: bool,
     /// True where this read already reported the unresolved call or its tuple mismatch.
     reports_unresolved: bool,
-    /// True where a resolved type is disallowed by a signature position.
+    /// True where a resolved type is disallowed by a signature position, or an
+    /// index in the `requires` is outside its tuple.
     invalid_positions: bool,
 }
 
