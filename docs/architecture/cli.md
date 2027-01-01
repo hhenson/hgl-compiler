@@ -139,11 +139,12 @@ the workspace's path and the compiler's errors.
 
 ## Preparing providers
 
-`hgl prepare [--target NAME]` writes what the author of the project's native
-value functions and native adaptors implements for a target (NATIVE-4,
-NATIVE-7, SVC-30), under
-`native/NAME/` beside `hgl.toml`. It finds the project as `build` does and
-reads the same roots, checks the program, and needs no C++ compiler and no
+`hgl prepare [--target NAME]` writes the provider files for the project's
+native value functions, adaptors and types (NATIVE-4, NATIVE-6, NATIVE-7,
+SVC-30) under `native/NAME/` beside `hgl.toml`.
+A module declaring only `native type Wire { number: i64 }` gets a provider
+too. The command finds the project as `build` does, reads the same roots,
+checks the program, and needs no C++ compiler and no
 SDK. [Providers](../hgraph-target.md#providers) says what the files hold.
 
 ```text
@@ -458,6 +459,9 @@ word on what it is for.
 - All sources of the program are asked, those of its libraries too, but not
   the core the compiler supplies. A rejection case is no part of the program
   (TST-13), and is not asked.
+- The pinned core passes `missing-docs` when it is given as a source root:
+  `hgl check spec/hgl_core/hgl --deny missing-docs`. A test holds each new pin
+  to it (#461). It does not guard core's own main (#5428).
 - What the check finds is reported beside the program's other errors. For `run`
   and `build` it also reads the application with `--arg` and `--config` in it.
 - A build made without the option is not reused with it.
