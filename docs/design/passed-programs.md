@@ -10,8 +10,6 @@ Cargo's manifests give 129 test programs, without documentation tests. The table
 | --- | ---: | ---: |
 | `hgl_lexer` | 92 | 71% |
 | `hgl_analyser` | 68 | 53% |
-| `hgl_lower` | 65 | 50% |
-| `hgl_hgraph` | 45 | 35% |
 | `hgl_cli` | 27 | 21% |
 | `hgl_engine` (`runtime/rust`) | 20 | 16% |
 | one file of `tests/`, a fixture or a page | those that read it | |
@@ -27,37 +25,38 @@ A group without a front-end change gains most. An analyser change still runs hal
 | Sources | The dep-info that `rustc` writes for each workspace crate the program is built from. `cargo metadata` names the crates. Dep-info lists modules, `include_str!` files, what a build script generated, and the values that `env!` read |
 | Build | `Cargo.lock`, the workspace's manifest, the manifests of those crates, and the features, profile, build-script output, compiler flags, target and `rustc -vV` of the build |
 | Run-time files | The paths that the program declares (next section), and the sources and build of each program it starts, such as `hgl` |
+| Cases | The sorted names of the tests in the row (below), as libtest lists them for the pack |
 | The key itself | The source of the module that makes keys, so a change of the rule makes every key new |
 
-An edit of `tests/a.rs` leaves the key of `tests/b.rs` as it was. The executable's own digest is not used, because `hgl_test_paths::path!` compiles the checkout's path into it.
+An edit of `tests/a.rs` leaves the key of `tests/b.rs` as it was. The executable's own digest is not used, because `hgl_test_paths::path!` compiles the checkout's path into it. The pack's list, `keys.json`, is an artifact beside the archive, with one **row** `{id, tier, key}` for each program and tier. The `core:*` jobs of `packed.rs` and the SDK harness have rows too. A documentation test has the sources of its library. The tester adds the **place**: the platform, the system and tool versions, the SDK, and the step's `env` from `tests.toml` without job counts. So a sanitized run and a plain one never share a record. The recipe step `hgraph-sdk` writes a digest of the SDK's sorted paths and contents, since the archive's own digest changes with file times.
 
-The pack's list, `keys.json`, is an artifact beside the archive, with one row `{id, tier, key}` for each program and tier. The `core:*` and `sdk:*` jobs of `packed.rs` have rows too. A documentation test has the sources of its library. The tester adds the **place**: the platform, the system and tool versions, the SDK, and the step's `env` from `tests.toml` without job counts. So a sanitized run and a plain one never share a record. The recipe step `hgraph-sdk` writes a digest of the SDK's sorted paths and contents, since the archive's own digest changes with file times.
+**Whole rows.** A pass is of a whole row. The launcher reports a row as passed only if one run started it without a filter or a skip and each of its cases has a result. Exact cases of `changed.rs`, a run with `--lists-passed` and an SDK retry of one batch report no pass, but a failure in such a part counts for the row. The SDK harness may run a row in batches: the row passes when all of them have passed in that run.
 
 ## Files read at run time
 
 Some tests walk `spec/`, `examples/` or `crates/`. The compiler does not see that, so two rules hold:
 
 1. **Declare.** The crate's `Cargo.toml` names the paths for each program, in `[package.metadata.reads]`: `corpus = ["spec", "examples"]`. A folder counts with all that is below it. Patterns are not allowed, so a listing is never partial. Without an entry a program reads nothing from the tree.
-2. **Enforce.** The launcher gives each program a tree of its own: the declared paths as hard links to read-only files, the programs it starts, the crate's folder to start in, and an empty `target/tmp`. `HGL_TEST_ROOT` names that tree. A folder that only leads to a declared one can be entered and not listed.
+2. **Trace.** The launcher runs the program under `strace -f`, which follows every child and logs each path opened, listed or probed, also where the call failed. It compares the log with the declared paths, the files that the program wrote itself, and the system, tool and SDK paths that the place covers.
 
-A read that nobody declared then finds no file, and the tester has no checkout to fall back on. A test that takes a missing file for an empty one would still pass, as `files_under` of the analyser's tests does (`common/mod.rs:945`): C2 makes such reads errors. What is left is the computer itself. Tests of its clock or the network get the tier `live` and no record.
+Any other path, or a log that is not complete, means no record, and the report names the path. So an `exists()` that finds nothing, a child that reads elsewhere in the unpacked tree, and a swallowed error, as in `files_under` of the analyser's tests (`common/mod.rs:945`), are all seen. The test's own result does not change. The trace belongs to the run that makes the record, so it holds for exactly that key. A program that cannot be traced is never recorded and always runs: one that starts a debugger, and every program on macOS until C7 finds a trace there. Tests of the computer's clock or the network get the tier `live` and no record.
 
 ## A test that fails only sometimes
 
-- The tester writes a record only for a program that passed at its first attempt, and only if that key has no failure in that place. The retry of today stays: the step passes, but the key gets no record, so the next build runs the program again.
-- A key with both results proves that the test is unsteady, as its inputs were the same. `hgl-ai test flakes` shows such tests. A changed key starts clean.
-- A failure is never reused. An interrupted program has no result. A test that passed by luck is skipped until its key changes. The nightly run, which reads no records, finds it.
+- The tester records a pass only from a first attempt, and only if that key has no failure in that place. The retry of today stays: the step passes, and the key gets no pass. An interrupted program has no result.
+- The first failure, in any run, removes the pass of that key and place for every reader and is kept itself. A later pass or retry does not clear it. So the next build runs the program again, until its key changes. A key with both results proves that the test is unsteady, as its inputs were the same. `hgl-ai test flakes` shows such tests.
+- A test that passed by luck is skipped until its key changes. The nightly run, which reads no records, finds it.
 
 ## Who writes and who reads a record
 
-| Run | Reads records | Its records serve |
+| Run | Reads passes | Its passes serve |
 | --- | --- | --- |
 | A single change | of main, and its own | the change, and all once it has landed |
 | Landing group | of main and of its members | all once it has landed |
 | Main | of main | all |
 | Nightly, release | none | all |
 
-A member's pass holds in the group only where the group's key is the same, so a pair of changes that affect each other is run. If a nightly run fails on a key that had passed, the tester runs that program once more. If it passes then, it is unsteady. If not, an input is missing from the key: the tester withdraws all records of that program and names it in the report. Lost records cost time, never a result.
+A member's pass holds in the group only where the group's key is the same, so a pair of changes that affect each other is run. If a nightly run fails on a key that had passed, that pass is gone at once, and the tester runs the program a second time to tell why. If it passes then, it is unsteady. If not, an input is missing from the key: the tester withdraws the passes of all keys of that program and names it in the report. Lost records cost time, never a result.
 
 ## Order
 
@@ -77,14 +76,14 @@ The first word of the `#[ignore]` text is the tier. libtest lists that text, so 
 | --- | --- | --- |
 | `nightly` | nightly, release | feature `nightly` (430 uses) and the pack `test-full-programs` |
 | `sdk` | main, nightly, release | `gate.txt`; `runtime.txt`, whose cases become the program's first batch by their time |
-| `sdk-nightly` | nightly, release | the SDK tests that no list names |
+| `sdk-nightly` | nightly, release | the other ignored tests of the SDK harness |
 | `sdk-plain` | as `sdk`, never with a sanitizer | the first case name in `check-hgraph-sdk.sh:41` |
 | `sdk-alone` | nightly, release, in a step of its own | the second, `:42` |
-| `live` | as `integration.txt` today, one at a time, always | `integration.txt` |
-| `cargo` | where Cargo is | "needs Cargo" (109) |
-| `manual` | by name only | the single texts |
+| `live` | as `integration.txt` today, one at a time, never left out | `integration.txt` |
+| `cargo` | the builder's step `hgl-rust-cargo` | the three texts "needs Cargo" (109 and 2 tests, all 111 of `hgl_rust_driver`) |
+| `manual` | by name only | the texts of tests that no step runs today |
 
-A program with two tiers has two rows in `keys.json`, and each passes by itself. A step of `tests.toml` names tiers and no paths. 46 of the 430 uses are not on an `#[ignore]`: most compile a test or module out. They become `nightly` tests.
+A step of `tests.toml` names tiers and no paths. The step that runs a test today decides its tier, not its text. 46 of the 430 uses are not on an `#[ignore]`. Most compile a test or module out, and those become `nightly` tests. One adds cases inside a test: `shared_core_matches_fresh` (`hgl_driver/tests/shared_core.rs:73`) compares a sample, and with the feature the corpus too. It stays an ordinary test with the sample, and a new `nightly` test compares the corpus.
 
 ## What goes, and what stays
 
@@ -102,19 +101,20 @@ A program with two tiers has two rows in `keys.json`, and each passes by itself.
 
 ## Slices
 
-The Ready of each slice compares the list of test names (program, tier, name) before and after. No name may be missing.
+The Ready of each slice compares the list of test names before and after, for each step and platform. No name may be missing from a step that ran it.
 
 | Slice | Change | Done when |
 | --- | --- | --- |
-| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a feature and the lock file each change the right keys and no others; two checkouts give the same keys |
-| C2 | A tree of its own for each program | Every program passes in its tree, and an undeclared read fails |
-| H1 | hgl-ai: the tester stores key, place, result, time and run, with the rule for a key that has failed, and reports what it would have left out | Seven nightly runs on each platform without a failure on a key that had passed |
-| C3 | The launcher leaves out the programs in the tester's file `HGL_AI_PASSED_PROGRAMS` and prints `hgl-test-program-kept [id, key, run]` for each | A kept program counts as passed and names the run that passed it |
-| H2 | hgl-ai: the tester writes that file, checks the kept programs against it, and does not start a step whose rows have all passed | The same build asked for twice runs only `live` programs the second time |
+| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a test's name, a feature and the lock file each change the right keys and no others; two checkouts give the same keys |
+| C2 | The trace on Linux, and no row for a part of a program | Tests show no row after an undeclared read, a failed probe, a child's read, a filter or a skip. The report lists the programs without a record and the time that the trace costs. The test hosts need `strace` |
+| H1 | hgl-ai: the tester stores row, place, result, time and run, with the rules for a failure, and reports each row that it would have left out. It leaves none out | A pass, then a failure, then a passing retry leaves no pass, in a test |
+| C4 | Tiers, one crate at a time, `hgl_cli` last. Main and nightly run the same pack, and nightly runs each row of main as that row, with the same `env` | The names with and without the feature are all there, on each platform, with one new name. The sample and the corpus test together compare each program that the nightly run compares today |
+| C3 | The launcher leaves out the rows in the tester's file `HGL_AI_PASSED_PROGRAMS` and prints `hgl-test-program-kept [id, tier, key, run]` for each | A kept row counts as passed and names the run that passed it |
+| H2 | hgl-ai: the tester writes that file, checks the kept rows against it, and does not start a step whose rows have all passed. It offers a row only after the overlap below | The same build asked for twice runs only rows without a pass the second time |
 | H3 | hgl-ai: times for the order, the second run after a nightly failure, and withdrawal | A key with an input left out is withdrawn in a test |
-| C4 | Tiers, one crate at a time, `hgl_cli` last | One pack, and no feature `nightly` |
 | H4 | hgl-ai: `tier` in a step of `tests.toml`, a named path list in a recipe, and no start of a step without its archive | Both recipes read with the new fields |
 | C5 | The path lists go | A new test file needs no list |
 | C6 | A single change runs its edited tests, then each program without a pass, up to the step's limit; the group runs what is left | The report names each program left for the group |
+| C7 | A trace on macOS | The tests of C2 pass there |
 
-C1, C2 and H1 change no selection. C4 needs only C1, and can go beside H1 to H3. **The figure** is the programs run per build of main. Before: the sum of `hgl-test-programs-complete N`, the last report line of `test`, `gate-core`, `gate-sdk` and their macOS steps in `hgl-ai test log RUN --step STEP`. After: the same lines, where N leaves out kept programs.
+The order is that of the table. C1, C2, H1 and C4 leave no program out. **Overlap:** H2 offers a row in a place only after ten runs there, two of them nightly, in which the row ran although its key at that time had already passed, and all ten passed. H1 counts these for each row after C4, since before it the feature `nightly` and the job `sdk:full-parallel` give nightly other rows than main. A row with no such runs is always run, however many nights went by. **The figure** is the programs run per build of main. Before: the sum of `hgl-test-programs-complete N`, the last report line of `test`, `gate-core`, `gate-sdk` and their macOS steps in `hgl-ai test log RUN --step STEP`. After: the same lines, where N leaves out kept programs.
