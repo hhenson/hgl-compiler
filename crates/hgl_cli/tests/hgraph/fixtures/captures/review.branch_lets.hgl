@@ -1,0 +1,24 @@
+module review.branch_lets
+
+# eval-run: compiler, 2 tests: a branch in a callback declares each captured `let` in the C++ written
+# FN-14, CTRL-7 (#5276): the same programs have a record on both targets in the
+# goldens `maps` and `reductions` of hgl_rust_driver.
+
+fn local(xs: dict<str, i64>, c: bool, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    let low = 5
+    return map(fn(x: i64) => if c { x + low } else { x + k }, xs)
+}
+
+fn folded(a: i64, b: i64, c: bool, y: i64) -> i64 {
+    let k = y + 1
+    return reduce{associative: true}(fn(l: i64, r: i64) => if c { l + r } else { l + r * k }, [a, b])
+}
+
+test a_mapped_branch {
+    assert eval local([{"a": 1}, _], [false, true], [10, 20]) == [{"a": 12}, {"a": 6}]
+}
+
+test a_reduced_branch {
+    assert eval folded([1, _], [2, _], [false, true], [10, 20]) == [23, 3]
+}
