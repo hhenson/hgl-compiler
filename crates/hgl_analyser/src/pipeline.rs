@@ -164,6 +164,7 @@ impl RejectionChecks<'_> {
         } else {
             self.store.restored(index, owner.span)
         };
+        hgl_program::probe::phase(&format!("CASE {owner:?}"));
         analyse_store(
             &Arc::new(store),
             &omitted,
@@ -459,11 +460,14 @@ fn analyse_store(
 ) -> Program {
     let unbound = store;
     let tests = view != View::Production;
+    hgl_program::probe::phase("resolve");
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
+    hgl_program::probe::phase("signatures");
     prepare_signatures(&mut program, diagnostics, tests);
+    hgl_program::probe::phase("contracts");
     values::check_candidate_contracts(&program, diagnostics);
     if view != View::TestErrors {
         // UNIT-11: core alone, merged modules and restored collisions get
@@ -477,17 +481,24 @@ fn analyse_store(
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
+    hgl_program::probe::phase("values check");
     let headers = values::check(&mut program, diagnostics, reports);
+    hgl_program::probe::phase("instance checks");
     let (mut store_key_uses, separate) = values::instance_checks::check(&mut program, diagnostics);
+    hgl_program::probe::phase("materialize");
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
+    hgl_program::probe::phase("dispatch");
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
+    hgl_program::probe::phase("warnings");
     warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
+    hgl_program::probe::phase("cycles");
     cycles::check(&program, &headers, diagnostics);
     // SVC-13, SVC-40: asked of the typed program, where a branch and a
     // loop are what they compose.
+    hgl_program::probe::phase("channels to key types");
     channel_sites::check(&program, diagnostics);
     // TIME-13: asked of the typed program, where each call has the
     // definition it selected and each place its type.
@@ -498,9 +509,11 @@ fn analyse_store(
     store_keys::key_types(&program, store_key_uses, diagnostics);
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
+    hgl_program::probe::phase("expected calls");
     expected_calls::check(&program, diagnostics);
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
+    hgl_program::probe::phase("close and unmatched");
     program.close_instances();
     // GEN-16i: asked of the typed program, where each body has said which
     // requirements state its uses.
@@ -510,6 +523,7 @@ fn analyse_store(
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
+    hgl_program::probe::phase("views");
     if separate {
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label

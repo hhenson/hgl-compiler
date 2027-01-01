@@ -724,6 +724,8 @@ impl<'a> Reader<'a> {
 
     /// Spends one step of the read's budget.
     pub(super) fn step(&mut self) -> Result<(), ConstInputFault> {
+        hgl_program::probe::tick();
+        hgl_program::probe::count("evaluation step");
         self.steps_left = self
             .steps_left
             .checked_sub(1)

@@ -891,6 +891,8 @@ pub(crate) fn typed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
+    hgl_program::probe::tick();
+    hgl_program::probe::count("constant::typed");
     let expected = expected.filter(|expected| !unknown(expected));
     placed_value(at(scope.program, used)?, expected, scope)
 }

@@ -212,7 +212,10 @@ impl<'a> Typer<'a> {
         expected: &Expected,
         pure: bool,
     ) -> Option<(Read, bool)> {
+        hgl_program::probe::tick();
+        hgl_program::probe::count("reading asked");
         let found = self.kept_reading(at, expected, pure)?;
+        hgl_program::probe::count("reading used again");
         self.results.replay(&found.observations);
         if !found.patterns.is_empty() {
             self.env

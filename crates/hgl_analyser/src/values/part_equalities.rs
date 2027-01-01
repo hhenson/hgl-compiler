@@ -186,7 +186,9 @@ pub(crate) fn compare_constants(
     let selected = cached.unwrap_or_else(|| {
         let kept = program.comparisons.selected(scope, operator, ty);
         let selected = kept.or_else(|| {
-            let selected = Arc::new(select_comparison(program, ty, scope, operator)?);
+            let selected = Arc::new(hgl_program::probe::timed("select_comparison", || {
+                select_comparison(program, ty, scope, operator)
+            })?);
             program.comparisons.keep(scope, operator, ty, &selected);
             Some(selected)
         });

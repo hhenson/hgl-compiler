@@ -31,6 +31,7 @@ pub mod imports;
 pub mod instance_set;
 pub mod lookup;
 pub mod octets;
+pub mod probe;
 pub mod program;
 pub mod program_tables;
 pub mod resolve;
