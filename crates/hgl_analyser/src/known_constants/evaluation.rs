@@ -277,6 +277,12 @@ impl<'a> Reader<'a> {
     ) -> Result<Expr, ConstInputFault> {
         use ConstInputFault::Unread;
 
+        // OPS-3: `a <=> b` is itself a value, which a body can return. This
+        // goes before the builtin operations, which give literals alone: the
+        // `<=>` of two scalars is one of them, and gives an enum member.
+        if let Some(member) = self.core_outcome(expression, depth, generics)? {
+            return outcome_member(self.program, expression, member).ok_or(Unread);
+        }
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
@@ -342,10 +348,6 @@ impl<'a> Reader<'a> {
                 kind: ExprKind::Literal(Value::Bool(value)),
                 ..expression.clone()
             });
-        }
-        // OPS-3: `a <=> b` is itself a value, which a body can return.
-        if let Some(member) = self.core_outcome(expression, depth, generics)? {
-            return outcome_member(self.program, expression, member).ok_or(Unread);
         }
         // FN-14, FN-19a.3: a direct anonymous call in a constant
         // guard can close over constants already substituted by the typer.
@@ -492,8 +494,8 @@ impl<'a> Reader<'a> {
 
     /// OPS-14: evaluate Core's list and tuple outcomes using the
     /// comparison answers selected for their positions, and that of two
-    /// scalars, which is native. `None` for any other comparison: it has a
-    /// body to run.
+    /// scalars, which is native. `None` for any other call: it is no
+    /// `compare_` of Core, or one with a body to run.
     fn core_outcome(
         &mut self,
         comparison: &Expr,
@@ -501,11 +503,22 @@ impl<'a> Reader<'a> {
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<&'a str>, ConstInputFault> {
         use ConstInputFault::Unread;
-        let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
         let program = self.program;
         let Some(core) = program.core() else {
             return Ok(None);
         };
+        // Every call is asked this, `+` of two lists among them.
+        let ExprKind::Call {
+            callee: Callee::Candidate { operator, .. },
+            ..
+        } = &comparison.kind
+        else {
+            return Ok(None);
+        };
+        if operator.0 != core || program.modules[core].declarations[operator.1].name != "compare_" {
+            return Ok(None);
+        }
+        let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
         if let ExprKind::Call {
             callee:
                 Callee::Candidate {
