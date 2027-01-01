@@ -1791,7 +1791,7 @@ fn member_queries_keep_their_declaration_level() {
         let (_, _, node) = program.declared_query(at).unwrap();
         let key = crate::body::TermKey::new(node.owner, node.used.term);
         assert_eq!(
-            is_declaration_level(&program, 0, key),
+            is_declaration_level(&program, &program.modules[0], key),
             header,
             "{declaration}"
         );
