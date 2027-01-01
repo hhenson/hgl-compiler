@@ -5,16 +5,18 @@
 //! **Title.**` inside the item, and each is found by its own ID too. The
 //! catalogue is the tables of `errors-and-diagnostics.md` that have a column
 //! of codes. Their columns are read by their headings, so a table may have
-//! more or fewer of them, in any order. What a table's codes are given for
-//! is said by the heading of that column, "Execution code", or else by the
-//! section's heading or the paragraph before the table. Where none says it,
-//! the table is of source rejections.
+//! more or fewer of them, in any order. What a code is given for is said by
+//! the heading of that column, "Execution code" or "Warning code" (ERR-16).
+//! Under another heading a row with a source category is a source rejection,
+//! and no other row is one: it is a warning where the section's heading or
+//! the paragraph before the table says so, and otherwise an execution code.
 //!
 //! Nothing here runs unless `hgl explain` does. `tests/explain.rs` compiles
 //! this file into itself to hold it to the pins.
 
 use std::ops::Range;
 
+use hgl_diagnostics::Category;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::chapters::{CHAPTERS, Chapter};
@@ -411,8 +413,9 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
     // paragraph since that heading or the last table or fenced block.
     let (mut heading, mut paragraph) = ("", String::new());
     let (mut ended, mut fenced) = (false, false);
-    // The columns of the table that the line is in, with its kind: `None`
-    // outside a table, `Some(None)` in one without codes.
+    // The columns of the table that the line is in, with the kind of its rows
+    // that have no category: `None` outside a table, `Some(None)` in one
+    // without codes.
     let mut table: Option<Option<(Columns, Kind)>> = None;
     for line in text.lines() {
         if fenced || !line.starts_with('|') {
@@ -439,17 +442,15 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         }
         let Some(columns) = &table else {
             table = Some(Columns::read(line).map(|columns| {
-                let kind = columns
-                    .kind
-                    .or_else(|| Kind::named(heading))
+                let kind = Kind::named(heading)
                     .or_else(|| Kind::named(&paragraph))
-                    .unwrap_or(Kind::Rejection);
+                    .unwrap_or(Kind::Failure);
                 (columns, kind)
             }));
             paragraph.clear();
             continue;
         };
-        let (Some((columns, kind)), Some(cells)) = (columns, cells(line)) else {
+        let (Some((columns, without_category)), Some(cells)) = (columns, cells(line)) else {
             continue;
         };
         let cell = |at: Option<usize>| cells.get(at?).filter(|cell| !cell.is_empty()).cloned();
@@ -459,6 +460,14 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         else {
             continue;
         };
+        let category = cell(columns.category)
+            .map(|name| name.trim_matches('`').to_owned())
+            .filter(|name| Category::from_name(name).is_some());
+        let kind = columns.kind.unwrap_or(if category.is_some() {
+            Kind::Rejection
+        } else {
+            *without_category
+        });
         let condition = cell(columns.condition);
         // Without a column for the rules the condition names them.
         let citing = if columns.rule.is_some() {
@@ -468,8 +477,8 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         };
         rows.push(Row {
             code,
-            kind: *kind,
-            category: cell(columns.category),
+            kind,
+            category,
             condition,
             status: cell(columns.status),
             rules: cited(&citing.unwrap_or_default(), rules),

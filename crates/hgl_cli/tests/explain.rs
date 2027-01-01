@@ -139,9 +139,59 @@ fn every_code_and_each_rule_it_cites_is_found() {
     }
 }
 
+/// hgl_spec#331: the pinned chapter as it stands, with the columns of its
+/// tables alone changed. Only a blank line parts the execution table from the
+/// source table, and no heading or sentence says which it is.
+#[test]
+fn the_pinned_layout_with_the_new_columns_keeps_each_kind() {
+    let heads = [
+        "| Category | Code |",
+        "| Execution code |",
+        "| Warning code |",
+        "| Code |",
+    ];
+    let reference = Reference::read();
+    let mut expected = reference.rows.iter();
+    let (mut tables, mut inside) = (0, false);
+    let mut text = String::new();
+    for line in reference.catalogue.text.lines() {
+        if heads.iter().any(|head| line.starts_with(head)) {
+            tables += 1;
+            inside = true;
+            text.push_str("| Code | Category | Rule | Status |\n");
+            continue;
+        }
+        inside &= line.starts_with('|');
+        if !inside {
+            text.push_str(line);
+        } else if line.starts_with("| ---") {
+            text.push_str("| --- | --- | --- | --- |");
+        } else {
+            let row = expected.next().expect("each line of a table is a row");
+            let category = row.category.as_deref().unwrap_or_default();
+            let (code, rules) = (&row.code, row.rules.join(", "));
+            text.push_str(&format!("| `{code}` | {category} | {rules} | agreed |"));
+        }
+        text.push('\n');
+    }
+    assert!(expected.next().is_none());
+    assert_eq!(tables, 3);
+
+    let read = |rows: &[reference::Row]| -> Vec<_> {
+        rows.iter()
+            .map(|row| (row.written(), row.kind, row.rules.clone()))
+            .collect()
+    };
+    assert_eq!(
+        read(&rows_in(&text, &reference.rules)),
+        read(&reference.rows)
+    );
+}
+
 /// hgl_spec#331: the columns are found by their headings. Where the codes'
-/// heading does not say what they are given for, the section's heading or the
-/// paragraph before the table does. The codes themselves do not:
+/// heading does not say what they are given for, a source category says that
+/// it is a rejection. Without one the section's heading or the paragraph
+/// before the table tells a warning. The codes themselves do not:
 /// `key.unstable` is in two tables, and `new.code` in no list of the compiler.
 #[test]
 fn a_catalogue_of_another_form_is_read_by_its_headings() {
@@ -151,8 +201,9 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
         &format!(
             "## Diagnostic catalog\n\nSource categories: `type`.\n\n\
              {form}| `type.mismatch` | type | [EXPR-5](x.md), TYPE-16e | agreed |\n\n\
-             The execution\ncodes are:\n\n\
              {form}| `key.unstable` | | TYPE-1 | agreed |\n\n\
+             The execution\ncodes are:\n\n\
+             {form}| `new.code` | — | TYPE-1 | agreed |\n\n\
              ### Warning codes\n\nEach is at a place.\n\n\
              {form}| `new.code` | | ERR-10 | agreed |\n\n\
              ## Forms\n\n```hgl\n# warning\n```\n\n\
@@ -167,6 +218,7 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
         [
             ("type/type.mismatch".to_owned(), Kind::Rejection),
             ("key.unstable".to_owned(), Kind::Failure),
+            ("new.code".to_owned(), Kind::Failure),
             ("new.code".to_owned(), Kind::Warning),
             ("type/new.code".to_owned(), Kind::Rejection),
         ]
@@ -354,6 +406,19 @@ fn a_failed_check_names_the_command_once() {
     assert_eq!(said.matches("error[").count(), 1, "{said}");
     assert!(said.contains("denied.debug_print"), "{said}");
     assert_eq!(said.lines().last(), Some(LINE), "{said}");
+
+    // CORE-11: a list with a call fails the check without a report.
+    let open = write(
+        &root,
+        "open.hgl",
+        "module o\nexport operator one<T>(value: T) -> i64\n\
+         impl const fn one<T>(value: T) -> i64 => 1\n\
+         export const fn use_it(x: i64) -> i64 => one(x)\n",
+    );
+    let listed = hgl(&["check", "--open-calls", &open]);
+    assert_eq!(listed.status.code(), Some(1));
+    assert_eq!(text(&listed.stderr), format!("{LINE}\n"));
+    assert!(text(&listed.stdout).contains("\"finding\""));
 
     let json = hgl(&["check", "--json", &wrong]);
     assert!(!text(&json.stderr).contains(LINE));

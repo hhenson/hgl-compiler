@@ -1049,6 +1049,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            // The list fails the check.
+            explain::print_hint();
             ExitCode::from(EXIT_REJECTED)
         } else {
             status

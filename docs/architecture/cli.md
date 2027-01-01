@@ -125,10 +125,19 @@ The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
   recorded in `.hgl-rust-sources.json`. Older workspaces lack that record, so
   their unrecorded sources stay in place.
 - **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
-  with `--jobs` passed on. The driver forces panic unwinding and sets
-  `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
-  Generated crates use `opt-level` 0, 2 or 3 for `none`, `normal` or `full`.
-  Carried crates use level 3.
+  with `--jobs` passed on. The driver sets
+  `CARGO_ENCODED_RUSTFLAGS`, which masks ambient Rust flags.
+  The workspace's manifest states the whole profile. `none` and `normal` are
+  Cargo's `dev` profile with generated crates at `opt-level` 0 or 2 and carried
+  crates at 3. `full` is a `release` build: level 3 for every crate, link-time
+  optimisation, one codegen unit and no debug assertions. Overflow checks,
+  unwinding and line tables are on at each level. All but the line tables are
+  also passed as `--config` options, which go before the profile's settings in a
+  Cargo configuration file and before `CARGO_PROFILE_*` variables. Overflow
+  checks and debug assertions are passed as compiler flags too, and for `full`
+  the level and the codegen unit, so a package's own settings in a configuration
+  file do not change them. In a `dev` build such a package setting can still
+  change a crate's level and codegen units.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 
@@ -785,9 +794,9 @@ A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
 specification has it. A relative link in `text` is relative to the rule's
 `path`, and one in a row to the `path` of `catalogue`.
 
-A `hgl check` that reports an error ends its reports with one line that names
-this command. `--json` does not have it, and neither has `--open-calls` for
-the calls it lists: they are no reports and have no code.
+A `hgl check` that fails ends its standard error with one line that names this
+command, also where the list of `--open-calls` fails it. `--json` does not
+have the line.
 
 ## Native application debug launch
 

@@ -1,0 +1,1009 @@
+//! Whether two types, or two constants, are one (layer 8).
+//!
+//! ```text
+//! two types + what the place knows of them --[same]--> Yes, No or Open
+//! ```
+//!
+//! The same question is asked in a `requires` (GEN-3), of two candidates and
+//! of two uses of one parameter. It has three answers, as some of it can wait
+//! for an instance: `U` beside `i64` is neither one type nor two.
+//!
+//! [`same`] is written over two walks that the other comparisons share:
+//! [`types_meet_with`], which knows the forms that an instance can change,
+//! tells `No`, and [`agree_as`] tells `Yes`. A type held as a value has its
+//! identity for what it is ([`descriptors`]), which leaves out the names of a
+//! function's inputs and keeps the style of a trace. This file adds that, and
+//! what the place knows of the parameters ([`settles`]).
+//!
+//! Nothing asks here yet: each comparison moves to it in a change of its own
+//! (#5617).
+#![cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the callers move here one by one (#5617)")
+)]
+
+use hgl_diagnostics::Location;
+
+use crate::declared::types_meet_with;
+use crate::substitution::{
+    Agreement, EqualConstants, TypePart, agree_as, for_each_part, known_apart,
+};
+use crate::type_facts::contains_part;
+use crate::types::{Argument, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
+
+/// The answer of [`same`] and [`same_constant`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Same {
+    /// They are one in every instance.
+    Yes,
+    /// They are one in no instance.
+    No,
+    /// Neither is shown: an instance has to decide, or a part is not known
+    /// (ERR-9). It does not promise an instance that makes them one. Each part
+    /// is judged by itself, so what a parameter or a pack is in one place is
+    /// not held against another: `tuple<T, T>` beside `tuple<i64, f64>`.
+    Open,
+}
+
+/// What the place that compares knows of the parameters in the two sides.
+/// The default knows nothing: each is one type or value, and may be any.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Facts<'a> {
+    /// The parameters that stand for a type or a value of their own, which is
+    /// no other one and no known one (GEN-6d, NATIVE-2).
+    pub(crate) fixed: &'a [Location],
+    /// The parameters that are type packs (GEN-10). A type holds the bare name
+    /// of one, `...Ts`, as it holds a type parameter, so only the place knows.
+    pub(crate) packs: &'a [Location],
+    /// The constants that a `requires` says are the same (GEN-7).
+    pub(crate) equal: Option<&'a EqualConstants>,
+}
+
+/// GEN-3: whether `left` and `right` are one type.
+pub(crate) fn same(left: &Type, right: &Type, facts: &Facts<'_>) -> Same {
+    if let Some(equal) = facts.equal {
+        let facts = Facts {
+            equal: None,
+            ..*facts
+        };
+        let settled = |ty: &Type| equal.settled(ty.clone()).ok();
+        return match (settled(left), settled(right)) {
+            (Some(left), Some(right)) => same(&left, &right, &facts),
+            _ => unsettled(same(left, right, &facts)),
+        };
+    }
+    if !may_meet(left, right, facts, Reading::Plain) {
+        Same::No
+    } else if known(left) && known(right) && written_alike(left, right, Reading::Plain) {
+        // `agree_as` takes a part that is not known for any other (ERR-9).
+        Same::Yes
+    } else {
+        Same::Open
+    }
+}
+
+/// How two types are compared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// As the types of two places. What a function calls its inputs and how it
+    /// takes them counts. A trace's style does not (TST-7).
+    Plain,
+    /// As two constants, which [`Type::identity`] tells apart (TYPE-18, GEN-13).
+    Held,
+}
+
+/// TYPE-18, GEN-13: whether two types held as values are one constant.
+fn descriptors(left: &Type, right: &Type, facts: &Facts<'_>) -> Same {
+    if !reflects(left)
+        && !reflects(right)
+        && let (Some(one), Some(other)) = (left.identity(), right.identity())
+    {
+        return if one == other { Same::Yes } else { Same::No };
+    }
+    if !may_meet(left, right, facts, Reading::Held) {
+        Same::No
+    } else if known(left) && known(right) && written_alike(left, right, Reading::Held) {
+        Same::Yes
+    } else {
+        Same::Open
+    }
+}
+
+/// GEN-3, UNIT-13: whether `left` and `right` are one constant.
+pub(crate) fn same_constant(left: &Constant, right: &Constant, facts: &Facts<'_>) -> Same {
+    if let Some(equal) = facts.equal {
+        let facts = Facts {
+            equal: None,
+            ..*facts
+        };
+        return match (settled(equal, left), settled(equal, right)) {
+            (Some(left), Some(right)) => same_constant(&left, &right, &facts),
+            _ => unsettled(same_constant(left, right, &facts)),
+        };
+    }
+    if let (ConstantValue::Type(left), ConstantValue::Type(right)) = (&left.value, &right.value) {
+        return descriptors(left, right, facts);
+    }
+    let known = known_value(&left.value) && known_value(&right.value);
+    if known && left.value.same(&right.value) == Some(true) {
+        Same::Yes
+    } else if constants_may_meet(left, right, facts) {
+        Same::Open
+    } else {
+        Same::No
+    }
+}
+
+/// The answer for two sides of which one would weigh too much with the equal
+/// constants in place, from that for the two as they are written. Two written
+/// alike are one all the same, and any other answer can rest on a constant
+/// that an equality replaces.
+fn unsettled(written: Same) -> Same {
+    match written {
+        Same::Yes => Same::Yes,
+        Same::No | Same::Open => Same::Open,
+    }
+}
+
+/// `constant` with the simplest equal one in the place of each in it. `None`
+/// where that would weigh too much. A window's bound stands for any place that
+/// holds a constant.
+fn settled(equal: &EqualConstants, constant: &Constant) -> Option<Constant> {
+    let holding = Type::RollingWindow {
+        value: Box::new(Type::Signal),
+        maximum: constant.clone(),
+        minimum: None,
+    };
+    match equal.settled(holding) {
+        Ok(Type::RollingWindow { maximum, .. }) => Some(maximum),
+        _ => None,
+    }
+}
+
+/// ERR-9: whether every part of `ty` is known, if only by its name.
+fn known(ty: &Type) -> bool {
+    !ty.any_part(&unknown, &|constant| !known_value(&constant.value))
+}
+
+/// [`known`] of a constant, and of each type that it holds.
+fn known_value(value: &ConstantValue) -> bool {
+    !contains_part(value, &unknown, &|leaf| {
+        matches!(leaf, ConstantValue::Unknown)
+    })
+}
+
+/// ERR-9: whether `ty` itself stands for a type that is not known.
+fn unknown(ty: &Type) -> bool {
+    matches!(ty, Type::Unknown | Type::Hole)
+}
+
+/// GEN-17: whether `ty` holds a function type with a pack still to be given,
+/// which [`Type::identity`] leaves out.
+fn reflects(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Function(function) if function.named_pack.is_some()),
+        &|constant| matches!(&constant.value, ConstantValue::Type(ty) if reflects(ty)),
+    )
+}
+
+/// Whether two types are written alike in all that `reading` compares.
+fn written_alike(left: &Type, right: &Type, reading: Reading) -> bool {
+    let alike = |left: &Type, right: &Type| match reading {
+        Reading::Plain => agree_as(left, right, Agreement::Known),
+        Reading::Held => left == right,
+    };
+    alike(left, right) || {
+        let (mut left, mut right, mut place) = (left.clone(), right.clone(), None);
+        keep_compared(&mut left, reading, &mut place);
+        keep_compared(&mut right, reading, &mut place);
+        alike(&left, &right)
+    }
+}
+
+/// Takes out of `ty` what `reading` does not compare and `==` does. Each
+/// declared input gets the one `place`, which is that of the first one met.
+fn keep_compared(ty: &mut Type, reading: Reading, place: &mut Option<Location>) {
+    match ty {
+        Type::Function(function) => {
+            for input in &mut function.parameters {
+                if reading == Reading::Held && !is_open_pack(input) {
+                    let ty = std::mem::replace(input.ty_mut(), Type::Hole);
+                    *input = FunctionParameter::Fixed { name: None, ty };
+                } else if let FunctionParameter::Declared(declared) = input {
+                    declared.at = *place.get_or_insert(declared.at);
+                }
+            }
+        }
+        Type::Trace { style, .. } if reading == Reading::Plain => *style = None,
+        // TYPE-11: "Omitted minimum equals maximum."
+        Type::RollingWindow {
+            maximum, minimum, ..
+        } if minimum.as_ref() == Some(&*maximum) => *minimum = None,
+        _ => {}
+    }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(inner) | TypePart::Key(inner) => keep_compared(inner, reading, place),
+        TypePart::Constant(constant) => {
+            if let ConstantValue::Type(held) = &mut constant.value {
+                keep_compared(held, Reading::Held, place);
+            }
+        }
+    });
+}
+
+/// GEN-10: whether `input` is a pack that can still take any number of places.
+/// One of a type that is settled stays one input, of its shape.
+fn is_open_pack(input: &FunctionParameter) -> bool {
+    (input.declared())
+        .is_some_and(|declared| declared.pack.is_some() && declared.ty.identity().is_none())
+}
+
+/// Whether nothing shows that `left` and `right` differ in every instance.
+fn may_meet(left: &Type, right: &Type, facts: &Facts<'_>, reading: Reading) -> bool {
+    types_meet_with(
+        left,
+        right,
+        &|at| facts.packs.contains(&at),
+        &|left, right| settles(left, right, facts, reading),
+        &|left, right| constants_may_meet(left, right, facts),
+    )
+}
+
+/// [`may_meet`] of two constants.
+fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> bool {
+    match (&left.value, &right.value) {
+        (ConstantValue::Type(left), ConstantValue::Type(right)) => {
+            descriptors(left, right, facts) != Same::No
+        }
+        (left, right) => left
+            .same(right)
+            .unwrap_or_else(|| !known_apart(left, right, |at| facts.fixed.contains(at))),
+    }
+}
+
+/// What the facts say of two types, before [`types_meet_with`] compares them.
+/// `None` leaves them to it.
+fn settles(left: &Type, right: &Type, facts: &Facts<'_>, reading: Reading) -> Option<bool> {
+    let meet = |left: &Type, right: &Type| may_meet(left, right, facts, reading);
+    let fixed = |at: &Location| facts.fixed.contains(at);
+    // What is formed of a fixed parameter is formed of nothing else.
+    match (head(left, facts), head(right, facts)) {
+        (Head::Fixed(one), Head::Fixed(other)) if one != other => return Some(false),
+        (Head::Fixed(_), Head::Known) | (Head::Known, Head::Fixed(_)) => return Some(false),
+        _ => {}
+    }
+    let spreads = |ty: &Type| match ty {
+        Type::Expansion { .. } => true,
+        Type::Parameter { at, .. } => facts.packs.contains(at),
+        _ => false,
+    };
+    match (left, right) {
+        (own @ Type::Parameter { at, .. }, other) | (other, own @ Type::Parameter { at, .. })
+            if fixed(at) =>
+        {
+            match other {
+                Type::Nullable(_) | Type::Keyed(..) => Some(false),
+                // TYPE-9: the atomic of a type can be that type.
+                Type::Atomic(payload) => Some(meet(own, payload)),
+                _ => None,
+            }
+        }
+        // TYPE-25.8: the `?` that a key's parameter brings stands outside
+        // the parts.
+        (keyed @ Type::Keyed(..), Type::Nullable(other))
+        | (Type::Nullable(other), keyed @ Type::Keyed(..))
+            if matches!(head(keyed, facts), Head::Open) =>
+        {
+            Some(meet(keyed, other))
+        }
+        // TYPE-10: a fixed size is not `unbounded`.
+        (
+            Type::List {
+                size: Some(size), ..
+            },
+            Type::List { size: None, .. },
+        )
+        | (
+            Type::List { size: None, .. },
+            Type::List {
+                size: Some(size), ..
+            },
+        ) if matches!(&size.value, ConstantValue::Parameter { at, .. } if fixed(at)) => Some(false),
+        (Type::Tuple(left), Type::Tuple(right)) if left.iter().chain(right).any(spreads) => {
+            let meet = |left: &Type, right: &Type| meet(element(left), element(right));
+            Some(sequences(left, right, &spreads, &meet))
+        }
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: other_module,
+                declaration: other_declaration,
+                arguments: other_arguments,
+                ..
+            },
+        ) => {
+            let spreads =
+                |argument: &Argument| matches!(argument, Argument::Type(ty) if spreads(ty));
+            // GEN-10d: only what a pack spreads can change the widths.
+            if !arguments.iter().chain(other_arguments).any(spreads) {
+                return None;
+            }
+            let meet = |left: &Argument, right: &Argument| match (left, right) {
+                (Argument::Type(left), Argument::Type(right)) => {
+                    meet(element(left), element(right))
+                }
+                (Argument::Constant(left), Argument::Constant(right)) => {
+                    constants_may_meet(left, right, facts)
+                }
+                (left, right) => left == right,
+            };
+            Some(
+                (module, declaration) == (other_module, other_declaration)
+                    && sequences(arguments, other_arguments, &spreads, &meet),
+            )
+        }
+        // TYPE-18: the style is a part of a trace's identity.
+        (Type::Trace { style, .. }, Type::Trace { style: other, .. })
+            if reading == Reading::Held && style != other =>
+        {
+            Some(false)
+        }
+        (Type::Function(left), Type::Function(right)) => {
+            Some(functions(left, right, reading, &meet))
+        }
+        _ => None,
+    }
+}
+
+/// What decides the form of a type: the type inside its wrappers, `T` in
+/// `atomic<T?>`.
+enum Head {
+    /// A fixed parameter, by where it is declared.
+    Fixed(Location),
+    /// A type that an instance gives, or that is not known.
+    Open,
+    /// A type whose form is written.
+    Known,
+}
+
+/// The [`Head`] of `ty`. Each wrapper here can come to its payload, or to
+/// another wrapper of it (TYPE-9, TYPE-14, TYPE-16, GEN-3d).
+fn head(ty: &Type, facts: &Facts<'_>) -> Head {
+    match ty {
+        Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
+        | Type::StripNull(inner) => head(inner, facts),
+        Type::Parameter { at, .. } if facts.fixed.contains(at) => Head::Fixed(*at),
+        Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Expansion { .. }
+        | Type::Unknown
+        | Type::Hole => Head::Open,
+        _ => Head::Known,
+    }
+}
+
+/// GEN-30: what each type that an element stands for has to be: the pattern of
+/// an expansion, with its pack for the one type of that place.
+fn element(ty: &Type) -> &Type {
+    match ty {
+        Type::Expansion { pattern, .. } => pattern,
+        ty => ty,
+    }
+}
+
+/// Whether two sequences can be one, where an element that `spreads` takes any
+/// number of places (GEN-10). The elements before the first such one, and
+/// those after the last, have their places, and each of those that a lone one
+/// takes has to be one of its types.
+fn sequences<E>(
+    mut left: &[E],
+    mut right: &[E],
+    spreads: &dyn Fn(&E) -> bool,
+    meet: &dyn Fn(&E, &E) -> bool,
+) -> bool {
+    while let ([one, others @ ..], [other, rest @ ..]) = (left, right)
+        && !spreads(one)
+        && !spreads(other)
+    {
+        if !meet(one, other) {
+            return false;
+        }
+        (left, right) = (others, rest);
+    }
+    while let ([others @ .., one], [rest @ .., other]) = (left, right)
+        && !spreads(one)
+        && !spreads(other)
+    {
+        if !meet(one, other) {
+            return false;
+        }
+        (left, right) = (others, rest);
+    }
+    match (left, right) {
+        // Nothing is left for these to be, so each has to be empty.
+        ([], rest) | (rest, []) => rest.iter().all(spreads),
+        ([one], others) | (others, [one]) if spreads(one) && !others.iter().any(spreads) => {
+            others.iter().all(|other| meet(one, other))
+        }
+        _ => true,
+    }
+}
+
+/// FN-17: whether two function types can be one. No instance changes more of
+/// one than its types and what its packs hold, so the rest has to be equal, as
+/// it has for [`Agreement::Known`]. Of an input, a type held as a value keeps
+/// its type alone.
+fn functions(
+    left: &FunctionType,
+    right: &FunctionType,
+    reading: Reading,
+    meet: &dyn Fn(&Type, &Type) -> bool,
+) -> bool {
+    // Two inputs without their types: the name, the modes, the default and the
+    // shape of a pack. Where each is declared says nothing of the type.
+    let same_slot = |one: &FunctionParameter, other: &FunctionParameter| {
+        if reading == Reading::Held {
+            return true;
+        }
+        let (mut one, mut other) = (one.clone(), other.clone());
+        *one.ty_mut() = Type::Hole;
+        *other.ty_mut() = Type::Hole;
+        if let (FunctionParameter::Declared(one), FunctionParameter::Declared(other)) =
+            (&mut one, &other)
+        {
+            one.at = other.at;
+        }
+        one == other
+    };
+    let packs = [left, right].iter().any(|function| {
+        function.named_pack.is_some() || function.parameters.iter().any(is_open_pack)
+    });
+    // The inputs before any pack have their places in both.
+    let inputs = (left.parameters.iter().zip(&right.parameters))
+        .take_while(|(one, other)| !is_open_pack(one) && !is_open_pack(other))
+        .all(|(one, other)| same_slot(one, other) && meet(one.ty(), other.ty()));
+    let results = match (&left.result, &right.result) {
+        (Some(left), Some(right)) => meet(left, right),
+        (None, None) => true,
+        // GEN-1: only a parameter of results alone can stand for no result.
+        (Some(_), None) => left.result_admits_none,
+        (None, Some(_)) => right.result_admits_none,
+    };
+    left.value == right.value
+        && left.reference == right.reference
+        && (packs || left.parameters.len() == right.parameters.len())
+        && inputs
+        && results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hir::BinaryOperator;
+    use crate::substitution::Equalities;
+    use crate::tests::parts::{at, constant, input, int, parameter, value};
+    use crate::types::{NamedKind, Pack, Parameter, Scalar, StructWidths, TraceStyle};
+
+    fn sum(left: ConstantValue, right: i64) -> ConstantValue {
+        let right = Box::new(ConstantValue::Int(right));
+        ConstantValue::Binary(BinaryOperator::Add, Box::new(left), right)
+    }
+
+    fn float() -> Type {
+        Type::Scalar(Scalar::F64)
+    }
+
+    fn set(of: Type) -> Type {
+        Type::Set(Box::new(of))
+    }
+
+    fn atomic(of: Type) -> Type {
+        Type::Atomic(Box::new(of))
+    }
+
+    fn list() -> Type {
+        Type::list(int(), None)
+    }
+
+    fn sized(size: ConstantValue) -> Type {
+        Type::list(int(), Some(constant(size)))
+    }
+
+    fn tuple(elements: Vec<Type>) -> Type {
+        Type::Tuple(elements)
+    }
+
+    /// `type(ty)`, a type held as a value.
+    fn held(ty: Type) -> ConstantValue {
+        ConstantValue::Type(Box::new(ty))
+    }
+
+    /// `Box<arguments>`, of the struct numbered `declaration`.
+    fn named(declaration: usize, arguments: Vec<Argument>) -> Type {
+        Type::Named {
+            widths: None,
+            name: "Box".to_string(),
+            module: 0,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+        }
+    }
+
+    /// `Box<types>`.
+    fn boxed(types: Vec<Type>) -> Type {
+        named(0, types.into_iter().map(Argument::Type).collect())
+    }
+
+    /// `Box<value>`.
+    fn tagged(value: ConstantValue) -> Type {
+        named(0, vec![Argument::Constant(constant(value))])
+    }
+
+    fn template(inputs: Vec<Type>, result: Option<Type>) -> FunctionType {
+        let fixed = |ty| FunctionParameter::Fixed { name: None, ty };
+        FunctionType {
+            value: false,
+            parameters: inputs.into_iter().map(fixed).collect(),
+            named_pack: None,
+            result,
+            result_admits_none: false,
+            reference: false,
+        }
+    }
+
+    fn function(inputs: Vec<Type>, result: Option<Type>) -> Type {
+        Type::Function(Box::new(template(inputs, result)))
+    }
+
+    /// Each row in both orders, as the relation has no side.
+    fn check(rows: &[(Type, Type, Same)], facts: &Facts<'_>) {
+        for (left, right, answer) in rows {
+            assert_eq!(same(left, right, facts), *answer, "{left:?} and {right:?}");
+            assert_eq!(same(right, left, facts), *answer, "{right:?} and {left:?}");
+        }
+    }
+
+    /// GEN-3: what is written in full is one type or two, and a parameter
+    /// leaves open only what it can change.
+    #[test]
+    fn types_have_three_answers() {
+        let (t, u) = (parameter(0), parameter(1));
+        let list_of = |of: &Type| Type::list(of.clone(), None);
+        let pair = tuple(vec![int(), float()]);
+        check(
+            &[
+                (int(), int(), Same::Yes),
+                (int(), float(), Same::No),
+                (t.clone(), t.clone(), Same::Yes),
+                (t.clone(), u.clone(), Same::Open),
+                (t.clone(), int(), Same::Open),
+                (list_of(&t), list(), Same::Open),
+                (list_of(&t), set(int()), Same::No),
+                (Type::nullable(t.clone()), int(), Same::No),
+                (Type::nullable(t.clone()), Type::nullable(int()), Same::Open),
+                (tuple(vec![int()]), pair.clone(), Same::No),
+                // A type parameter is one element.
+                (tuple(vec![t.clone()]), pair.clone(), Same::No),
+                (tuple(vec![t.clone(), int()]), pair.clone(), Same::No),
+                // Each part by itself: no T is both.
+                (tuple(vec![t.clone(), t]), pair, Same::Open),
+                // ERR-9: a type that is not known is not known to be any.
+                (Type::Unknown, int(), Same::Open),
+                (Type::Unknown, Type::Unknown, Same::Open),
+                (Type::Hole, Type::Hole, Same::Open),
+                (Type::Unknown, atomic(set(int())), Same::Open),
+                (set(Type::Unknown), list(), Same::No),
+            ],
+            &Facts::default(),
+        );
+    }
+
+    /// GEN-3, TYPE-10, TYPE-18: the constants in two types answer for them.
+    #[test]
+    fn constants_in_types_have_three_answers() {
+        let (n, two, three) = (value(2), ConstantValue::Int(2), ConstantValue::Int(3));
+        let other = named(1, vec![Argument::Constant(constant(n.clone()))]);
+        let t = parameter(0);
+        check(
+            &[
+                (sized(two.clone()), sized(two.clone()), Same::Yes),
+                (sized(two), sized(three.clone()), Same::No),
+                (sized(n.clone()), sized(n.clone()), Same::Yes),
+                (sized(n.clone()), sized(three.clone()), Same::Open),
+                (sized(n.clone()), sized(sum(n.clone(), 1)), Same::Open),
+                // N can be `unbounded`, and 3 is not.
+                (sized(n.clone()), list(), Same::Open),
+                (sized(three.clone()), list(), Same::No),
+                (
+                    sized(ConstantValue::Unknown),
+                    sized(three.clone()),
+                    Same::Open,
+                ),
+                (tagged(n.clone()), tagged(three.clone()), Same::Open),
+                (tagged(ConstantValue::Unknown), tagged(three), Same::Open),
+                (tagged(n), other, Same::No),
+                (tagged(held(t.clone())), tagged(held(int())), Same::Open),
+                (tagged(held(set(t))), tagged(held(list())), Same::No),
+            ],
+            &Facts::default(),
+        );
+    }
+
+    /// TYPE-9, TYPE-16, GEN-3d, GEN-17: a form that waits for its type can
+    /// come to another form, and only to one that the rules give it.
+    #[test]
+    fn a_form_that_waits_is_open() {
+        let t = parameter(0);
+        let nullable = Type::nullable(t.clone());
+        let member = Type::PackMember {
+            pack: at(4),
+            name: "Ps".to_string(),
+            key: constant(value(2)),
+            by_position: false,
+            sequence: None,
+        };
+        check(
+            &[
+                (atomic(t.clone()), atomic(t.clone()), Same::Yes),
+                (atomic(t.clone()), int(), Same::Open),
+                (atomic(t.clone()), atomic(set(int())), Same::Open),
+                (atomic(t.clone()), Type::nullable(parameter(1)), Same::Open),
+                // No set is its own atomic, and no atomic of a set is an i64.
+                (atomic(t.clone()), set(int()), Same::No),
+                (atomic(set(t.clone())), int(), Same::No),
+                // The atomic of a nullable keeps its `?`.
+                (atomic(nullable.clone()), int(), Same::No),
+                (atomic(nullable), Type::nullable(int()), Same::Open),
+                (Type::delta(t.clone()), int(), Same::Open),
+                (Type::delta(t.clone()), set(int()), Same::Open),
+                (Type::delta(set(t.clone())), int(), Same::No),
+                (Type::StripNull(Box::new(t)), int(), Same::Open),
+                (member.clone(), member.clone(), Same::Yes),
+                (set(member.clone()), set(int()), Same::Open),
+                (set(member), list(), Same::No),
+            ],
+            &Facts::default(),
+        );
+    }
+
+    /// FN-17, GEN-1: an instance changes the types of a function type, and not
+    /// how many inputs it has or how each is passed.
+    #[test]
+    fn functions_have_three_answers() {
+        let t = parameter(0);
+        let admitting = Type::Function(Box::new(FunctionType {
+            result_admits_none: true,
+            ..template(vec![int()], Some(t.clone()))
+        }));
+        let taking = |input| {
+            Type::Function(Box::new(FunctionType {
+                parameters: vec![FunctionParameter::Declared(input)],
+                ..template(vec![], None)
+            }))
+        };
+        let declared = |ty: &Type| taking(input(ty.clone()));
+        // The same input of another declaration.
+        let elsewhere = |ty: &Type| {
+            taking(Parameter {
+                at: at(6),
+                ..input(ty.clone())
+            })
+        };
+        let var = taking(Parameter {
+            var: true,
+            ..input(int())
+        });
+        let pack = taking(Parameter {
+            pack: Some(Pack::Positional),
+            ..input(int())
+        });
+        let one = |ty: &Type| function(vec![ty.clone()], None);
+        let giving = |ty: &Type| function(vec![int()], Some(ty.clone()));
+        check(
+            &[
+                (one(&t), one(&t), Same::Yes),
+                (one(&t), one(&int()), Same::Open),
+                (one(&int()), one(&float()), Same::No),
+                (one(&t), function(vec![int(), float()], None), Same::No),
+                (giving(&t), giving(&int()), Same::Open),
+                (giving(&t), function(vec![float()], Some(int())), Same::No),
+                // Only a parameter of results alone can stand for no result.
+                (giving(&t), one(&int()), Same::No),
+                (admitting, one(&int()), Same::Open),
+                (declared(&t), declared(&int()), Same::Open),
+                (declared(&t), elsewhere(&int()), Same::Open),
+                (declared(&t), elsewhere(&t), Same::Yes),
+                (declared(&int()), elsewhere(&int()), Same::Yes),
+                (declared(&t), var, Same::No),
+                (declared(&int()), pack, Same::No),
+            ],
+            &Facts::default(),
+        );
+    }
+
+    /// GEN-10, GEN-30: a pack takes any number of places, each with a type of
+    /// its pattern, and the elements on both sides of it keep theirs.
+    #[test]
+    fn a_pack_takes_any_number_of_places() {
+        let bare = parameter(4);
+        let expanded = |pattern| Type::Expansion {
+            pack: at(4),
+            pattern: Box::new(pattern),
+        };
+        let (any, sets) = (expanded(bare.clone()), expanded(set(bare.clone())));
+        let pair = tuple(vec![int(), float()]);
+        let split = |last| Type::Named {
+            widths: Some(StructWidths::inferred(0, Box::new([1, last]))),
+            name: "Box".to_string(),
+            module: 0,
+            declaration: 0,
+            arguments: vec![Argument::Type(int()), Argument::Type(parameter(0))],
+            kind: NamedKind::Struct,
+        };
+        let facts = Facts {
+            packs: &[at(4)],
+            ..Facts::default()
+        };
+        check(
+            &[
+                (tuple(vec![any.clone()]), pair.clone(), Same::Open),
+                (tuple(vec![bare.clone()]), pair.clone(), Same::Open),
+                (tuple(vec![any.clone()]), tuple(vec![]), Same::Open),
+                (tuple(vec![int(), any.clone()]), pair.clone(), Same::Open),
+                (tuple(vec![float(), any.clone()]), pair.clone(), Same::No),
+                (tuple(vec![any.clone(), int()]), pair.clone(), Same::No),
+                (
+                    tuple(vec![int(), any.clone(), float(), int()]),
+                    pair.clone(),
+                    Same::No,
+                ),
+                (tuple(vec![sets.clone()]), pair.clone(), Same::No),
+                (
+                    tuple(vec![sets]),
+                    tuple(vec![set(int()), set(float())]),
+                    Same::Open,
+                ),
+                // Each part by itself: a pack written twice has no odd count.
+                (
+                    tuple(vec![any.clone(), any]),
+                    tuple(vec![int()]),
+                    Same::Open,
+                ),
+                (boxed(vec![bare]), boxed(vec![int(), float()]), Same::Open),
+                // No pack stands here, so each argument has its place.
+                (
+                    boxed(vec![parameter(0), int(), parameter(1)]),
+                    boxed(vec![float(), float(), float()]),
+                    Same::No,
+                ),
+                (split(1), split(2), Same::No),
+            ],
+            &facts,
+        );
+    }
+
+    /// GEN-6d, NATIVE-2: a fixed parameter is a type or a value of its own,
+    /// and so is what is formed of it.
+    #[test]
+    fn a_fixed_parameter_is_no_other_type() {
+        let (t, u, n, m) = (parameter(0), parameter(1), value(2), value(3));
+        let facts = Facts {
+            fixed: &[at(0), at(2), at(5)],
+            ..Facts::default()
+        };
+        check(
+            &[
+                (t.clone(), t.clone(), Same::Yes),
+                (t.clone(), int(), Same::No),
+                (t.clone(), parameter(5), Same::No),
+                (t.clone(), u.clone(), Same::Open),
+                (t.clone(), Type::nullable(u.clone()), Same::No),
+                (t.clone(), atomic(u), Same::Open),
+                (atomic(t.clone()), int(), Same::No),
+                (atomic(t.clone()), t.clone(), Same::Open),
+                (Type::delta(t.clone()), int(), Same::No),
+                (tagged(held(t.clone())), tagged(held(int())), Same::No),
+                (tuple(vec![t]), tuple(vec![int()]), Same::No),
+                (sized(n.clone()), sized(ConstantValue::Int(3)), Same::No),
+                (sized(n.clone()), list(), Same::No),
+                (sized(n.clone()), sized(m), Same::Open),
+                (sized(n.clone()), sized(sum(n, 1)), Same::Open),
+            ],
+            &facts,
+        );
+    }
+
+    /// GEN-3, UNIT-13, TYPE-18: two constants by themselves.
+    #[test]
+    fn constants_have_three_answers() {
+        let (n, m, three) = (value(2), value(3), ConstantValue::Int(3));
+        let t = parameter(0);
+        let fixed = [at(0), at(2)];
+        for (left, right, open, own) in [
+            (three.clone(), three.clone(), Same::Yes, Same::Yes),
+            (three.clone(), ConstantValue::Int(4), Same::No, Same::No),
+            (n.clone(), n.clone(), Same::Yes, Same::Yes),
+            (n.clone(), m, Same::Open, Same::Open),
+            (n.clone(), three.clone(), Same::Open, Same::No),
+            (sum(n.clone(), 1), sum(n, 1), Same::Yes, Same::Yes),
+            (ConstantValue::Unknown, three, Same::Open, Same::Open),
+            (held(t.clone()), held(t.clone()), Same::Yes, Same::Yes),
+            (held(t.clone()), held(int()), Same::Open, Same::No),
+            (held(set(t)), held(list()), Same::No, Same::No),
+        ] {
+            let (left, right) = (constant(left), constant(right));
+            for (fixed, answer) in [(&[][..], open), (&fixed[..], own)] {
+                let facts = Facts {
+                    fixed,
+                    ..Facts::default()
+                };
+                let given = same_constant(&left, &right, &facts);
+                assert_eq!(given, answer, "{left:?} and {right:?}");
+                let given = same_constant(&right, &left, &facts);
+                assert_eq!(given, answer, "{right:?} and {left:?}");
+            }
+        }
+    }
+
+    /// GEN-7: what a `requires` says of two constants holds in a type too.
+    #[test]
+    fn equal_constants_decide() {
+        let (n, m) = (value(2), value(3));
+        let mut read = Equalities::new();
+        read.add(n.clone(), sum(m.clone(), 1), 10);
+        read.add(m.clone(), ConstantValue::Int(3), 10);
+        let equal = read.follow();
+        let facts = Facts {
+            equal: Some(&equal),
+            ..Facts::default()
+        };
+        check(
+            &[
+                (sized(n.clone()), sized(sum(m, 1)), Same::Yes),
+                (sized(n.clone()), sized(ConstantValue::Int(4)), Same::Yes),
+                (sized(n.clone()), sized(ConstantValue::Int(5)), Same::No),
+                (sized(n.clone()), sized(value(1)), Same::Open),
+            ],
+            &facts,
+        );
+        let n = constant(n);
+        for (other, answer) in [(4, Same::Yes), (5, Same::No)] {
+            let other = constant(ConstantValue::Int(other));
+            assert_eq!(same_constant(&n, &other, &facts), answer);
+        }
+    }
+
+    /// GEN-7, GEN-10: where the equal constants would make a side too heavy,
+    /// the sides as they are written do not show that they differ.
+    #[test]
+    fn a_refused_equality_leaves_the_answer_open() {
+        let (xs, n) = (value(5), value(2));
+        let mut read = Equalities::new();
+        let known = ConstantValue::List(vec![ConstantValue::Int(1); 100]);
+        read.add(xs.clone(), known, 300);
+        read.add(n.clone(), ConstantValue::Int(2), 10);
+        let equal = read.follow();
+        let facts = Facts {
+            fixed: &[at(2)],
+            equal: Some(&equal),
+            ..Facts::default()
+        };
+        let heavy = |size| {
+            let mut elements = vec![tagged(xs.clone()); 120];
+            elements.push(sized(size));
+            tuple(elements)
+        };
+        let (left, right) = (heavy(n), heavy(ConstantValue::Int(2)));
+        check(
+            &[
+                (left.clone(), right.clone(), Same::Open),
+                (left.clone(), left.clone(), Same::Yes),
+            ],
+            &facts,
+        );
+        let (left, right) = (constant(held(left)), constant(held(right)));
+        assert_eq!(same_constant(&left, &right, &facts), Same::Open);
+        assert_eq!(same_constant(&left, &left, &facts), Same::Yes);
+    }
+
+    fn trace(of: Type, style: Option<TraceStyle>) -> Type {
+        Type::Trace {
+            cell: Box::new(of),
+            style,
+        }
+    }
+
+    /// TST-7: the style of a trace is no part of the type of a place.
+    #[test]
+    fn a_trace_is_of_its_cell() {
+        let dense = trace(int(), Some(TraceStyle::Dense));
+        let timed = trace(int(), Some(TraceStyle::Timed(Scalar::Duration)));
+        let taking = |ty: &Type| function(vec![ty.clone()], None);
+        check(
+            &[
+                (dense.clone(), timed.clone(), Same::Yes),
+                (dense.clone(), trace(int(), None), Same::Yes),
+                (taking(&dense), taking(&timed), Same::Yes),
+                (dense.clone(), trace(float(), None), Same::No),
+                (dense, trace(parameter(0), None), Same::Open),
+            ],
+            &Facts::default(),
+        );
+    }
+
+    /// TYPE-18, GEN-13: a type held as a value is what its identity says, by
+    /// itself and as an argument. The same two can be other types of a place.
+    #[test]
+    fn a_held_type_is_its_identity() {
+        let called = |name: &str, ty: Type| {
+            Type::Function(Box::new(FunctionType {
+                parameters: vec![FunctionParameter::Declared(Parameter {
+                    name: name.to_string(),
+                    ..input(ty)
+                })],
+                ..template(vec![], None)
+            }))
+        };
+        let t = parameter(0);
+        let dense = |of: &Type| trace(of.clone(), Some(TraceStyle::Dense));
+        let timed = |of: &Type| trace(of.clone(), Some(TraceStyle::Timed(Scalar::Duration)));
+        let (x, y) = (called("x", int()), called("y", int()));
+        let facts = Facts::default();
+        check(&[(x.clone(), y.clone(), Same::No)], &facts);
+        for (left, right, answer) in [
+            (x.clone(), y.clone(), Same::Yes),
+            (x, called("y", float()), Same::No),
+            (called("x", t.clone()), y, Same::Open),
+            (called("x", t.clone()), called("y", t.clone()), Same::Yes),
+            (dense(&int()), dense(&int()), Same::Yes),
+            (dense(&int()), timed(&int()), Same::No),
+            (dense(&t), timed(&t), Same::No),
+            (dense(&t), dense(&int()), Same::Open),
+        ] {
+            let (left, right) = (held(left), held(right));
+            let arguments = (tagged(left.clone()), tagged(right.clone()), answer);
+            check(&[arguments], &facts);
+            let given = same_constant(&constant(left), &constant(right), &facts);
+            assert_eq!(given, answer);
+        }
+    }
+
+    /// ERR-9: a type that is not known leaves a constant open wherever in it
+    /// that type stands.
+    #[test]
+    fn a_hole_in_a_constant_is_open() {
+        let list = |ty| ConstantValue::List(vec![held(ty)]);
+        let query = |ty| ConstantValue::InstanceTypeQuery {
+            at: at(3),
+            bindings: vec![(at(0), Argument::Type(ty))],
+        };
+        let member = |ty| ConstantValue::PackKeyMembership {
+            pack: at(4),
+            key: Box::new(held(ty)),
+            sequence: None,
+        };
+        for (whole, holed) in [
+            (list(int()), list(Type::Hole)),
+            (query(int()), query(Type::Hole)),
+            (member(int()), member(Type::Hole)),
+        ] {
+            let (whole, holed) = (tagged(whole), tagged(holed));
+            check(
+                &[
+                    (whole.clone(), whole, Same::Yes),
+                    (holed.clone(), holed, Same::Open),
+                ],
+                &Facts::default(),
+            );
+        }
+    }
+}
