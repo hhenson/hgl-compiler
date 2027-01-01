@@ -291,6 +291,7 @@ passing = [
     "conformance.runtime::a_pack_of_signals_left_empty",
     "conformance.runtime::a_parenthesized_block_is_a_hook_condition",
     "conformance.runtime::a_passive_publication_counts_on_an_independent_wake",
+    "conformance.runtime::a_price_check_distinguishes_silence_from_loss",
     "conformance.runtime::a_probe_reads_a_selected_producer_that_stayed_quiet",
     "conformance.runtime::a_read_before_a_field_assignment_keeps_its_connection",
     "conformance.runtime::a_reader_can_raise_the_published_error",
