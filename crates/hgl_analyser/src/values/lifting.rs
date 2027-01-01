@@ -730,6 +730,12 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     reports
 }
 
+/// Whether the first report tells the second one already at a call.
+type ToldAt = fn(&Diagnostic, &Diagnostic, Location) -> bool;
+
+/// Adds to a report the instances that the call at an index makes (GEN-7p).
+type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize) -> Diagnostic;
+
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
 /// in the body. ERR-9: `told_at` says whether an existing report tells a
@@ -740,10 +746,7 @@ pub(super) fn report_instance_checks(
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
-    (told_at, named): (
-        fn(&Diagnostic, &Diagnostic, Location) -> bool,
-        &dyn Fn(Diagnostic, usize) -> Diagnostic,
-    ),
+    (told_at, named): (ToldAt, NamesInstances<'_>),
 ) {
     for report in reports.as_slice() {
         if diagnostics.as_slice().contains(report)
