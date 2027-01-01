@@ -311,25 +311,33 @@ fn said(outcome: &CaseOutcome) -> &str {
     }
 }
 
-/// CTRL-5: `test` and `emit` lower under the limits that the command gives. The
-/// loop's two passes fit the default limit, and not a limit of one.
+/// CTRL-5: `test` and `emit` lower under the limits that the command gives. What follows
+/// the outer `if` is written in both of its branches. The default limit admits that one
+/// extra copy, and a limit of zero does not.
 #[test]
 fn the_commands_limits_reach_lowering() {
     let directory = scratch();
-    let source = "module m\n\
-        fn first(open: bool) -> i64 {\n    \
-            for item in 0..<2 { if open { return item } }\n    \
-            return -1\n\
-        }\n\
-        test picks { assert eval first([true]) == [0] }\n";
+    let source = "module m
+fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
+fn copied(ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = doubled(x)
+        if ended { return x }
+    } else { last = doubled(last) }
+    let twice = doubled(last)
+    return twice
+}
+test picks { assert eval copied([true], [1]) == [1] }
+";
     let mut checked = Checked::from_source(directory.path(), source);
-    let text = hgl_lower::reasons::PASS_EXPANSION_LIMIT.text;
+    let text = hgl_lower::reasons::CONTINUATION_LIMIT.text;
     let blocked = &checked.output.tests[0].blocked;
     assert!(blocked.is_none(), "{blocked:?}");
 
     // No case can run, so Cargo is not started.
     let results = directory.path().join("results.json");
-    checked.arguments.limits.lowering.returning_passes = 1;
+    checked.arguments.limits.lowering.returning_passes = 0;
     checked.arguments.results_json = Some(results.clone());
     let _ = HglRust.test(&checked.arguments, &Selection::default(), None);
     let rows: Vec<hgl_driver::case_results::CaseResult> =

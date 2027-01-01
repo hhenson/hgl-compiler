@@ -1396,6 +1396,50 @@ impl fmt::Display for Type {
     }
 }
 
+impl FunctionType {
+    /// The type as source writes it, such as `fn(x: i64) -> str`.
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
+        if self.value {
+            f.write_str("const ")?;
+        }
+        f.write_str("fn(")?;
+        let written = self
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+        for (index, parameter) in written.enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            match parameter {
+                FunctionParameter::Fixed { name, ty } => {
+                    if let Some(name) = name {
+                        write!(f, "{name}: ")?;
+                    }
+                    write!(f, "{}", ty.with_aliases(alias))?;
+                }
+                FunctionParameter::Declared(parameter) => parameter.fmt_with_aliases(f, alias)?,
+            }
+        }
+        if let Some(pack) = &self.named_pack {
+            if !self.parameters.is_empty() {
+                f.write_str(", ")?;
+            }
+            write!(f, "...{{{}}}", pack.name)?;
+        }
+        f.write_str(")")?;
+        if let Some(result) = &self.result {
+            let mode = if self.reference { "ref " } else { "" };
+            write!(f, " -> {mode}{}", result.with_aliases(alias))?;
+        }
+        Ok(())
+    }
+}
+
 impl Type {
     fn fmt_with_aliases<'a>(
         &'a self,
@@ -1500,44 +1544,7 @@ impl Type {
             Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
             Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
-            Type::Function(function) => {
-                if function.value {
-                    f.write_str("const ")?;
-                }
-                f.write_str("fn(")?;
-                let written = function
-                    .parameters
-                    .iter()
-                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
-                for (index, parameter) in written.enumerate() {
-                    if index != 0 {
-                        f.write_str(", ")?;
-                    }
-                    match parameter {
-                        FunctionParameter::Fixed { name, ty } => {
-                            if let Some(name) = name {
-                                write!(f, "{name}: ")?;
-                            }
-                            write!(f, "{}", ty.with_aliases(alias))?;
-                        }
-                        FunctionParameter::Declared(parameter) => {
-                            parameter.fmt_with_aliases(f, alias)?
-                        }
-                    }
-                }
-                if let Some(pack) = &function.named_pack {
-                    if !function.parameters.is_empty() {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "...{{{}}}", pack.name)?;
-                }
-                f.write_str(")")?;
-                if let Some(result) = &function.result {
-                    let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
-                }
-                Ok(())
-            }
+            Type::Function(function) => function.fmt_with_aliases(f, alias),
             Type::Nullable(inner) => match inner.as_ref() {
                 Type::Keyed(base, parts) => write!(
                     f,
