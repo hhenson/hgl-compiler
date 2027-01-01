@@ -477,10 +477,11 @@ test the_requested_size_selects_the_price_unit {
 }
 ```
 
-`moved_mean` counts in ticks for a pair and in currency units for any
-other batch. The generic `raised_mean` states `N != 2`, so the candidate
-that asks `N == 2` takes none of its batches ([GEN-7b][generics]). The
-literal `1` is then the `f64` of the other candidate ([GEN-5j][generics]).
+`moved_mean` counts in ticks for a pair, and in currency units for a
+nonempty batch of any other size. The generic `raised_mean` states
+`N != 0` and `N != 2`, so the candidate that asks `N == 2` takes none of
+its batches ([GEN-7b][generics]). The literal `1` is then the `f64` of the
+other candidate ([GEN-5j][generics]).
 
 ```hgl
 /** The mean of a batch, moved by ticks for a pair or by currency units. */
