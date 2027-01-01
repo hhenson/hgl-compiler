@@ -321,7 +321,7 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
     assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }
 
-/// EXPR-9, ERR-6. Repeated reads of a value parameter share a lookup index.
+/// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.
 #[test]
 fn a_dictionary_loop_reuses_positions() {
     let (text, said) = module(
@@ -337,9 +337,8 @@ const fn total(d: dict<i64, i64>) -> i64 {
     holds(
         &text,
         &[
-            "OnceCell",
-            ".get_or_init(",
-            ".get(&temp4)",
+            "::hgl_engine::collections::Entries<i64, i64>",
+            "::hgl_engine::collections::entry(temp3, &temp4).cloned()",
             "value.missing_key",
         ],
     );
@@ -382,7 +381,7 @@ const fn same(a: bool, b: bool) -> bool => a == b
 }
 
 /// CTRL-5, CTRL-10: a block that stands as a statement is a Rust block. It assigns a
-/// variable outside it, hides a name only inside it, and leaves the function.
+/// variable outside it, keeps its names to itself (UNIT-12), and leaves the function.
 #[test]
 fn a_block_of_a_value_function_is_written() {
     let (text, said) = module(
@@ -392,13 +391,16 @@ const fn nested(x: i64) -> i64 {
     {
         n = 7
         {
-            let x = 40
-            n = x
+            let y = 40
+            n = y
             if n > 50 { return 9 }
         }
-        n
     }
-    return x
+    {
+        let y = 2
+        n += y
+    }
+    return n
 }
 const fn leaves(x: i64) -> i64 {
     { return x }
@@ -409,8 +411,9 @@ const fn leaves(x: i64) -> i64 {
     holds(
         &text,
         &[
-            "    {\n        n = 7_i64;\n        {\n            let x: i64 = 40_i64;\n            n = x;\n",
+            "    {\n        n = 7_i64;\n        {\n            let y: i64 = 40_i64;\n            n = y;\n",
             "return Ok(9_i64);",
+            "    {\n        let y: i64 = 2_i64;\n",
             "    {\n        return Ok(x);\n    }\n",
         ],
     );

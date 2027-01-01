@@ -508,6 +508,13 @@ hgraph: partial
   #4161; CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
   `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- After a selected set or dictionary loses its value, a branch that makes its own
+  collection gives no removals. A dictionary containing windows keeps the branch's
+  own arrivals, including those of a fresh `map` child. In the restart cycle
+  its reader takes updates from the branch
+  terminal's input before the switch samples the windows (CTRL-13.5, CTRL-13.6,
+  `SelectedResult` in `control.cpp`, `restarted_dictionary` in `map_entries.cpp`, #5357).
+  Tests: `review.moved_collections`, `demo.mapped_windows`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
@@ -733,8 +740,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A loop over a pack or over the fields of a struct in a value function is a block for
-  each pass (#5305).
+- A loop over a pack or over the fields of a struct, in a value function or over an ordinary
+  struct in a hook, is a block for each pass, which binds the names of the loop (#5305).
 - Left: passes whose expressions or statements have unsupported forms.
 
 ## CTRL-17

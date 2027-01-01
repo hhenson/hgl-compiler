@@ -33,6 +33,26 @@ test each_field_is_valid_alone {
     assert eval passed_tile(tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [delta<Flat>(name: "a"), _, delta<Flat>(sides: 4)]
 }
 
+# TYPE-3, TYPE-14: a `Round` is a `Shape?` with no cast, as an argument and as a
+# graph's result. Its own field neither holds the reader back nor wakes it.
+fn first_name(shape: Shape?) -> str {
+    when valid(shape.name) { return shape.name }
+}
+
+fn early_name(round: Round) -> str => first_name(round)
+
+fn as_shape(round: Round) -> Shape? => round
+
+fn early_result(round: Round) -> str => first_name(as_shape(round))
+
+test a_child_is_given_before_it_is_whole {
+    let name_first = delta<Round>(name: "a")
+    let radius_only = delta<Round>(radius: 1.0)
+    assert eval early_name(round: [name_first, radius_only]) == ["a", _]
+    assert eval early_name(round: [radius_only, name_first]) == [_, "a"]
+    assert eval early_result(round: [name_first, radius_only]) == ["a", _]
+}
+
 fn told(flat: Flat?) -> str {
     when {
         if flat == null { return "none" }
@@ -156,4 +176,4 @@ test the_whole_value {
     assert raises("struct.unknown") { eval edge_declared(flat: [tile]) }
 }
 
-# eval-run: compiler, 4 tests: the nullable of a plain abstract struct held as its declared fields beside a null mark #5243
+# eval-run: compiler, 5 tests: the nullable of a plain abstract struct held as its declared fields beside a null mark #5243

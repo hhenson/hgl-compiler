@@ -231,16 +231,29 @@ const fn none(e: Nothing) -> i64 {
     for name in e { n = 0 }
     return n
 }
-const fn hidden(x: i64) -> i64 {
+const fn inner_names(x: i64) -> i64 {
     var n = x
     {
         n += 1
         {
-            let x = 40
-            n += x
+            let y = 40
+            n += y
         }
     }
-    return n * 100 + x
+    {
+        let y = 3
+        n = n * 10 + y
+    }
+    return n
+}
+fn hooked(p: Point) -> i64 {
+    when all_valid(p) {
+        var n = 0
+        for name, v in p {
+            if name == "y" { n += v * 10 } else { n += v }
+        }
+        return n
+    }
 }
 const fn leaves(x: i64) -> i64 {
     {
@@ -262,7 +275,8 @@ test blocks {
     assert until_y(Point(x: 1, y: 2)) == 2
     assert held(1) == 3
     assert none(Nothing()) == 3
-    assert hidden(1) == 4201
+    assert inner_names(1) == 423
+    assert eval hooked([Point(x: 1, y: 2)]) == [21]
     assert leaves(1) == 1
     assert leaves(0) == 2
     assert built("a") == "ab"

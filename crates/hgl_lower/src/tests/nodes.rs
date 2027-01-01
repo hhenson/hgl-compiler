@@ -462,7 +462,19 @@ const fn fields(p: Point) -> i64 {
     };
     let passes = planned_block(each).statements.iter();
     let passes = passes.filter(|pass| matches!(pass.kind, StatementKind::Typed(_)));
-    assert_eq!(passes.map(planned_block).count(), 2);
+    let passes: Vec<_> = passes.map(planned_block).collect();
+    assert_eq!(passes.len(), 2);
+    // CTRL-12. Each pass binds the name and the value of its field.
+    for pass in passes {
+        let [name, value, ..] = pass.statements.as_slice() else {
+            panic!("{pass:?}");
+        };
+        stay_typed(&[name, value]);
+        for binding in [name, value] {
+            let plan = binding.plan.as_deref();
+            assert!(matches!(plan, Some(StatementKind::Let { .. })), "{plan:?}");
+        }
+    }
 }
 
 /// EXPR-3, CTRL-6, TIME-6: a `switch` of a hook, and an assignment to a part of a

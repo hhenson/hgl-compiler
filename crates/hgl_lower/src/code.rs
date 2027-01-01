@@ -124,6 +124,7 @@ pub struct Statement {
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3), and
     /// of a value function also a block or another expression that stands as a
     /// statement (CTRL-10), as each pass of an unrolled loop does (CTRL-16).
+    /// Of a hook or a value function, the binding of a name of such a loop in its pass.
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
 }
