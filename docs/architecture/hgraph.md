@@ -380,8 +380,11 @@ kept, but the table is written anew, its case names sorted and its
 formatting normalised.
 A named reason no listed case reaches has no key there; for example
 `WIRE_WIDEN` is in `hgl_lower::reasons::WIRE` and its text is not
-a key. The catalogues of every named refusal are `hgl_lower::reasons` and
-`hgl_hgraph::emit::reasons`.
+a key. Each refusal is named: the catalogues are `hgl_lower::reasons` and
+`hgl_hgraph::emit::reasons`. `Refusal::report` there makes each report of the
+emitter from an entry of them and no free text, and the report carries the
+entry's name as `unsupported_reason`. `Emitter::refuse` and
+`Emitter::missing_reason` report one in the piece being written.
 
 **Adding a family**, as `nullables` adds `T?`:
 
@@ -1055,6 +1058,9 @@ cannot be read to its end fails the build, with what was read. Each line
 is kept as
 Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
+
+A failed build is reported by the first step that failed: its name, up to ten
+of its lines with `error:`, and then the first twenty of its other lines.
 
 The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.

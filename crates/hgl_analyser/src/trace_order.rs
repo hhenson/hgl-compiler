@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::expected_calls::evaluated_argument;
 use crate::hir::{Expr, ExprKind, Value, walk_statements};
-use crate::known_constants::Evaluated;
+use crate::known_constants::Outcome;
 use crate::types::{Scalar, TraceStyle, Type};
 use crate::{Program, codes, error};
 
@@ -59,12 +59,12 @@ fn instant(program: &Program, time: &Expr, key: Scalar) -> Option<i128> {
     if time.ty != Type::Scalar(key) {
         return None;
     }
-    let Evaluated::Value(value) = evaluated_argument(program, time) else {
+    let Outcome::Value(value) = evaluated_argument(program, time) else {
         return None;
     };
-    match value.kind {
-        ExprKind::Literal(Value::Duration(now)) => Some(i128::from(now)),
-        ExprKind::Literal(Value::Temporal(parts)) => crate::constant::instant(&parts),
+    match &value.kind {
+        ExprKind::Literal(Value::Duration(now)) => Some(i128::from(*now)),
+        ExprKind::Literal(Value::Temporal(parts)) => crate::constant::instant(parts),
         _ => None,
     }
 }

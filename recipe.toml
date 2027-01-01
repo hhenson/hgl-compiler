@@ -382,8 +382,6 @@ if git log -1 --format=%s | grep -q '^Batch: merge #'; then
 fi
 cases=
 if [ -f scripts/rust-cases-of-change ]; then cases=$(sh scripts/rust-cases-of-change); fi
-# MEASURE: remove these two lines. One selected module, which a build without a base never has.
-cases=$(echo crates/hgl_rust_driver/src/tests/generated/maps.rs | sh scripts/rust-cases-of-change -)
 if [ "$cases" = none ]; then exit 0; fi
 jobs=${CARGO_BUILD_JOBS:-1}
 cargo fetch --locked
@@ -407,14 +405,6 @@ if [ -n "$cases" ]; then
     grep ': test$' "$tests" | grep -vFf "$HGL_AI_BUILD_DIR/rust-cases" || true
 fi
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored $cases
-# MEASURE: remove these eight lines. Both times of the same cases, in a target folder of their own.
-rm -rf "$HGL_AI_BUILD_DIR/measure"
-for cache in without with; do
-    from=$(date +%s)
-    cargo test "$@" --target-dir "$HGL_AI_BUILD_DIR/measure" --no-run
-    CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" --target-dir "$HGL_AI_BUILD_DIR/measure" -- --ignored $cases
-    echo "MEASURE: $cases $cache a cache: $(($(date +%s) - from)) s"
-done
 '''
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
@@ -450,22 +440,14 @@ if [ ! -f scripts/compare-emit-with-base.sh ]; then
     echo "pr-compare-emit: not compared: the branch is from before #5510"
     exit 0
 fi
-# MEASURE: put one plain call of the script in place of these eight lines. The base is an earlier main.
-export HGL_AI_BASE_SHA=dec5eff6760b4b2b6020612d2b55ceea6d0b4d1c
-export CARGO_TARGET_DIR="$HGL_AI_BUILD_DIR/measure-emit"
-rm -rf "$CARGO_TARGET_DIR" "$HGL_AI_BUILD_DIR/compare-emit"
-for cache in without with; do
-    bash scripts/compare-emit-with-base.sh
-    echo "MEASURE: that was $cache a cache"
-done
+bash scripts/compare-emit-with-base.sh
 '''
 cargo_group = "pr-compare-emit"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 6144
 memcap_gb = 12
-# MEASURE: 25m again.
-time = "50m"
+time = "25m"
 parser = "lines"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
 

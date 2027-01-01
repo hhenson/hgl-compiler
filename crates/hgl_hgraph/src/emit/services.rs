@@ -205,7 +205,7 @@ impl<'a> Emitter<'a> {
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
             if let Some(at) = instance.pack_use {
-                self.unsupported(at, "a read of a pack as a whole");
+                self.refuse(at, &reasons::WHOLE_PACK_READ);
             } else {
                 let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.adaptor_graph(index, Some(instance));
@@ -226,7 +226,7 @@ impl<'a> Emitter<'a> {
         let at = program.modules[self.module].declarations[index].at;
         let id = body_id(self.module, index, instance);
         let Some(adaptor) = self.graphs.adaptor(id) else {
-            self.unsupported(at, "an adaptor with no body");
+            self.refuse(at, &reasons::ADAPTOR_BODY);
             return;
         };
         let suffix = instance.map(|instance| instance.suffix.as_str());

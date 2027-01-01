@@ -1501,7 +1501,7 @@ fn resolve_defaults<'a>(
                 Cow::Owned(arguments) => Some(arguments),
                 Cow::Borrowed(_) => None,
             };
-            let crate::known_constants::Evaluated::Value(value) =
+            let crate::known_constants::Outcome::Value(value) =
                 crate::expected_calls::evaluated_default(program, &expression, &resolve)
             else {
                 continue;
@@ -2380,7 +2380,7 @@ const fn by_chain() -> i64 => chained([1, 2, 3])
         )))));
         let set = ConstantValue::set(vec![ConstantValue::Int(1)], vec![at]);
         let expression = Expr::unsettled(program.constant(&set, &ty, at).unwrap(), ty.clone(), at);
-        let crate::known_constants::Evaluated::Value(read) =
+        let crate::known_constants::Outcome::Value(read) =
             crate::expected_calls::evaluated_argument(&program, &expression)
         else {
             panic!()
