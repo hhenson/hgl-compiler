@@ -70,7 +70,7 @@ passed
 test demo.map_forms::no_result
 eval 126
 ended
-eval 128
+eval 127
 broke numeric.division_by_zero
 passed
 test demo.map_forms::shared_parts
