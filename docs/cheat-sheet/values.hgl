@@ -1452,6 +1452,9 @@ test the_bid_is_used_only_when_omitted {
 
 operator priced<const rate: f64>(lots: f64) -> f64
 impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
+# GEN-6b. A candidate keeps the type of `rate`.
+# expect-error(operator, "impl.parameter")
+impl const fn priced<const rate: str>(lots: f64) -> f64 => lots
 
 operator scaled<const by: T, T>(x: T) -> T
 impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
