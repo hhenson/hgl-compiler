@@ -46,6 +46,22 @@ fn rows(price: f64) -> f64 {
     for i in 0..<2 { sum = sum + Row<i>(value: price).value }
     return sum
 }
+operator priced<const rate: i64>(x: f64) -> f64
+impl const fn priced<const rate: i64>(x: f64) -> f64 requires rate == 1 => x
+impl const fn priced<const rate: i64>(x: f64) -> f64 requires rate == 2 => x * 10.0
+fn sized(price: f64) -> f64 {
+    var sum = price
+    for i in 1..<3 {
+        let row: list<f64, i> = if i == 1 { [price] } else { [price, price * 2.0] }
+        sum = sum + row[i - 1]
+    }
+    return sum
+}
+fn priced_passes(price: f64) -> f64 {
+    var sum = price
+    for i in 1..<3 { sum = sum + priced<i>(price) }
+    return sum
+}
 
 test passes_run {
     assert eval total(price: [1.5, 2.0]) == [3.0, 4.0]
@@ -57,6 +73,8 @@ test passes_run {
     assert eval summed([1], [10], [100]) == [111]
     assert eval summed_from([1], [10], [100]) == [111]
     assert eval rows(price: [1.5]) == [4.5]
+    assert eval sized(price: [1.5]) == [6.0]
+    assert eval priced_passes(price: [1.5]) == [18.0]
 }
 "#;
 
