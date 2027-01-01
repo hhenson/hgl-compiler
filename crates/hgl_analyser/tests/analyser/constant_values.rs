@@ -4460,12 +4460,46 @@ fn a_field_fails_as_the_type_its_own_parameter_takes() {
         ("(7, (1 // 0) * 0.5)", &["6 constant.failure"][..]),
         ("(1 // 0, 0.5)", &["6 constant.failure"][..]),
         ("(7, 1 // 0)", &[][..]),
+        // CTRL-10: the arm that is taken is given the type of the place.
+        (
+            "if true { (7, (1 // 0) * 0.5) } else { (7, 0.5) }",
+            &["6 constant.failure"][..],
+        ),
+        (
+            "if false { (7, 0.5) } else if true { (7, (1 // 0) * 0.5) } else { (7, 0.5) }",
+            &["6 constant.failure"][..],
+        ),
+        (
+            "if 1 // 0 == 1 { (7, 0.5) } else { (7, 1.5) }",
+            &["6 constant.failure"][..],
+        ),
+        ("if true { (7, 1 // 0) } else { (7, 0.5) }", &[][..]),
+        ("if true { (7, 0.5) } else { (7, (1 // 0) * 0.5) }", &[][..]),
     ] {
         expect(
             &format!("{shared}const X: i64 = Hold(v: {given}, keep: 1).keep\n"),
             findings,
         );
     }
+}
+
+/// TYPE-4, UNIT-13: what a parent's parameters are given is read once for each
+/// parent, though each argument names what the next gives.
+#[test]
+fn a_chain_of_generic_parents_keeps_the_work_linear() {
+    let mut source = String::from("abstract struct P0<T, U> { id: i64 }\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "abstract struct P{i}<T, U>: P{prior}<list<T>, list<U>> {{ n{i}: i64 }}\n"
+        ));
+    }
+    let fields: String = (1..=24).map(|i| format!("n{i}: 1, ")).collect();
+    source.push_str(&format!(
+        "struct Last<T, U>: P24<T, U> {{\n    a: T\n    b: U\n}}\n\
+         const X: f64 = Last(id: 0, {fields}a: 1 // 0, b: 1.0).b\n"
+    ));
+    expect(&source, &["31 constant.failure"]);
 }
 
 /// GEN-8, ERR-9: a call that writes its generic arguments is followed, and

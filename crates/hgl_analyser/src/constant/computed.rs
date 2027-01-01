@@ -521,48 +521,12 @@ fn fails_within(
             .any(|(part, ty)| fails_within(part, ty.as_ref(), ty.is_none(), scope, waiting));
     }
     let at = parts::constructor(at);
-    if let Term::Select {
-        subject: None,
-        arms,
-    } = at.term()
-    {
-        let boolean = Type::Scalar(Scalar::Bool);
-        for arm in arms {
-            let guard = match &arm.test {
-                Match::Boolean(guard) => {
-                    let read = computed((at.owner, *guard), Some(&boolean), scope);
-                    let Ok(read) = read else { return false };
-                    if read.failed {
-                        return true;
-                    }
-                    read.value
-                }
-                _ => ConstantValue::Bool(true),
-            };
-            match guard {
-                ConstantValue::Bool(true) => {
-                    let taken = at.to(arm.body).own();
-                    let given = match taken.term() {
-                        // CTRL-1: an `else if` is the arm itself, in no block.
-                        Term::Select { subject: None, .. } => taken.used,
-                        Term::Region {
-                            steps,
-                            tail: Some(tail),
-                        } if steps.is_empty() => tail_expression(at, *tail),
-                        _ => return false,
-                    };
-                    return fails_within(at.to(given), expected, alone, scope, waiting);
-                }
-                ConstantValue::Bool(false) => {}
-                guard => {
-                    if symbolic(&guard) {
-                        waiting.push(guard);
-                    }
-                    return false;
-                }
-            }
-        }
-        return false;
+    if let Some(chosen) = chosen(at, scope, waiting) {
+        return match chosen {
+            Chosen::Fails => true,
+            Chosen::Arm(given) => fails_within(given, expected, alone, scope, waiting),
+            Chosen::Open => false,
+        };
     }
     if let Some(fields) = parts::constructed_fields(at, expected, scope) {
         return fields_fail(fields, alone, scope, waiting);
@@ -578,6 +542,67 @@ fn fails_within(
     alone
         && (parts::entries(at).into_iter().flatten())
             .any(|(entry, _)| fails_within(entry, None, true, scope, waiting))
+}
+
+/// What the guards of an `if` select.
+pub(super) enum Chosen<'b> {
+    /// A guard that is evaluated fails.
+    Fails,
+    /// This expression, the whole of the arm that is taken.
+    Arm(At<'b>),
+    /// It is not known here, or the arm has statements before its value.
+    Open,
+}
+
+/// What the `if` at `at` comes down to (CTRL-10), or `None` where `at` is
+/// none. A guard that waits for a generic value parameter is added to
+/// `waiting`.
+pub(super) fn chosen<'b>(
+    at: At<'b>,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> Option<Chosen<'b>> {
+    let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+    else {
+        return None;
+    };
+    let boolean = Type::Scalar(Scalar::Bool);
+    for arm in arms {
+        let guard = match &arm.test {
+            Match::Boolean(guard) => match computed((at.owner, *guard), Some(&boolean), scope) {
+                Ok(read) if read.failed => return Some(Chosen::Fails),
+                Ok(read) => read.value,
+                Err(_) => return Some(Chosen::Open),
+            },
+            _ => ConstantValue::Bool(true),
+        };
+        match guard {
+            ConstantValue::Bool(true) => {
+                let taken = at.to(arm.body).own();
+                let given = match taken.term() {
+                    // CTRL-1: an `else if` is the arm itself, in no block.
+                    Term::Select { subject: None, .. } => taken.used,
+                    Term::Region {
+                        steps,
+                        tail: Some(tail),
+                    } if steps.is_empty() => tail_expression(at, *tail),
+                    _ => return Some(Chosen::Open),
+                };
+                return Some(Chosen::Arm(at.to(given)));
+            }
+            ConstantValue::Bool(false) => {}
+            guard => {
+                if symbolic(&guard) {
+                    waiting.push(guard);
+                }
+                return Some(Chosen::Open);
+            }
+        }
+    }
+    Some(Chosen::Open)
 }
 
 /// Whether an operand that the operation `at` of two must evaluate fails.
@@ -731,9 +756,10 @@ fn open_fails(
     if takes_no_type(*at, scope) {
         return fails_within(*at, None, true, scope, waiting);
     }
-    // A choice between two of `tuple<T, f64>` is not taken apart here.
+    // `tuple<T, f64>` says what a part is. One that is not written here, as
+    // where an `if` is not decided, is not judged; a guard still can fail.
     if ty.any_part(&|part| *part == float, &|_| false) {
-        return false;
+        return matches!(chosen(*at, scope, waiting), Some(Chosen::Fails));
     }
     let may_be_float = places.iter().enumerate().any(|(other, (at, given))| {
         other != index

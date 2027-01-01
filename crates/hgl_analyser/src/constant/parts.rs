@@ -30,6 +30,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
+use super::computed::{Chosen, chosen};
 use super::{
     At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
     fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
@@ -1841,11 +1842,22 @@ pub(super) fn constructed_fields<'s>(
 }
 
 /// The type written at `place`, with what is given for the generic parameters
-/// in it. A parent's are what the struct below writes for them (TYPE-4).
+/// in it. A parent's are what the struct below writes for them (TYPE-4). Only
+/// those that the type names are read: each may name all of the next struct's,
+/// so that reading every one would double the work at each parent.
 fn applied_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
     let place = place.clone().resolved(scope);
     let ty = place_type(&place, scope)?;
+    let sized = ty.any_part(&|_| false, &|constant| symbolic(&constant.value));
+    let named = |one: &Supplied| match one.annotation {
+        Some(_) => sized,
+        None => ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if *at == one.at),
+            &|_| false,
+        ),
+    };
     let given: Vec<(Location, Argument)> = (place.given.iter())
+        .filter(|one| named(one))
         .filter_map(|one| {
             let given = match one.annotation {
                 Some(_) => one.argument(scope)?,
@@ -1860,7 +1872,8 @@ fn applied_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 
 /// Adds to `places` the expression `at`, given to a place of the type `ty`.
 /// Where a generic parameter leaves a part of that type open, and `at` writes
-/// the parts, each is added with its own type instead.
+/// the parts, itself or in the arm of an `if` that is taken, each is added with
+/// its own type instead.
 pub(super) fn typed_parts<'s>(
     at: At<'s>,
     ty: Type,
@@ -1869,6 +1882,10 @@ pub(super) fn typed_parts<'s>(
 ) {
     let at = constructor(at.to(walk::ungrouped(at.body, at.used)));
     let whole = super::unknown(super::non_null(&ty)) || !names_a_type(&ty);
+    // A guard that waits for an instance is met again where `at` is judged.
+    if !whole && let Some(Chosen::Arm(taken)) = chosen(at, scope, &mut Vec::new()) {
+        return typed_parts(taken, ty, scope, places);
+    }
     let inside = (!whole)
         .then(|| {
             elements(at, Some(&ty)).or_else(|| {

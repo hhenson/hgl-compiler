@@ -1,0 +1,60 @@
+# Brackets of a program's own type call its candidate of `getitem_` (GEN-19, condition 5; #1283).
+# eval-run: compiler, 6 tests: the call that brackets select reaches the SDK in value code, lifted, in a hook and in a settled instance
+module demo.bracket_candidates
+
+enum Side { buy, sell }
+struct Track { points: list<f64> }
+struct Spread {
+    bid: f64
+    ask: f64
+}
+
+impl const fn getitem_(container: Track, key: i64) -> f64 => container.points[key]
+impl const fn getitem_(container: Spread, key: Side) -> f64 =>
+    if key == Side.buy { container.bid } else { container.ask }
+
+const TRACK: Track = Track(points: [1.5, 2.5])
+const LAST: f64 = TRACK[-1]
+
+const fn first(track: Track) -> f64 => track[0]
+const fn last(tracks: list<Track>) -> f64 => tracks[0][-1]
+const fn sold(spread: Spread) -> f64 => spread[.sell]
+const fn head<T>(row: T) -> f64 requires T in {Track, list<f64>} => row[0]
+
+fn lifted(spread: atomic<Spread>, side: Side) -> f64 => spread[side]
+fn hook(spread: Spread) -> f64 {
+    when all_valid(spread) { return spread[.buy] }
+}
+
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn settled<T>(input: T, spread: atomic<Spread>) -> f64 {
+    let held = if predicate(input) { spread }
+    return held[.sell]
+}
+fn use_settled(input: i64, spread: atomic<Spread>) -> f64 => settled(input, spread)
+
+test value_code {
+    let track = Track(points: [1.5, 2.5])
+    assert first(track) == 1.5
+    assert first(track) == getitem_(track, 0)
+    assert last([track]) == 2.5
+    assert LAST == 2.5
+    assert sold(Spread(bid: 1.0, ask: 3.0)) == 3.0
+}
+test a_failing_read { assert raises("value.index_out_of_range") { let lost = first(Track(points: [])) } }
+test each_instance {
+    assert head(Track(points: [4.0])) == 4.0
+    assert head([5.0]) == 5.0
+}
+test a_lifted_read {
+    let spread = Spread(bid: 1.0, ask: 3.0)
+    assert eval lifted(spread: [spread, _], side: [Side.buy, Side.sell]) == [1.0, 3.0]
+}
+test a_read_in_a_hook {
+    assert eval hook(spread: [Spread(bid: 1.0, ask: 3.0)]) == [1.0]
+}
+test a_settled_read {
+    assert eval use_settled(input: [1], spread: [Spread(bid: 1.0, ask: 3.0)]) == [3.0]
+}
