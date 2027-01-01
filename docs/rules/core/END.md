@@ -33,7 +33,8 @@ hgraph: partial
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and
   lost it in the cycle (#5198). The child's own output says so, to a passive reader and through a parent made
-  of connections too (`hglrt::detail::lost_its_value`). Test: `demo.cancelled_parts`.
+  of connections too (`hglrt::detail::lost_its_value`). A sibling with no value, or with its first one in the
+  cycle, does not hide the loss (#5274). Tests: `demo.cancelled_parts`, `review.lost_children`.
 - Left: reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
@@ -112,7 +113,10 @@ hgraph: partial
   held a value before evaluation and ends without one (#2813, #2816, #2907).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
-  Tests: `list_endpoints_tests.cpp`.
+  Two fixed lists in one struct keep their records apart: a first value in one
+  does not hide the loss of the same position in the other (#5274).
+  Tests: `list_endpoints_tests.cpp`,
+  `review.lost_children::a_row_lost_beside_the_first_of_another_list`.
 - The wake check of TIME-3 and `modified` follow nested parts for a
   publication or loss, including inside dictionary entries and lists of
   dictionaries. An entry losing its last value wakes the dictionary reader

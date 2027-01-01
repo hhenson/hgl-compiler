@@ -64,9 +64,14 @@ class ListGrowth {
 
   private:
     void begin_cycle(hgraph::DateTime now);
+    /// By the address of the tracking record, as `vacant_` is. hgraph gives the
+    /// scalars, structs, tuples and fixed lists inside one output the `data()` of that
+    /// output, and each a tracking record of its own (END-3). The record stays where it
+    /// is for the cycle: hgraph keeps a dropped position or entry until the cycle ends.
     std::unordered_map<const void*, Positions> positions_;
     ListGrowth* previous_;
     hgraph::DateTime time_{hgraph::MIN_DT};
+    /// By `data()`: a growing list and a dictionary have storage of their own.
     std::unordered_map<const void*, bool> lists_;
     std::unordered_set<const void*> vacant_;
 };
