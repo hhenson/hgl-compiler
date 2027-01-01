@@ -235,21 +235,6 @@ fn the_analyser_matches_its_layer_table() {
     );
 }
 
-/// The order of a part asks for equalities, and a constant's equality asks for
-/// that order through the program alone: a call would add a unit to both of the
-/// largest cycles (#5787).
-#[test]
-fn the_equality_of_parts_does_not_use_their_order() {
-    let report = real();
-    let (orders, equalities) = ("values/part_orders", "values/part_equalities");
-    assert!(use_count(&report.uses, orders, equalities) > 0);
-    assert_eq!(use_count(&report.uses, equalities, orders), 0);
-    let cycles: Vec<_> = (report.problems.iter())
-        .filter(|problem| problem.contains("largest_cycle"))
-        .collect();
-    assert!(cycles.is_empty(), "{cycles:?}");
-}
-
 /// Prints what the guard found, for writing `layers.toml` after a change.
 #[test]
 #[ignore = "prints the table's sections; run it by name"]

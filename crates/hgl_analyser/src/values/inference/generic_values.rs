@@ -133,7 +133,7 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_generic_argument(&node, &ty);
-        if ty != Type::Unknown {
+        if !ty.is_untold() {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
@@ -226,7 +226,7 @@ impl<'a> Typer<'a> {
     /// GEN-13a, EXPR-5: fit written generic values after their places settle.
     pub(in crate::values) fn generic_values(
         &mut self,
-        callee: &TokenSite,
+        callee: &str,
         signature: &Signature,
         named: &[(usize, SourceUse)],
         packs: &[hir::TypePackArgument],
@@ -262,7 +262,7 @@ impl<'a> Typer<'a> {
                 .program
                 .is_field_name_argument(node.owner, node.used)
             {
-                let place = format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
+                let place = format!("`{}` of `{callee}`", generics[*index].name);
                 for ty in &patterns {
                     let expected = slot_type(ty, found);
                     if whole(&expected)
@@ -363,7 +363,7 @@ impl<'a> Typer<'a> {
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
         if !named.is_empty() {
             self.misforwarded_in(
-                &callee.text,
+                callee,
                 generics,
                 &known_arguments(generics, found, None),
                 named.iter().filter_map(|(slot, node)| {
@@ -571,7 +571,7 @@ impl<'a> Typer<'a> {
             value.clone(),
             // GEN-13b: an unmarked struct parameter has the type of
             // its argument. Its placeholder must not hide that type.
-            slot.filter(|ty| *ty != Type::Unknown)
+            slot.filter(|ty| !ty.is_untold())
                 .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
