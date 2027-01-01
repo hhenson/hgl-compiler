@@ -2325,8 +2325,8 @@ pub(in crate::values) fn answered_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        InstanceCallRejections, InstanceFaults, InstanceRoot, MakingCall, OtherRoutes,
-        RepeatedCall, ToldPaths, name_other_routes, names_calls, naming_instances,
+        InstanceCallRejections, InstanceFaults, InstanceRoot, MAKES_INSTANCE, MakingCall,
+        OtherRoutes, RepeatedCall, ToldPaths, name_other_routes, naming_instances,
         spread_arguments,
     };
     use crate::hir::TypePackArgument;
