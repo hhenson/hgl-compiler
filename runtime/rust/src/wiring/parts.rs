@@ -101,6 +101,7 @@ impl Wiring {
     /// TIME-3. The branch host records changed leaf offsets on later walks but
     /// leaves `cx.parts` unset, so `notify` wakes every leaf's reader list.
     /// `PartLeaf` filters those wakes before they reach this leaf's consumers.
+    /// The host of a `capture` sets it, so only the leaves that changed are woken.
     pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
         let leaf = self.node::<PartLeaf<T>>((), (part,));
         // TIME-2. It is no step of the program: its readers are one above the node that

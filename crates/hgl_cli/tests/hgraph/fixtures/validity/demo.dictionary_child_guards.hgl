@@ -1,6 +1,6 @@
 module demo.dictionary_child_guards
 
-# eval-run: compiler, 18 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
+# eval-run: compiler, 23 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
 # TIME-1, TYPE-9: a guard of one child below an entry admits a read of that child
 # alone. A sibling field, another position and another entry may have no value.
 
@@ -164,4 +164,59 @@ fn oldest(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d["a"
 fn oldest_after(d: dict<str, i64>) -> i64 => oldest(map(collect, d))
 test an_element_of_a_window_entry {
     assert eval oldest_after(d: [{"a": 5}, {"a": 6}]) == [5, 5]
+}
+
+# COLL-1 to COLL-3, COLL-6, SET-1, TIME-1: a question about the size, a key or the
+# keys of an input is answered as the value read whole answers it (#5348).
+fn asked_sizes(prices: dict<str, i64>, days: set<str>) -> i64 {
+    when { return len(prices) * 10 + len(days) }
+}
+fn asked_key(prices: dict<str, i64>, days: set<str>, key: str) -> bool {
+    when { return has(prices, key) && key in prices && has(days, key) && key in days }
+}
+fn asked_quotes(quotes: dict<str, Quote>) -> i64 {
+    when { return if has(quotes, "a") { len(quotes) } else { -1 } }
+}
+fn asked_price(price: i64) -> i64 {
+    inject out
+    when {
+        if price < 0 { invalidate(out) }
+        else { return price }
+    }
+}
+fn asked_held(prices: dict<str, i64>) -> i64 {
+    when { return len(prices) * 10 + len(keys(prices)) }
+}
+fn asked_cleared(prices: dict<str, i64>) -> i64 => asked_held(map(asked_price, prices))
+
+test asked_of_scalars {
+    assert eval asked_sizes(
+        prices: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"c": 3}, removed: {"a",})],
+        days: [{"a",}, _]
+    ) == [21, 21]
+    assert eval asked_key(prices: [{"a": 1, "b": 2}, _], days: [{"a",}, _], key: ["a", "b"]) == [true, false]
+}
+test asked_of_structs {
+    assert eval asked_quotes(quotes: [{"a": Quote(bid: 1, ask: 2), "b": Quote(bid: 3, ask: 4)}]) == [2]
+}
+# TYPE-11: an entry that is a list or a window is asked as a read of it whole asks it.
+fn asked_rows(rows: dict<str, list<i64>>) -> i64 {
+    when { return if has(rows, "a") { len(rows) } else { -1 } }
+}
+fn asked_windows(windows: dict<str, rolling_window<i64, 3, 1>>) -> i64 {
+    when { return if "a" in windows { len(windows) } else { -1 } }
+}
+fn asked_collected(prices: dict<str, i64>) -> i64 => asked_windows(map(collect, prices))
+test asked_of_lists {
+    assert eval asked_rows(rows: [{"a": [1, 2], "b": [3]}, {"b": [3]}]) == [2, -1]
+}
+test asked_of_windows {
+    assert eval asked_collected(prices: [{"a": 5, "b": 6}, {"a": 7, "b": 8}]) == [2, 2]
+}
+# A key whose entry has no value is no part of the value read whole.
+test asked_without_a_cleared_entry {
+    assert eval asked_cleared(prices: [
+        {"a": 100, "b": 101},
+        delta<dict<str, i64>>(updated: {"b": -1})
+    ]) == [22, 11]
 }

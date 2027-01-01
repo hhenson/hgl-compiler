@@ -25,8 +25,11 @@
 //!   dictionary and a growing list are one connection.
 //! * An assignment into a place rebinds the root to what it was with that
 //!   child replaced (EXPR-15).
-//! * The selector of a temporal `if`, of a `switch` and of a `map` leads to
-//!   all that its children give and send.
+//! * A temporal child is one node (TIME-2, SVC-39 item 6): all that the
+//!   outermost one takes, its selector and what a channel call in it sends
+//!   among them (SVC-40 item 6), leads to all that it gives and sends. What
+//!   follows a branch that returns is in the child too (CTRL-5). A flow names
+//!   the child that makes a step, for a report ([`Flow::through`]).
 //! * A channel call gives arrivals, which come from nothing here (SVC-25),
 //!   and nor do `status` and `error` of a channel.
 //!
@@ -63,7 +66,7 @@ mod shape;
 mod state;
 mod walk;
 
-pub use shape::{Certainty, Flow, Source};
+pub use shape::{Certainty, Child, Construct, Flow, Source};
 
 use generics::Generics;
 use shape::Shape;
@@ -92,19 +95,6 @@ pub struct ServiceCall {
     pub path: Option<String>,
     /// Where it is written.
     pub at: Location,
-}
-
-/// How a temporal child is judged: a branch of an `if` or a `switch` over
-/// a connection, a member of a `map` or a `reduce`, or a `capture`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Children {
-    /// Follow individual connections for the first cycle check.
-    Followed,
-    /// An outermost child is one vertex (TIME-2, SVC-23): all it
-    /// reads leads to all it gives and sends. A channel argument sent
-    /// beside the child counts for timing (SVC-40 item 6), without a
-    /// rank dependency through the child.
-    Whole,
 }
 
 /// What a graph does with services.
@@ -391,7 +381,6 @@ pub struct Flows<'a> {
     walks: usize,
     program: &'a Program,
     instances: &'a Instances,
-    children: Children,
     view: Option<View>,
     /// The calls met, by where each is written.
     calls: Numbered<Location, ServiceCall>,
@@ -415,15 +404,13 @@ pub struct Flows<'a> {
 }
 
 impl<'a> Flows<'a> {
-    /// Reads the graphs of `program`, with a temporal child as `children`
-    /// says.
-    pub fn new(program: &'a Program, instances: &'a Instances, children: Children) -> Flows<'a> {
+    /// Reads the graphs of `program`.
+    pub fn new(program: &'a Program, instances: &'a Instances) -> Flows<'a> {
         Flows {
             #[cfg(test)]
             walks: 0,
             program,
             instances,
-            children,
             view: None,
             calls: Numbered::default(),
             finished: HashMap::new(),
