@@ -11,12 +11,10 @@ use hgl_value_rules::tenors::Tenor;
 use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
 
-/// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
-/// one with a field that is not `Stored`.
+/// Writes a struct and its [`Stored`](crate::memory::Stored). Each field must be `Stored`.
 ///
 /// Generated code forbids `unsafe`, so it cannot write the `impl` itself.
-/// The compiler does not apply that lint to what another crate's macro
-/// writes.
+/// That lint does not apply to what another crate's macro writes.
 ///
 /// ```no_run,standalone_crate
 /// #![forbid(unsafe_code)]
