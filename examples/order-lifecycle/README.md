@@ -311,10 +311,13 @@ export fn case_to_review(const case: i64, event: atomic<Event>) -> i64 {
 
 ```hgl
 test a_cancelled_order_has_a_case_to_review {
-    assert eval case_to_review(case: 7, event: [
-        Event(action: .fill, quantity: 40),
-        Event(action: .cancel),
-    ]) == [_, 7]
+    assert eval case_to_review(
+        case: 7,
+        event: [
+            Event(action: .fill, quantity: 40),
+            Event(action: .cancel),
+        ],
+    ) == [_, 7]
 }
 ```
 
