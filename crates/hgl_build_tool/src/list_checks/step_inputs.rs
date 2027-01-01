@@ -605,17 +605,28 @@ fn the_native_reader_follows_external_modules_and_reads() {
     assert!(found.contains("extra/command.txt"));
     assert!(!found.contains("extra/other.txt"));
 
-    let library = r#"
-        fn contents() {
-            collect(&workspace().join("extra"));
-        }
-    "#;
     fs::create_dir(tree.0.join("extra/nested")).unwrap();
     fs::write(tree.0.join("extra/nested/input.txt"), "").unwrap();
-    fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
-    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra/nested");
-    assert!(found.contains("extra/nested/input.txt"));
-    assert!(!found.contains("extra/other.txt"));
+    for (body, reads_child) in [
+        (r#"collect(&workspace().join("extra"));"#, true),
+        (
+            r#"Command::new("sh").args(["-c", "find ./extra -type f -exec cat {} +"]);"#,
+            true,
+        ),
+        (r#"workspace().join("extra").is_dir();"#, false),
+        (r#"fs::metadata(workspace().join("extra"));"#, false),
+        (r#"workspace().join("extra");"#, false),
+    ] {
+        let library = format!("fn contents() {{ {body} }}");
+        fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
+        let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra/nested");
+        assert_eq!(
+            found.contains("extra/nested/input.txt"),
+            reads_child,
+            "{body}"
+        );
+        assert!(!found.contains("extra/other.txt"), "{body}");
+    }
 }
 
 #[test]
