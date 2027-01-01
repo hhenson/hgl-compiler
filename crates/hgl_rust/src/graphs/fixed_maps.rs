@@ -51,8 +51,16 @@ impl Writer<'_> {
         let (tab, inner) = (indent(1), indent(2));
         let mut before = String::from("{\n");
         let mut text = String::new();
-        let mut inputs = Vec::with_capacity(map.inputs.len());
-        for (slot, input) in map.inputs.iter().enumerate() {
+        let mut inputs = vec![String::new(); map.inputs.len()];
+        // EXPR-2: the arguments are taken in the order written, and the function has its own.
+        let mut order: Vec<_> = map.inputs.iter().enumerate().collect();
+        order.sort_by_key(|(_, input)| match input.source {
+            FixedSource::Split(written)
+            | FixedSource::Whole(written)
+            | FixedSource::Configured(written) => written,
+            FixedSource::Key | FixedSource::Captured(_) => usize::MAX,
+        });
+        for (slot, input) in order {
             let name = names::member(first + slot);
             let from = match &input.source {
                 FixedSource::Key => {
@@ -61,7 +69,7 @@ impl Writer<'_> {
                         text,
                         "{inner}let {name} = wiring.replay::<i64>(vec![(0, position as i64)]);"
                     );
-                    inputs.push(name);
+                    inputs[slot] = name;
                     continue;
                 }
                 FixedSource::Split(source)
@@ -118,7 +126,7 @@ impl Writer<'_> {
                     }
                     _ => false,
                 };
-            inputs.push(if clone { name + ".clone()" } else { name });
+            inputs[slot] = if clone { name + ".clone()" } else { name };
         }
         let left = match &map.gives {
             Some(ty) => format!("return {};", self.silent(ty, at)),

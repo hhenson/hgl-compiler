@@ -18,7 +18,7 @@
 //! Every call is written with a path, `crate::f` or `::other_crate::f`, so a
 //! local never hides the function (UNIT-12).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::Local;
@@ -286,6 +286,11 @@ pub(crate) struct Writer<'a> {
     captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// EXPR-2. The ordinary arguments that have a `let` before the producers of those after
+    /// them: its name, by the place of the operand in lowering's steps.
+    ahead: HashMap<*const Operand, String>,
+    /// How many such names there are.
+    ahead_count: usize,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -322,6 +327,8 @@ impl<'a> Writer<'a> {
             apart: None,
             captured: BTreeSet::new(),
             inputs: Vec::new(),
+            ahead: HashMap::new(),
+            ahead_count: 0,
             unknown_start: false,
             nodes: String::new(),
             node_count: 0,
@@ -509,10 +516,7 @@ impl<'a> Writer<'a> {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
             let ends = ends && index + 1 == statements.len();
-            for (step_index, step) in statement.steps.iter().enumerate() {
-                let ends = ends && step_index + 1 == statement.steps.len();
-                text.push_str(&self.step(step, statement.at, depth, ends));
-            }
+            text.push_str(&self.steps(&statement.steps, statement.at, depth, ends));
         }
         text
     }
@@ -871,6 +875,8 @@ impl<'a> Writer<'a> {
                 continue;
             }
             arguments[slot] = match &input.from {
+                // EXPR-2. It was taken before the producers of an argument after it.
+                Ok(from) if let Some(name) = self.taken_ahead(from) => name,
                 // UNIT-8, TYPE-14. The null of a setting, given or left out.
                 Ok(from)
                     if optional

@@ -709,6 +709,10 @@ impl<'a> Printer<'a> {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))
             }
+            Wired::Unsized { of, from, ty } => {
+                let of = self.result(line, of);
+                format!("unsized {of}: {} as {}", self.ty(from), self.ty(ty))
+            }
         }
     }
 
@@ -1283,7 +1287,9 @@ impl<'a> Printer<'a> {
             Operand::Temp { name } => format!("%{}", name.0),
             Operand::Input { index } => format!("in#{index}"),
             Operand::Value { value } => format!("value {}", self.ordinary(line, "value", value)),
-            Operand::Default { parameter, value } => {
+            Operand::Default {
+                parameter, value, ..
+            } => {
                 format!("default p{parameter} {}", line.payload("default", value))
             }
             Operand::Null {} => "null".to_string(),

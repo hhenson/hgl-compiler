@@ -10,7 +10,9 @@
 //! `docs/design/hgl-rust/PLAN.md` lowers every ordinary value to a `Value` of
 //! the node IR and takes this module away.
 
-use hgl_analyser::hir::{Argument, Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
+use hgl_analyser::hir::{
+    Argument, Expr, ExprKind, Form, LocalId, Node, Stmt, UnaryOperator, Value, walk_statement_nodes,
+};
 use hgl_analyser::{NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
@@ -603,6 +605,16 @@ pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
 }
 
 impl Operand {
+    /// EXPR-2. How many steps of its run come before this ordinary value in the order
+    /// written. `None` for any other operand.
+    pub fn after(&self) -> Option<usize> {
+        match self {
+            Operand::Value { value } => Some(value.after),
+            Operand::Default { after, .. } => Some(*after),
+            _ => None,
+        }
+    }
+
     /// ERR-5. The first read of this default that can raise.
     pub fn default_read(&self) -> Option<crate::code::DefaultRead> {
         match self {
@@ -632,18 +644,23 @@ impl Operand {
 
 impl crate::statement::Ordinary {
     /// FN-3. The value as value code of its own, which reads the ordinary `locals` of
-    /// the graph around it. `None` where a part of it wires.
+    /// the graph around it. `None` where a part of it wires or returns from that graph.
     pub fn lowered(
         &self,
         lowered: &crate::Lowered,
         locals: &[hgl_analyser::hir::Local],
     ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
-        if !self.inside.is_empty() {
+        let value = Stmt::Expr(self.value.clone());
+        let mut returns = false;
+        walk_statement_nodes(std::slice::from_ref(&value), &mut |node| {
+            returns |= matches!(node, Node::Statement(Stmt::Return { .. }));
+        });
+        if returns || !self.inside.is_empty() {
             return None;
         }
         let body = hgl_analyser::hir::Body {
             locals: locals.to_vec(),
-            statements: Vec::new(),
+            statements: vec![value],
         };
         Some(crate::code::isolated(lowered, &body, &self.value))
     }

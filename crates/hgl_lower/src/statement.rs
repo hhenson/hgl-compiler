@@ -77,7 +77,7 @@ impl Statement {
             && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
         {
             match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
+                Wired::View { of: Ok(of), .. } | Wired::Unsized { of: Ok(of), .. } => from = of,
                 what => return test(what),
             }
         }
@@ -141,6 +141,10 @@ pub struct Ordinary {
     pub value: Expr,
     /// What of it wires.
     pub inside: Vec<Inside>,
+    /// EXPR-2: how many steps of its run come before it in the order written. An argument
+    /// written after it can have producers of its own, which stand between it and the step
+    /// that takes it.
+    pub after: usize,
 }
 
 /// An `if` or a block of value code whose statements wire. A target that
@@ -336,6 +340,7 @@ pub(crate) fn ordinary(site: &Site, value: &Expr) -> Ordinary {
     Ordinary {
         value: value.clone(),
         inside: finder.found,
+        after: 0,
     }
 }
 

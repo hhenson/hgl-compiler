@@ -24,6 +24,7 @@ use super::structs::struct_of;
 use super::{CMP, scalar_type};
 use crate::collections::{Keyed, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
+use crate::nodes::ordinary_type;
 
 /// What is said of a `map` whose join is no literal (MAP-5). It is evaluated once as the graph
 /// is built, even where it changes nothing (EXPR-2), and that is not written.
@@ -193,10 +194,11 @@ fn takes(input: &Type, value: &Type) -> bool {
 }
 
 /// MAP-2, END-9. What all members share: any connection that a graph has, or an ordinary
-/// scalar. A new member samples what is held. `Err` names any other.
+/// value of any type that has a Rust form. A new member samples what is held. `Err` names
+/// any other.
 fn shared(program: &Program, ty: &Type, ordinary: bool) -> Result<(), String> {
     let written = if ordinary {
-        scalar_type(ty).is_some()
+        ordinary_type(program, ty).is_some()
     } else {
         carried(program, ty)
     };

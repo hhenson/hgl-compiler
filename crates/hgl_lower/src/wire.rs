@@ -90,6 +90,8 @@ pub enum Operand {
         parameter: usize,
         /// The checked default with this call's generic arguments in place (GEN-2).
         value: Box<DefaultExpr>,
+        /// EXPR-2: as [`Ordinary::after`].
+        after: usize,
     },
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
@@ -254,6 +256,19 @@ pub enum Wired {
         /// The producer or its refusal, checked after the view itself.
         of: Result<Operand, Unwritten>,
         /// The type through which it is observed.
+        ty: Type,
+    },
+    /// A fixed-size list given to a temporal parameter of an unsized one
+    /// (TYPE-10, GEN-5d): a growing list whose positions are its own, each
+    /// with its own validity and ticks (TIME-9).
+    #[non_exhaustive]
+    Unsized {
+        /// The fixed-size list's connection, or its refusal.
+        of: Result<Operand, Unwritten>,
+        /// What is given: `list<T, N>`, or a `?` of it.
+        from: Type,
+        /// What the parameter takes: `list<T>`, or a `?` of it, to which a
+        /// list that is no null is widened in this step too (TYPE-14).
         ty: Type,
     },
 }
@@ -701,7 +716,10 @@ impl<'a, 'p> Builder<'a, 'p> {
     /// The operand that is the ordinary value `value`.
     fn ordinary(&self, value: &Expr) -> Operand {
         Operand::Value {
-            value: Box::new(statement::ordinary(&self.here(), value)),
+            value: Box::new(Ordinary {
+                after: self.steps.len(),
+                ..statement::ordinary(&self.here(), value)
+            }),
         }
     }
 

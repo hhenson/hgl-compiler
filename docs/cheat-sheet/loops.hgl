@@ -46,6 +46,31 @@ fn total(base: i64, pair: list<i64, 2>) -> i64 {
     for price in pair { total = total + price }
     return total
 }
+# CTRL-15, CTRL-17: over ordinary values the passes are wired once, as the graph is built.
+fn with_sizes(base: i64, const sizes: list<i64>) -> i64 {
+    var total = base
+    for size in sizes { total = total + size }
+    return total
+}
+fn with_book(base: i64, const book: dict<str, i64>) -> i64 {
+    var total = base
+    for name, size in book { total = total + size }
+    return total
+}
+fn countdown(base: i64, const count: i64) -> i64 {
+    var left = count
+    var total = base
+    while left > 0 {
+        total = total + left
+        left -= 1
+    }
+    return total
+}
+test ordinary_loops_in_a_graph {
+    assert eval with_sizes([10, 20], [1, 2]) == [13, 23]
+    assert eval with_book([10], {"a": 1, "b": 2}) == [13]
+    assert eval countdown([10], 3) == [16]
+}
 # GEN-8c.3, EXPR-17 count a constant call.
 const fn sizes{n: i64 = 1}() -> list<i64> => [n, 2]
 fn shifted_sizes(offset: i64) -> list<i64, 2> => [for size in sizes{n: 3}(): size + offset]

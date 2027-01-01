@@ -57,8 +57,11 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
-- A graph call works out each ordinary argument in the order written, before the call, and
-  reads a `var` in its turn where another argument is worked out (#5310).
+- A graph call works out each ordinary argument in the order written, and reads a `var` in
+  its turn where another argument is worked out. One that is written before a connection is
+  worked out before what wires that: lowering says how many producers come before it
+  (`Ordinary::after`, #5310). Tested in `a_setting_comes_before_what_a_later_argument_wires`
+  and `a_map_takes_its_settings_as_written`.
 - Left: general HGL value function calls and passing places.
 
 ## EXPR-3

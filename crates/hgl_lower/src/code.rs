@@ -25,7 +25,7 @@ pub use format::{
     FormatOption, FormatPart,
 };
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
-pub(crate) use function::{locals, within_checks};
+pub(crate) use function::{locals, standing_alone, within_checks};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,

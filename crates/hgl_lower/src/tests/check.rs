@@ -626,6 +626,7 @@ fn an_ordinary_operand_that_holds_a_connection_fails() {
         value: Box::new(Ordinary {
             value: returned(body(&program, "m", "nested")).clone(),
             inside: Vec::new(),
+            after: 0,
         }),
     });
     assert_eq!(

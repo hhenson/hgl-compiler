@@ -1,6 +1,7 @@
 //! The ordinary code of a graph (FN-3): its statements, its settings, its loops, and an
 //! ordinary value as a connection.
 
+use super::hooks::blocked;
 use super::module;
 
 /// What the function `name` has in `text`.
@@ -249,4 +250,202 @@ fn typed(x: i64) -> i64 {
 ",
     );
     assert_eq!(said, ["3: an `if` in a graph", "7: the local type `any`"]);
+}
+
+/// EXPR-2, ERR-17: an ordinary argument is worked out before the producers of a connection that
+/// is written after it, and that of a call around before those of the call in it.
+#[test]
+fn a_setting_comes_before_what_a_later_argument_wires() {
+    let (text, said) = module(
+        "module m
+fn taken(const n: i64, x: i64) -> i64 => x
+fn one(x: i64, const n: i64) -> i64 => taken(n + 1, x + 7)
+fn two(x: i64, const n: i64) -> i64 => taken(n + 1, taken(n + 2, x + 7))
+fn after(x: i64, const n: i64) -> i64 => taken(x: x + 7, n: n + 1)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    in_order(
+        function(&text, "one"),
+        &[
+            "let ahead_0 = {",
+            "let temp0 = ",
+            "(wiring, ahead_0, temp0)",
+        ],
+    );
+    in_order(
+        function(&text, "two"),
+        &[
+            "let ahead_0 = {",
+            "1_i64",
+            "let ahead_1 = {",
+            "2_i64",
+            "let temp0 = ",
+            "(wiring, ahead_1, temp0)",
+            "(wiring, ahead_0, temp1)",
+        ],
+    );
+    in_order(
+        function(&text, "after"),
+        &[
+            "let temp0 = ",
+            "let default_arg_0 = {",
+            "default_arg_0, temp0)",
+        ],
+    );
+}
+
+/// EXPR-2, MAP-2, MAP-7: a `map` takes its arguments in the order written, whatever the order of
+/// the function's parameters. What it shares is the value at that place.
+#[test]
+fn a_map_takes_its_settings_as_written() {
+    let (text, said) = module(
+        "module m
+fn sided(x: i64, const left: i64, const right: i64) -> i64 => x
+fn fixed(xs: list<i64, 2>, const n: i64) -> list<i64, 2> =>
+    map(sided, xs, right: n + 1, left: n + 2)
+fn sized(x: i64, const sizes: list<i64>) -> i64 => x
+fn keyed(xs: dict<str, i64>) -> dict<str, i64> {
+    var sizes: list<i64> = [1]
+    let made = map(sized, xs, sizes: sizes)
+    sizes = [2]
+    return made
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    in_order(
+        function(&text, "fixed"),
+        &["let member2 = {", "let member1 = {", "member1, member2)"],
+    );
+    in_order(
+        function(&text, "keyed"),
+        &[
+            "let member1 = sizes.clone();",
+            "member1.clone())",
+            "sizes = ",
+        ],
+    );
+}
+
+/// CTRL-10: a block that is a setting has statements of its own.
+#[test]
+fn a_setting_can_be_a_block() {
+    let (text, said) = module(
+        "module m
+fn taken(x: i64, const n: i64) -> i64 => x
+fn calls(x: i64, const n: i64) -> i64 => taken(x, {
+    let twice = n * 2
+    twice + 1
+})
+",
+    );
+    assert_eq!(said, [""; 0]);
+    in_order(
+        function(&text, "calls"),
+        &[
+            "let default_arg_1 = {",
+            "let twice: i64 = ",
+            "default_arg_1)",
+        ],
+    );
+}
+
+/// The program that `a_graph_runs_its_ordinary_code_once` of `hgl_rust_driver` compiles and
+/// runs with Cargo has no form that is refused.
+#[test]
+fn the_program_that_cargo_runs_is_written_whole() {
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/graph_code.hgl");
+    let (_, said) = module(source);
+    assert_eq!(said, [""; 0]);
+}
+
+/// FN-3, CTRL-15, EXPR-2: each of core's cases that needs ordinary code in a graph is written
+/// whole, or names the next form that it needs. `core_cases_that_pass` of the driver runs those
+/// that are written.
+#[test]
+fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
+    macro_rules! core {
+        ($pack:literal: $($name:literal),*) => {
+            [$(($name, include_str!(concat!(
+                "../../../../spec/hgl_core/tests/", $pack, "/", $name
+            )))),*]
+        };
+    }
+    let mut found = blocked(&core![
+        "conformance/runtime":
+        "assignment_places.hgl",
+        "compound_assignment.hgl",
+        "comprehension_phases.hgl",
+        "control_flow.hgl",
+        "keyed_map_literals.hgl",
+        "logical_connections.hgl",
+        "nested_scalar_guards.hgl",
+        "range_loops.hgl",
+        "selection_in_composition.hgl",
+        "source_timing.hgl",
+        "struct_iteration.hgl",
+        "type_queries.hgl",
+        "unbounded_lists.hgl"
+    ]);
+    found.extend(blocked(&core![
+        "core_conformance":
+        "diagnostics.hgl",
+        "mapping.hgl",
+        "value_mapping.hgl"
+    ]));
+    let expected = [
+        ("a_graph_assigns_into_its_ordinary_value", None),
+        (
+            "a_graph_loop_over_an_ordinary_list_holds_its_snapshot",
+            None,
+        ),
+        ("all_present_guards", None),
+        (
+            "an_all_scalar_call_in_composition_selects_the_value_candidate",
+            None,
+        ),
+        ("an_inline_dictionary_is_given_whole", None),
+        (
+            "cold_graph_type_query",
+            Some("the hgl-rust target does not write the local type `Type` yet"),
+        ),
+        ("compound_add_in_a_graph_builds_an_ordinary_value", None),
+        ("constant_map_reads_a_missing_entry", None),
+        ("debug_print_distinguishes_a_written_default", None),
+        ("debug_print_is_silent_if_construction_fails", None),
+        ("debug_print_plain_during_wiring", None),
+        ("debug_print_sample_one_writes_the_start_line", None),
+        ("debug_print_sample_two_skips_the_start_line", None),
+        ("debug_print_sample_zero_fails_at_start_after_wiring", None),
+        ("debug_print_starts_after_construction", None),
+        ("debug_print_wires_before_child_selection", None),
+        ("debug_print_wires_once_and_prints_at_each_start", None),
+        ("fixed_list_constants_supply_connections", None),
+        ("fixed_list_constants_supply_graph_results", None),
+        ("generic_iterables_settle_after_selection", None),
+        ("instance_entries_settle_as_ordinary", None),
+        ("keyed_map_withdraws_a_pass_through_entry", None),
+        ("mixed_guards", None),
+        ("ordinary_growing_list_configuration", None),
+        ("ordinary_ranges_supply_configuration", None),
+        ("reads_after_guards_run", None),
+        ("reads_interleaved_run", None),
+        ("reads_mixed_run", None),
+        (
+            "scalar_symbols_still_short_circuit",
+            Some("the hgl-rust target does not write an `if` in a graph yet"),
+        ),
+        (
+            "source_finishes_after_field_traversal",
+            Some("the hgl-rust target does not write the type `Flags` of the setting yet"),
+        ),
+        ("value_loops_compose", None),
+        ("yield_payload_failure_precedes_target_validation", None),
+    ];
+    let made = expected.map(|(name, _)| {
+        let case = found.iter().find(|(test, _)| test == name);
+        (name, case.expect(name).1.as_deref())
+    });
+    assert_eq!(made, expected);
 }

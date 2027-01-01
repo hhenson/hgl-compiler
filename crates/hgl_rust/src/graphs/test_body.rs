@@ -251,9 +251,7 @@ impl Writer<'_> {
         let recorded = plan.record.as_ref().map(|record| &record.ty);
         match &plan.call {
             Ok(run) => {
-                for step in &run.steps {
-                    wired.push_str(&self.step(step, plan.at, depth + 1, false));
-                }
+                wired.push_str(&self.steps(&run.steps, plan.at, depth + 1, false));
                 // CEVAL-1: the result is recorded. A target with none is a
                 // sink (TST-8).
                 if let Some(ty) = recorded {
@@ -446,6 +444,14 @@ impl Writer<'_> {
                 let ty = self.setting_type(ty, at);
                 let from = self.operand(value, at);
                 let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
+                name
+            }
+            // EXPR-2, FN-15. A later part can change a `var` of the test.
+            Given::Held { value, .. } if matches!(value.simple(), Some(Simple::Local(local)) if self.vars[local]) =>
+            {
+                let name = names::input(self.inputs.len());
+                let from = self.operand(value, at);
+                let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
                 name
             }
             Given::Held { value, .. } => self.operand(value, at),

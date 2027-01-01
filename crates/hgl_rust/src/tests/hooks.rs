@@ -132,7 +132,7 @@ fn spread(quote: Quote) -> i64
 }
 
 /// What the target does not write of each test of `files`, by the name of the test.
-fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+pub(super) fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
     // Some of core's runs fail admission on purpose, so what lowering says is left.
     let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
     let tests = output.tests.into_iter();

@@ -481,17 +481,12 @@ pub(crate) fn isolated(
     body: &Body,
     expr: &Expr,
 ) -> (Vec<crate::nodes::Local>, Value) {
-    let copies = Copies::of(lowered.program, body);
     let pending = Pending::default();
-    let values = Values::settled(
-        lowered.program,
-        body,
-        &lowered.instances,
-        &lowered.operations,
-        &copies,
-        &pending,
-    );
-    (super::locals(body), values.value(expr))
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let value = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.values().value(expr)
+    });
+    (super::locals(body), value)
 }
 
 /// FN-3, EXPR-3. The statements of `body`, of a graph, as value code of its own, with the
@@ -500,28 +495,12 @@ pub(crate) fn isolated_statements(
     lowered: &crate::Lowered,
     body: &Body,
 ) -> (Vec<crate::nodes::Local>, super::Block) {
-    let copies = Copies::of(lowered.program, body);
     let pending = Pending::default();
-    let plans = crate::optimise::Optimisations::of(body);
-    // They are of no function: every local is the graph's, and none is a parameter.
-    let signature = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    let lower = super::Lower {
-        program: lowered.program,
-        signature: &signature,
-        body,
-        returns: super::Returns::Gives,
-        copies: &copies,
-        optimisations: Some(&plans),
-        selected_empty: false,
-        reads: &[],
-        calls: Calls::of(&lowered.instances, &lowered.operations, &copies, &pending),
-    };
-    (super::locals(body), lower.block(&body.statements))
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let block = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.block(&body.statements)
+    });
+    (super::locals(body), block)
 }
 
 /// TYPE-10: where `parameter` is an unsized list, or a nullable of one

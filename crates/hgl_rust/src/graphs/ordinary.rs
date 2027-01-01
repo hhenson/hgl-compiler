@@ -20,11 +20,13 @@ use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Block, StatementKind, Value};
 use hgl_lower::nodes::Local;
-use hgl_lower::simple::{Simple, scalar_literal};
+use hgl_lower::selection::Step;
+use hgl_lower::simple::{Simple, enum_member, scalar_literal};
 use hgl_lower::statement::{Evaluate, Ordinary};
-use hgl_lower::wire::{Input, Operand};
+use hgl_lower::wire::{Call, Input, MapOperand, MapSource, Operand, Wired};
 
 use super::{RAISING_DEFAULT, Writer, indent};
+use crate::names;
 use crate::nodes;
 
 /// Allows what the writer of value code has more of than Rust needs.
@@ -154,9 +156,75 @@ impl Writer<'_> {
         }
     }
 
+    /// EXPR-2, ERR-17. The Rust of `steps`, one run. An ordinary argument that is written
+    /// before another is worked out before the producers of that, which are steps of their
+    /// own: `f(n // m, g(x))` gives `n // m` its `let`, and then wires `g`.
+    pub(super) fn steps(
+        &mut self,
+        steps: &[Step],
+        at: Location,
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        let mut ahead: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .flat_map(|(index, step)| {
+                let arguments = arguments(step).into_iter();
+                arguments.filter_map(move |(from, ty)| Some((from.after()?, index, from, ty)))
+            })
+            .filter(|(after, index, ..)| after < index)
+            .collect();
+        // Of two calls at one place the later step is the one around, whose argument is first.
+        // The sort keeps the order of the arguments of one call.
+        ahead.sort_by_key(|(after, index, ..)| (*after, std::cmp::Reverse(*index)));
+        let mut ahead = ahead.into_iter().peekable();
+        let mut text = String::new();
+        for (index, step) in steps.iter().enumerate() {
+            while let Some((_, _, from, ty)) = ahead.next_if(|(after, ..)| *after == index) {
+                if let Some(value) = self.early(from, ty) {
+                    let name = names::ahead(self.ahead_count);
+                    self.ahead_count += 1;
+                    let _ = writeln!(text, "{}let {name} = {value};", indent(depth));
+                    self.ahead.insert(std::ptr::from_ref(from), name);
+                }
+            }
+            let ends = ends && index + 1 == steps.len();
+            text.push_str(&self.step(step, at, depth, ends));
+        }
+        text
+    }
+
+    /// The ordinary argument `from` of the type `ty`, where what comes after it can show
+    /// whether it was taken: it can fail or have an effect, or it is a `var`. `None` for
+    /// any other.
+    fn early(&mut self, from: &Operand, ty: Option<&Type>) -> Option<String> {
+        let expression = match from {
+            Operand::Value { value, .. } => &value.value,
+            Operand::Default { value, .. } => &value.value,
+            _ => return None,
+        };
+        let changes = matches!(from.simple(), Some(Simple::Local(local)) if self.vars[local]);
+        let plain = from.simple().is_some()
+            || from.fitted_literal().is_some()
+            || scalar_literal(expression).is_some()
+            || enum_member(expression).is_some();
+        if plain && !changes {
+            return None;
+        }
+        let ty = ty.unwrap_or(&expression.ty);
+        self.ordinary(from, ty)
+    }
+
+    /// The name of `from`, where [`steps`](Self::steps) took it ahead.
+    pub(super) fn taken_ahead(&self, from: &Operand) -> Option<String> {
+        self.ahead.get(&std::ptr::from_ref(from)).cloned()
+    }
+
     /// What a `let` takes of `operand`, a connection or an ordinary value of the type `ty`.
     pub(super) fn bound(&mut self, operand: &Operand, ty: &Type, at: Location) -> String {
-        self.built(operand, Some(ty))
+        self.taken_ahead(operand)
+            .or_else(|| self.built(operand, Some(ty)))
             .unwrap_or_else(|| self.operand(operand, at))
     }
 
@@ -222,6 +290,9 @@ impl Writer<'_> {
         inputs: &[Input],
         before: &mut String,
     ) -> Option<String> {
+        if let Some(name) = self.taken_ahead(from) {
+            return Some(name);
+        }
         let value = match self.built(from, ty) {
             Some(value) => value,
             None if self.changeable(from, inputs) => self.value(from.simple(), written_at(from)?),
@@ -231,6 +302,54 @@ impl Writer<'_> {
         let _ = write!(before, "let {name} = {value}; ");
         Some(name)
     }
+}
+
+/// EXPR-2. The ordinary arguments and the connections that `step` takes of the graph around it,
+/// in the order in which they are evaluated, each with the type of its parameter where that is
+/// known. None of a step that takes no ordinary argument, or has it alone.
+fn arguments(step: &Step) -> Vec<(&Operand, Option<&Type>)> {
+    match step {
+        Step::Wire(wire) => match &wire.what {
+            Wired::Call { call, .. } => of_call(call),
+            Wired::Lifted { lifted, .. } => of_call(&lifted.call),
+            Wired::Capture { capture, .. } => {
+                let option = capture.restart.iter().map(|option| (option, None));
+                let inputs = capture.inputs.iter();
+                let inputs =
+                    inputs.filter_map(|input| Some((input.from.as_ref().ok()?, Some(&input.ty))));
+                option.chain(inputs).collect()
+            }
+            _ => Vec::new(),
+        },
+        Step::KeyedMap(map) => map
+            .operands()
+            .into_iter()
+            .filter_map(|operand| {
+                let MapOperand::Input(slot) = operand else {
+                    return None;
+                };
+                let input = &map.inputs[slot];
+                let from = match &input.source {
+                    MapSource::Configured(from) => &from.binding.from,
+                    MapSource::Captured(from) => from,
+                    _ => return None,
+                };
+                Some((from.as_ref().ok()?, Some(&input.ty)))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The same of a call.
+fn of_call(call: &Call) -> Vec<(&Operand, Option<&Type>)> {
+    let order = call.evaluation_order().into_iter();
+    order
+        .filter_map(|(_, input)| {
+            let ty = input.constant.as_ref().map(|(ty, _)| ty);
+            Some((input.from.as_ref().ok()?, ty))
+        })
+        .collect()
 }
 
 /// Where the ordinary value `from` is written.
