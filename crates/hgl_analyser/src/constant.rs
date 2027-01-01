@@ -515,6 +515,33 @@ impl Typed {
         self
     }
 
+    /// TYPE-3, OPS-14: [`Typed::keeping_alias`] for an operand of a comparison,
+    /// and for each part of a tuple or a list written there: the types they are
+    /// declared with select what compares them.
+    fn keeping_aliases(mut self) -> Self {
+        fn mark(value: &mut ConstantValue, read: &Typed) {
+            match value {
+                ConstantValue::Named { alias, .. } => {
+                    if let Some(written) = read.alias {
+                        *alias = Some(Box::new(written));
+                    }
+                }
+                ConstantValue::Tuple(values) | ConstantValue::List(values)
+                    if values.len() == read.parts.len() =>
+                {
+                    for (value, part) in values.iter_mut().zip(&read.parts) {
+                        mark(value, part);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut value = std::mem::replace(&mut self.value, ConstantValue::Unevaluated);
+        mark(&mut value, &self);
+        self.value = value;
+        self
+    }
+
     fn scalar(value: ConstantValue, scalar: Scalar) -> Typed {
         Typed::of(value, Some(Type::Scalar(scalar)))
     }
@@ -3828,6 +3855,10 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
         );
+    if compares {
+        left = left.keeping_aliases();
+        right = right.keeping_aliases();
+    }
     // OPS-12: a program may declare a candidate for two such types. Where this
     // reader cannot tell that it is selected, the typing pass may.
     let types = (left.ty.clone(), right.ty.clone());

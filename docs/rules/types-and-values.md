@@ -630,10 +630,11 @@ analyser: partial
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
 - Left: A temporal candidate over `list<T>` does not take a fixed-size
-  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  connection until Core's reduction candidates allow it (#2995, hgl_core#748).
   An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
-  (#1046). A live
+  (#1046). A fixed-size constant that a call gives to a node's or a graph's
+  `list<T>` input is refused, where a default is taken (#5406). A live
   local list extent can pass source checking (#929).
 
 lowering: partial
@@ -658,8 +659,10 @@ hgraph: partial
   For a nullable fixed list in a value call, only a present payload is copied,
   including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
-- Left: a fixed-size connection given to an unsized input of a node or a graph
-  is reported even when the input is nullable (`WIRE_FIXED_LIST`, #1045, #2587).
+- A fixed-size connection given to an unsized input of a node or a graph is the growing list of its positions (`wire::Wired::Unsized`,
+  `hglrt::unsized_list`), each with its own validity and ticks, so a whole read needs
+  `valid` only (FN-3, TIME-1). A nullable one keeps its null (TYPE-14). Tested in
+  `fixed_lists`, `nullable_collections` and `probe.fixed_list_parameters` (#1045, #2587).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
@@ -674,7 +677,8 @@ hgl-rust: partial
   its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
   `map` splits and gives one.
 - Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
+  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result.
 
 ## TYPE-11
 

@@ -229,4 +229,31 @@ test receiver_reflects_the_original_prefix {
     assert reflect_all(reflected_input) == 51
     assert reflect_through(reflected_input) == 51
 }
-# eval-run: compiler, 19 tests: baseline 2026-12-06
+
+# FN-17e (#5297). A function parameter of the caller is an entry of the pack.
+const fn both(f: const fn(i64) -> i64, g: const fn(i64) -> i64, x: i64) -> i64 =>
+    f(x) * 100 + g(x)
+const fn add_two(x: i64) -> i64 => x + 2
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+const fn give_first(f: const fn(i64) -> i64) -> i64 => picked(both, f, add_two, 1)
+const fn give_second(f: const fn(i64) -> i64) -> i64 => picked(both, add_two, f, 1)
+
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn mapped(members: list<i64, 2>, f: fn(i64) -> i64) -> list<i64, 2> => map(applied, members, f)
+fn raised(members: list<i64, 2>) -> list<i64, 2> => mapped(members, fn(x) => x + 1)
+
+test function_parameters_are_given_on {
+    assert give_first(fn(x) => x * 5) == 503
+    assert give_second(fn(x) => x * 5) == 305
+    assert eval raised(members: [[1, 2], [3, 4]]) == [[2, 3], [4, 5]]
+}
+
+# GEN-6d, GEN-31 (#5297). Only the result names `Bs`. The input resolves `As`.
+operator labelled_row<...As, ...Bs>(row: tuple<...As>) -> tuple<...As, ...Bs>
+    requires tuple<...Bs> == tuple<str>
+impl const fn labelled_row(row: tuple<i64>) -> tuple<i64, str> => (row[0], "lot")
+
+test a_result_only_pack_takes_the_candidates_types {
+    assert labelled_row((3,)) == (3, "lot")
+}
+# eval-run: compiler, 21 tests: baseline 2026-12-06
