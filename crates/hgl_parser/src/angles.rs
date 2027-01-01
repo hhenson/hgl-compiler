@@ -633,11 +633,9 @@ fn first_run(
     let mut sources = hgl_source::SourceMap::new();
     let file = sources.add("angles.hgl", text).unwrap();
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = crate::parse(
+    let parsed = crate::parse_file(
         &sources,
         file,
-        &tokens,
         crate::Entry::Statements,
         Limits::default(),
         &mut diagnostics,

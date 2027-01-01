@@ -1,11 +1,11 @@
 //! Stage 2 of the compiler: parsing.
 //!
 //! ```text
-//! (lexer) --> tokens --[parse]--> syntax tree --> (analyser, formatter)
+//! (lexer) --> tokens --[parse_file]--> syntax tree --> (analyser, formatter)
 //! ```
 //!
-//! [`parse`] turns the lexer's tokens into a syntax tree under the grammar
-//! of the specification's language chapters. The tree is *lossless*: every
+//! [`parse_file`] runs the lexer on a source file and turns its tokens into a
+//! syntax tree under the grammar of the specification's language chapters. The tree is *lossless*: every
 //! token is in it, whitespace and comments included, so its text is the
 //! source text. The formatter works from the tree alone, and the analyser
 //! reads spans from it.
@@ -77,7 +77,6 @@ mod tree;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Severity};
-use hgl_lexer::Token;
 use hgl_source::{FileId, SourceMap};
 
 pub use grammar::allows_last_comma;
@@ -178,41 +177,39 @@ pub enum Entry {
     Statements,
 }
 
-/// Parses the tokens of one file.
+/// Reads one file: lexes it, checks the values of its literals and parses it.
 ///
-/// `tokens` are the tokens [`hgl_lexer::lex`] gave for `file`, all of
-/// them. Every problem found is reported to `diagnostics`; a tree comes
-/// back whatever the tokens are.
+/// This is the one way from source text to a tree, so every reader of a file
+/// refuses the same text. Every problem found is reported to `diagnostics`;
+/// a tree comes back whatever the text is.
 ///
 /// `limits` bounds the nesting read and the depth of the tree;
 /// [`Limits::default`] is the usual choice. With the default limits any
 /// thread's stack is enough. With raised ones the caller provides a stack
 /// of [`Limits::stack_size`] bytes.
-pub fn parse(
+pub fn parse_file(
     sources: &SourceMap,
     file: FileId,
-    tokens: &[Token],
     entry: Entry,
     limits: Limits,
     diagnostics: &mut Diagnostics,
 ) -> Parse {
-    let aliases = HashSet::new();
-    parse_among(sources, file, tokens, entry, limits, aliases, diagnostics)
+    parse_among(sources, file, entry, limits, HashSet::new(), diagnostics)
 }
 
-/// As [`parse`], for source that stands inside a file whose import aliases
-/// are `aliases`: in brackets they tell `alias::name` from a slice
+/// As [`parse_file`], for source that stands inside a file whose import
+/// aliases are `aliases`: in brackets they tell `alias::name` from a slice
 /// (EXPR-35).
 fn parse_among(
     sources: &SourceMap,
     file: FileId,
-    tokens: &[Token],
     entry: Entry,
     limits: Limits,
     aliases: HashSet<String>,
     diagnostics: &mut Diagnostics,
 ) -> Parse {
-    let input = input::Input::new(sources.file(file), tokens);
+    let tokens = hgl_lexer::lex(sources, file, diagnostics);
+    let input = input::Input::new(sources.file(file), &tokens);
     let mut parser = parser::Parser::new(&input, file, limits.nesting, aliases);
     match entry {
         Entry::SourceFile => parser.source_file(),

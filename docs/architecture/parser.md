@@ -1,5 +1,8 @@
 # Parser
 
+`hgl_parser::parse_file` is the one way from source text to a tree: it lexes the
+file, with the checks of its literals, and parses the tokens.
+
 The recursive descent parser has one hand-written function per production,
 named after it. Parsing is total (any token list gives a `rowan` tree) and
 lossless (its text is the source text, whitespace and comments included).

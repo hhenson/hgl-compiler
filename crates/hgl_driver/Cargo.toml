@@ -14,7 +14,6 @@ nightly = []
 [dependencies]
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
-hgl_lexer.workspace = true
 hgl_lower.workspace = true
 hgl_parser.workspace = true
 hgl_runner.workspace = true
