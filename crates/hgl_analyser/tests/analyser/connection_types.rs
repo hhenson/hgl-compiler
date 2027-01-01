@@ -592,3 +592,83 @@ fn made(x: i64) -> result<i64, error> => success(x)
 "#,
     );
 }
+
+// PROBE-BEGIN
+fn probe(declarations: &str, given: &str, result: &str, body: &str) {
+    let source = format!(
+        "operator pick<T>(items: T) -> {given}\n\
+         impl const fn pick(items: list<i64>) -> {given} => 1\n\
+         impl fn pick(items: list<f64>) -> {given} {{ when valid(items) {{ return 1 }} }}\n\
+         {declarations}\n\
+         fn read_of<T>() -> {result} requires pick(list<T>) -> {given} {{\n\
+         let items: list<T> = []\n let picked = pick(items)\n {body}\n}}\n\
+         fn ordinary() -> {result} => read_of<i64>()\n\
+         fn temporal() -> {result} => read_of<f64>()\n"
+    );
+    let found = module(&source).summary().join(",");
+    panic!(
+        "{}",
+        found
+            .replace("m.hgl:", "")
+            .replace("operator/operator.", "")
+            .replace("GEN-", "G")
+    );
+}
+const CROSS: &str = "operator price<A, B, O>(a: A, b: B) -> O\n\
+    impl const fn price(a: i64, b: i64?) -> i64 => a\n\
+    impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)";
+#[test]
+fn a() {
+    probe(
+        "operator keep<A>(r: A) -> i64\nimpl const fn keep(r: result<i64, error>) -> i64 => 1",
+        "i64",
+        "i64",
+        "return keep(picked)",
+    );
+}
+#[test]
+fn b() {
+    probe(
+        "operator price<A>(r: A) -> i64\nimpl const fn price(r: i64) -> i64 => r",
+        "i64",
+        "result<i64, error>",
+        "return price(picked)",
+    );
+}
+#[test]
+fn c() {
+    probe(
+        "operator cost<A>(r: A) -> i64\nimpl const fn cost(r: i64) -> i64 => 1\nimpl const fn cost(r: result<i64?, error>) -> i64 => 2",
+        "i64?",
+        "i64",
+        "return cost(picked)",
+    );
+}
+#[test]
+fn d() {
+    probe(
+        CROSS,
+        "i64",
+        "result<i64, error>",
+        "return price(picked, picked)",
+    );
+}
+#[test]
+fn e() {
+    let found = module(&format!(
+        "{CROSS}\nfn wired(x: i64) -> result<i64, error> => price(x, x)\n"
+    ))
+    .summary()
+    .join(",");
+    panic!("{}", found.replace("m.hgl:", ""));
+}
+#[test]
+fn f() {
+    let found = module(&format!(
+        "{CROSS}\nfn plain() -> result<i64, error> {{\n let x: i64 = 1\n return price(x, x)\n}}\n"
+    ))
+    .summary()
+    .join(",");
+    panic!("{}", found.replace("m.hgl:", ""));
+}
+// PROBE-END

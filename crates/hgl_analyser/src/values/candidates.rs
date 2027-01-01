@@ -52,7 +52,9 @@ use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
 mod core_comparison;
 mod listed;
-pub(super) use listed::written_bindings;
+pub(super) use listed::{
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+};
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
