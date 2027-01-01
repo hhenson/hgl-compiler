@@ -175,6 +175,32 @@ test arrivals {{ assert eval maybe([4, null, _, 5]) == [4, null, _, 5] }}
     }
 }
 
+/// TST-4, TST-16, TYPE-14. Two recordings of a window of a nullable are compared, each kept
+/// by a `let` or one an `eval` of the statement.
+#[test]
+fn two_recordings_of_nullable_arrivals_are_compared() {
+    let (text, said) = module(
+        "module m
+fn maybe(x: i64?) -> rolling_window<i64?, 3, 1> { when { return x } }
+test arrivals {
+    let seen = eval maybe([4, null, 5])
+    let again = eval maybe([4, null, 6])
+    assert seen != again
+    assert seen == eval maybe([4, null, 5])
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "let seen = test.keep::<::std::option::Option<i64>>(",
+        "let again = test.keep::<::std::option::Option<i64>>(",
+        "seen.compare(&again, true)?;",
+        "seen.compare(&_right, false)?;",
+    ] {
+        assert!(text.contains(part), "no `{part}` in\n{text}");
+    }
+}
+
 /// TIME-7, TYPE-11. A window passed on gives its arrival, and no list is read. The
 /// result of a duration without `out` is the scalar node beside the engine's own.
 #[test]
