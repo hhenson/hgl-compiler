@@ -16,6 +16,9 @@
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
+//! | A `dispatch` that chooses as the program runs, and takes or gives one beside its selector | `::hglrt::GivenBranches<S>` over the number of the implementation (`dispatch`) |
+//! | The result of a `dispatch` that gives one | `::hglrt::declared_result(wiring_, result)` of each implementation's, which has the struct declared alone |
+//! | `capture(f, shape)`, `reduce(f, shapes, seed)`, of a `Shape` or a `Shape?` | `::hglrt::given_capture<...>`, `::hglrt::given_list_reduce<...>`: each connection crosses as samples of the struct it was given, those of a `Shape?` beside its null mark |
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
 use hgl_analyser::{DeclarationKind, Detail, EndpointShapes, NamedKind, Type};
@@ -234,6 +237,12 @@ impl Emitter<'_> {
         let ty = ty.omission_removed();
         matches!(ty, Type::Nullable(inner) if self.plain_abstract(inner))
             .then(|| Type::Atomic(Box::new(ty.clone())))
+    }
+
+    /// True where a connection of `ty` takes its struct through a capture or a
+    /// fold: a plain abstract struct, or the nullable of one (TIME-9a.1).
+    pub(super) fn crosses_given(&self, ty: &Type) -> bool {
+        self.plain_abstract(ty) || self.whole_nullable(ty).is_some()
     }
 
     /// The connection that a node which reads `atomic<Shape?>` is wired to, for
