@@ -92,6 +92,10 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A graph over a live `Offer`, an abstract struct with a nullable struct
+  field. It tests which kind of offer it is given, and a node reads the
+  quote, which can be withdrawn ([TIME-9a][temporal],
+  [EXPR-34][expressions], [TYPE-14][types]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -760,6 +764,28 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+A node can withdraw the sizes again. A `null` assigned to the field leaves it
+out, so it has no value while the feed is stale. Once the feed is live again,
+the node publishes the list it still holds, though no new one has arrived
+([TIME-7][temporal]):
+
+```hgl
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+```
+
 Without the outer `?`, the feed must supply the levels field. The first
 bid arrives before any levels. The second arrives with a valid report of
 unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
@@ -845,6 +871,43 @@ test offers_match_across_venues {
     let first = FirmOffer(quote: Quote(venue: "north", price: price))
     let second = FirmOffer(quote: Quote(venue: "south", price: price))
     assert matching_offers(first, second)
+}
+```
+
+A live offer is a connection, and its quote ticks on its own. A graph that
+takes any `Offer` keeps the struct it is given, so `tradable` tells a firm
+offer from an indicative one as the graph is built ([TIME-9a][temporal],
+[EXPR-34][expressions]). `offer_venue` reads the quote that both kinds
+have. The empty delta of a `Quote?` withdraws the quote
+([TYPE-16][types]), and the screen then shows a dash.
+
+```hgl
+struct IndicativeOffer : Offer {}
+
+/** Whether an order can be sent against an offer: only a firm one takes it. */
+fn tradable(offer: Offer) -> bool => offer is FirmOffer
+
+/** The venue to show for a quote, or a dash once the quote is withdrawn. */
+fn shown_venue(quote: Quote?) -> str {
+    when modified(quote) {
+        if quote == null { return "-" }
+        if valid(quote.venue) { return quote.venue }
+    }
+}
+
+/** The venue to show for an offer of either kind. */
+fn offer_venue(offer: Offer) -> str => shown_venue(offer.quote)
+
+fn firm_tradable(offer: FirmOffer) -> bool => tradable(offer)
+fn indicative_tradable(offer: IndicativeOffer) -> bool => tradable(offer)
+fn firm_venue(offer: FirmOffer) -> str => offer_venue(offer)
+
+test a_live_offer_keeps_its_kind_and_its_quote {
+    let quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+    let firm = FirmOffer(quote: quote)
+    assert eval firm_tradable(offer: [firm]) == [true]
+    assert eval indicative_tradable(offer: [IndicativeOffer(quote: quote)]) == [false]
+    assert eval firm_venue(offer: [firm, delta<FirmOffer>(quote: delta<Quote?>())]) == ["north", "-"]
 }
 ```
 

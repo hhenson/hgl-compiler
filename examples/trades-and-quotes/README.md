@@ -30,6 +30,8 @@ kinds that are safe as keys.
   ([TYPE-9][types], [TIME-9][temporal]).
 - A plain `VenueQuote` connection given where a `VenueQuote?` is expected
   ([TYPE-14][types]).
+- A field of an optional quote replaced in a graph, `next.bid = own`, which a
+  null does not stop ([GEN-21c][generics], [GEN-21g][generics]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
@@ -171,6 +173,28 @@ test a_steady_quote_is_taken_as_an_optional_one {
     let quote = VenueQuote(bid: 99.5, ask: 100.5)
     let moved = delta<VenueQuote>(ask: 100.75)
     assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
+}
+```
+
+The desk can put its own bid into a venue's quote. The assignment reads no
+quote, so a venue that stops quoting fails nothing. The ask goes and the
+desk's bid stays. Until the desk has a bid, the quote stays null
+([GEN-21c][generics], [GEN-21g][generics]).
+
+```hgl
+/** The quote of a venue with the desk's own bid in place of the venue's. */
+fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
+    var next = quote
+    next.bid = own
+    return next
+}
+
+# GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
+test an_own_bid_outlives_the_venue_quote {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    assert eval with_own_bid(own: [99.75], quote: [quote, null]) ==
+        [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
 }
 ```
 

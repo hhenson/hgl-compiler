@@ -1,0 +1,49 @@
+module demo.map_after_loss
+
+# eval-run: compiler, 4 tests: a branch starts a map over an invalid dictionary #5361
+# END-4, CTRL-13: sample validity and modification on every pulse.
+fn wr(k: i64, x: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if x == -2 { invalidate(out) } else { out[k] = x }
+    }
+}
+
+fn same(x: i64) -> i64 => x
+
+fn vm(d: dict<i64, i64>, n: i64) -> tuple<bool, bool> {
+    when valid([]) && valid(n) { return (valid(d), modified(d)) }
+}
+
+fn watch(k: i64, x: i64, c: bool, n: i64) -> tuple<bool, bool> {
+    let d = wr(k, x)
+    return vm(if c { map(same, d) }, n)
+}
+
+test after_loss {
+    assert eval watch([1, 1, 1, 2], [5, -2, _, 7], [false, _, true], [0, 1, 2, 3]) ==
+        [(false, false), (false, false), (false, false), (true, true)]
+}
+
+test on_same {
+    assert eval watch([1, 1, 1, 2], [5, -2, _, 7], [false, true], [0, 1, 2, 3]) ==
+        [(false, false), (false, false), (false, false), (true, true)]
+}
+
+test never {
+    assert eval watch([1, 1, 1, 2], [_, _, _, 7], [false, _, true], [0, 1, 2, 3]) ==
+        [(false, false), (false, false), (false, false), (true, true)]
+}
+
+# END-4, CTRL-13, MAP-5: the right split alone wakes the map at cycle 3.
+fn plus(x: i64, y: i64) -> i64 { when { return x + y } }
+
+fn left(k: i64, x: i64, c: bool, right: dict<i64, i64>, n: i64) -> tuple<bool, bool> {
+    let d = wr(k, x)
+    return vm(if c { map{join: .left}(plus, d, right) }, n)
+}
+
+test right_only_before_left_returns {
+    assert eval left([1], [5, -2, _, _, 7], [false, _, true], [_, _, _, {1: 3}], [0, 1, 2, 3, 4]) ==
+        [(false, false), (false, false), (false, false), (false, false), (true, true)]
+}

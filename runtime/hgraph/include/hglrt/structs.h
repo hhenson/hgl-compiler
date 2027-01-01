@@ -295,12 +295,6 @@ bool asked_valid(const E& view) {
     return nullable_schema<schema_of<E>>::value || fn_valid(view);
 }
 
-/// Whether the child endpoint `view` can be read whole: a struct or a tuple
-/// whose every part can, a nullable always (null where it is not valid), and
-/// any other as its own form reads it whole (`whole`).
-template <class E>
-bool readable(const E& view);
-
 /// The whole value of the child endpoint `view`, which can be read so.
 template <class E>
 auto value_of(const E& view);
@@ -1068,6 +1062,38 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
+/// `out.tags = value` of a field `V?` whose `?` says only that it may be left out
+/// (TYPE-5, TYPE-14). Its child has the form of V, so `give` gets what a `value`
+/// that is not null holds, or the delta that `value` is, and a null, which is no
+/// value of the child, runs `withdraw` instead (TIME-7).
+template <class V, class Give, class Withdraw>
+void give_or_withdraw(const V& value, Give&& give, Withdraw&& withdraw) {
+    if constexpr (std::is_same_v<V, std::nullopt_t>) {
+        withdraw();
+    } else if constexpr (detail::is_optional<V>::value || detail::is_recursive<V>::value) {
+        if (value.has_value()) {
+            give(*value);
+        } else {
+            withdraw();
+        }
+    } else {
+        give(value);
+    }
+}
+
+/// The part of `root` at `path`, a field left out by a null, loses its value as
+/// one that `invalidate` names does. `root` is `out` or an entry of a dictionary
+/// in it, which an evaluation that holds its writes reaches by `within`.
+template <class O>
+void withdraw_part(const O& root, std::initializer_list<i64> path,
+                   std::source_location where = std::source_location::current()) {
+    if constexpr (requires { root.within([](const auto&) {}); }) {
+        root.within([&](const auto& part) { invalidate_part(part, path, where); }, where);
+    } else {
+        invalidate_part(root, path, where);
+    }
+}
+
 /// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
 /// this cycle, and does nothing where it received none. No value is read. For an
 /// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is
@@ -1566,8 +1592,11 @@ bool readable(const E& view) {
         return !fn_valid(view) || endpoint_read<S>::is_null(view) || readable(held_view(view));
     } else if constexpr (nullable_schema<S>::value) {
         return true;
-    } else {
+    } else if constexpr (requires { view.staged_whole(); }) {
+        // TIME-7: the writes that the evaluation holds say what it is.
         return read_whole(view).has_value();
+    } else {
+        return whole<S>::can_read(view);
     }
 }
 
@@ -2540,25 +2569,34 @@ template <class V, class D>
 struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {};
 
 namespace hglrt::detail {
-/// The name of `parted`'s bundle: the struct's own in hgraph. A generic struct
-/// applied to an atomic shares its ordinary bundle, and has other forms.
+/// The name of `parted`'s bundle: the struct's own in hgraph, in a namespace
+/// apart. A generic struct applied to an atomic shares its ordinary bundle, and
+/// has other forms.
 template <class T>
 struct parted_name {
-    static std::string of() { return "hgl.parted." + std::string{hgraph::scalar_descriptor<T>::value_meta()->name()}; }
+    static constexpr std::string_view suffix{};
 };
 template <class V, class D>
 struct parted_name<applied<V, D>> {
-    static std::string of() { return parted_name<V>::of() + ".applied"; }
+    static constexpr std::string_view suffix{".applied"};
 };
 } // namespace hglrt::detail
 
-template <class T, class... F>
-struct hgraph::value_schema_descriptor<hglrt::parted<T, F...>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return (ts_field_descriptor<F>::is_concrete() && ...); }
+/// TYPE-3, TIME-9a: it inherits from the bundles of its parents' connections, and
+/// is abstract where its struct is, as the ordinary bundle does and is.
+template <class T, class Parents, class... F>
+struct hgraph::value_schema_descriptor<hglrt::parted<T, Parents, F...>> {
+    using parents = static_schema_detail::held_nominal_parents<Parents>;
+    [[nodiscard]] static constexpr bool is_concrete() noexcept {
+        return parents::is_concrete() && (ts_field_descriptor<F>::is_concrete() && ...);
+    }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        const ValueTypeMetaData* own = scalar_descriptor<T>::value_meta();
         return TypeRegistry::instance().bundle(
-            hglrt::detail::parted_name<T>::of(),
-            {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...});
+            "hgl.parted." + std::string{own->bundle_namespace()},
+            std::string{own->bundle_local_name()} + std::string{hglrt::detail::parted_name<T>::suffix},
+            {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...},
+            parents::meta(), own->is_abstract_bundle());
     }
 };
 
