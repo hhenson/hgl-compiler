@@ -402,6 +402,24 @@ test the_requested_size_selects_the_price_unit {
     assert trio == [1.0, 1.0, 1.0]
 }
 
+/** The mean of a batch, moved by ticks for a pair or by currency units. */
+operator moved_mean<Batch, Step>(prices: Batch, step: Step) -> f64
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, ticks: i64) -> f64 requires N == 2 =>
+    batch_total(prices) / 2.0 + convert<f64>(ticks) * 0.125
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, amount: f64) -> f64 requires N != 0 =>
+    mean(prices) + amount
+
+/** GEN-5j, GEN-7b. No pair comes here, so 1 is a currency unit. */
+const fn raised_mean<const N: i64>(prices: list<f64, N>) -> f64 requires N != 0 && N != 2 =>
+    moved_mean(prices, 1)
+
+test a_batch_that_is_no_pair_moves_by_currency_units {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert moved_mean(pair, 1) == 3.625
+    assert raised_mean(trio) == 4.0
+}
+
 /** MAP-2, MAP-7, FN-1. Apply the same configuration to each reading. */
 fn correct_reading(reading: i64, const correction: i64) -> i64 => reading + correction
 
