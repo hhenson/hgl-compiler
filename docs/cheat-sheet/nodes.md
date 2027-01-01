@@ -61,7 +61,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `tick: signal` | Only that it ticked; any connection fits. Works on hgraph and hgl-rust | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added. Works in a handler on hgraph and hgl-rust | `print_` | [OUT-1][out], [OUT-2][out] |
 | `when {`<br>`{ let fee = price + 1`<br>`write(format("fee {}\n", fee), .err) }`<br>`return price }` | A block as a statement of a handler. Its names end with it and the value of its last line is dropped. Works on hgraph and hgl-rust | none | [CTRL-5][ctrl], [FN-7][fn] |
-| `keys(book)` | The keys of a dictionary as a `set`. It ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
+| `keys(book)` | The keys of a dictionary as a `set`. In a node, a held quote with a missing price makes the read fail with `value.unset_read`. The set ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [TIME-1][time], [END-10][end] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
