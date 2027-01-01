@@ -73,6 +73,17 @@ fn price_age(price: f64, trigger: bool) -> duration {
     }
 }
 
+# FN-15: a var endpoint is an output, which set_price may write.
+native const fn set_price<T>(var target: endpoint<T>, value: T)
+fn held_price(price: f64) -> f64 {
+    inject out
+    when {
+        set_price(out, price)
+        # expect-error(name, "binding.immutable")
+        set_price(price, 1.0)
+    }
+}
+
 # TIME-9: age borrows one field of out.
 struct AgedBid {
     bid: f64

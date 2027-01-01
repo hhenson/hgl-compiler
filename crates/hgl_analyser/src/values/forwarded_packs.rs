@@ -1,8 +1,10 @@
 //! The calls of a body that forward a pack (FN-19): which of them wait for
 //! an instance, and what they pass to it. `pack_entries` expands the spreads
 //! into entries; `arguments` and `operators` place them. What a callee requires
-//! of a call that waits is judged by [`pending_requires`].
+//! of a call that waits is judged by [`pending_requires`], and what the
+//! candidates of an operator ask of its functions by [`pending_operators`].
 
+mod pending_operators;
 mod pending_requires;
 mod witnesses;
 
@@ -914,7 +916,7 @@ impl crate::Program {
         signature: &crate::Signature,
         arguments: &[crate::hir::Argument],
     ) -> Vec<PackInput> {
-        let mut counts = vec![0; signature.parameters.len()];
+        let types = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
         let bindings: Vec<_> = signature
             .generics
             .iter()
@@ -939,18 +941,9 @@ impl crate::Program {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
-                let index = &mut counts[parameter];
-                let expected = super::unification::type_pack(declared, &signature.generics)
-                    .and_then(|generic| {
-                        callee
-                            .type_packs()
-                            .iter()
-                            .find(|pack| pack.parameter == generic)
-                    })
-                    .and_then(|pack| pack.types.get(*index))
+                let expected = types[position]
                     .cloned()
                     .unwrap_or_else(|| substitute_within(&declared.ty, &bindings));
-                *index += 1;
                 let unresolved = expected.any_part(
                     &|part| {
                         matches!(

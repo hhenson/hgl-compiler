@@ -135,11 +135,12 @@ impl<'a> Typer<'a> {
             said: reading.wanted.said,
             callback: None,
         };
+        let places = packs::keyed_places(tried.signature, &type_packs, &tried.given, &tried.bound);
         answer.ruled_out |= self.fits_call(
             (tried.module, tried.candidate, tried.signature, &signature),
             (reading.operator, reading.public),
             &type_packs,
-            (&tried.given, &tried.bound, &wanted),
+            (&tried.given, &places, &wanted),
             (reading.widening, reading.converting(), false),
             reading.options.lacking,
         ) == Ok(false);
@@ -294,7 +295,7 @@ pub(super) fn bind_listed<'t>(
 /// GEN-2b.1, GEN-8: what the generic arguments that the call writes make of a
 /// candidate's own, told by the types that the operator and the candidate
 /// give one place. Each is read as a key, so that it keeps the parts written.
-fn written_bindings(
+pub(in crate::values) fn written_bindings(
     program: &Program,
     signature: &Signature,
     declaration: &Declaration,

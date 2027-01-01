@@ -185,6 +185,18 @@ test a_struct {
     assert add_(order, {lots: 2}).lots == 5
 }
 
+# GEN-2b, TYPE-5: `order` gives the braces their type, and the candidate types `[]`.
+operator fills<T, R, U>(f: const fn(T) -> bool, row: tuple<T, R, U>, prices: T, order: R) -> bool
+impl const fn fills<T>(f: const fn(T) -> bool, row: tuple<T, Order, list<str>>, prices: T, order: Order) -> bool
+    requires T == list<f64, 2> => f(prices) && row[1].lots == 3
+
+const fn filled(prices: list<f64, 2>, order: Order) -> bool =>
+    fills(fn(a) => true, ([1, 2], {lots: 3}, []), prices, order)
+
+test braces_in_a_mixed_tuple {
+    assert filled([1.5, 2.5], Order(lots: 1))
+}
+
 const GREETING: bytes = convert<bytes>("hello")
 
 fn single_block(const data: bytes) -> bool {
@@ -1166,6 +1178,21 @@ fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
 }
 fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
 
+# GEN-1c, ERR-2: the last field widens what stands in the tag too.
+struct ShapeCheck<T> {
+    first: T
+    checked: result<T, error>
+    last: T
+}
+const fn shape_check(disc: Round) -> ShapeCheck<Shape> {
+    let check = ShapeCheck(first: disc, checked: ok(disc), last: any_shape())
+    return check
+}
+
+test a_tagged_shape_is_widened {
+    assert is_ok(shape_check(Round(area: 3.0, radius: 1.0)).checked)
+}
+
 struct Tagged<T> : Shape { tag: T }
 fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
     let later = if picks_shape(input) { any_shape() }
@@ -1293,6 +1320,30 @@ fn last_radius(a: Round, b: Round) -> f64 {
     return radius(reduce(take_shape, row, seed))
 }
 
+# TIME-9a, TYPE-9: a `Shape?` keeps its struct through a capture and a fold, and into a dispatch.
+const fn optional_radius(shape: Shape?) -> f64 {
+    if shape is Round { return shape.radius }
+    return 0.0
+}
+fn pass_optional(shape: Shape?) -> Shape? => shape
+fn captured_optional(shape: Shape?) -> f64 => optional_radius(capture(pass_optional, shape).value)
+fn captured_round(circle: Round) -> f64 => captured_optional(circle as Shape)
+
+fn take_optional(total: Shape?, item: Shape?) -> Shape? => item
+fn last_optional(a: Round, b: Round) -> f64 {
+    let row: list<Shape?> = [a as Shape, b as Shape]
+    let nothing: Shape? = null
+    return optional_radius(reduce<Shape?, Shape?, list<Shape?>>(take_optional, row, nothing))
+}
+
+abstract struct Job { id: str }
+struct Paint : Job {}
+struct Cut : Job {}
+dispatch job_size(what: atomic<Job>, shape: Shape?) -> f64
+impl fn job_size(what: atomic<Paint>, shape: Shape?) -> f64 => 2.0 * optional_radius(shape)
+impl fn job_size(what: atomic<Cut>, shape: Shape?) -> f64 => optional_radius(shape)
+fn round_job(what: atomic<Job>, circle: Round) -> f64 => job_size(what, circle as Shape)
+
 # IDX-7, FN-11: a moving write extends a list of plain shapes.
 const fn sum_radii(row: list<Shape>) -> f64 => held_radius(row[0]) + held_radius(row[1])
 fn extended_radius(i: i64, a: Round, b: Round) -> f64 {
@@ -1350,6 +1401,9 @@ test the_struct_a_graph_is_given {
     assert eval first_radius(side: [true], again: [true, false, true], i: [0], a: [circle], b: [dot]) == [1.0, 2.0, 1.0]
     assert eval extended_radius(i: [1], a: [circle], b: [dot]) == [3.0]
     assert eval last_radius(a: [circle], b: [dot]) == [1.0]
+    assert eval captured_round(circle: [circle]) == [2.0]
+    assert eval last_optional(a: [circle], b: [dot]) == [1.0]
+    assert eval round_job(what: [Cut(id: "a")], circle: [circle]) == [2.0]
     assert eval fixed_sample(sample: ShapeSample(label: "a", shape: circle)) == [2.0]
     assert eval lifted_radius(circle: [circle]) == [2.0]
     assert eval cast_parent(circle: [circle]) == [true]
@@ -1720,3 +1774,31 @@ const fn account_before(a: Account, b: Account) -> bool => a < b
 
 # expect-error(operator, "operator.unordered")
 const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool => a < b
+
+# GEN-2d, GEN-8: a call computes the size that the bare type has.
+struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
+const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
+
+# TYPE-9, UNIT-13: a part behind an atomic is a constant too.
+struct LegBook { legs: list<atomic<Order>> }
+const BOOK: LegBook = LegBook(legs: [Order(lots: 4)])
+
+# NUM-1, GEN-8: the two counts stay whole numbers beside the weight.
+const fn weight_is<const by: f64>() -> f64 => by
+const fn weighted_lots<const wide: bool, const weight: f64>() -> f64 =>
+    weight_is<(weight * (if wide { BOOK.legs[0].lots } else { RUNGS }))>()
+
+# OPS-2, UNIT-13: the fields of the two constants say what the flag is.
+struct LotSize { size: i64 }
+struct SameLots<const same: bool> { v: i64 }
+const ROUND_LOT: LotSize = LotSize(size: 100)
+const ODD_LOT: LotSize = LotSize(size: 7)
+const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
+
+test constants_in_types {
+    assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
+    assert sized_by<BOOK.legs[0].lots>(3) == 12
+    assert weighted_lots<true, 0.5>() == 2.0
+    assert weighted_lots<false, 0.5>() == 1.0
+    assert same_lots(SameLots<false>(v: 7)).v == 7
+}
