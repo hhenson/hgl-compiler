@@ -309,6 +309,48 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
     }
 }
 
+/// GEN-6f, UNIT-13: a plain `==` of two boxes with no value here is held for the
+/// run beside an `eq_` that needs a further argument or option, as it cannot
+/// call that one. An `eq_` whose further parameter or option may be left out
+/// counts (#5760).
+#[test]
+fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
+    for (candidate, counts) in [
+        ("", false),
+        ("eq_(lhs: i64, rhs: i64, forced: bool)", false),
+        ("eq_{forced: bool}(lhs: i64, rhs: i64)", false),
+        ("eq_(lhs: i64, rhs: i64, forced: bool = true)", true),
+        ("eq_{forced: bool = true}(lhs: i64, rhs: i64)", true),
+        ("eq_(lhs: i64, rhs: i64, forced: bool?)", true),
+    ] {
+        let declared = match candidate {
+            "" => String::new(),
+            candidate => format!("impl const fn {candidate} -> bool => true\n"),
+        };
+        let text = format!(
+            r#"
+const fn missing_value<T>() -> T? => null
+const LEFT_NUMBER: i64? = missing_value<i64>()
+const RIGHT_TEXT: str? = missing_value<str>()
+const LEFT: any? = LEFT_NUMBER
+const RIGHT: any? = RIGHT_TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+test joined {{
+    assert flag<(LEFT == RIGHT)>()
+}}
+{declared}"#
+        );
+        let found = codes(&text);
+        if counts {
+            // Such a candidate can also tie with core's (GEN-6h), a warning.
+            let refused = "type/generic.argument_constant".to_string();
+            assert!(found.contains(&refused), "{found:?}\n{text}");
+        } else {
+            assert_eq!(found, NONE, "{text}");
+        }
+    }
+}
+
 /// GEN-8c: a part that waits for a generic parameter excuses no other part,
 /// and a comparison that waited with it is reported for the call that gives it.
 #[test]

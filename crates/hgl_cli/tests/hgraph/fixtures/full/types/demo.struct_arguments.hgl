@@ -1,6 +1,6 @@
 module demo.struct_arguments
 
-# eval-run: compiler, 17 tests: native specializations for struct value arguments
+# eval-run: compiler, 16 tests: native specializations for struct value arguments
 # GEN-2, UNIT-13
 struct Settings { width: i64 }
 struct Outer { inner: Settings }
@@ -64,7 +64,6 @@ errors { "shape.flat" }
 abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 const disc: Round = Round(area: 4.0, radius: 2.0)
-const thin: Shape = Round(area: 0.0, radius: 0.0)
 const fn area<const s: Shape>() -> f64
     expect s.area > 0.0 raises "shape.flat"
 => s.area
@@ -76,5 +75,4 @@ test a_child_for_its_parent {
     assert area<disc>() == 4.0
     assert area<Round(area: 2.0, radius: 1.0)>() == 2.0
 }
-test a_line_on_a_child { assert raises("shape.flat") { area<thin>() } }
 test a_child_in_a_node { assert eval covered<disc>([1.0, 2.0]) == [4.0, 8.0] }

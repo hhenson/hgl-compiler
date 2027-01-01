@@ -829,5 +829,8 @@ fn a_line_reads_a_child_given_for_its_parent() {
         ),
     )]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    assert!(unit(&emitted).contains("Shape("), "{}", unit(&emitted));
+    let of_parent =
+        "m_::Shape_hgl(::hgl::demo_hgl::expects_hgl::m_::Round_hgl{4.0, 2.0})).area_hgl()";
+    let written = unit(&emitted).matches(of_parent).count();
+    assert_eq!(written, 2, "{}", unit(&emitted));
 }
