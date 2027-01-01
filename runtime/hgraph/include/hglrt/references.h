@@ -164,9 +164,18 @@ class ReferenceChild {
     [[nodiscard]] bool modified() const { return fn_modified(*reference_); }
     [[nodiscard]] auto last_modified_time() const { return reference_->last_modified_time(); }
 
+    /// The endpoint that holds the reference.
+    [[nodiscard]] const E& reference() const { return *reference_; }
+
   private:
     const E* reference_;
 };
+
+/// `last_modified` of a child of a reference is the reference's own (TIME-10).
+template <class S, class E>
+std::optional<datetime> fn_last_modified(const ReferenceChild<S, E>& child) {
+    return fn_last_modified(child.reference());
+}
 
 namespace detail {
 
@@ -234,6 +243,76 @@ template <class E>
     requires detail::reference_endpoint<E>
 bool fn_all_valid(const E& reference) {
     return fn_valid(reference);
+}
+
+/// The evaluation of a node that can write its `ref` result more than once
+/// (TIME-7, END-5, FN-16). It stands for `out_` in the handlers, takes each
+/// designation and each clear in order, and gives hgraph the last of them once,
+/// when the handlers have ended or one has failed (ERR-8). hgraph then decides
+/// whether that is a change: a repeat of the live designation that the result
+/// held before publishes nothing, and the first write after the target expired
+/// does (TIME-10). Which input the result follows from here is the node's state.
+/// Each write sets it, a repeat too, so a later rebinding moves the result by
+/// the input written last.
+template <class O>
+class ReferenceEvaluation {
+  public:
+    using schema = schema_of<O>;
+
+    explicit ReferenceEvaluation(const O& output) : output_(output) {}
+
+    /// Whether the writes so far leave a reference, the empty one too (TIME-10).
+    [[nodiscard]] bool valid() const { return held_.has_value() || (!cleared_ && fn_valid(output_)); }
+
+    /// What the result was as the evaluation began, which its writes do not
+    /// move (END-6).
+    [[nodiscard]] std::optional<datetime> last_modified() const { return fn_last_modified(output_); }
+
+    /// Takes a designation. It is `const` as hgraph's own output's is, since
+    /// what designates is given either.
+    void set(const hgraph::TimeSeriesReference& reference) const {
+        if (cleared_) {
+            Invalidation mark;
+            mark.mark();
+            mark.designate();
+        }
+        held_ = reference;
+    }
+
+    /// `invalidate(out)`: drops what the evaluation wrote (END-4).
+    void invalidate() {
+        held_.reset();
+        cleared_ = true;
+    }
+
+    /// Gives `handlers` the evaluation, then hgraph what they leave.
+    template <class F>
+    void run(F&& handlers) {
+        detail::run_and_commit(*this, handlers, [this] {
+            if (held_) {
+                output_.set(*held_);
+            } else if (cleared_ && fn_valid(output_)) {
+                fn_invalidate(output_);
+            }
+        });
+    }
+
+  private:
+    const O& output_;
+    mutable std::optional<hgraph::TimeSeriesReference> held_;
+    bool cleared_{};
+};
+
+/// END-4: drop this evaluation's designations and mark the result cleared.
+template <class O>
+void fn_invalidate(ReferenceEvaluation<O>& out) {
+    out.invalidate();
+}
+
+/// END-6: the node's own writes do not move the time of its result.
+template <class O>
+std::optional<datetime> fn_last_modified(const ReferenceEvaluation<O>& out) {
+    return out.last_modified();
 }
 
 /// `index`, the position of a fixed list of `size` elements that a `ref`
@@ -374,16 +453,15 @@ namespace detail {
 
 /// Make `out` designate position `position` of the growing list `list`: the
 /// reference of the child there, or the empty reference where the list does
-/// not reach it, published only where it changes (TIME-10).
+/// not reach it. hgraph publishes it only where it changes, the first write over
+/// an expired target among the changes (TIME-10).
 template <class Out>
 void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& out) {
     hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
     if (position >= 0 && static_cast<std::size_t>(position) < list.size()) {
         reference = list.at(static_cast<std::size_t>(position)).reference();
     }
-    if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == reference)) {
-        out.set(reference);
-    }
+    out.set(reference);
 }
 
 /// Make `out` designate the child of the growing list `list` that the
@@ -479,21 +557,28 @@ struct SelectedElement {
     }
 };
 
-/// A call made as the scope it is held in ends, unless that is by a failure
-/// leaving it: a node's refresh of the designation it follows, which runs
-/// after any handler of the same wake has written its own, so that a reader
-/// observes only the final designation (FN-16, TIME-10).
+/// A call made as the scope it is held in ends, also where a failure leaves it:
+/// a node's refresh of the designation it follows, which runs after any handler
+/// of the same wake has written its own, so that a reader observes only the
+/// final designation (FN-16, TIME-10). A captured part that fails ends with what
+/// it designates in that cycle, a rebinding in it included (ERR-8).
 template <class F>
 class [[nodiscard]] AfterEval {
   public:
     explicit AfterEval(F call) : call_(std::move(call)), unwinding_(std::uncaught_exceptions()) {}
     AfterEval(const AfterEval&) = delete;
     AfterEval& operator=(const AfterEval&) = delete;
-    // A refresh may fail as any publication may; it is skipped where a
-    // failure is already leaving the scope.
+    // A refresh may fail as any publication may.
     ~AfterEval() noexcept(false) {
         if (std::uncaught_exceptions() == unwinding_) {
             call_();
+            return;
+        }
+        try {
+            call_();
+        } catch (...) {
+            // ERR-17: the failure already leaving the scope came first, and is
+            // the one reported.
         }
     }
 

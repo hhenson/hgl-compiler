@@ -21,7 +21,9 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -241,10 +243,13 @@ struct ReplaceAndFail {
 
     static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second,
                      hgraph::Out<NumberRef> out) {
-        // TIME-2, TIME-7: the reader cannot run between these writes.
-        out.set(first.value());
-        out.set(second.value());
-        hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+        // TIME-7, ERR-8: the evaluation gives the last one as the failure leaves.
+        hglrt::ReferenceEvaluation<decltype(out)> evaluation{out};
+        evaluation.run([&](auto& held) {
+            held.set(first.value());
+            held.set(second.value());
+            hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+        });
     }
 };
 
@@ -282,6 +287,93 @@ TEST_CASE("a capture keeps the last of two designations written before failure (
                                        hglrt::designated(wiring, hglrt::captured_value(boundary)), second);
     });
     CHECK(CheckReplacement::observed);
+}
+
+/// The writes of one evaluation of a `ref` result: 1 the first input, 2 the first
+/// and then the second, 3 the second and then the first, 4 the first and then a
+/// clear, 5 a clear and then the first, which fails.
+struct HeldDesignations {
+    static constexpr auto name = "test::held_designations";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
+                     hgraph::In<"first", NumberRef, hgraph::InputActivity::Passive> first,
+                     hgraph::In<"second", NumberRef, hgraph::InputActivity::Passive> second,
+                     hgraph::Out<NumberRef> out) {
+        const i64 step = command.value();
+        const bool held_before = out.valid();
+        const auto written_before = hglrt::fn_last_modified(out);
+        hglrt::ReferenceEvaluation<decltype(out)> evaluation{out};
+        const auto handlers = [&](auto& held) {
+            CHECK(hglrt::fn_valid(held) == held_before);
+            if (step == 5) {
+                hglrt::fn_invalidate(held);
+                CHECK_FALSE(hglrt::fn_valid(held));
+                held.set(first.value());
+            }
+            held.set(step == 3 ? second.value() : first.value());
+            CHECK(hglrt::fn_valid(held));
+            // TIME-7: nothing reaches hgraph before the handlers have ended.
+            CHECK_FALSE(out.modified());
+            if (step == 2 || step == 3) {
+                held.set(step == 2 ? second.value() : first.value());
+            }
+            if (step == 4) {
+                hglrt::fn_invalidate(held);
+                CHECK_FALSE(hglrt::fn_valid(held));
+            }
+            CHECK(held.last_modified() == written_before);
+        };
+        if (step == 5) {
+            CHECK_THROWS_AS(evaluation.run(handlers), hglrt::Failure);
+        } else {
+            evaluation.run(handlers);
+        }
+        CHECK(out.valid() == (step < 4));
+    }
+};
+
+/// Each wake of a `ref` follower: whether a designation or its loss made it.
+std::vector<std::pair<datetime, bool>> followed;
+
+struct FollowDesignation {
+    static constexpr auto name = "test::follow_designation";
+
+    static void eval(hgraph::In<"target", NumberRef, hgraph::InputValidity::Unchecked> target, hgraph::DateTime now) {
+        followed.emplace_back(now, hglrt::fn_modified(target));
+    }
+};
+
+TEST_CASE("an evaluation publishes the last of its designations once, and a repeat not at all "
+          "(TIME-7, TIME-10, END-4, END-5)") {
+    followed.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{20});
+        const auto command = replayed(wiring, Dense<i64>{1, 3, 2, 2, 4, 4, 1, 5});
+        const auto result = hgraph::wire<HeldDesignations>(wiring, command, first, second);
+        hgraph::wire<FollowDesignation>(wiring, result);
+    });
+    CHECK(followed == std::vector<std::pair<datetime, bool>>{{start, true},
+                                                            {start + 2us, true},
+                                                            {start + 4us, false},
+                                                            {start + 6us, true},
+                                                            {start + 7us, false}});
+}
+
+TEST_CASE("a refresh runs where a failure leaves, which stays the one reported (ERR-8, ERR-17)") {
+    int refreshed = 0;
+    const auto failing = [&refreshed](bool refresh_fails) {
+        const auto refresh = hglrt::after_eval([&refreshed, refresh_fails] {
+            ++refreshed;
+            if (refresh_fails) {
+                throw std::logic_error{"the refresh"};
+            }
+        });
+        throw std::runtime_error{"the handler"};
+    };
+    CHECK_THROWS_AS(failing(false), std::runtime_error);
+    CHECK_THROWS_AS(failing(true), std::runtime_error);
+    CHECK(refreshed == 2);
 }
 
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {

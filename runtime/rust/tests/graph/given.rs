@@ -739,8 +739,8 @@ fn the_run_owns_its_output_key() {
     let wiring = Wiring::new();
     let store = wiring.global_state();
     let reserved = Fault::new("store.reserved_key", AT);
-    assert_eq!(store.put("run.output", 1_i64, AT), Err(reserved));
-    assert_eq!(store.get::<i64>("run.output", AT), Err(reserved));
+    assert_eq!(store.put("run.output", 1_i64, AT), Err(reserved.clone()));
+    assert_eq!(store.get::<i64>("run.output", AT), Err(reserved.clone()));
     assert_eq!(store.has("run.output", AT), Err(reserved));
 
     assert_eq!(store.has("run.output.extra", AT), Ok(false));

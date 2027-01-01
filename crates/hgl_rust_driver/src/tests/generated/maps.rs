@@ -233,36 +233,8 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     );
 }
 
-/// ERR-7, ERR-8, MAP-7: a member that fails ends the whole `map` that a `capture` holds.
-/// The error names the member and the operation, the members that were due still publish,
-/// and the next input starts every member fresh. The transpiler writes no `capture` yet,
-/// so the program puts the generated graph in one.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn a_captured_map_restarts_with_fresh_members() {
-    let source = "module m
-fn portion(x: i64) -> i64 {
-    state n: i64 = 0
-    when valid(x) {
-        n += 1
-        return n * 100 + 12 // x
-    }
-}
-fn portions(xs: dict<i64, i64>) -> dict<i64, i64> => map(portion, xs)
-test wired { assert eval portions([{1: 2}]) == [{1: 106}] }
-";
-    let directory = scratch();
-    let mut output = Checked::from_source(directory.path(), source).output;
-    publish(&mut output, "portions");
-    run_probe(
-        directory.path(),
-        &mut output,
-        include_str!("../../../tests/goldens/maps_capture_probe.rs"),
-    );
-}
-
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
-/// and a source that counts (SOURCE-1).
+/// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_pricing_example_runs_what_its_readme_says() {
@@ -275,6 +247,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
         "one_skew_moves_every_instrument",
         "an_instrument_without_a_skew_keeps_its_mid",
         "each_request_has_the_next_number",
+        "a_zero_price_gives_no_count",
     ] {
         let test = format!("test examples.pricing::{name}\n");
         let (_, ours) = record.split_once(&test).unwrap();

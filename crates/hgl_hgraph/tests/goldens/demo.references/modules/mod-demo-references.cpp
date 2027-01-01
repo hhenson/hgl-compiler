@@ -265,28 +265,31 @@ struct impl_
         }
         // TIME-7, END-4: a write that would make `out` valid again fails.
         ::hglrt::Invalidation invalidated_;
-        // when, line 72 (TIME-3)
-        if (::hglrt::fn_valid(flag_hgl) && ::hglrt::fn_valid(low_hgl) && ::hglrt::fn_valid(high_hgl) && ::hglrt::fn_modified(flag_hgl))
-        {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 1, 0.0, 0.0))
+        ::hglrt::ReferenceEvaluation<decltype(out_)> reference_evaluation_{out_};
+        reference_evaluation_.run([&](auto& out_) {
+            // when, line 72 (TIME-3)
+            if (::hglrt::fn_valid(flag_hgl) && ::hglrt::fn_valid(low_hgl) && ::hglrt::fn_valid(high_hgl) && ::hglrt::fn_modified(flag_hgl))
             {
-                invalidated_.designate();
-                designates_ = 0;
-                out_.set(::hglrt::designation(designated_01_));
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 1, 0.0, 0.0))
+                {
+                    invalidated_.designate();
+                    designates_ = 0;
+                    out_.set(::hglrt::designation(designated_01_));
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 2, 0.0, 0.0))
+                {
+                    invalidated_.designate();
+                    designates_ = 1;
+                    out_.set(::hglrt::designation(designated_02_));
+                    return;
+                }
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 0, 0.0, 0.0))
+                {
+                    designates_ = -1;
+                    (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
+                }
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 2, 0.0, 0.0))
-            {
-                invalidated_.designate();
-                designates_ = 1;
-                out_.set(::hglrt::designation(designated_02_));
-                return;
-            }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 0, 0.0, 0.0))
-            {
-                designates_ = -1;
-                (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
-            }
-        }
+        });
     }
 };
 }  // namespace n_::choose_hgl

@@ -35,7 +35,7 @@ hgraph: partial
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.
-- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, and a result with one of these in it), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
@@ -46,6 +46,10 @@ hgraph: partial
   meet in one change (END-3 to END-5, END-11, ERR-8, #5198). Each part is then set once, or invalidated once
   where it held a value on entry. One written and cleared on an invalid result stays silent. Tests:
   `demo.cancelled_parts`, `part_writes_tests.cpp`. The design is in `docs/design/delta-builder.md`.
+- A `ref` result with multiple writes holds the last designation or a clear until the handlers finish, including on
+  failure (END-4, END-5, ERR-8, #5263). One that restores the live designation held before publishes nothing, and
+  the input written last is the one followed from then on (FN-16). A write then a clear on an invalid result stays
+  silent. Tests: `demo.cancelled_references`, `references_tests.cpp`.
 - Writes of fields and tuple positions that no two writes share, with no clear in the node, publish as they
   are made: each place is written once.
 - A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
@@ -81,8 +85,7 @@ hgraph: partial
   and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in
   `removed` (TYPE-16i, #5198). The target writes no dictionary of nullable structs, tuples or lists yet (TYPE-9).
   A write that fails for what its delta names leaves the writes before it as they were (ERR-8, TYPE-16f).
-- Left for #2026, and written directly: a dictionary with growing lists or windows in its entries, and a `ref`
-  result (A4).
+- Left for #2026, and written directly: a dictionary with growing lists or windows in its entries (A4).
 - A key removed and set again in one evaluation starts a new entry, held or written directly: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
