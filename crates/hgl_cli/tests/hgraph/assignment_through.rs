@@ -21,7 +21,9 @@ fn example(module: &str) -> String {
 /// on the SDK, is the pinned module, which writes a connection of a `Quote?`.
 #[test]
 fn the_composition_through_fixture_is_the_pinned_module() {
-    let fixture = include_str!("fixtures/full/places/examples.composition_through.hgl");
+    let fixture = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/full/places/examples.composition_through.hgl"
+    );
     let pinned = example("examples.composition_through");
     // The comments above the module's declaration are the fixture's own.
     let start = fixture

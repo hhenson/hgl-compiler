@@ -80,7 +80,8 @@ fn given_value_type(
 
 /// GEN-3: whether two operands of the `requires` of a declaration with
 /// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]).
+/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
+/// type of its value (GEN-10b, GEN-17).
 pub(super) fn equal_operands(
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
@@ -90,7 +91,10 @@ pub(super) fn equal_operands(
     let scope = Scope {
         program,
         file: left.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
+        parameter: &|at| {
+            given_value_type(generics, given, at)
+                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
+        },
         arguments: given,
         type_packs: &[],
         present: &[],
@@ -910,12 +914,14 @@ impl<'a> Typer<'a> {
                     Argument::Type(_) | Argument::NoResult => None,
                 })
         });
-        crate::constant::scalars_compared(
-            placed,
-            self.env.program,
-            &self.constants,
-            super::part_equalities::compare_constants,
-        )
+        let program = self.env.program;
+        // The pipeline installs the selector, which a higher layer defines.
+        match program.comparisons.compare {
+            Some(select) => {
+                crate::constant::scalars_compared(placed, program, &self.constants, select)
+            }
+            None => placed,
+        }
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
