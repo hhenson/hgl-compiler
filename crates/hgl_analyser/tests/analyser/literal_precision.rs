@@ -441,3 +441,51 @@ const fn three() -> list<f64, 3> => fill(1)
     );
     assert_eq!(errors, ["operator/operator.no_candidate"]);
 }
+
+/// GEN-5i, GEN-5j, GEN-18: a law that the callback lacks for `i64` counts
+/// with the types, so it excludes the integer reading also beside an
+/// option, and the literal is the `f64` of the other candidate (#4159).
+#[test]
+fn a_law_beside_an_option_can_exclude_the_integer_reading() {
+    for condition in [
+        "associative(f)",
+        "on && associative(f)",
+        "associative(f) && on",
+        "!(on || !associative(f))",
+    ] {
+        let (checked, errors) = checked(&format!(
+            r#"operator plus<T>(a: T, b: T) -> T properties<f64> {{ associative }}
+impl const fn plus(a: i64, b: i64) -> i64 => a + b
+impl const fn plus(a: f64, b: f64) -> f64 => a + b
+operator combine<T>(f: const fn(T, T) -> T, x: T) -> str
+impl const fn combine<T, const on: bool = false>(f: const fn(T, T) -> T, x: T) -> str requires {condition} => "law"
+impl const fn combine(f: const fn(f64, f64) -> f64, x: f64) -> str => "real"
+const fn calls() -> str => combine(plus, 1)
+"#
+        ));
+        assert!(errors.is_empty(), "{condition}: {}", checked.report);
+        let chosen = selected(&checked, "calls");
+        assert_eq!(chosen.len(), 1, "{condition}: {chosen:?}");
+        assert!(chosen[0].ends_with(", f64)"), "{condition}: {chosen:?}");
+    }
+}
+
+/// GEN-5i, GEN-5j, GEN-7b: what the caller's `requires` states of a size
+/// holds in its body, so a candidate's condition that it contradicts
+/// excludes the integer reading, whatever the option is (#4159).
+#[test]
+fn a_stated_size_beside_an_option_can_exclude_the_integer_reading() {
+    for condition in ["N == 0", "on && N == 0", "!(on || N != 0)"] {
+        let (checked, errors) = checked(&format!(
+            r#"operator sized<X, Y>(xs: X, n: Y) -> str
+impl const fn sized<const N: i64, const on: bool = false>(xs: list<i64, N>, n: i64) -> str requires {condition} => "none"
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: f64) -> str => "real"
+const fn calls<const N: i64>(xs: list<i64, N>) -> str requires N != 0 => sized(xs, 1)
+"#
+        ));
+        assert!(errors.is_empty(), "{condition}: {}", checked.report);
+        let chosen = selected(&checked, "calls");
+        assert_eq!(chosen.len(), 1, "{condition}: {chosen:?}");
+        assert!(chosen[0].ends_with(", f64)"), "{condition}: {chosen:?}");
+    }
+}

@@ -490,3 +490,114 @@ fn a_chain_whose_conditions_run_statements_is_null_after_the_last() {
     assert!(at("return first_hgl;") < at("return second_hgl;"));
     assert!(at("return second_hgl;") < at("return ::std::nullopt;"));
 }
+
+/// The lines of the C++ for each of `bodies` that give the text `dead`, the
+/// unreachable tail of a block, to the place the block's value goes to.
+fn dead_tails_given(bodies: &[(&str, &str)]) -> Vec<String> {
+    let mut given = Vec::new();
+    for (name, function) in bodies {
+        let text = super::module(&format!("module m\n{function}\n"));
+        given.extend(
+            text.lines()
+                .filter(|line| line.contains("\"dead\""))
+                .filter(|line| line.contains(".emplace(") || line.contains("return "))
+                .map(|line| format!("{name}: {}", line.trim())),
+        );
+    }
+    given
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: a block that has returned on every path gives
+/// no value, whichever statement of a hook returned (#4159).
+#[test]
+fn a_dead_tail_in_a_hook_gives_no_value() {
+    let given = dead_tails_given(&[
+        (
+            "a switch",
+            "fn f(flag: bool) -> bool {
+    when {
+        return (if flag {
+            switch flag {
+                case true: return false
+                case false: return false
+            }
+            \"dead\"
+        }) == null
+    }
+}",
+        ),
+        (
+            "a var",
+            "fn f(flag: bool, n: i64) -> i64 {
+    when {
+        let kept = if flag {
+            var x: i64 = { return 10 }
+            \"dead\"
+        } else { n }
+        return kept
+    }
+}",
+        ),
+        (
+            "an assignment",
+            "fn f(flag: bool, n: i64) -> i64 {
+    when {
+        var x = 0
+        let kept = if flag {
+            x = { return 10 }
+            \"dead\"
+        } else { n }
+        return kept + x
+    }
+}",
+        ),
+    ]);
+    assert_eq!(given, [""; 0]);
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: the same in a value function (#4159).
+#[test]
+fn a_dead_tail_in_a_value_function_gives_no_value() {
+    let given = dead_tails_given(&[
+        (
+            "a switch",
+            "const fn f(flag: bool, n: i64) -> i64 {
+    let kept = if flag {
+        switch flag {
+            case true: return 1
+            case false: return 2
+        }
+        \"dead\"
+    } else { n }
+    return kept
+}",
+        ),
+        (
+            "a var",
+            "const fn f(flag: bool) -> i64 {
+    return (if flag {
+        var x: i64 = { return 10 }
+        \"dead\"
+    } else { 20 })
+}",
+        ),
+    ]);
+    assert_eq!(given, [""; 0]);
+}
+
+/// CTRL-5, CTRL-10, EXPR-2: a `return` in an entry of a tuple leaves the
+/// function before the tuple is made, and so before the tail (#4159).
+#[test]
+fn a_dead_tail_after_a_tuple_that_returns_gives_no_value() {
+    let given = dead_tails_given(&[(
+        "a tuple",
+        "const fn f(flag: bool, n: i64) -> i64 {
+    let kept = if flag {
+        let pair: tuple<i64, i64> = (1, { return 10 })
+        \"dead\"
+    } else { n }
+    return kept
+}",
+    )]);
+    assert_eq!(given, [""; 0]);
+}
