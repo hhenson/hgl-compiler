@@ -21,4 +21,35 @@ TEST_CASE("CSVC-11, END-5: what is published once is what the offers publish in 
     }
 }
 
+TEST_CASE("CSVC-11, TIME-7: a nested key set and then left with no part in one batch stays (#5955)") {
+    SUBCASE("a dictionary of dictionaries of structs") {
+        using Nested = TSD<i64, Pairs>;
+        using D = Change<Nested>;
+        const auto given = [](const PairD& pair) { return D{{{1, Change<Pairs>{{{0, pair}}, {}}}}, {}}; };
+        const D initial{{{1, Change<Pairs>{}}, {2, Change<Pairs>{}}}, {}};
+        const D set = given({.a = 3});
+        const D cleared = given({.removed_ = {str{"a"}}});
+        check_merged<Nested>(initial, {set, cleared}, "{1:{0:(_ _)} 2:{}}");
+        check_merged<Nested>(initial, {D{{}, {1}}, set, cleared}, "{1:{0:(_ _)} 2:{}}");
+    }
+    SUBCASE("a dictionary of tuples with a list") {
+        using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Rows>>;
+        using Keyed = TSD<i64, Tuple>;
+        using D = Change<Keyed>;
+        const auto rows = [](const Change<Rows>& change) {
+            Change<Tuple> made;
+            std::get<1>(made.updated) = change;
+            return D{{{1, made}}, {}};
+        };
+        Change<Rows> sized;
+        sized.size_modified = 2;
+        Change<Rows> first;
+        first.updated.emplace(0, 5);
+        Change<Tuple> cleared;
+        cleared.removed.insert(1);
+        // The list has a value when it is removed, so its size goes too (TYPE-16h).
+        check_merged<Keyed>(D{}, {D{{}, {1}}, rows(sized), rows(first), D{{{1, cleared}}, {}}}, "{1:(_ _[])}");
+    }
+}
+
 } // TEST_SUITE
