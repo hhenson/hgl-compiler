@@ -49,6 +49,7 @@ mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
 mod listed;
+pub(super) use listed::written_bindings;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -1862,7 +1863,8 @@ impl<'a> Typer<'a> {
                         self.reflected_template(&source.ungrouped(), &template, &inputs);
                     // GEN-3, GEN-34.3: a `requires` that is false of the
                     // types resolved excludes the candidate. Its body is not
-                    // read, or each `map` would read one its form never takes.
+                    // read: a dictionary form would type `x` as the whole list,
+                    // and the calls inside would be read again for that type.
                     if let Cow::Owned(completed) = &completed
                         && self.refuses_inputs(
                             (module, declaration),
@@ -1978,7 +1980,27 @@ impl<'a> Typer<'a> {
             result: None,
             ..completed.clone()
         };
-        let callback = Expr::unsettled(ExprKind::Unread, Type::Function(Box::new(function)), at);
+        // FN-8: only a callable binds the packs that the `requires` reads.
+        // Its body has no part in them, and it declares no law (GEN-18).
+        let callee = Callee::Anonymous(Box::new(hir::AnonymousFunction {
+            at,
+            template: function.clone(),
+            body: hir::Body {
+                locals: Vec::new(),
+                statements: Vec::new(),
+            },
+            captures: Vec::new(),
+            pack_captures: Vec::new(),
+            specialization: hir::AnonymousSpecialization::default(),
+            given: false,
+        }));
+        let callback = Expr {
+            kind: ExprKind::StaticCallable(std::sync::Arc::new(callee)),
+            ty: Type::Function(Box::new(function)),
+            at,
+            category: ValueCategory::Value,
+            widened: false,
+        };
         let requirement = super::call_terms::ResultRequirement {
             declaration: candidate,
             known: found.to_vec(),

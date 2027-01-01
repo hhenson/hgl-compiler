@@ -350,26 +350,30 @@ impl<'a> Typer<'a> {
         facts: (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         part: &SourceUse,
     ) -> Option<bool> {
-        self.condition_part_with_reads(callee, generics, facts, part, None)
+        self.condition_part_with_reads(callee, generics, facts, part, (None, &[]))
     }
 
     /// GEN-2d, GEN-10a: the same trial can trace the predicates reached
-    /// with each bound entry for a default read check.
+    /// with each bound entry for a default read check. GEN-13b: `value_types`
+    /// has what `type(n)` is for a parameter, by its position, where its value
+    /// does not say: an unknown type leaves the query untold.
     pub(in crate::values) fn condition_part_with_reads(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
         (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         part: &SourceUse,
-        reads: Option<&PredicateReads>,
+        (reads, value_types): (Option<&PredicateReads>, &[(usize, Type)]),
     ) -> Option<bool> {
         // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
-        let stated = self.stated_parts(callee, generics, part);
+        let opened = with_open_values(generics.0, value_types);
+        let stated = self.stated_parts(callee, (&opened, generics.1), part);
         let trial = TrialFacts {
             stated: &stated,
             reads,
             laws,
             options,
+            value_types,
             part: Some(part),
             supplied_packs: true,
             ..TrialFacts::default()
@@ -544,7 +548,8 @@ impl<'a> Typer<'a> {
         let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
-        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+        let opened = with_open_values(generics, trial.value_types);
+        let asked = AskedArguments::new(program, &own, (generics, &opened));
         // As `admits_call` supplies them, for a condition that does not
         // come through it whole.
         let packs = (supplied_packs && !type_packs.is_empty())
@@ -581,16 +586,17 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let failures = crate::declared::size_failures();
+            let map = asked.of(&[node]);
             let written = |operand: &SourceUse| -> Option<Type> {
                 let read = program.written_of(operand.owner, operand.used)?;
                 let ty = match &packs {
-                    Some(packs) => packs.project(&read.ty, &map).ok()?,
-                    None => substitute_within(&read.ty, &map),
+                    Some(packs) => packs.project(&read.ty, map).ok()?,
+                    None => substitute_within(&read.ty, map),
                 };
                 let ty = placed(ty, &own);
                 whole(&ty).then_some(ty)
             };
-            let read = read_requirement(&typer.borrow(), owner, node, &written, (parameters, &map));
+            let read = read_requirement(&typer.borrow(), owner, node, &written, (parameters, map));
             if crate::declared::size_failures() != failures {
                 typer.borrow_mut().solver.note_requirement_limit();
                 return None;
@@ -602,7 +608,7 @@ impl<'a> Typer<'a> {
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer
                 .borrow()
-                .requirement_constant(node, ty, parameters, &map)
+                .requirement_constant(node, ty, parameters, asked.of(&[node]))
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             let typer = typer.borrow();
@@ -619,7 +625,8 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let read = read_requirement(&typer.borrow(), owner, call, written, (parameters, &map))?;
+            let scope = (parameters, asked.of(&[call]));
+            let read = read_requirement(&typer.borrow(), owner, call, written, scope)?;
             let kept = trial
                 .member_reads
                 .filter(|member| member.needs(call, &read));

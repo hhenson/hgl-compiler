@@ -7,7 +7,8 @@ mod operand_reading;
 mod selection;
 mod written_arguments;
 
-use operand_reading::{non_literal_type, types_literals};
+pub(super) use operand_reading::non_literal_type;
+use operand_reading::types_literals;
 use written_arguments::{lambda_kinds, public_function};
 
 use super::braces::{
@@ -273,6 +274,7 @@ impl<'a> Typer<'a> {
         use super::arguments::SpreadCheck;
         let (result, check) =
             self.spread_receiver(list, unit, operator.declaration, Some(operator));
+        let reported = self.results.diagnostics.len();
         if let Some(call) = self.defer_pack_call_with(
             list,
             result,
@@ -296,6 +298,11 @@ impl<'a> Typer<'a> {
             },
         ) {
             self.report_spread_call(name, list, operator, expected, generics);
+            // GEN-18b: a law of the body's own function does not wait for the
+            // entries. An instance reads the call itself.
+            if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
+                self.pending_operator_laws(name, operator, list, (generics, expected));
+            }
             return call;
         }
         let read = |typer: &mut Self| {
