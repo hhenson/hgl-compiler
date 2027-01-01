@@ -307,6 +307,25 @@ impl Span {
             spread: self.spread + u64::from(spread),
         }
     }
+
+    /// All the arguments, of which `spread` says whether each is an
+    /// expansion; then for each, what is in front of it and what is behind it.
+    fn around(spread: &[bool]) -> (Span, Vec<(Span, Span)>) {
+        let whole = spread
+            .iter()
+            .fold(Span::default(), |sum, &one| sum.with(one));
+        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
+        for &one in spread {
+            let next = front.with(one);
+            let back = Span {
+                single: whole.single - next.single,
+                spread: whole.spread - next.spread,
+            };
+            sides.push((front, back));
+            front = next;
+        }
+        (whole, sides)
+    }
 }
 
 /// The struct whose fields are read, and what it is read with.
@@ -686,23 +705,7 @@ impl<'p> Fields<'p> {
             part.shown.lost.add(run);
         }
         let spread: Vec<bool> = given.iter().map(|given| given.spread).collect();
-        let sum = |spread: &[bool]| {
-            spread
-                .iter()
-                .fold(Span::default(), |sum, &one| sum.with(one))
-        };
-        let whole = sum(&spread);
-        // What is in front of each argument, and what is behind it.
-        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
-        for &one in &spread {
-            let next = front.with(one);
-            let back = Span {
-                single: whole.single - next.single,
-                spread: whole.spread - next.spread,
-            };
-            sides.push((front, back));
-            front = next;
-        }
+        let (whole, sides) = Span::around(&spread);
         let mut unfit = Runs::of(scope.counts());
         let constants = shape.constants(arguments, &spread);
         if let Some(constants) = &constants {

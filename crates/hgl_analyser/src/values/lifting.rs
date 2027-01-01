@@ -879,6 +879,12 @@ fn type_told(reports: &Diagnostics, at: Location) -> bool {
         .any(|report| report.primary == at && report.category == Category::Type)
 }
 
+/// Whether the first report tells the second one already at a call.
+type ToldAt = fn(&Diagnostic, &Diagnostic, Location) -> bool;
+
+/// Adds to a report the instances that the call at an index makes (GEN-7p).
+type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize) -> Diagnostic;
+
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
 /// in the body. ERR-9: `told_at` says whether an existing report tells a
@@ -889,7 +895,7 @@ pub(super) fn report_instance_checks(
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
-    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
+    (told_at, named): (ToldAt, NamesInstances<'_>),
 ) {
     for report in reports.as_slice() {
         if diagnostics.as_slice().contains(report)
@@ -897,14 +903,26 @@ pub(super) fn report_instance_checks(
         {
             continue;
         }
-        for &root in from {
+        for (index, &root) in from.iter().enumerate() {
             let told = |existing: &Diagnostic| told_at(existing, report, root);
             if diagnostics.as_slice().iter().any(told) {
                 continue;
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            diagnostics.emit(here);
+            // GEN-7p, condition 3: two instances that one call leads to can
+            // have the same fault. It is told once, naming both routes.
+            let repeats = |existing: &Diagnostic| {
+                (&existing.code, existing.rule) == (&here.code, here.rule)
+                    && (existing.primary, &existing.message) == (here.primary, &here.message)
+                    && existing.related.starts_with(&here.related)
+                    && existing.notes.starts_with(&here.notes)
+            };
+            let repeated = diagnostics.as_slice().iter().position(repeats);
+            if let Some(index) = repeated {
+                here = diagnostics.remove(index);
+            }
+            diagnostics.emit(named(here, index));
         }
     }
 }

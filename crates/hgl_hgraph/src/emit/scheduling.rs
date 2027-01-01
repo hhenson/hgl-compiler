@@ -36,6 +36,7 @@ use super::Emitter;
 use super::forms::Family;
 use super::names;
 use super::nodes::{Context, Kind, Role, uses};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -335,7 +336,7 @@ impl Emitter<'_> {
                         continue;
                     }
                     if kind.and_then(super::endpoints::capability).is_none() {
-                        self.unsupported(*at, &format!("an injected `{name}` in a source"));
+                        self.refuse(*at, reasons::with(&reasons::SOURCE_INJECTION, &[name]));
                         return None;
                     }
                     injected.push(*local);

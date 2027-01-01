@@ -26,11 +26,12 @@
 //! `out`.
 
 use hgl_analyser::hir::{
-    Argument, Body, Callee, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node,
-    Stmt, walk_statement_nodes,
+    Body, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node, Stmt,
+    walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::writes::lent_outputs;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
 use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
@@ -40,6 +41,7 @@ use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
 use super::passed::Passed;
+use super::reasons;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -209,6 +211,7 @@ impl Context {
             .position(|role| *role == Role::Out)
             .is_some_and(|out| {
                 hgl_hgraph_plan::writes::stages_writes(
+                    program,
                     running
                         .iter()
                         .map(|handler| (handler.body, handler.conditions.iter().copied())),
@@ -573,13 +576,13 @@ impl Emitter<'_> {
         let declared = &program.modules[self.module];
         let at = declared.declarations[index].at;
         let Some(phase) = declared.phases.get(index).copied().flatten() else {
-            self.unsupported(at, "a temporal function with no HGL body");
+            self.refuse(at, &reasons::TEMPORAL_FUNCTION_PHASE);
             return;
         };
         let (Some(Detail::Callable(signature)), Some(Some(body))) =
             (declared.details.get(index), declared.bodies.get(index))
         else {
-            self.unsupported(at, "a temporal function with no body");
+            self.refuse(at, &reasons::TEMPORAL_FUNCTION_BODY);
             return;
         };
         let instances = self.instances;
@@ -587,7 +590,7 @@ impl Emitter<'_> {
             if self.declines_instance_expectations(index, instance) {
                 // Declined: the piece is broken (FN-20).
             } else if let Some(at) = instance.pack_use {
-                self.unsupported(at, "a read of a pack as a whole");
+                self.refuse(at, &reasons::WHOLE_PACK_READ);
             } else {
                 let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.temporal_piece(
@@ -623,7 +626,7 @@ impl Emitter<'_> {
         // SOURCE-1 and FN-16: writing a source with a `ref` result
         // would need a designation without a temporal input.
         if module.is_source(index) && signature.reference {
-            self.unsupported(at, "a `ref` result of a source");
+            self.refuse(at, &reasons::SOURCE_REFERENCE_RESULT);
             return;
         }
         // The body's locals start with its parameters, in order.
@@ -635,10 +638,7 @@ impl Emitter<'_> {
                 parameter.name == local.name && local.kind == LocalKind::Parameter
             });
         if !ordered || body.locals.len() < signature.parameters.len() {
-            self.unsupported(
-                at,
-                "a temporal function whose locals are not its parameters first",
-            );
+            self.refuse(at, &reasons::PARAMETER_ORDER);
             return;
         }
         let shown = self.described(index, instance, signature, phase, module.is_source(index));
@@ -782,17 +782,17 @@ impl Emitter<'_> {
         for injection in &node.injected[..before] {
             if injection.kind != Injectable::BufferPool && capability(injection.kind).is_none() {
                 let name = &node.locals[injection.local].name;
-                self.unsupported(injection.at, &format!("an injected `{name}`"));
+                self.refuse(injection.at, reasons::with(&reasons::INJECTION, &[name]));
                 return;
             }
             injected.push(injection.local);
         }
         if let Some(refusal) = node.refusal {
             let reason = match refusal.reason {
-                Reason::Beside => "`modified([])` beside another `modified` selector",
-                Reason::Statement => "this statement of a node",
+                Reason::Beside => &reasons::MODIFIED_NONE_BESIDE,
+                Reason::Statement => &reasons::NODE_STATEMENT,
             };
-            self.unsupported(refusal.at, reason);
+            self.refuse(refusal.at, reason);
             return;
         }
         context.timer = node.timer;
@@ -1609,7 +1609,10 @@ impl Emitter<'_> {
                 continue;
             }
             let Some((view, made)) = kind.and_then(capability) else {
-                self.unsupported(body.locals[local].at, &format!("an injected `{name}`"));
+                self.refuse(
+                    body.locals[local].at,
+                    reasons::with(&reasons::INJECTION, &[name]),
+                );
                 return None;
             };
             let parameter = names::temporary("capability", local);
@@ -1660,7 +1663,7 @@ impl Emitter<'_> {
                                 guards.push(format!("::{}::fn_valid({view})", runtime::NAMESPACE))
                             }
                             None => {
-                                emitter.unsupported(at, "a handler that requires this valid");
+                                emitter.refuse(at, &reasons::VALID_GUARD);
                                 broken = true;
                             }
                         }
@@ -1681,10 +1684,7 @@ impl Emitter<'_> {
                         let before = scope.before.len();
                         let guard = emitter.code_value(&mut scope, condition);
                         if scope.before.len() != before {
-                            emitter.unsupported(
-                                condition.at,
-                                "a handler's condition that runs statements before it",
-                            );
+                            emitter.refuse(condition.at, &reasons::GUARD_STATEMENTS);
                             broken = true;
                         }
                         guards.push(guard);
@@ -2636,34 +2636,6 @@ pub(super) fn reads_out(
     found
 }
 
-/// True where the call of `callee` gives `out`, by `is_out`, or a part of it,
-/// to a `var` endpoint parameter (FN-15), which only a native declares.
-fn lends_out(
-    program: &hgl_analyser::Program,
-    callee: &Callee,
-    arguments: &[Argument],
-    is_out: &dyn Fn(usize) -> bool,
-) -> bool {
-    let Some((module, declaration)) = callee.declaration() else {
-        return false;
-    };
-    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    arguments.iter().any(|argument| {
-        let taken = argument
-            .parameter
-            .and_then(|index| signature.parameters.get(index))
-            .is_some_and(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)));
-        let root = match &argument.value.kind {
-            ExprKind::EndpointOf(local) => Some(*local),
-            ExprKind::ChildEndpointOf(child) => child.place_root().local_read(),
-            _ => None,
-        };
-        taken && root.is_some_and(is_out)
-    })
-}
-
 /// True where a condition or the body of one of the handlers `running` has an
 /// expression that `wanted` holds of.
 fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
@@ -2714,7 +2686,10 @@ fn marks_invalidation(
                 } => invalidates |= child.place_root().local_read().is_some_and(is_out),
                 ExprKind::Call {
                     callee, arguments, ..
-                } => writes |= lends_out(program, callee, arguments, &is_out),
+                } => {
+                    writes |=
+                        lent_outputs(program, callee, arguments).any(|lent| is_out(lent.local));
+                }
                 _ => {}
             },
         };
@@ -2934,7 +2909,7 @@ impl Family for Nodes {
         }
         match statement {
             Stmt::Assign { local, at, .. } if emitter.role(*local) == Role::Out => {
-                emitter.unsupported(*at, "this assignment to `out`");
+                emitter.refuse(*at, &reasons::OUT_ASSIGNMENT);
                 true
             }
             // TIME-7: "admitted piecewise mutation" of `out`, by an index or
@@ -2959,7 +2934,7 @@ impl Family for Nodes {
                         text,
                     )
                 {
-                    emitter.unsupported(*at, "an assignment to a part of `out`");
+                    emitter.refuse(*at, &reasons::OUT_PART_ASSIGNMENT);
                 }
                 true
             }
