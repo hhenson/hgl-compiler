@@ -543,6 +543,10 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     if values::resolve_declared_type_queries(program, diagnostics) {
         declared::refresh_members(program);
     }
+    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    if values::settle_declared_comparisons(program) {
+        declared::refresh_members(program);
+    }
     // SVC-35, TYPE-18: the constants a `serves` writes, once the types
     // their places and their queries have are known.
     values::settle_served_arguments(program, diagnostics);
