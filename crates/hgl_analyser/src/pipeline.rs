@@ -537,7 +537,8 @@ fn check_ordinary_inputs(
 fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
     let selected = program.body_tree.clone();
     let store = &selected;
-    let ordinary_inputs = read::read(program, diagnostics);
+    let indexed = read::index(program, diagnostics);
+    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);

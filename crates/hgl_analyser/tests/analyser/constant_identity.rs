@@ -1557,11 +1557,14 @@ fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
         else {
             panic!("{name} calls no candidate: {:?}", value.kind);
         };
-        *declaration
+        (*declaration, format!("{:?}", value.kind))
     };
-    assert_ne!(chosen("on_true"), chosen("on_false"));
-    assert_eq!(chosen("on_equal"), chosen("on_true"));
-    assert_eq!(chosen("on_other"), chosen("on_false"));
+    let found = ["on_true", "on_false", "on_equal", "on_other"].map(chosen);
+    let [on_true, on_false, on_equal, on_other] = [0, 1, 2, 3].map(|index| found[index].0);
+    assert!(
+        on_true != on_false && on_equal == on_true && on_other == on_false,
+        "{found:#?}"
+    );
 }
 
 /// OPS-2, UNIT-13, GEN-3 (#5642): a comparison in a type argument is worked

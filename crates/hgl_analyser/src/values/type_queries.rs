@@ -359,7 +359,7 @@ thread_local! {
 }
 
 /// Resolves declaration-level `ConstantValue::DeferredTypeQuery` entries left
-/// by `read::read` once all modules' signatures and initial struct members are
+/// by `read::complete` once all modules' signatures and initial struct members are
 /// populated (TYPE-18, GEN-13).
 ///
 /// Body-level, test-level, and default/constant-initializer deferred queries
@@ -412,6 +412,9 @@ pub(crate) fn resolve_declared_type_queries(
 /// fields of every struct are read. Returns `true` where a struct changed, as
 /// [`resolve_declared_type_queries`] does.
 pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
+    // OPS-12: no declaration changes until the updates are applied, so one
+    // selection serves each comparison of a type here.
+    program.comparisons.settle();
     let (mut updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
         settled_comparisons(program, ty, || match place {
             SlotPlace::Declaration(position) => {
@@ -424,14 +427,16 @@ pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
     for (index, module) in program.modules.iter().enumerate() {
         settle_applied_types(program, (index, module), &mut updates);
     }
+    program.comparisons.forget();
     apply_updates(program, updates);
     struct_changed
 }
 
 /// The part of [`settle_declared_comparisons`] that [`changed_slots`] does not
-/// visit: the generic arguments of calls (GEN-8), of each `instantiate` and of
-/// each `serves` (SVC-35), the types of collection keys (TYPE-25) and each
-/// struct with its arguments (GEN-3).
+/// visit: the type arguments of calls (GEN-8), the generic arguments of each
+/// `instantiate` and of each `serves` (SVC-35), the types of collection keys
+/// (TYPE-25) and each struct with its arguments (GEN-3). A value argument of a
+/// call, `flag<(A == B)>()`, is worked out where the call is read.
 fn settle_applied_types(
     program: &Program,
     (index, module): (usize, &crate::Module),
@@ -445,7 +450,10 @@ fn settle_applied_types(
     };
     for (slot, (key, call)) in module.applications().enumerate() {
         for (position, (_, argument)) in call.arguments.iter().enumerate() {
-            let next = given(key.owner(), argument);
+            let Argument::Type(ty) = argument else {
+                continue;
+            };
+            let next = written(key.owner(), ty).map(Argument::Type);
             updates.extend(next.map(|next| SlotUpdate::Application(index, slot, position, next)));
         }
     }

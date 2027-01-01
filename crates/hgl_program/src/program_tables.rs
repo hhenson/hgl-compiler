@@ -697,6 +697,14 @@ impl ConstantComparisons {
         self.settled = true;
     }
 
+    /// Drop what is kept, and keep nothing until [`Self::settle`] is called
+    /// again: the declarations are about to change.
+    pub fn forget(&mut self) {
+        self.settled = false;
+        self.selected.get_mut().clear();
+        self.declared.get_mut().clear();
+    }
+
     /// What was selected for two values of `ty` in `view`.
     pub fn selected(
         &self,
