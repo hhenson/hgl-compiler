@@ -368,12 +368,12 @@ pub(crate) const ERROR: &str = "::hgl_engine::CapturedError";
 pub(crate) const OUTCOME: &str = "::hgl_engine::Outcome";
 
 /// ERR-2, ERR-4, TYPE-13. The Rust type of an `error` or of a `result<T, error>` with a
-/// scalar `T`, as an ordinary value and as what one connection carries.
+/// scalar or an enum `T`, as what one connection carries.
 pub(crate) fn failure_type(ty: &Type) -> Option<String> {
     match ty {
         Type::Error => Some(ERROR.to_owned()),
         Type::Result { value, error } if **error == Type::Error => {
-            scalar_type(value).map(|value| format!("{OUTCOME}<{value}>"))
+            single_type(value).map(|value| format!("{OUTCOME}<{value}>"))
         }
         _ => None,
     }

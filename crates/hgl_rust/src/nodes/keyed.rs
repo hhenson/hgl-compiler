@@ -123,8 +123,36 @@ impl Writer<'_> {
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
+    /// IDX-4. The value that the dictionary in `call` has for a key, a held null too, or
+    /// for a key that is not there a failure as data.
+    pub(super) fn dictionary_get(&mut self, call: &Call, depth: usize) -> String {
+        let (held, key, key_first) = match call.arguments.as_slice() {
+            [held, key] if (held.parameter, key.parameter) == (0, 1) => (held, key, false),
+            [key, held] if (held.parameter, key.parameter) == (0, 1) => (held, key, true),
+            _ => return self.missing(call.site, "this call of `get`"),
+        };
+        let Some(Repr::Entries(ty, _)) = self.repr(&held.value.ty) else {
+            let what = format!("the argument type `{}` of `get`", held.value.ty);
+            return self.missing(call.site, what);
+        };
+        // EXPR-2. Each is evaluated once, in the order written. The dictionary is copied
+        // where a key after it can change it, and the key is a value of its own.
+        let changes = !key_first && key.value.changes;
+        let read = if self.property_place(&held.value).is_some() && !changes {
+            "delta_get_result"
+        } else {
+            "get_result"
+        };
+        let from = self.list(&held.value, changes, depth);
+        let from = format!("let temp3 = &{from}; ");
+        let key = self.argument(key, &ty, depth);
+        let key = format!("let temp4: {} = {key}; ", ty.text());
+        let (first, second) = if key_first { (key, from) } else { (from, key) };
+        format!("{{ {first}{second}{PATH}::{read}(temp3, &temp4) }}")
+    }
+
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body
-    /// goes through a `result`, which has no form here.
+    /// goes through a `result`, which is not needed here.
     pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];

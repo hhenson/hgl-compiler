@@ -301,6 +301,8 @@ hgl-rust: partial
 - A member is its place and its name, on a connection and in value code. A node takes, keeps and
   gives one, a branch gives one, and a test's trace and record have one (#5200).
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
+- A member converts from and to its number, and to its name, in value code and lifted
+  (OPS-6, OPS-7). A lifted function takes a member as a setting.
 - Left: a member as a key, and as a `const` argument of a node or a
   graph; and a construction from a number or a name.
 
@@ -1079,8 +1081,9 @@ hgraph: done
 hgl-rust: partial
 
 - The lexer, analyser and Rust value rules share `Tenor` and its two forms
-  with signed 64-bit counts. The Rust target still needs to emit tenor
-  values and calls.
+  with signed 64-bit counts. Value code writes the literals, the values and core's
+  operations on them (TEN-1), and a node keeps one in a cell.
+- Left: a connection, a setting and a trace of a tenor.
 
 ## TYPE-18
 

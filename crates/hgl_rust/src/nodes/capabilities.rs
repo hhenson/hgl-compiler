@@ -29,7 +29,7 @@ use super::repr::Repr;
 use super::values::evaluation;
 use super::{Cycle, Writer};
 use crate::composites::{OUTCOME, PATH};
-use crate::graphs::{MEMBER, enum_member, scalar_type};
+use crate::graphs::{enum_member, scalar_type};
 use crate::program::place;
 
 /// The run, as the body of a hook asks it. `names` keeps this name and the next three from
@@ -543,8 +543,9 @@ impl Writer<'_> {
         self.missing(at, "the property `level`")
     }
 
-    /// A call of one of core's operations on a capability, or of `convert` for the number
-    /// of a member, such as that of a level (OPS-4). `None` for any other call.
+    /// A call of one of core's operations on a capability, or of a conversion between a
+    /// member of an enum and its number (`enums`), such as that of a level. `None` for any
+    /// other call.
     fn run_operation(&mut self, call: &Call, depth: usize) -> Option<String> {
         let Ok(Target::Operation(id)) = call.target else {
             return None;
@@ -558,6 +559,10 @@ impl Writer<'_> {
         Some(match (row.name, first) {
             ("convert", "E") if row.result == Some("i64") => {
                 return self.member_number(call, depth);
+            }
+            ("rolling_number", "Rolling") => return self.member_number(call, depth),
+            ("convert", "i64") if matches!(row.result, Some("E" | "result<E, error>")) => {
+                return self.numbered_member(call, row.result == Some("E"), depth);
             }
             ("log", "Logger") => {
                 let given = self.given(call, depth);
@@ -711,39 +716,6 @@ impl Writer<'_> {
             given.named.push((name.clone(), text));
         }
         given
-    }
-
-    /// OPS-4, TYPE-7. The number of a member of an enum, whose place a `Member` has.
-    fn member_number(&mut self, call: &Call, depth: usize) -> Option<String> {
-        let [argument] = call.arguments.as_slice() else {
-            return None;
-        };
-        let ty = &argument.value.ty;
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        let read = &self.lowered.program.modules[*module].details[*declaration];
-        let (Detail::Enum(read), Some(Repr::Scalar(MEMBER))) = (read, self.repr(ty)) else {
-            return None;
-        };
-        let numbers: Option<Vec<i64>> = read.members.iter().map(|member| member.value).collect();
-        let numbers = numbers?;
-        let member = self.value(&argument.value, depth);
-        Some(
-            if (0..).zip(&numbers).all(|(place, number)| place == *number) {
-                format!("i64::from(({member}).index())")
-            } else {
-                format!(
-                    "({numbers:?} as [i64; {}])[({member}).index() as usize]",
-                    numbers.len()
-                )
-            },
-        )
     }
 }
 
