@@ -212,7 +212,8 @@ pub(crate) fn write(
     }
 
     let mut text = String::new();
-    let visibility = if declared.exported { "pub " } else { "" };
+    let public = declared.exported || names::writes_text(names.core, module, declared);
+    let visibility = if public { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
     let function = names.function((module, declaration), instance);
     let (piece_type, lint) = if instance.is_some() {

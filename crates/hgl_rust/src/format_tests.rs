@@ -244,8 +244,35 @@ fn names(held: set<str>) { debug_print("{}", held) }
         "let temp4: usize = 1_usize; let temp5: bool = false; \
          ::hgl_value_rules::output::write(&temp3, if temp4 == 0 { ",
         "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
-        "Settings0 { p1: true, p2: true, }",
+        "Settings0 { p1: true, p2: true, ",
         "held.members().collect::<::std::vec::Vec<_>>()",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+/// FMT-6, FMT-8, DBG-2, GEN-5: a graph's `format` and `debug_print` over scalars are
+/// core's own candidates, and nothing that they reach is left out.
+#[test]
+fn a_graph_calls_cores_candidates() {
+    let (output, said) = crate::tests::written(&[(
+        "m.hgl",
+        r#"module m
+fn quoted(bid: f64, ask: f64) -> str =>
+    format{require_valid: false, not_valid: "none"}("{engine_time:%S} {*} {ask:.1f}", bid, ask: ask)
+fn printed(value: i64) -> i64 {
+    debug_print{sample: 2}("value {}", value)
+    return value
+}
+"#,
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    for expected in [
+        "const STARTS: bool = true;",
+        "let cycle_now = temp2.now();",
+        "::hgl_value_rules::output::write(&p0, ",
+        "wiring.value_call::<Node_",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

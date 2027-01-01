@@ -315,7 +315,9 @@ impl<'a> Writer<'a> {
             self.name_locals(&graph.body(written).locals);
         }
         let name = self.names.function((self.module, declaration), instance);
-        let name = format!("{}fn {name}", if declared.exported { "pub " } else { "" });
+        let public =
+            declared.exported || names::writes_text(self.names.core, self.module, declared);
+        let name = format!("{}fn {name}", if public { "pub " } else { "" });
         self.function(&name, signature, declared.at, graph)
     }
 
@@ -722,7 +724,9 @@ impl<'a> Writer<'a> {
             return self.anonymous_call(call, at);
         };
         let declared = &program.modules[module].declarations[declaration];
-        if declared.kind != DeclarationKind::Function(Role::Temporal) {
+        if declared.kind != DeclarationKind::Function(Role::Temporal)
+            && !names::writes_text(self.names.core, module, declared)
+        {
             self.piece
                 .uses((module, declaration, None), at, self.names.core);
             return String::new();
