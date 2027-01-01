@@ -10,6 +10,14 @@ analyser: partial
 - A capture by an anonymous function is reported: of the injected name by the resolver (`name.captured`, FN-14), and of a `let` it is bound to or a parameter of its type here
 - A wake asked of the scheduler or the alarm, a call of core's `schedule`, with a duration the compiler sees, a literal, a constant or a constant expression of them, that is not more than zero rejects (`schedule.duration_bounds`): in `start` a negative one, and in a `when` or `stop` zero too; in a value function given the capability a negative one, and a zero is left to the target, since the rule does not say whether a call there is in `start`
 
+lowering: partial
+
+- `capabilities` records what a node needs directly and through value
+  functions. `store::Keys::of` supplies configuration keys for attachment
+  checks (CAP-6, TIME-12).
+- Left: helper `expect` conditions in the key walk (#3440). The target
+  supplies the capabilities and performs the checks.
+
 hgraph: partial
 
 - Supplies the declared node, source and application capabilities, including timers and
