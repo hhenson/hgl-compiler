@@ -767,6 +767,53 @@ fn opened(r: result<i64, error>) -> i64? {
     );
 }
 
+/// TYPE-14, TYPE-16g, ERR-14, ERR-15: a null, no change and a published null are told apart
+/// where each is given for another.
+#[test]
+fn a_null_is_no_published_null() {
+    let (text, said) = module(
+        "module m
+const fn outer(count: i64?) -> delta<i64?>? => count
+const fn told(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn within(count: i64?) -> delta<i64?>? => told(count)
+const fn fixed() -> delta<i64?>? => 7
+fn kept(x: i64?) -> bool {
+    when {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        let d: delta<i64?>? = got
+        return d == null
+    }
+}
+fn opened(r: result<i64, error>) -> i64? {
+    when {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
+fn wider(x: i64) -> bool {
+    when {
+        let got: result<i64?, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let change = "::std::option::Option<::std::option::Option<i64>>";
+    holds(
+        &text,
+        &[
+            ".map(|temp3| Some(temp3))",
+            "Some(Some(7_i64))",
+            &format!("let d: {change} = (got.clone()).or_null();"),
+            "let got: ::hgl_engine::Outcome<::std::option::Option<i64>> = \
+             ::hgl_engine::Outcome::from(((if x.modified() {",
+            "else { None }).map(|temp3| Some(temp3))).ok_or_else(",
+        ],
+    );
+    assert!(!text.contains(".flatten()"), "{text}");
+}
+
 /// TYPE-16d, TYPE-16f, EXPR-2: the values of a change are evaluated in the order written, and
 /// then its positions are looked up. Null in a field that `removed` names is no update.
 #[test]

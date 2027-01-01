@@ -432,6 +432,41 @@ fn a_nested_application_reports_an_index_outside_a_written_tuple() {
     }
 }
 
+/// EXPR-7, GEN-7p, ERR-9: two applications in one field, given indices with
+/// different values, are two faults of the outer application, and one where
+/// the values are the same (#5578).
+#[test]
+fn nested_applications_in_one_field_each_report_their_own_index() {
+    let declared = "struct Indexed<const m: i64> requires (4, 5)[m] == 5 { v: i64 }\n\
+        struct Outer<const n: i64, const m: i64> { held: tuple<Indexed<n>, Indexed<m>>? }\n";
+    for (given, values) in [("2, 3", vec![2, 3]), ("1, 3", vec![3]), ("2, 2", vec![2])] {
+        let (codes, report) = reported(&format!(
+            "{declared}const fn e(x: Outer<{given}>) -> i64 => 1\n"
+        ));
+        assert_eq!(
+            codes,
+            vec!["type/tuple.index"; values.len()],
+            "{given}: {report}"
+        );
+        for value in values {
+            let part = format!("the index is {value} with");
+            assert_eq!(report.matches(&part).count(), 1, "{given}: {report}");
+        }
+    }
+}
+
+/// EXPR-7, ERR-9: an index that names no parameter is reported where it is
+/// written. An application whose condition does not hold adds nothing (#5578).
+#[test]
+fn an_application_adds_nothing_to_an_index_rejected_where_it_is_written() {
+    let declared = "struct Fixed<const m: i64> requires m != 2 && (4, 5)[2] == 5 { v: i64 }\n\
+        struct Outer<const n: i64> { held: Fixed<n>? }\n";
+    for used in ["Fixed<2>", "Outer<2>"] {
+        let (codes, report) = reported(&format!("{declared}const fn e(x: {used}) -> i64 => 1\n"));
+        assert_eq!(codes, ["type/tuple.index"], "{used}: {report}");
+    }
+}
+
 /// ERR-9: an index whose evaluation fails is no position outside the tuple.
 /// The read fails as one of a list does (#3891).
 #[test]

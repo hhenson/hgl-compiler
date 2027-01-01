@@ -1381,6 +1381,7 @@ impl<'a> Typer<'a> {
                 reads: None,
                 field: None,
                 stated: &[],
+                stated_entries: &[],
                 deferred: &[],
                 reflected_views: &[],
                 value_types: &[],
