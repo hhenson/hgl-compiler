@@ -198,7 +198,8 @@ hgraph: partial
 
 - Composes each bound adaptor with the run, called or not, for a test's runs and for an application's, in simulation and in real time. Its options are evaluated before the run's graph is built.
 - A test or an application with a run that fails admission is not written: `hgl test` and `hgl run` give the report at its place, and the program's other tests run.
-- Left: item 4 for a generic binding. Its options are evaluated once for each instantiation, and not at all where nothing uses it.
+- Item 4 for a generic binding: its options are evaluated once for all its instantiations, and where nothing uses it. An option whose type or default names a generic parameter has no value there and is left out. Tests: `demo.unused_binding.hgl`, `emit/services.rs`.
+- Left: item 4 for an option of a generic binding whose type names a generic parameter. It is evaluated once for each type that the instantiations in use give it.
 
 ## SVC-12
 

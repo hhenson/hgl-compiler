@@ -436,7 +436,9 @@ writes only what opens, serves, calls and closes it.
 
 A run that reaches a service composes in this order (SVC-11, SVC-22):
 
-1. The options of each `bind`, evaluated before the graph is built.
+1. The options of each `bind`, evaluated before the graph is built. The
+   graphs of a generic binding share them, and one that nothing uses has
+   them evaluated all the same.
 2. `Composing`, the run's set of instances. Each instance is opened with its
    types, its name and what crosses a feedback, as the plan says
    (SVC-23, SVC-24). `keys`, `requests` or the

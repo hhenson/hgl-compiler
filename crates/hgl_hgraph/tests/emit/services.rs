@@ -139,6 +139,49 @@ fn a_run_composes_its_adaptors() {
     );
 }
 
+/// A generic feed and its adaptor, whose options a `bind` leaves open.
+const OPEN: &str = "const fn seven() -> i64 => 7
+const fn eight() -> i64 => 8
+const fn nine<T>() -> i64 => 9
+feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T>{level: i64, seed: T? = null, more: i64 = eight(), own: i64 = nine<T>()} serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+";
+
+/// SVC-11 item 4: the options of a generic binding that nothing uses are
+/// evaluated once before the run, in order, which then composes nothing.
+/// One whose type or default names a generic parameter has no value there.
+#[test]
+fn an_unused_generic_binding_has_its_options_evaluated() {
+    let text = written(&format!(
+        "{OPEN}test t {{\n    bind open{{level: seven()}}\n    assert eval plain([1]) == [1]\n}}\n"
+    ));
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, "seven_hgl(", held, "eight_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("::hglrt::services::Composing"), "{text}");
+}
+
+/// SVC-11 item 4, SVC-3b item 5: two graphs of one generic binding share its
+/// options, each evaluated once. One that names the generic parameter is held
+/// for each.
+#[test]
+fn the_graphs_of_a_generic_binding_share_its_options() {
+    let text = written(&format!(
+        "{OPEN}fn both() -> f64 => convert<f64>(latest<i64>()) + latest<f64>()
+test t {{\n    bind open{{level: seven()}}\n    assert eval both() == []\n}}\n"
+    ));
+    let options = |callee: &str| {
+        let lines = text.lines().filter(|line| line.contains(" option_"));
+        lines.filter(|line| line.contains(callee)).count()
+    };
+    assert_eq!(text.matches("::hglrt::services::open_feed<").count(), 2);
+    assert_eq!(options("seven_hgl("), 1, "{text}");
+    assert_eq!(options("eight_hgl("), 1, "{text}");
+    assert_eq!(options("nine"), 2, "{text}");
+}
+
 /// SVC-23, SVC-24: what crosses a feedback is what the plan says, for a key
 /// and for the three rows of a `request`.
 #[test]
