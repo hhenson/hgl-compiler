@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
@@ -95,17 +95,52 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
     Ok(gaps)
 }
 
+/// Adds each source under `directory` by name, also behind a link, as the
+/// runner's own walk does. `linked` has the links being followed, by target.
+///
+/// `WalkDir` can follow links itself. To find a loop it then opens each
+/// directory, which macOS can refuse although the directory may be listed.
+fn add_sources(
+    directory: &Path,
+    linked: &mut Vec<PathBuf>,
+    files: &mut Vec<SourcePath>,
+) -> Result<()> {
+    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry?;
+        let mut kind = entry.file_type();
+        // `WalkDir` enters its root also where that is a link.
+        let link = entry.depth() > 0 && kind.is_symlink();
+        let path = entry.into_path();
+        if link {
+            kind = match fs::metadata(&path) {
+                Ok(target) => target.file_type(),
+                // A link to nothing, such as an editor's lock, is no source.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+            };
+            if kind.is_dir() {
+                let target = path.canonicalize()?;
+                if linked.contains(&target) {
+                    return Err(format!("{}: its link is a loop", path.display()).into());
+                }
+                linked.push(target);
+                add_sources(&path, linked, files)?;
+                linked.pop();
+            }
+        }
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
+            files.push(SourcePath::given(path));
+        }
+    }
+    Ok(())
+}
+
 /// TST-14, TST-15: account for every selected source location exactly once.
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
-        let entry = entry?;
-        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
-            files.push(SourcePath::given(entry.into_path()));
-        }
-    }
+    add_sources(directory, &mut Vec::new(), &mut files)?;
     let parsed = parse_program_as_written(&files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =
@@ -129,6 +164,44 @@ pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Resu
         ));
     }
     Ok(problems)
+}
+
+/// Runs `hgl test` on `directory` and gives its exit status and the rows that
+/// it wrote to `json`, a file not there yet (TST-15). Its record goes to
+/// `record` where that is given. What the results mean is for the caller.
+pub(crate) fn run_tests(
+    hgl: &Path,
+    directory: &Path,
+    target: &str,
+    json: &Path,
+    record: Option<&Path>,
+) -> io::Result<(ExitStatus, io::Result<Vec<CaseResult>>)> {
+    let mut command = Command::new(hgl);
+    command
+        .arg("test")
+        .arg(directory)
+        .args(["--target", target])
+        .arg("--results-json")
+        .arg(json);
+    if let Some(record) = record {
+        command.arg("--record").arg(record);
+    }
+    let status = command.status()?;
+    let results =
+        fs::read(json).and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other));
+    Ok((status, results))
+}
+
+/// The exit status of an `hgl test` that reports `cases` (TST-15).
+pub(crate) fn exit_code(cases: &[CaseResult]) -> i32 {
+    let has = |status| cases.iter().any(|case| case.outcome == status);
+    if has(Status::Failed) {
+        1
+    } else if has(Status::NotRun) {
+        2
+    } else {
+        0
+    }
 }
 
 /// TST-14, TST-15: compare the selected source positions with the results,
@@ -205,14 +278,7 @@ fn verify(
             .keys()
             .map(|name| format!("listed case passed or is missing: {name}")),
     );
-    let has = |status| cases.iter().any(|case| case.outcome == status);
-    let code = if has(Status::Failed) {
-        1
-    } else if has(Status::NotRun) {
-        2
-    } else {
-        0
-    };
+    let code = exit_code(cases);
     if status != Some(code) {
         problems.push(format!(
             "unexpected runner exit status {status:?}, expected {code}"
@@ -349,22 +415,9 @@ fn check_with_list(
         println!("Running the {} pack: {root}", suite.pack);
         io::stdout().flush()?;
         let json = scratch.path().join(format!("{}.json", suite.module));
-        let mut command = Command::new(&hgl);
-        command
-            .arg("test")
-            .arg(&directory)
-            .args(["--target", target.word()])
-            .arg("--results-json")
-            .arg(&json);
-        if let Some(records) = records {
-            command
-                .arg("--record")
-                .arg(records.join(format!("{}.txt", suite.module)));
-        }
-        let status = command.status()?;
-        let report = fs::read(&json).and_then(|bytes| {
-            serde_json::from_slice::<Vec<CaseResult>>(&bytes).map_err(io::Error::other)
-        });
+        let record = records.map(|records| records.join(format!("{}.txt", suite.module)));
+        let (status, report) =
+            run_tests(&hgl, &directory, target.word(), &json, record.as_deref())?;
         match report {
             Ok(cases) => problems.extend(verify(
                 suite,
