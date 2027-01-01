@@ -300,6 +300,10 @@ pub(super) struct Projected {
     pub(super) absent_type_uses: HashMap<TermKey, Location>,
     /// CTRL-16: deferred faults in conditional branches.
     pub(super) guarded_pack_faults: GuardedPackFaults,
+    /// ERR-9: the types that [`Self::forget_faulty_sizes`] made unknown, as
+    /// they are with the arguments in place. What else is asked of one, such
+    /// as the `requires` of a struct in it (GEN-3), does not turn on the size.
+    pub(super) faulty_sizes: HashMap<TermKey, Type>,
 }
 
 impl Projected {
@@ -312,6 +316,40 @@ impl Projected {
             .map(|(at, call)| (*at, call))
             .collect();
         (written, calls)
+    }
+
+    /// ERR-9, GEN-7j: makes each type unknown that is written in an arm of
+    /// `owner` that a test of a type selects, and whose size is at fault with
+    /// what `map` gives the generic parameters (TYPE-10, TYPE-11). The reader
+    /// of the arm tells the fault where the type is written. That a value does
+    /// not fit such a type only follows from it, and is not told. The type
+    /// itself stays in [`Self::faulty_sizes`].
+    pub(super) fn forget_faulty_sizes(
+        &mut self,
+        program: &Program,
+        owner: OwnerId,
+        map: &[(Location, &Argument)],
+    ) {
+        if self.annotations.is_empty() {
+            return;
+        }
+        for branch in unjudged_branches(program, owner) {
+            let read = |key: TermKey| self.annotations.iter().any(|(at, _)| *at == key);
+            let mut faulty = program.types_in_branch(branch, read).types;
+            // The name is for the message alone, which the arm's reader writes.
+            faulty.retain(|(_, written)| {
+                super::sizes::branch_size(program, written, map, "").is_some()
+            });
+            for (key, ty) in &mut self.annotations {
+                let key = *key;
+                // Arms nest, and one met before has its type kept already.
+                if faulty.iter().any(|(at, _)| *at == key) && !self.faulty_sizes.contains_key(&key)
+                {
+                    let projected = std::mem::replace(ty, Type::Unknown);
+                    self.faulty_sizes.insert(key, projected);
+                }
+            }
+        }
     }
 }
 
@@ -444,6 +482,7 @@ pub(super) fn project_instance(
         arguments: projected_calls,
         absent_type_uses,
         guarded_pack_faults,
+        faulty_sizes: HashMap::new(),
     }
 }
 

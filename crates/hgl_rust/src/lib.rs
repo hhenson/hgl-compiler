@@ -42,6 +42,7 @@
 
 mod collections;
 mod composites;
+mod designations;
 mod graphs;
 mod homes;
 mod names;

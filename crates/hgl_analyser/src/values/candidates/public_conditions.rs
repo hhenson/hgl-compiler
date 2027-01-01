@@ -319,11 +319,12 @@ impl<'a> Typer<'a> {
         };
         let declared = &unit.declarations[operator.declaration];
         let named = listed::taken_by_name(program, declared, public);
-        // What the call writes for one of these is bound already.
-        let bound = |index: usize| {
+        let written = |index: usize| {
             let said = wanted.said.and_then(|said| said.get(index));
-            said.is_some_and(Option::is_some) && named.iter().any(|(taken, _)| *taken == index)
+            said.is_some_and(Option::is_some)
         };
+        // What the call writes for one of these is bound already.
+        let bound = |index: usize| written(index) && named.iter().any(|(taken, _)| *taken == index);
         if named.iter().all(|(index, _)| bound(*index))
             && !listed::may_be_untied(&named, public, signature)
         {
@@ -336,10 +337,13 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let handed = listed::handed_by_name(program, (declared, public), signature, &trial.bound);
         for (index, slot) in handed {
+            // An inferred type that names the operator's own parameter is still
+            // open. One that is written is the caller's: a trial call for a tie
+            // writes that parameter itself (GEN-6h.2).
             if !bound(index)
                 && let Some(Argument::Type(ty)) = &trial.bound[index]
                 && !incomplete(ty)
-                && !mentions(ty, &own)
+                && (written(index) || !mentions(ty, &own))
             {
                 found[slot] = Some(Argument::Type(ty.clone()));
             }
