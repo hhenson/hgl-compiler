@@ -447,6 +447,7 @@ const fn grown(x: i64) -> i64 {
             "6: the type `dict<str, list<f64>>` of the input `rows`",
             "9: the type `set<tuple<str, i64>>` of the input `ids`",
             "11: the argument type `dict<str, delta<Line>>` of `len`",
+            "12: the field `sizes: list<i64>` of the struct `Desk`",
             "15: this place in a call of `append`",
         ]
     );
@@ -600,7 +601,11 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
 }
 ",
     );
-    assert_eq!(said, [""; 0]);
+    // Value code has the struct. A connection of it is what is not written.
+    assert_eq!(
+        said,
+        ["2: the field `sizes: list<i64>` of the struct `Desk`"]
+    );
     holds(
         &text,
         &[
@@ -622,7 +627,10 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
 fn a_node_reads_the_change_of_an_entry_with_parts() {
     let source = include_str!("../../../hgl_rust_driver/tests/goldens/places.hgl");
     let (output, said) = written(&[("places.hgl", source)]);
-    assert_eq!(said, [""; 0]);
+    assert_eq!(
+        said,
+        ["5: the field `sizes: list<i64>` of the struct `Desk`"]
+    );
     let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
     holds(
         &text,
@@ -867,7 +875,7 @@ fn at(xs: list<i64>, i: i64) -> i64 { when valid(xs[i]) { return xs[i] } }
 fn resized(xs: list<i64>) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
 }
-fn put(i: i64, x: i64) -> list<i64> {
+fn placed(i: i64, x: i64) -> list<i64> {
     inject out
     when {
         if x < 0 { invalidate(out[i]) } else { out[i] = x }

@@ -405,7 +405,7 @@ test asked {
 fn a_list_that_grows_has_positions() {
     passes(
         "module m
-fn put(i: i64, x: i64) -> list<i64> {
+fn placed(i: i64, x: i64) -> list<i64> {
     inject out
     when {
         if x < 0 { invalidate(out[i]) } else { out[i] = x }
@@ -439,13 +439,13 @@ fn halves(xs: list<i64>, by: i64) -> list<i64> { when { return [for_each(xs[0], 
 const fn for_each(x: i64, by: i64) -> i64 => x // by
 fn held_back(xs: list<i64>, by: i64) -> list<i64> => capture(halves, xs, by).value
 test positions {
-    assert eval put([0, 2, 0, 0], [5, 7, 6, -1]) == [
+    assert eval placed([0, 2, 0, 0], [5, 7, 6, -1]) == [
         [5],
         delta<list<i64>>(updated: {2: 7}, size_modified: 3),
         delta<list<i64>>(updated: {0: 6}),
         delta<list<i64>>(removed: {0,}),
     ]
-    assert raises(\"value.index_out_of_range\") { eval put([-1], [5]) }
+    assert raises(\"value.index_out_of_range\") { eval placed([-1], [5]) }
     assert eval totals([1.0, 2.0]) == [[1.0], [2.0, 4.0]]
 }
 test a_gap {

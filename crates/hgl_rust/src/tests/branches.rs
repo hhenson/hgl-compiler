@@ -388,7 +388,7 @@ fn held(on: bool) -> list<Quote>? => if on { null }
             "20: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
             "21: an `if` that gives a connection of `rolling_window<i64, 3>`",
             "22: the type `list<Quote>`",
-            "23: an `if` that gives a connection of `list<Quote>?`",
+            "23: the type `list<Quote>?`",
         ]
     );
 }

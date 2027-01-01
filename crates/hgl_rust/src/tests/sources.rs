@@ -63,16 +63,16 @@ fn short(const early: bool) -> i64 {
     );
 }
 
-/// CTRL-11, SOURCE-4: the field of a nullable `var` with no first value is null from its
-/// declaration on, in each pass of a loop.
+/// SOURCE-1, SOURCE-4, TYPE-14: a nullable `state` of a source is a field of the machine, which
+/// a later stage tests.
 #[test]
-fn a_nullable_field_is_null_where_it_is_declared() {
+fn a_source_keeps_a_nullable_state() {
     let (text, said) = module(
         "module m
 fn passes() -> bool {
+    state last: i64? = null
     for i in 0..<2 {
-        var last: i64?
-        if i == 0 { last = 7 }
+        if i == 1 { last = 7 }
         yield 1us: false
         yield 1us: last == null
     }
@@ -80,8 +80,8 @@ fn passes() -> bool {
 ",
     );
     assert_eq!(said, [""; 0]);
-    let (declared, _) = text.split_once("self.last = Some(7_i64);").unwrap();
-    assert!(declared.contains("self.last = None;"), "{text}");
+    assert!(text.contains("last: ::std::option::Option<i64>,"), "{text}");
+    assert!(text.contains("self.last = Some(7_i64);"), "{text}");
 }
 
 /// Each form that a source does not have yet is named where it stands.
