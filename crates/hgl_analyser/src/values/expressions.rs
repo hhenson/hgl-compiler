@@ -20,7 +20,7 @@ use easy_ext::ext;
 use super::lifting::sequence_element;
 use super::modes::Modes;
 use super::{SourceUse, Written};
-use crate::body::terms::{Literal, Operand, Predicate};
+use crate::body::terms::{Aggregate, Literal, Operand, Predicate};
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::ConstantExpressions;
@@ -2091,12 +2091,20 @@ impl<'a> Typer<'a> {
                 .collect();
             return (ExprKind::Sequence(elements), unjudged);
         }
+        let mut missing_null_place = false;
         let elements: Vec<Expr> = items
             .iter()
             .enumerate()
             .map(|(position, item)| {
                 let entry = match read[position].take() {
                     Some(entry) if !ordered => entry,
+                    // EXPR-9, TYPE-14: a sibling only supplies a place
+                    // for a tuple's null where that position is nullable.
+                    // Replay at the original place, in source order.
+                    _ if !pending && self.tuple_needs_null_place(&item.tail, &of) => {
+                        missing_null_place = true;
+                        return self.read_entry(item, of_entry);
+                    }
                     _ => self.read_entry(item, Some(&of)),
                 };
                 if pending {
@@ -2106,6 +2114,11 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
+        // GEN-2b: a list with an untyped null supplies no element type
+        // to inference. A later argument can still give it a place.
+        if missing_null_place {
+            return (ExprKind::Sequence(elements), unjudged);
+        }
         let element = match (pending && !rejected, has_null) {
             (false, _) => of,
             (true, false) => Type::Unknown,
@@ -2124,6 +2137,24 @@ impl<'a> Typer<'a> {
         };
         let ty = Type::list(element, size);
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// TYPE-14: finds a null-only tuple position without a nullable
+    /// place, looking through blocks and conditional arms (CTRL-10).
+    fn tuple_needs_null_place(&self, node: &SourceUse, ty: &Type) -> bool {
+        let Some(Type::Tuple(types)) = not_null(Some(ty)) else {
+            return false;
+        };
+        branch_has_tail(node, |tail| {
+            tail.view().aggregate() == Some(Aggregate::Product)
+                && tail.view().entries().zip(types).any(|(part, ty)| {
+                    let part = part.retain();
+                    (branch_is_null(&part)
+                        && branch_needs_context(&part)
+                        && !(whole(ty) && self.admits_null_literal(ty)))
+                        || self.tuple_needs_null_place(&part, ty)
+                })
+        })
     }
 
     /// Reads one entry with `expected` of it, in its own pass where it has one.

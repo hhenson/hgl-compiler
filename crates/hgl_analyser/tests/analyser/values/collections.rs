@@ -175,6 +175,55 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
     );
 }
 
+/// EXPR-9, TYPE-14, GEN-2b: a null inside a tuple needs a nullable
+/// place, including when a block or conditional supplies the null.
+#[test]
+fn a_null_tuple_position_in_a_list_needs_a_nullable_place() {
+    for leaf in ["null", "{ null }", "if c { null }"] {
+        let list = format!("[(1, {leaf}), (1, 1)]");
+        for result in ["i64", "i64?"] {
+            let call = format!("const fn use_list(c: bool) -> bool => takes({list})\n");
+            let checked = module(&format!(
+                "const fn takes<T>(a: list<T>) -> bool requires T == tuple<i64, {result}> => true\n{call}"
+            ));
+            let column = call.find("null").expect("the null literal") + 1;
+            assert!(
+                checked
+                    .summary()
+                    .contains(&format!("m.hgl:3:{column} type/null.context_type TYPE-14")),
+                "{}",
+                checked.report
+            );
+        }
+        let binding = format!("    let rows = {list}\n");
+        let checked = module(&format!("const fn local(c: bool) {{\n{binding}}}\n"));
+        let column = binding.find("null").expect("the null literal") + 1;
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+            "{}",
+            checked.report
+        );
+    }
+
+    let checked = module(concat!(
+        "const fn local(c: bool, n: i64?) {\n",
+        "    let inferred = [(1, { null }), (1, n)]\n",
+        "    let written: list<tuple<i64, i64?>> = [(1, if c { null }), (1, 1)]\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "local"),
+        [
+            "c: bool",
+            "n: i64?",
+            "inferred: list<tuple<i64, i64?>>",
+            "written: list<tuple<i64, i64?>>",
+        ]
+    );
+}
+
 // ---- What is not read yet ----
 
 /// ERR-9: what a later pass reads has no type here, and nothing is
