@@ -113,8 +113,7 @@ export fn status_of(const quantity: i64, event: atomic<Event>, const good_for: d
             case .fill:
                 remaining -= event.quantity
                 next = if remaining <= 0 { .filled } else { .part_filled }
-            case .cancel:
-                next = .cancelled
+            case .cancel: next = .cancelled
         }
         if next != status {
             status = next
@@ -167,19 +166,22 @@ comes after an order has closed adds none either:
 
 ```hgl
 test an_order_fills_in_parts {
-    assert eval status_of(quantity: 100, event: [
-        Event(action: .fill, quantity: 40),
-        Event(action: .fill, quantity: 10),
-        Event(action: .fill, quantity: 50),
-        Event(action: .cancel),
-    ]) == [Status.part_filled, _, Status.filled, _]
+    assert eval status_of(
+        quantity: 100,
+        event: [
+            Event(action: .fill, quantity: 40),
+            Event(action: .fill, quantity: 10),
+            Event(action: .fill, quantity: 50),
+            Event(action: .cancel),
+        ],
+    ) == [Status.part_filled, _, Status.filled, _]
 }
 ```
 
 ```hgl
 test an_unfinished_order_expires {
-    assert eval status_of(quantity: 100, event: [1s: Event(action: .fill, quantity: 40)]) ==
-        [1s: Status.part_filled, 5s: Status.expired]
+    assert eval status_of(quantity: 100, event: [1s: Event(action: .fill, quantity: 40)])
+        == [1s: Status.part_filled, 5s: Status.expired]
 }
 ```
 
@@ -253,11 +255,14 @@ fn visible_text(visible: bool, status: Status, filled: i64) -> str =>
 
 test the_text_follows_the_status {
     assert eval describe(
-        status: [Status.part_filled,                  _, Status.filled],
-        filled: [                40,                 50,           100],
+        status: [Status.part_filled,                 _, Status.filled],
+        filled: [                40,                50,           100],
     ) ==        [ "part filled: 40", "part filled: 50",      "filled"]
-    assert eval visible_text([true, false, true], [Status.part_filled], [40, 50])
-        == ["part filled: 40", _, "part filled: 50"]
+    assert eval visible_text(
+          [              true, false,              true],
+          [Status.part_filled],
+          [                40,    50],
+    ) ==  [ "part filled: 40",     _, "part filled: 50"]
 }
 ```
 
@@ -269,7 +274,8 @@ The next label ends the previous arm ([CTRL-6][control]).
 ```hgl
 export fn closing_note(status: Status, filled: i64) -> str {
     switch status {
-        case .open: return case .part_filled: return
+        case .open: return
+        case .part_filled: return
         default: return describe(status, filled)
     }
 }
@@ -314,10 +320,13 @@ Events 1s and 2s apart publish at 1s and 3s:
 
 ```hgl
 test each_event_plays_after_the_one_before {
-    assert eval order(quantity: 100, events: [
-        (1s, Event(action: .fill, quantity: 40)),
-        (2s, Event(action: .fill, quantity: 60)),
-    ]) == [1s: "part filled: 40", 3s: "filled"]
+    assert eval order(
+        quantity: 100,
+        events: [
+            (1s, Event(action: .fill, quantity: 40)),
+            (2s, Event(action: .fill, quantity: 60)),
+        ],
+    ) == [1s: "part filled: 40", 3s: "filled"]
 }
 ```
 
@@ -344,10 +353,13 @@ The application runs one order of 100, filled 40 and then 10, and left
 to expire ([UNIT-14][units], [RUN-3][execution]):
 
 ```hgl
-eval order(quantity: 100, events: [
-    (1s, Event(action: .fill, quantity: 40)),
-    (2s, Event(action: .fill, quantity: 10)),
-])
+eval order(
+    quantity: 100,
+    events: [
+        (1s, Event(action: .fill, quantity: 40)),
+        (2s, Event(action: .fill, quantity: 10)),
+    ],
+)
 ```
 
 ## Run it

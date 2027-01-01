@@ -36,7 +36,12 @@ const fn named(instruments: list<tuple<str, i64>>, mids: list<i64>) -> dict<str,
 }
 
 /** A seeded random walk of each instrument's mid, in cents, every `every` until the run ends. */
-export fn market(const instruments: list<tuple<str, i64>>, const seed: i64, const volatility: i64, const every: duration) -> dict<str, i64> {
+export fn market(
+    const instruments: list<tuple<str, i64>>,
+    const seed: i64,
+    const volatility: i64,
+    const every: duration,
+) -> dict<str, i64> {
     state draw: i64 = seed
     state mids: list<i64> = opens_of(instruments)
     while {
@@ -75,7 +80,13 @@ const fn count_of(names: list<str>) -> i64 {
 }
 
 /** At each beat, a seeded order in one of the instruments, its limit up to `reach` cents from the mid. */
-export fn traders(beat: i64, mids: dict<str, i64>, const names: list<str>, const seed: i64, const reach: i64) -> atomic<Order> {
+export fn traders(
+    beat: i64,
+    mids: dict<str, i64>,
+    const names: list<str>,
+    const seed: i64,
+    const reach: i64,
+) -> atomic<Order> {
     state draw: i64 = seed
     when modified(beat) {
         draw = next_seed(draw)
@@ -178,11 +189,23 @@ export struct Book {
 export const fn ordered(book: Book, order: Order, mid: i64, limits: Limits) -> Book {
     let outcome = checked(order, mid, book.position, limits)
     if is_err(outcome) {
-        return Book(position: book.position, cash: book.cash, working: book.working, last: book.last,
-                    status: book.status, refusal: format("#{} {}", order.id, outcome.error.code))
+        return Book(
+            position: book.position,
+            cash: book.cash,
+            working: book.working,
+            last: book.last,
+            status: book.status,
+            refusal: format("#{} {}", order.id, outcome.error.code),
+        )
     }
-    return Book(position: book.position, cash: book.cash, working: order, last: order.id,
-                status: .working, refusal: book.refusal)
+    return Book(
+        position: book.position,
+        cash: book.cash,
+        working: order,
+        last: order.id,
+        status: .working,
+        refusal: book.refusal,
+    )
 }
 
 /** The book after a quote: the working order filled where the quote reaches its limit, a buy at the ask and a sell at the bid. */
@@ -192,14 +215,25 @@ export const fn matched(book: Book, quote: Quote) -> Book {
     let price = if order.quantity > 0 { quote.ask } else { quote.bid }
     let reached = if order.quantity > 0 { price <= order.limit } else { price >= order.limit }
     if !reached { return book }
-    return Book(position: book.position + order.quantity, cash: book.cash - order.quantity * price,
-                working: null, last: book.last, status: .filled, refusal: book.refusal)
+    return Book(
+        position: book.position + order.quantity,
+        cash: book.cash - order.quantity * price,
+        working: null,
+        last: book.last,
+        status: .filled,
+        refusal: book.refusal,
+    )
 }
 
 /** The book once the working order's time is up. */
-export const fn expired(book: Book) -> Book =>
-    Book(position: book.position, cash: book.cash, working: null, last: book.last,
-         status: .expired, refusal: book.refusal)
+export const fn expired(book: Book) -> Book => Book(
+    position: book.position,
+    cash: book.cash,
+    working: null,
+    last: book.last,
+    status: .expired,
+    refusal: book.refusal,
+)
 
 /** How many quotes the average price is taken over. */
 const average_over: i64 = 5
@@ -265,9 +299,16 @@ const fn joined(earlier: str, later: str) -> str {
 }
 
 /** The line of a book at a quote, with what happened since the book before, after the news `told` earlier in the cycle. */
-const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book) -> Row =>
-    Row(quote: quote, average: average, position: book.position, pnl: book.cash + book.position * mid_of(quote),
-        last: book.last, status: book.status, refusal: book.refusal, event: joined(told, news(before, book)))
+const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book) -> Row => Row(
+    quote: quote,
+    average: average,
+    position: book.position,
+    pnl: book.cash + book.position * mid_of(quote),
+    last: book.last,
+    status: book.status,
+    refusal: book.refusal,
+    event: joined(told, news(before, book)),
+)
 
 /** One instrument's book: each order checked and worked until a quote fills it or `good_for` has passed. */
 export fn book(
@@ -330,13 +371,17 @@ const fn dollars(cents: i64) -> f64 => cents / 100.0
 /** The last two columns: the last order and the last refusal, with nothing after the last word. */
 const fn orders_text(row: Row) -> str {
     let order = if row.last == 0 { "" } else { format("#{} {}", row.last, status_text(row.status)) }
-    return (fn(refusal: str) -> str =>
-        if refusal == "" { order } else { format("{:<12} {}", order, refusal) })(row.refusal)
+    return (
+        fn(refusal: str) -> str =>
+            if refusal == "" { order } else { format("{:<12} {}", order, refusal) }
+    )(row.refusal)
 }
 
 /** The heading of the desk view. */
-const heading: str = format("{:<6} {:>9} {:>9} {:>9} {:>6} {:>11} {:>10}  {:<12} {}\n",
-    "", "bid", "ask", "average", "pos", "exposure", "P&L", "order", "refused")
+const heading: str = format(
+    "{:<6} {:>9} {:>9} {:>9} {:>6} {:>11} {:>10}  {:<12} {}\n", "", "bid", "ask", "average", "pos", "exposure", "P&L",
+    "order", "refused"
+)
 
 /** Format the P&L column in cents or dollars. */
 const fn pnl_text<T>(row: Row) -> str {
@@ -349,9 +394,16 @@ const fn pnl_text<T>(row: Row) -> str {
 
 /** One instrument's line of the desk view. */
 export const fn line_of(name: str, row: Row) -> str {
-    let text = format("{:<6} {:>9.2f} {:>9.2f} {:>9.2f} {:>6} {:>11.2f} {}",
-        name, dollars(row.quote.bid), dollars(row.quote.ask), row.average / 100.0,
-        row.position, dollars(row.position * mid_of(row.quote)), pnl_text<f64>(row))
+    let text = format(
+        "{:<6} {:>9.2f} {:>9.2f} {:>9.2f} {:>6} {:>11.2f} {}",
+        name,
+        dollars(row.quote.bid),
+        dollars(row.quote.ask),
+        row.average / 100.0,
+        row.position,
+        dollars(row.position * mid_of(row.quote)),
+        pnl_text<f64>(row),
+    )
     let orders = orders_text(row)
     if orders == "" { return text + "\n" }
     return text + "  " + orders + "\n"
@@ -459,8 +511,10 @@ export fn desk(
     const redraw: bool = false,
 ) -> str {
     let names = names_of(instruments)
-    let rows = desk_rows(instruments, seed, volatility, spread, quote_every, order_every, reach,
-                         lot, position_limit, exposure_limit, band_bps, good_for)
+    let rows = desk_rows(
+        instruments, seed, volatility, spread, quote_every, order_every, reach, lot, position_limit, exposure_limit,
+        band_bps, good_for
+    )
     shown(table(rows, names), redraw)
     return blotter(rows, names)
 }
@@ -473,7 +527,12 @@ test a_seed_gives_the_same_numbers_every_time {
 }
 
 test the_market_walks_each_instrument_from_its_open {
-    assert eval{length: 3s} market(instruments: ["AAPL": 18750, "MSFT": 41520], seed: 71, volatility: 15, every: 1s) == [
+    assert eval{length: 3s} market(
+        instruments: ["AAPL": 18750, "MSFT": 41520],
+        seed: 71,
+        volatility: 15,
+        every: 1s,
+    ) == [
         1s: {"AAPL": 18749, "MSFT": 41535},
         2s: {"AAPL": 18764, "MSFT": 41537},
     ]

@@ -11,11 +11,11 @@ use crate::body::terms::Operand;
 use crate::declared::MemberTypes;
 use crate::hir::{DefaultExpr, Expr, ExprKind};
 use crate::types::{Argument, FieldRef};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Location};
 use std::rc::Rc;
 
 use super::Typer;
-use crate::constant::{CompareConstants, Keyed, box_value, non_null};
+use crate::constant::{CompareConstants, ConstantSubstitution, Keyed, box_value, non_null};
 use crate::types::{ConstantValue, Detail, Scalar, StructWidths, Type};
 use crate::values::operands::SourceOperands;
 
@@ -43,6 +43,9 @@ pub(super) struct KeyPool {
     /// The defaults read for a key, by the struct applied (TYPE-5). A module
     /// has none of its own before its bodies are read.
     defaults: HashMap<(FieldRef, String), Option<Rc<DefaultExpr>>>,
+    /// CTRL-16: what each loop name over `arg_keys(Ps)` is in the pass that
+    /// the key was read in. The source names the same binding in each pass.
+    pass: Vec<(Location, ConstantValue)>,
 }
 
 impl KeyPool {
@@ -52,7 +55,28 @@ impl KeyPool {
             select,
             records: HashMap::new(),
             defaults: HashMap::new(),
+            pass: Vec::new(),
         }
+    }
+
+    /// Read the keys that follow in the pass with these names.
+    pub(super) fn enter_pass(&mut self, pass: Vec<(Location, ConstantValue)>) {
+        self.pass = pass;
+    }
+
+    /// `value` in the current pass. A projection keeps no name of the source,
+    /// so each of its leaves is placed before it is projected (TYPE-16).
+    fn in_pass(&self, value: ConstantValue) -> Option<ConstantValue> {
+        if self.pass.is_empty() {
+            return Some(value);
+        }
+        let value = value.substituted(&|at| {
+            self.pass
+                .iter()
+                .find(|(name, _)| *name == at)
+                .map(|(_, key)| key.clone())
+        });
+        (!matches!(value, ConstantValue::Unevaluated)).then_some(value)
     }
 }
 
@@ -558,7 +582,8 @@ impl Typer<'_> {
         state: &KeyRead<'_>,
     ) -> Option<ConstantValue> {
         let Some((field, applied, widths)) = &state.initializer else {
-            return self.plain_key(source, ty, state.pool.select);
+            let value = self.plain_key(source, ty, state.pool.select)?;
+            return state.pool.in_pass(value);
         };
         let program = self.env.program;
         let Detail::Struct(origin) = program.modules[field.module]
@@ -649,7 +674,8 @@ impl Typer<'_> {
         pool: &mut KeyPool,
     ) -> Option<ConstantValue> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            return self.plain_key(node, ty, pool.select);
+            let value = self.plain_key(node, ty, pool.select)?;
+            return pool.in_pass(value);
         }
         let expr = expr?;
         let mut state = KeyRead {

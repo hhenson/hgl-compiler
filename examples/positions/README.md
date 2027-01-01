@@ -27,6 +27,8 @@ and not the whole book each time.
   and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
   Where an entry is a struct, the change of each says which of its fields moved.
 - A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
+- A list grown from its own last entry, `append(held, held[-1] + quantity)`
+  ([FN-15][functions], [EXPR-2][expressions]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -198,6 +200,18 @@ test a_change_says_what_moved_and_what_left {
 }
 ```
 
+The positions of one instrument through the day are a list, each one the
+last plus a fill. The argument of `append` reads the list before the call
+changes it ([FN-15][functions], [EXPR-2][expressions]):
+
+```hgl
+export const fn running_position(quantities: list<i64>) -> list<i64> {
+    var held = [0]
+    for quantity in quantities { append(held, held[-1] + quantity) }
+    return held
+}
+```
+
 The exposure of one position is plain arithmetic, a value function. An
 `i64` times an `f64` is an `f64` ([NUM-1][core-numeric]):
 
@@ -296,8 +310,7 @@ is no tick, and neither is the fourth, as AAPL is on the list already:
 
 ```hgl
 test a_full_watch_list_admits_no_other {
-    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
-        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) == [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 ```
 
@@ -412,6 +425,40 @@ test each_side_of_the_market_keeps_its_own_total {
         delta<dict<Side, i64>>(updated: {Side.buy: 150}),
         delta<dict<Side, i64>>(updated: {Side.sell: 40}),
     ]
+}
+```
+
+A venue shows several sizes on each side, and sometimes that trading is
+halted. A struct holds them as lists and an optional field
+([TYPE-5][types]). Each position ticks alone, and `all_valid` does not
+wait for the field that is optional ([TIME-9][temporal]):
+
+```hgl
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+```
+
+```hgl
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+```
+
+The first size on one side gives nothing yet, and a halt ticks without one:
+
+```hgl
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
 }
 ```
 
@@ -718,11 +765,15 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
 
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        {"AAPL": 10.0}, {"AAPL": 11.0},
-        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+        {"AAPL": 10.0},
+        {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}),
+        {"AAPL": 12.0},
     ]) == [
-        {"AAPL": 1}, {"AAPL": 1},
-        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+        {"AAPL": 1},
+        {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}),
+        {"AAPL": 2},
     ]
 }
 ```
@@ -766,7 +817,9 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+        prices: [{"AAPL": 10.0}],
+        instrument: ["AAPL", "MSFT", "AAPL"],
+        trial: [12.0],
     ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 ```
@@ -782,13 +835,15 @@ struct ShareQuote : Quote {}
 struct ContractQuote : Quote { lot: f64 }
 
 dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+
 impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
     when { return quote.price * quote.lot }
 }
 
 test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
-        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+        ShareQuote(price: 3.0),
+        ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
 ```

@@ -1327,7 +1327,7 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         Type::Scalar(Scalar::Datetime) => {
-            let micros = instant(temporal)?;
+            let micros = temporal.epoch_micros()?;
             Some(format!(
                 "::hgraph::DateTime{{::std::chrono::microseconds{{{micros}}}}}"
             ))
@@ -1354,7 +1354,7 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         Type::Scalar(Scalar::ZonedDatetime) => {
-            let micros = instant(temporal)?;
+            let micros = temporal.epoch_micros()?;
             let zone = temporal.zone.as_deref()?;
             let offset = i64::from(temporal.offset?) * 60;
             Some(format!(
@@ -1364,48 +1364,5 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         _ => None,
-    }
-}
-
-/// The instant a literal with a date, a time and an offset writes, in
-/// microseconds from the epoch in UTC.
-fn instant(temporal: &hgl_analyser::hir::Temporal) -> Option<i64> {
-    let date = temporal.date?;
-    let time = temporal.time?;
-    let offset = i64::from(temporal.offset?);
-    let days = days_from_civil(
-        i64::from(date.year),
-        i64::from(date.month),
-        i64::from(date.day),
-    );
-    let seconds = days * 86_400
-        + i64::from(time.hour) * 3_600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second)
-        - offset * 60;
-    Some(seconds * 1_000_000 + i64::from(time.microsecond))
-}
-
-/// The days from 1970-01-01 to the Gregorian date `year-month-day`
-/// (Howard Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let of_era = year - era * 400;
-    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + of_cycle - 719_468
-}
-
-#[cfg(test)]
-mod tests {
-    use super::days_from_civil;
-
-    #[test]
-    fn days_are_counted_from_the_epoch() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-        assert_eq!(days_from_civil(1969, 12, 31), -1);
-        assert_eq!(days_from_civil(2026, 9, 3), 20_699);
     }
 }

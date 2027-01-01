@@ -64,8 +64,9 @@ hgraph: partial
 - Asks a child of `out` through the view that its writes go to, so the answer has the writes so far.
   A node that asks `last_modified` of one holds its writes, a single one too, as a write published where it
   is made would move the time (#4602). Left: that question where no evaluation holds the writes: a result
-  with a growing list or a window in it, and a `ref` result (#2026). A core native borrows a child of `out`
-  through the same view. Tests: `review.own_tick`, `demo.cancelled_parts`.
+  with a growing list or a window in it (#2026). A part of a `ref` result has the time of the reference (#5263).
+  A core native borrows a child of `out`
+  through the same view. Tests: `review.own_tick`, `demo.cancelled_parts`, `demo.cancelled_references`.
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
@@ -87,4 +88,5 @@ hgl-rust: partial
   On fixed outputs, `valid` and `all_valid` see writes so far (#4547).
 - Left: switching a part of an input or a `ref` input, and `last_modified` of a whole input.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct or a silent graph result never ticks, even inside a node input. Replacing a field supplies its wire and leaves the other fields unchanged (CTRL-14, GEN-21c, #4830). An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
-- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
+- A field can also be an enum, a nullable, a tuple or a fixed list, and the struct generic. A fixed list and a dictionary can hold structs, and a value function is lifted over one (#5302). `all_valid` of a struct, a tuple or a fixed list does not ask a part of a nullable type.
+- Left: a field that is a nullable struct, a list that grows, a set, a dictionary or a window; struct constants; and a choice made as the program runs between abstract structs (#4056).

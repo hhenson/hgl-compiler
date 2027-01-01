@@ -79,6 +79,13 @@ export const fn by_instrument(fills: list<Fill>) -> dict<str, list<i64>> {
     return groups
 }
 
+/** The position before the first of `quantities`, and after each. */
+export const fn running_position(quantities: list<i64>) -> list<i64> {
+    var held = [0]
+    for quantity in quantities { append(held, held[-1] + quantity) }
+    return held
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -152,6 +159,15 @@ test fills_are_listed_by_instrument {
     ]) == {"AAPL": [100, -40], "MSFT": [50]}
 }
 
+test a_running_position_adds_each_fill_to_the_last {
+    let fills = by_instrument([
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ])
+    assert running_position(fills["AAPL"]) == [0, 100, 60]
+}
+
 test a_change_says_what_moved_and_what_left {
     assert eval moved_position(
         book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],
@@ -179,7 +195,9 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+        prices: [{"AAPL": 10.0}],
+        instrument: ["AAPL", "MSFT", "AAPL"],
+        trial: [12.0],
     ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 
@@ -218,8 +236,7 @@ fn watch_list(instrument: str, const limit: i64) -> set<str> {
 }
 
 test a_full_watch_list_admits_no_other {
-    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
-        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) == [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 
 /** The last fill of each instrument, each entry the whole fill. */
@@ -476,11 +493,15 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
 
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        {"AAPL": 10.0}, {"AAPL": 11.0},
-        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+        {"AAPL": 10.0},
+        {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}),
+        {"AAPL": 12.0},
     ]) == [
-        {"AAPL": 1}, {"AAPL": 1},
-        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+        {"AAPL": 1},
+        {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}),
+        {"AAPL": 2},
     ]
 }
 
@@ -514,13 +535,15 @@ struct ShareQuote : Quote {}
 struct ContractQuote : Quote { lot: f64 }
 
 dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+
 impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
     when { return quote.price * quote.lot }
 }
 
 test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
-        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+        ShareQuote(price: 3.0),
+        ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
 
@@ -530,4 +553,27 @@ dispatch charge(fee: atomic<Fee>, quantity: i64) -> i64
 
 test no_fees_yet {
     assert eval charge(fee: [_], quantity: [100]) == []
+}
+
+/** What one venue shows of an instrument: the sizes on each side, the best price first. */
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+
+/** How many more are bid for than offered at the best prices, while trading is not halted. */
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
 }

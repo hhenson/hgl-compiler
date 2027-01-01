@@ -59,6 +59,71 @@ fn noted_growing_renamed(items: list<i64>) { map{key: "position"}(note_const_pos
     );
 }
 
+/// MAP-2, MAP-7, FN-1, FN-3 (#5323): a map over a dictionary, a set or a
+/// growing list gives a callback's `const` parameter what is fixed when the
+/// graph is built, as a fixed-size map does. A connection rejects, and so does
+/// a collection that is split, also a fixed one: a child has its entry only
+/// when it starts.
+#[test]
+fn keyed_maps_give_a_constant_parameter_no_connection() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+fn scaled(x: i64, const k: i64) -> i64 => x * k
+fn note(x: i64, const k: i64) { when { debug_print("{} {}", x, k) } }
+fn sized(x: i64, const sizes: dict<str, i64>) -> i64 => x + len(sizes)
+fn kept<T>(x: T, const k: T) -> T { when { return x } }
+
+fn keyed(d: dict<str, i64>, n: i64) -> dict<str, i64> => map(scaled, d, k: n) #! phase/connection.as_constant FN-3
+fn by_place(d: dict<str, i64>, n: i64) -> dict<str, i64> => map(scaled, d, n + 1) #! phase/connection.as_constant FN-3
+fn growing(xs: list<i64>, n: i64) -> list<i64> => map(scaled, xs, k: n) #! phase/connection.as_constant FN-3
+fn of_set(s: set<i64>, n: i64) -> dict<i64, i64> => map(scaled, s, k: n) #! phase/connection.as_constant FN-3
+fn noted(d: dict<str, i64>, n: i64) { map(note, d, n) } #! phase/connection.as_constant FN-3
+fn noted_growing(xs: list<i64>, n: i64) { map(note, xs, n) } #! phase/connection.as_constant FN-3
+fn generic<T>(d: dict<str, T>, n: T) -> dict<str, T> => map(kept<T>, d, n) #! phase/connection.as_constant FN-3
+
+fn split(d: dict<str, i64>, n: dict<str, i64>) -> dict<str, i64> => map(scaled, d, k: n) #! phase/connection.as_constant FN-3
+fn split_fixed(d: dict<str, i64>) -> dict<str, i64> => map(scaled, d, {"a": 3, "b": 4}) #! phase/connection.as_constant FN-3
+fn split_const(xs: list<i64>, const ks: list<i64>) -> list<i64> => map(scaled, xs, ks) #! phase/connection.as_constant FN-3
+fn split_set(d: dict<i64, i64>, const ks: set<i64>) -> dict<i64, i64> => map(scaled, d, ks) #! phase/connection.as_constant FN-3
+fn whole_live(d: dict<str, i64>, n: dict<str, i64>) -> dict<str, i64> => map(sized, d, n) #! phase/connection.as_constant FN-3
+
+fn literal(d: dict<str, i64>) -> dict<str, i64> => map(scaled, d, 3)
+fn handed(xs: list<i64>, const n: i64) -> list<i64> => map(scaled, xs, k: n + 1)
+fn member(s: set<i64>) -> dict<i64, i64> => map(scaled, s, 2)
+fn noted_fixed(d: dict<str, i64>) { map(note, d, 2) }
+fn whole(d: dict<str, i64>) -> dict<str, i64> => map(sized, d, {"a": 3, "b": 4})
+fn generic_fixed<T>(d: dict<str, T>, const n: T) -> dict<str, T> => map(kept<T>, d, n)
+fn called(d: dict<str, i64>) -> dict<str, i64> => generic_fixed(d, 3)
+"#,
+    )]);
+    // Each report is at the argument, not at the callback or the call.
+    let places: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|each| (each.at.as_str(), each.primary.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("m.hgl:7:76", "n"),
+            ("m.hgl:8:76", "n + 1"),
+            ("m.hgl:9:70", "n"),
+            ("m.hgl:10:71", "n"),
+            ("m.hgl:11:52", "n"),
+            ("m.hgl:12:57", "n"),
+            ("m.hgl:13:73", "n"),
+            ("m.hgl:15:87", "n"),
+            ("m.hgl:16:71", r#"{"a": 3, "b": 4}"#),
+            ("m.hgl:17:84", "ks"),
+            ("m.hgl:18:89", "ks"),
+            ("m.hgl:19:88", "n"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-1, FN-3, FN-19: an entry of a temporal pack is a connection, as a
 /// temporal parameter is, and so is what a call gives that is given one.
 /// A `const` parameter takes neither, whether or not anything calls the
@@ -1757,4 +1822,35 @@ fn a_composed_callback_injects_the_global_state_alone() {
         .map(|finding| finding.code.as_str())
         .collect();
     assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// EXPR-34.9, FN-19, CTRL-14: a null test of a cast of a pack's entry asks
+/// the struct alone, by itself, through a `let` and in a loop over the pack. A
+/// cast of a value the entry holds is still a connection.
+#[test]
+fn a_null_test_of_a_cast_of_a_pack_entry_is_an_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn kb(const x: bool) -> i64 => 1
+abstract struct Shape { name: str }
+struct Round: Shape { radius: i64 }
+fn held(rest: ...Shape{2}) -> i64 {
+    let r = rest[0] as Round
+    return kb(r != null)
+}
+fn inline(rest: ...Shape{2}) -> i64 => kb((rest[0] as Round) != null)
+fn turned(rest: ...Shape{2}) -> i64 => kb(null == (rest[0] as Round))
+fn looped(rest: ...Shape{2}) -> i64 {
+    var s = 0
+    for x in rest {
+        let r = x as Round
+        s = s + kb(r != null)
+    }
+    return s
+}
+fn given(a: Shape, b: Shape) -> i64 => held(a, b) + inline(a, b) + turned(a, b) + looped(a, b)
+fn compared(rest: ...i64{2}) -> i64 => kb(rest[0] != 1) #! phase/connection.as_constant FN-3
+"#,
+    )]);
 }

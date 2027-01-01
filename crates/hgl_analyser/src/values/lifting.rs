@@ -623,6 +623,53 @@ fn check_const_arguments(
     let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
         return;
     };
+    // MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no
+    // body that calls its callback. Its arguments are held here to what the
+    // callback's `const` parameters take.
+    if let Some((map, callback, _)) =
+        crate::call_inputs::native_collection_callback(program, callee, arguments, "map")
+        && let Type::Function(function) = &callback.ty
+        && let Some(bindings) =
+            super::position_selection::map_bindings(map, &function.parameters, arguments)
+    {
+        for binding in bindings {
+            let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
+                continue;
+            };
+            let Some((_, argument)) = binding.given else {
+                continue;
+            };
+            let name = &parameter.name;
+            let given = &argument.value;
+            let message = if category(given) == ValueCategory::Connection {
+                format!(
+                    "the `map` gives this to `{name}`, a `const` parameter, and it is a \
+                     connection: it has no value while the graph is built"
+                )
+            } else if crate::call_inputs::splits(&parameter.ty, &given.ty) {
+                // An entry is a connection, whatever the collection is.
+                format!(
+                    "the `map` splits this for `{name}`, a `const` parameter: each child \
+                     has its entry when it starts, after the graph is built"
+                )
+            } else {
+                continue;
+            };
+            diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::CONNECTION_AS_CONSTANT,
+                    given.at,
+                    message,
+                    "FN-3",
+                )
+                .with_related(
+                    parameter.at,
+                    "this `const` parameter needs a fixed value (FN-1)",
+                ),
+            );
+        }
+    }
     for argument in arguments {
         let parameter = argument
             .parameter
@@ -1690,6 +1737,20 @@ pub(super) fn settle_type(value: &mut Expr, inferred: Type) -> bool {
         return true;
     }
     changed
+}
+
+/// Visits `value` and the parts whose types it can still wait for (GEN-7).
+/// ERR-7: a whole capture is a value of no type, and so is the `let` that
+/// binds one. Neither ever settles, so once `.value` or `.error` has its type
+/// the capture that it is read of is passed over.
+pub(super) fn walk_settling(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+        let Node::Expression(part) = node else {
+            return Ok(true);
+        };
+        visit(part);
+        Ok(!(matches!(part.kind, ExprKind::Captured { .. }) && whole(&part.ty)))
+    });
 }
 
 /// True when a contextual operand's children have more type information

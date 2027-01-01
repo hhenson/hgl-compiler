@@ -200,7 +200,6 @@ impl Context {
     fn prepare_output(
         &mut self,
         program: &hgl_analyser::Program,
-        reference: bool,
         running: &[When<'_>],
         written: &mut String,
     ) {
@@ -219,8 +218,7 @@ impl Context {
             });
         // TIME-9: a write published where it is made would move the time of a
         // part, so a node that asks for one holds even a single write.
-        self.multiple_writes =
-            !reference && (writes_twice || asks(running, &|value| self.own_part_time(value)));
+        self.multiple_writes = writes_twice || asks(running, &|value| self.own_part_time(value));
         self.marks_invalidation = marks_invalidation(program, &self.roles, running);
         if self.marks_invalidation {
             written.push_str(&format!(
@@ -1341,7 +1339,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.prepare_output(program, reference, &running, &mut written);
+        context.prepare_output(program, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
@@ -1351,6 +1349,12 @@ impl Emitter<'_> {
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
         match result {
+            // FN-16: a `ref` result publishes a designation, whatever its type.
+            Some(_) if reference => written.push_str(
+                &context
+                    .staged_handlers("Reference", "reference", &handlers)
+                    .unwrap_or(handlers),
+            ),
             Some(result) => {
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
@@ -2235,11 +2239,17 @@ impl Emitter<'_> {
             return None;
         }
         let held = self.temporal.as_ref().is_some_and(|context| {
+            // FN-16: a designation is held whatever the type it is of.
+            let designates = context
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.reference);
             context.multiple_writes
-                && context
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| super::parts::holds_writes(self.program, result))
+                && (designates
+                    || context
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| super::parts::holds_writes(self.program, result)))
         });
         (!held).then(|| self.missing(child.at, "`last_modified` of a part of this `out`"))
     }

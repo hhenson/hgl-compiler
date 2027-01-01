@@ -791,8 +791,8 @@ impl ConstantValue {
             V::Float(value) if value.is_nan() => "NaN".to_string(),
             V::Float(value) => format!("{value:?}"),
             V::Bool(value) => value.to_string(),
-            // `{:?}` writes a string quoted, each character that needs
-            // it escaped.
+            // Rust's `{:?}` quotes and escapes, so no two strings share a
+            // key. A type's text has FMT-5's escapes (`str_spelling`).
             V::Str(value) => format!("{value:?}"),
             V::Null => "null".to_string(),
             V::Duration(microseconds) => format!("{microseconds}us"),
@@ -1164,6 +1164,7 @@ fn value_spelling<'a>(
             temporal_spelling(parts, alias.is_some())?
         }
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
+        ConstantValue::Str(text) => str_spelling(text),
         ConstantValue::Member(member) => match &member.of {
             Some(EnumOf { written, declared }) => {
                 let name = written.rsplit("::").next().unwrap_or(written);
@@ -1192,7 +1193,7 @@ fn value_spelling<'a>(
             set_spelling(&text, values.len())
         }
         ConstantValue::StringSet(values) => {
-            let members: Vec<_> = values.iter().map(|name| format!("{name:?}")).collect();
+            let members: Vec<_> = values.iter().map(|name| str_spelling(name)).collect();
             set_spelling(&members.join(", "), values.len())
         }
         ConstantValue::Dict(_, _) => {
@@ -1271,6 +1272,13 @@ fn duration_spelling(microseconds: i64) -> String {
         &mut out,
         hgl_value_rules::temporal::Duration::from_micros(microseconds),
     );
+    out
+}
+
+/// TYPE-18: a `str` as its literal, with the escapes of FMT-5.
+fn str_spelling(value: &str) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::quoted(&mut out, value);
     out
 }
 
@@ -1501,6 +1509,38 @@ impl Type {
 mod tests {
     use super::*;
 
+    /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
+    /// less its offset, from the first date to the last ("years 1 to 9999").
+    #[test]
+    fn instants_are_counted_from_the_epoch() {
+        const DAY: i64 = 86_400_000_000;
+        let micros = |(year, month, day), hour, offset| {
+            Temporal {
+                date: Some(CalendarDate { year, month, day }),
+                time: Some(ClockTime {
+                    hour,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                }),
+                offset: Some(offset),
+                zone: None,
+            }
+            .epoch_micros()
+        };
+        for (date, days) in [
+            ((1970, 1, 1), 0),
+            ((2000, 3, 1), 11_017),
+            ((1969, 12, 31), -1),
+            ((2026, 9, 3), 20_699),
+            ((9999, 12, 31), 2_932_896),
+        ] {
+            assert_eq!(micros(date, 0, 0), Some(days * DAY), "{date:?}");
+        }
+        assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
+        assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
+    }
+
     /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
     /// arguments, including the comma in singleton and empty sets.
     #[test]
@@ -1532,6 +1572,50 @@ mod tests {
             };
             assert_eq!(ty.canonical_spelling(), expected);
             assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    /// TYPE-18, FMT-5: a `str` argument has the escapes of its literal, alone
+    /// and inside a list, a tuple, a set and a dictionary.
+    #[test]
+    fn str_arguments_have_the_escapes_of_a_literal_in_type_text() {
+        for (value, literal) in [
+            ("a, b", r#""a, b""#),
+            ("a\t\n\r\"\\日", r#""a\t\n\r\"\\日""#),
+            ("\0", r#""\u{0}""#),
+            ("\u{1}\u{7f}", r#""\u{1}\u{7f}""#),
+            // Rust's `{:?}` escapes each of these; FMT-5 does not.
+            ("\u{85}", "\"\u{85}\""),
+            ("\u{ad}", "\"\u{ad}\""),
+            ("\u{200b}", "\"\u{200b}\""),
+            ("\u{301}", "\"\u{301}\""),
+            ("\u{feff}", "\"\u{feff}\""),
+            ("\u{e000}", "\"\u{e000}\""),
+            ("\u{378}", "\"\u{378}\""),
+        ] {
+            let text = || ConstantValue::Str(value.to_string());
+            let entry = ConstantValue::Tuple(vec![text(), text()]);
+            for (value, expected) in [
+                (text(), literal.to_string()),
+                (
+                    ConstantValue::List(vec![text(), ConstantValue::Null]),
+                    format!("[{literal}, null]"),
+                ),
+                (
+                    ConstantValue::Tuple(vec![text(), ConstantValue::Int(1)]),
+                    format!("({literal}, 1)"),
+                ),
+                (
+                    ConstantValue::set(vec![text()], Vec::new()),
+                    format!("{{{literal},}}"),
+                ),
+                (
+                    ConstantValue::Dict(vec![entry], Vec::new()),
+                    format!("{{{literal}: {literal}}}"),
+                ),
+            ] {
+                assert_eq!(value.canonical_spelling(), Some(expected));
+            }
         }
     }
 

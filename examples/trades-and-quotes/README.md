@@ -199,7 +199,8 @@ This two-file fixture checks two native signatures. The first declaration in
 ([GEN-3][generics], [GEN-3c][generics]).
 
 ```hgl
-export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
+export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64
+    requires T == U && U == V
 ```
 
 The [provider part](spread_provider.hgl) renames the generic parameters and
@@ -207,7 +208,9 @@ reverses both the conjunct order and the operands of each equality
 ([NATIVE-2][natives], [GEN-8][generics]).
 
 ```hgl
-native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}
+native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64
+    requires C == B && B == A
+{}
 ```
 
 For `mixed_spread`, the bid and ask must have different types.
@@ -215,11 +218,14 @@ The declaration uses `!=` and the provider negates equality. Both test
 the types without binding them ([GEN-36][generics], [NATIVE-2][natives]).
 
 ```hgl
-export native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U
+export native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64
+    requires T != U
 ```
 
 ```hgl
-native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires !(T == U) {}
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64
+    requires !(T == U)
+{}
 ```
 
 The project check covers both files. Removing either provider's

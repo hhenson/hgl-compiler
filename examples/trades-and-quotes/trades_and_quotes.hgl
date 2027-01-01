@@ -6,17 +6,18 @@ abstract struct Reading { unit: str }
 abstract struct Measurement : Reading { value: f64 }
 struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
+
 struct Scaled : Reading {
     factor: f64
     source_reading: atomic<Reading?> = null
 }
 
 # LEX-5: the declaration continues on the next line.
-dispatch
-    magnitude(sample: atomic<Reading>) -> f64
+dispatch magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+
 # GEN-39g. Each call strips off one scale factor.
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))

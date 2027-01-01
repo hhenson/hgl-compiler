@@ -134,7 +134,9 @@ candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
 The [design](../design/checked-once.md) for sharing typed bodies and
-instances too waits for sign-off (#4678).
+instances too waits for sign-off (#4678). So does the
+[design](../design/compiled-modules.md) for writing an analysed module to a
+file and reading it back (#132).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification

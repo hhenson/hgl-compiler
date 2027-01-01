@@ -64,8 +64,12 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
 }
 
 /** A replayed session priced by `price`: a bid each second, an ask every two, a fixed skew. */
-export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
-                  const skew_bps: f64 = 0.0) -> f64 {
+export fn session(
+    price: fn(f64, f64, f64) -> f64,
+    const bids: list<f64>,
+    const asks: list<f64>,
+    const skew_bps: f64 = 0.0,
+) -> f64 {
     return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 
@@ -105,14 +109,42 @@ export fn venue_mid(backup: bool, bid: f64, ask: f64, backup_bid: f64, backup_as
 }
 
 test the_midpoint_uses_both_sides_of_the_selected_venue {
-    assert eval venue_mid([false, true, _, false], [9.0, _, 7.0, 8.0], [11.0, _, _, 12.0],
-                          [19.0, 20.0, 22.0, _], [21.0, 24.0, _, _]) == [10.0, 22.0, 23.0, 10.0]
+    assert eval venue_mid(
+          [false, true,    _, false],
+          [  9.0,    _,  7.0,   8.0],
+          [ 11.0,    _,    _,  12.0],
+          [ 19.0, 20.0, 22.0,     _],
+          [ 21.0, 24.0,    _,     _],
+    ) ==  [ 10.0, 22.0, 23.0,  10.0]
 }
 
 # CTRL-13: the branch gives a whole struct.
 /** The quote of the selected venue. Both of its sides change venue in one tick. */
 export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
     if backup { secondary } else { primary }
+
+/** The quote of the venue selected first, for the whole session. A later selection changes nothing. */
+export fn opening_venue_quote(backup: bool, primary: Quote, secondary: Quote) -> ref Quote {
+    inject out
+    when modified(backup) && valid(backup) {
+        if last_modified(out.bid) == null {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+/** The mid of the venue selected first. */
+export fn opening_venue_mid(backup: bool, primary: Quote, secondary: Quote) -> f64 =>
+    mid_of(opening_venue_quote(backup, primary, secondary))
+
+# FN-16, TIME-9: the switch to the backup at the second tick is ignored.
+test the_opening_venue_is_kept {
+    assert eval opening_venue_mid(
+        backup: [false, true, _],
+        primary: [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
+        secondary: [Quote(bid: 98.0, ask: 104.0)],
+    ) == [100.0, _, 100.25]
+}
 
 /** The price to buy at the selected venue. */
 export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
@@ -121,10 +153,11 @@ export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
 }
 
 test the_ask_follows_the_quote_of_the_selected_venue {
-    assert eval venue_ask(backup: [false, true, _],
-                          primary: [Quote(bid: 99.0, ask: 101.0), _, _],
-                          secondary: [Quote(bid: 98.0, ask: 102.0), _, Quote(bid: 98.5, ask: 101.5)])
-        == [101.0, 102.0, 101.5]
+    assert eval venue_ask(
+        backup: [false, true, _],
+        primary: [Quote(bid: 99.0, ask: 101.0), _, _],
+        secondary: [Quote(bid: 98.0, ask: 102.0), _, Quote(bid: 98.5, ask: 101.5)],
+    ) == [101.0, 102.0, 101.5]
 }
 
 /** The primary venue's price, or the backup's while the primary shows none; null while neither does. */
@@ -137,8 +170,8 @@ export fn price_from_either(prices: dict<str, f64>) -> f64? {
 }
 
 test the_backup_fills_in_for_a_venue_with_no_price {
-    assert eval price_from_either(prices: [{"XLON": 99.5}, {"XLON": 99.5, "XNYS": 100.0}, {"XPAR": 98.0}]) ==
-        [99.5, 100.0, null]
+    assert eval price_from_either(prices: [{"XLON": 99.5}, {"XLON": 99.5, "XNYS": 100.0}, {"XPAR": 98.0}])
+        == [99.5, 100.0, null]
 }
 
 /** The spread of each good quote of a feed, in basis points; a failed quote gives none. */
@@ -181,8 +214,8 @@ export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const ve
     map(moved_from, marks, opening_reference(previous_close, venue))
 
 test each_mark_is_measured_from_the_opening_reference {
-    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
-        [[1.0, -2.0], [0.5, 0.0]]
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS")
+        == [[1.0, -2.0], [0.5, 0.0]]
 }
 
 # TYPE-16, OPS-2: the pair of a struct's delta is the pair it was given.
@@ -209,9 +242,9 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 }
 
 test a_withdrawn_close_is_told_from_one_left_alone {
-    assert eval close_update(reference: [(100.0, "XNYS"),
-                                         delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
+    assert eval close_update(reference: [
+        (100.0, "XNYS"), delta<tuple<f64, str>>(updated: (null, "XLON")), delta<tuple<f64, str>>(removed: {0,})
+    ]) == [100.0, _, null]
 }
 
 /** The latest of two marks supplied in chronological order. */
@@ -229,8 +262,7 @@ export fn shown_mark(shown: bool, previous: f64, latest: f64) -> f64 {
 }
 
 test marks_fed_one_by_one_are_shown_from_the_one_held {
-    assert eval shown_mark(shown: [false, true, _], previous: [99.0], latest: [100.0, _, 101.0])
-        == [_, 100.0, 101.0]
+    assert eval shown_mark(shown: [false, true, _], previous: [99.0], latest: [100.0, _, 101.0]) == [_, 100.0, 101.0]
 }
 
 # TYPE-16: the feed can update a mark and set the displayed depth in one tick.
@@ -253,8 +285,8 @@ export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[positi
 
 # EXPR-7, GEN-21a: the mark follows the selected position and the displayed depth.
 test the_displayed_mark_follows_the_selection_and_the_depth {
-    assert eval displayed_mark(marks: [[100.0, 101.0], _, delta<list<f64>>(size_modified: 1)],
-                               position: [0, -1, _]) == [100.0, 101.0, 100.0]
+    assert eval displayed_mark(marks: [[100.0, 101.0], _, delta<list<f64>>(size_modified: 1)], position: [0, -1, _])
+        == [100.0, 101.0, 100.0]
 }
 
 /** Price from a feed that quotes whole ticks of one eighth. */
@@ -293,7 +325,9 @@ fn marked_price(mark: atomic<Mark>) -> f64 {
 }
 
 # EXPR-34.5, TYPE-14, FN-12: bind a Mark before testing for Trade.
-fn traded_size<T>(mark: atomic<T>?) -> i64 requires T is Mark {
+fn traded_size<T>(mark: atomic<T>?) -> i64
+    requires T is Mark
+{
     when valid(mark) {
         let item: Mark? = mark
         if item is Trade { return item.size }
@@ -322,8 +356,8 @@ fn checked_trade(trade: Trade) -> f64 => checked_value(trade)
 
 test each_venue_values_its_own_trade {
     assert eval checked_trade(trade: [Trade(price: 100.0, size: 50), delta<Trade>(size: 20)]) == [5000.0, 2000.0]
-    assert eval traded_value(new_york: [Trade(price: 100.0, size: 50)], london: [Trade(price: 99.0, size: 10)]) ==
-        [{"XNYS": 5000.0, "XLON": 990.0}]
+    assert eval traded_value(new_york: [Trade(price: 100.0, size: 50)], london: [Trade(price: 99.0, size: 10)])
+        == [{"XNYS": 5000.0, "XLON": 990.0}]
 }
 
 # TYPE-8, OPS-14: boxing a price history preserves the held trade sizes.
@@ -349,11 +383,19 @@ export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => 
 # MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
 test one_skew_moves_every_instrument {
     assert eval fair_prices(
-        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
-                   delta<dict<str, f64>>(removed: {"BP",})],
+        mids: [
+            {"VOD": 100.0, "BP": 200.0},
+            delta<dict<str, f64>>(updated: {"VOD": 300.0}),
+            _,
+            delta<dict<str, f64>>(removed: {"BP",}),
+        ],
         skew_bps: [50.0, _, 100.0, _],
-    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
-          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+    ) == [
+        {"VOD": 100.5, "BP": 201.0},
+        delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+        {"VOD": 303.0, "BP": 202.0},
+        delta<dict<str, f64>>(removed: {"BP",}),
+    ]
 }
 
 # MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
@@ -371,7 +413,7 @@ export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) ->
 
 test an_instrument_without_a_skew_keeps_its_mid {
     assert eval prices_by_own_skew(
-        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        mids: [{"VOD": 100.0, "BP": 200.0}, _],
         skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
     ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
 }
@@ -396,8 +438,10 @@ fn relay_quote(q: Quote) -> Quote { when { return q } }
 fn live_quote(bid: f64, ask: f64) -> Quote => relay_quote(Quote(bid: bid, ask: ask))
 
 test the_quote_keeps_the_bid_when_the_ask_moves {
-    assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
-        [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
+    assert eval live_quote(
+          [99.0,     _,     _],
+          [   _, 101.0, 102.0],
+    ) == [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
 }
 
 /** One instrument's quotes, from the venue it is listed on and from another. */
@@ -441,6 +485,6 @@ export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == bac
 test two_venues_are_compared_once_their_quotes_are_whole {
     assert eval same_market(
         primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
-        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+        backup: [Quote(bid: 99.0, ask: 101.0), _, _, null],
     ) == [_, true, false, true]
 }

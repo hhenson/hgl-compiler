@@ -258,11 +258,28 @@ forwards the feed, only the latest arrival enters that window. The skipped
 fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
     when all_valid(r) && valid(take) { if take { return r } }
 }
+
 fn accepted_mean(reading: f64, take: bool) -> f64 =>
     mean_of(accepted_feed(feed(reading), take).kept)
 
 test a_skipped_reading_stays_out_of_the_average {
     assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+```
+
+A window by itself is passed on in the same way. This one has a minimum of
+two, so the average waits for the second reading that is taken:
+
+```hgl
+# TIME-7, TYPE-11. The same for a window by itself.
+fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
+    when { if take { return readings } }
+}
+
+fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
+
+test a_skipped_reading_stays_out_of_its_window {
+    assert eval accepted_average([2.0, 30.0, 6.0], [true, false, true]) == [_, _, 4.0]
 }
 ```
 
@@ -272,7 +289,10 @@ pairs of the batches held, and the fourth batch pushes out the first:
 ```hgl
 test a_batch_of_pairs_is_one_value_of_the_window {
     assert eval indoor_gap(batch: [
-        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+        [(20.0, 10.0)],
+        [(21.0, 11.0), (24.0, 8.0)],
+        [(20.0, 16.0)],
+        [(10.0, 10.0), (12.0, 12.0)],
     ]) == [10.0, 12.0, 10.0, 6.0]
 }
 ```

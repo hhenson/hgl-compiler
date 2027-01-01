@@ -302,4 +302,39 @@ test old_changes_in_the_cycle_of_a_switch {
     assert eval switched_row_loss(flag: [false, _, true], a: [{"r": {1: 7, 2: 8}}, {"r": {2: 10}}, _],
         b: [{"r": {2: 9}}]) == [0, 1, 0]
 }
-# eval-run: compiler, 20 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508 #3353
+
+# MAP-7, CTRL-13: the old arm loses "c" in the cycle that selects the map.
+fn cnt(x: i64) -> i64 {
+    state n: i64 = 0
+    when {
+        n += 1
+        return n
+    }
+}
+
+fn same(x: i64) -> i64 { when { return x } }
+
+fn s2(c: bool, e: dict<str, i64>) -> dict<str, i64> => map(same, if c { e } else { map(cnt, e) })
+
+fn s5(c: bool, e: dict<str, i64>) -> i64 => len(s2(c, e))
+
+test s2t {
+    assert eval s2([true, false], [{"c": 5}, delta<dict<str, i64>>(updated: {"a": 2}, removed: {"c",})])
+        == [{"c": 5}, delta<dict<str, i64>>(updated: {"a": 1}, removed: {"c",})]
+}
+
+# MAP-7, COLL-5: len publishes again with the same count on the exchange.
+test s5t {
+    assert eval s5([true, false, _, _], [{"c": 5}, delta<dict<str, i64>>(updated: {"a": 2}, removed: {"c",})])
+        == [1, 1, _, _]
+}
+
+# MAP-7: only the surviving child publishes on the later write.
+test s2m {
+    assert eval s2([true, false, _, _], [
+        {"c": 5}, delta<dict<str, i64>>(updated: {"a": 2}, removed: {"c",}), _, {"a": 3},
+    ]) == [
+        {"c": 5}, delta<dict<str, i64>>(updated: {"a": 1}, removed: {"c",}), _, {"a": 2},
+    ]
+}
+# eval-run: compiler, 23 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508 #3353 #5359

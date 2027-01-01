@@ -287,21 +287,25 @@ impl Writer<'_> {
         text
     }
 
-    /// The `start` and the `stop` of the piece, where the node has them (TIME-5). `given`
+    /// The `start` and the `stop` of the piece, where the node has them (TIME-5), and a
+    /// `start` for the checks that read no input. `given`
     /// binds its settings, and `inputs` is the pattern of its views.
     pub(super) fn lifecycle(&mut self, node: &Node, given: &str, inputs: &str) -> String {
         let mut text = String::new();
         // FMT-9. Neither hook binds the time of the cycle for a text.
         self.cycle = Cycle::None;
-        if let Some(start) = &node.start {
+        if node.start.is_some() || self.checks_start() {
             self.within = Within::Start;
-            let body = self.block(&start.code, 3);
+            // FN-20. The checks come before the hook's own statements.
+            let checks = self.start_checks(3);
+            let hook = node.start.as_ref();
+            let body = hook.map_or_else(String::new, |start| self.block(&start.code, 3));
             let entry = self.run_entry(node, false);
             let _ = write!(
                 text,
                 "        const STARTS: bool = true;
         fn start(&mut self, temp1: &Self::Consts, temp2: &mut Cx<'_>) -> Result<(), Fault> {{
-{entry}{given}{body}            Ok(())
+{entry}{given}{checks}{body}            Ok(())
         }}
 "
             );

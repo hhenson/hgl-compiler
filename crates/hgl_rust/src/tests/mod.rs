@@ -7,6 +7,7 @@ mod captures;
 mod collections;
 mod composites;
 mod format;
+mod hooks;
 mod maps;
 mod ordinary;
 mod reductions;
@@ -194,6 +195,8 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "crates/bench_common/src/lib.rs",
             "crates/bench_scalar/src/lib.rs",
+            // UNIT-11: what the programs reach of core.
+            "crates/core_/src/lib.rs",
             "program/src/main.rs"
         ]
     );
@@ -346,7 +349,8 @@ fn taken(x: i64) -> i64 {
 }
 
 /// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
-/// says what woke the node. That is named where it stands, and no Rust is written for it.
+/// says what woke the node. The analyser leaves the call unread there, which is named where
+/// it stands, and no Rust is written for it.
 #[test]
 fn a_first_value_does_not_ask_what_woke_the_node() {
     let (text, said) = module(
@@ -359,7 +363,8 @@ fn woken(x: i64) -> bool {
 fn doubled(x: i64) -> i64 { when { return x + x } }
 ",
     );
-    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    // The analyser leaves the selector unread outside a hook.
+    assert_eq!(said, ["4: an unresolved call (Unread)"]);
     assert!(text.contains("fn doubled("), "{text}");
     assert!(!text.contains("_timer_woke"), "{text}");
 }
@@ -555,9 +560,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64\n    \
-            expect n > 0 raises \"numeric.out_of_range\"\n\
-        { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64 {\n    \
+            inject clock\n    \
+            { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -579,10 +584,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: an `expect` check"), None, None, None, None,]
+        [Some("3: the capability `clock`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: an `expect` check"]);
+    assert_eq!(said, ["3: the capability `clock`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -891,7 +896,7 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(xs: rolling_window<i64, 3>, on: bool) -> rolling_window<i64, 3> => if on { xs }
 fn generic<T>(value: T) -> T => value
-struct Point { x: list<i64> }
+abstract struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
@@ -1129,9 +1134,11 @@ fn saved(probe: i64) -> i64 {
 ",
     );
     assert_eq!(said, [""; 0]);
+    // A block can stand over several lines.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for read in [
         r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
-        r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+        r#"({ _run.global_state().get::<i64>("a", crate::at(6)) })?"#,
     ] {
         assert!(text.contains(read), "{read}\n{text}");
     }

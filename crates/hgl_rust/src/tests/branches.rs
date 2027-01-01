@@ -387,7 +387,7 @@ fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
             "16: an `if` that gives more than one connection, one of them of `dict<i64, f64>`",
             "20: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
             "21: an `if` that gives a connection of `rolling_window<i64, 3>`",
-            "22: the type `list<i64>`",
+            "22: an `if` that gives a connection of `list<i64>`",
             "23: an `if` that gives a connection of `Quote?`",
         ]
     );

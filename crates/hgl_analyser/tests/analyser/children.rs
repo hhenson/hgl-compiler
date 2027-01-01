@@ -2422,6 +2422,204 @@ fn unguarded(d: ...Outer) -> Outer {
     }
 }
 
+/// ERR-14, FN-19, TIME-4: an inferred `let` of a whole pack entry holds its
+/// endpoint, whatever the entry's type. Nothing is read there, each operation
+/// takes the name, and a guard on either name holds for both (#5246).
+#[test]
+fn an_inferred_let_of_a_pack_entry_holds_its_endpoint() {
+    let source = r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+struct Outer { r: Recent
+    tag: i64 }
+struct Quote { bid: i64
+    ask: i64 }
+fn windowed(d: ...Outer) -> Recent {
+    when valid([]) {
+        let v = d[0]
+        if all_valid(v) && all_valid(v.r) { return v.r }
+    }
+}
+fn scalar(d: ...i64) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if valid(v) { return d[0] }
+        if valid(d[0]) { return v }
+    }
+}
+fn whole(d: ...Quote) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        let again = v
+        if all_valid(again) {
+            let q: Quote = v
+            return q.ask
+        }
+    }
+}
+fn child(d: ...Quote) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if valid(v.bid) { return d[0].bid }
+        if valid(d[0].bid) { return v.bid }
+    }
+}
+fn asked(d: ...i64) -> bool {
+    when valid([]) {
+        let v = d[0]
+        if is_active(v) && last_modified(v) == null { return modified(v) }
+    }
+}
+fn changed(d: ...i64) -> delta<i64> {
+    when valid([]) {
+        let v = d[0]
+        if valid(v) { return delta_value(v) }
+    }
+}
+fn ticked(d: ...signal) -> bool {
+    when valid([]) {
+        let v = d[0]
+        return modified(v)
+    }
+}
+fn in_function(d: ...i64) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        return (fn() -> i64 {
+            if valid(v) { return d[0] }
+            return 0
+        })()
+    }
+}
+fn present(d: ...i64?) -> i64 {
+    when valid(d[0]) {
+        let v = d[0]
+        if v != null { return v }
+        return 0
+    }
+}
+fn unguarded(d: ...i64) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        return v #! phase/payload.unguarded TIME-4
+    }
+}
+fn sibling(d: ...Quote) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if valid(v.bid) { return v.ask } #! phase/payload.unguarded TIME-1
+    }
+}
+fn no_children(d: ...i64) -> bool {
+    when valid([]) {
+        let v = d[0]
+        return all_valid(v) #! phase/endpoint.argument TIME-9
+    }
+}
+fn starting(d: ...i64) -> i64 {
+    start {
+        let v = d[0]
+        let n: i64 = v #! phase/input.lifecycle TIME-5
+    }
+    when { return 1 }
+}
+fn windowed_one(a: Outer) -> Recent => windowed(a)
+fn scalar_one(a: i64) -> i64 => scalar(a)
+fn whole_one(a: Quote) -> i64 => whole(a)
+fn child_one(a: Quote) -> i64 => child(a)
+fn asked_one(a: i64) -> bool => asked(a)
+fn ticked_one(a: signal) -> bool => ticked(a)
+fn in_function_one(a: i64) -> i64 => in_function(a)
+fn present_one(a: i64?) -> i64 => present(a)
+"#;
+    for index in ["0", "-1"] {
+        common::marked(&[("m.hgl", &source.replace("[0]", &format!("[{index}]")))]);
+    }
+}
+
+/// GEN-7, ERR-14, FN-19: the same where only an instance says what the entry
+/// is or which one it is. The declaration leaves the entry's shape to it.
+#[test]
+fn a_held_entry_of_a_type_pack_waits_for_its_instance() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64
+    ask: i64 }
+fn scalar<...Ts>(d: ...Ts) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if valid(v) { return v }
+    }
+}
+fn child<...Ts>(d: ...Ts) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if valid(v.bid) { return v.bid }
+    }
+}
+fn bound<...Ts>(d: ...Ts) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        let b = v.bid
+        if valid(d[0].bid) { return b }
+    }
+}
+fn named<...Ts>(d: ...{Ts}) -> i64 {
+    when valid([]) {
+        let v = d["a"]
+        if valid(d["a"]) { return v }
+    }
+}
+fn chosen<const K: i64>(d: ...i64{2}) -> i64 {
+    when valid([]) {
+        let v = d[K]
+        if valid(v) { return v }
+    }
+}
+fn sliced(d: ...i64{2}) -> i64 {
+    when valid([]) {
+        let v = d[1:][0]
+        if valid(v) { return v }
+    }
+}
+fn unguarded<...Ts>(d: ...Ts) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        return v #! phase/payload.unguarded TIME-4
+    }
+}
+fn scalar_one(a: i64) -> i64 => scalar(a)
+fn child_one(a: Quote) -> i64 => child(a)
+fn bound_one(a: Quote) -> i64 => bound(a)
+fn named_one(a: i64) -> i64 => named(a: a)
+fn chosen_one(a: i64, b: i64) -> i64 => chosen<1>(a, b)
+fn sliced_one(a: i64, b: i64) -> i64 => sliced(a, b)
+"#,
+    )]);
+}
+
+/// ERR-14, FN-19: no statement of an instance stands for the `let`, and a use
+/// of the name is a read of the entry's own input.
+#[test]
+fn an_instance_reads_a_held_entry_where_it_is_used() {
+    let checked = common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn second(d: ...i64) -> i64 {
+    when {
+        let v = d[1]
+        return v
+    }
+}
+fn wired(a: i64, b: i64) -> i64 => second(a, b)
+"#,
+    )]);
+    assert_eq!(
+        instance_returned(&checked, "second").kind,
+        ExprKind::Local(1)
+    );
+}
+
 /// TIME-1, TIME-4 and GEN-7a/l/p: opposite pack positions can guard
 /// the same delta in a one-entry pack. Bounds can rule out that match.
 #[test]

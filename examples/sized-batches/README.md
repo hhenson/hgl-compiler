@@ -63,8 +63,9 @@ missing or of any length, and are totalled too.
 - A generic node, `first_venue<T>`, that names a child of its input and gives
   the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
-  live readings. It uses `modified(readings[0])` to admit that entry's
-  delta ([FN-19][functions], [TIME-4][temporal]).
+  live readings. `let primary = readings[0]` names that entry without reading
+  it, and `modified(primary)` admits its delta ([ERR-14][errors],
+  [FN-19][functions], [TIME-4][temporal]).
 - `route_primary_pair` relays the selected readings pack entry. Switching
   to a quiet backup publishes its held readings and removes positions it
   does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).
@@ -89,7 +90,9 @@ Writing `requires N != 0` rules out an empty list
 at compile time ([GEN-3][generics]):
 
 ```hgl
-export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
+export const fn mean<const N: i64>(values: list<f64, N>) -> f64
+    requires N != 0
+{
     return batch_total(values) / N
 }
 ```
@@ -112,8 +115,8 @@ condition that failed:
 error[constraint/requires.unmet]: the `requires` of `mean` does not hold for this call
     ┌─ ./sized_batches.hgl:300:12
     │
-  5 │ export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
-    │                                                                          ------ the condition that does not hold
+  6 │     requires N != 0
+    │              ------ the condition that does not hold
     ·
 300 │     return mean(empty)
     │            ^^^^^^^^^^^
@@ -146,7 +149,8 @@ readings. The sibling condition on `N` filters the sizes offered by
 ```hgl
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
-    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1
+    => N
 ```
 
 `bin_edges` takes the edges of some bins and the count in each bin. Its
@@ -158,8 +162,11 @@ rejected.
 ```hgl
 /** The edges of the bins that readings are counted in: one more than there are counts. */
 const fn bin_edges<const Edges: i64, const Bins: i64>(
-    edges: list<f64, Edges>, counts: list<i64, Bins>
-) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
+    edges: list<f64, Edges>,
+    counts: list<i64, Bins>,
+) -> list<f64, Bins + 1>
+    requires Edges == Bins + 1
+    => edges
 ```
 
 `first_venue` names one child of its input, `let first = venues[0]`. The
@@ -170,10 +177,15 @@ call reads it, and each instance selects the candidate for its own `T`
 ```hgl
 /** The reading that leads a batch. */
 operator lead_reading<T>(readings: list<T>) -> T
-impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+impl const fn lead_reading<T>(readings: list<T>) -> T
+    requires T in {i64, f64}
+    => readings[0]
 
 /** Publish the first venue's reading of each pair, whatever its type. */
-fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+fn first_venue<T>(venues: list<T, 2>) -> T
+    requires T in {i64, f64}
+{
     when all_valid(venues) {
         let first = venues[0]
         return lead_reading([first])
@@ -194,6 +206,7 @@ candidate takes `Reading` from there ([GEN-3c][generics]):
 /** No running totals yet, for readings that come in pairs. */
 operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
     requires Pair == list<Reading, 2>
+
 impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
 
 test a_pair_fixes_the_type_of_its_totals {
@@ -275,7 +288,8 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
 
 # GEN-3, GEN-7c, GEN-10a. The closing reading follows the opening one.
 const fn next_position<...Ts, const Start: i64 = 0>(readings: tuple<...Ts>) -> i64
-    requires any k in arg_keys(Ts) { k == Start + 1 } => Start + 1
+    requires any k in arg_keys(Ts) { k == Start + 1 }
+    => Start + 1
 
 const fn closing_position<...Us{2}>(pair: tuple<...Us>) -> i64 => next_position(pair)
 
@@ -305,11 +319,13 @@ compile-time position. Its requirement states that the position is an
 
 ```hgl
 const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
-    requires type(Position) in {i64} => values[Position]
+    requires type(Position) in {i64}
+    => values[Position]
 
 /** Measure the change from a chosen reading to the latest one. */
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
-    requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+    requires type(Position) == i64
+    => values[1] - reading_at<Position>(values)
 ```
 
 The two negative positions in `from_end` make `N` a value parameter
@@ -317,7 +333,8 @@ The two negative positions in `from_end` make `N` a value parameter
 
 ```hgl
 const fn from_end<N>(values: list<f64, 2>) -> f64
-    requires N in {-1, -2} => values[N]
+    requires N in {-1, -2}
+    => values[N]
 ```
 
 In a graph, the name of a loop over a range of constant bounds is a constant
@@ -334,8 +351,10 @@ in both the requirement and the call ([GEN-16][generics]).
 
 ```hgl
 const STRICT: InvalidPolicy = .fail
-const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
-    convert<f64>{invalid: STRICT}(value)
+
+const fn reading<T>(value: T) -> f64
+    requires convert{invalid: STRICT}(T) -> f64
+    => convert<f64>{invalid: STRICT}(value)
 ```
 
 To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
@@ -386,10 +405,14 @@ test reverse_active_fills {
     assert read_lots(signed_lots, 5) == -5
     # GEN-14. Each pair of type arguments belongs to one fill.
     let reversed = [
-        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
-        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
-        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
-        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
+        transform<i64, i64>(neg_, 5),
+        transform<i64, i64>(neg_, 2),
+        transform<i64, i64>(neg_, 7),
+        transform<i64, i64>(neg_, 1),
+        transform<i64, i64>(neg_, 6),
+        transform<i64, i64>(neg_, 4),
+        transform<i64, i64>(neg_, 8),
+        transform<i64, i64>(neg_, 3),
         transform<i64, i64>(neg_, 9),
     ]
     assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
@@ -404,7 +427,7 @@ the calculation live and has no wake of its own
 
 ```hgl
 @suppress_warning("node.no_activation")
-fn retain_check<T>(input: T) { when modified([]) { } }
+fn retain_check<T>(input: T) { when modified([]) {} }
 
 fn checked_fills(fills: i64) -> i64 {
     retain_check(100 // fills)
@@ -436,10 +459,12 @@ const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..
 
 /** Fill a backup batch with one reading per original position (GEN-3c). */
 const fn backup_batch<const N: i64, const M: i64>(original: list<f64, N>, reading: f64) -> list<f64, M>
-    requires M == N => flat_batch<M>(reading)
+    requires M == N
+    => flat_batch<M>(reading)
 
 /** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
 const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
+
 const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
 
 test a_batch_size_is_computed_from_the_venues {
@@ -461,8 +486,11 @@ an `f64` and repeats it three times.
 ```hgl
 /** A pair of prices in ticks or three prices in currency units. */
 operator flat_prices<T, R>(price: T) -> R
-impl const fn flat_prices<const N: i64>(ticks: i64) -> list<f64, N> requires N == 2 =>
-    flat_batch<N>(convert<f64>(ticks) * 0.125)
+
+impl const fn flat_prices<const N: i64>(ticks: i64) -> list<f64, N>
+    requires N == 2
+    => flat_batch<N>(convert<f64>(ticks) * 0.125)
+
 impl const fn flat_prices(price: f64) -> list<f64, 3> => [price, price, price]
 
 test the_requested_size_selects_the_price_unit {
@@ -493,8 +521,8 @@ test a_report_is_labelled_by_its_venue_count {
     assert report_pages<VENUES<2>() >(1)
     # EXPR-1: include the cover before comparing the total.
     assert report_pages<VENUES<2>() + 1 >(2)
-    assert report_label<VENUES<3>() == "one page"
-    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
+    assert report_label<VENUES < 3>() == "one page"
+    assert [report_label<VENUES < 2>(), "summary"] == ["page per venue", "summary"]
 }
 ```
 

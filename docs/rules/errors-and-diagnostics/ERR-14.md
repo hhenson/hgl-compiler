@@ -14,6 +14,11 @@ analyser: partial
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
   written type or a `var` reads the input there. `start` may hold an input so
   too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
+- An inferred `let` of a whole pack entry, `let v = d[0]`, holds that input so,
+  whatever its type (FN-19, #5246). `valid`, `all_valid` and the other endpoint
+  operations take the name, a guard on `v` or on `d[0]` holds for both, and
+  `v.bid` is the child `d[0].bid`. Where only an instance knows the entry, the
+  instance judges each use.
 - A whole `ref` parameter or a `signal` is held so too. A use of the name that
   requires a value is refused where it stands, as one of the parameter's own
   name is (`ref.read`, `type.not_ordinary`; FN-16, TYPE-12, #2463).

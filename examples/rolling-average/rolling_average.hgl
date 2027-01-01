@@ -98,11 +98,23 @@ test count_only_connected_feeds {
 fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
     when all_valid(r) && valid(take) { if take { return r } }
 }
+
 fn accepted_mean(reading: f64, take: bool) -> f64 =>
     mean_of(accepted_feed(feed(reading), take).kept)
 
 test a_skipped_reading_stays_out_of_the_average {
     assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+
+# TIME-7, TYPE-11. The same for a window by itself.
+fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
+    when { if take { return readings } }
+}
+
+fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
+
+test a_skipped_reading_stays_out_of_its_window {
+    assert eval accepted_average([2.0, 30.0, 6.0], [true, false, true]) == [_, _, 4.0]
 }
 
 /** How much warmer it is indoors, over every pair of `batches`. */
@@ -127,7 +139,10 @@ export fn indoor_gap(batch: atomic<list<tuple<f64, f64>>>) -> f64 => gap_of(rece
 
 test a_batch_of_pairs_is_one_value_of_the_window {
     assert eval indoor_gap(batch: [
-        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+        [(20.0, 10.0)],
+        [(21.0, 11.0), (24.0, 8.0)],
+        [(20.0, 16.0)],
+        [(10.0, 10.0), (12.0, 12.0)],
     ]) == [10.0, 12.0, 10.0, 6.0]
 }
 
@@ -270,11 +285,13 @@ test a_reading_leaves_five_seconds_after_it_arrived {
 
 test each_sensor_warms_up_independently {
     assert eval sensor_average(
-        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
-    ) == [_, _, 3.0, 12.0]
+        name:    ["hall", "lab", "hall", "lab"],
+        reading: [   2.0,  10.0,    4.0,  14.0],
+    ) ==         [     _,     _,    3.0,  12.0]
     assert eval hall_average(
-        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
-    ) == [_, _, _, 3.0]
+        name:    ["hall", "lab", "hall", "lab"],
+        reading: [   2.0,  10.0,    4.0,  14.0],
+    ) ==         [     _,     _,      _,   3.0]
 }
 
 test a_call_writes_the_sizes_of_its_window {
@@ -282,7 +299,9 @@ test a_call_writes_the_sizes_of_its_window {
 }
 
 /** Publish a single reading after a delay or at an absolute time (SOURCE-2, GEN-7). */
-fn sample_at<T>(const t: T, const reading: f64) -> f64 requires duration == T || datetime == T {
+fn sample_at<T>(const t: T, const reading: f64) -> f64
+    requires duration == T || datetime == T
+{
     yield t: reading
 }
 

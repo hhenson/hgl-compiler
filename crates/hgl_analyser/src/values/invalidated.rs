@@ -155,6 +155,9 @@ pub(super) struct Node<'t> {
     pub(super) relay_matches: &'t dyn Fn(Type, &Type) -> bool,
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
+    /// The type under a `?` that only says that a field may be left out, which a
+    /// struct's fields can decide (TYPE-12, TYPE-14); any other type as it is.
+    pub(super) omission_removed: &'t dyn Fn(&Type) -> Type,
     /// The declared type of the temporal input that a read of an entry of
     /// an argument pack names (FN-19); none where the read names no
     /// temporal input, and unknown where only an instance says which.
@@ -728,6 +731,16 @@ impl Handler<'_> {
             // TYPE-16b: a place that holds a delta takes one whole.
             if matches!(not_null(place), Type::Delta(_)) {
                 return true;
+            }
+            // TYPE-14: a null leaves a field out where its `?` says only that it
+            // may be, and gives it no value. A window takes a null as an arrival
+            // (TYPE-11).
+            let declared = (self.node.omission_removed)(place);
+            if &declared != place
+                && !matches!(declared, Type::RollingWindow { .. })
+                && null_or_nullable(value)
+            {
+                return false;
             }
             return match (&value.kind, not_null(&value.ty)) {
                 (ExprKind::Delta { arguments }, Type::Delta(of)) => {

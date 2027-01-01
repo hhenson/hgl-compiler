@@ -165,6 +165,7 @@ results_writers = 1
 # 8 Typing: type relations
 "values/fit" = 8
 "values/held" = 8
+"values/held_entries" = 8
 "values/forms" = 8
 "values/deltas" = 8
 "values/sizes" = 8

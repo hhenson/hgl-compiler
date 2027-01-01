@@ -7,7 +7,7 @@
 
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
-use crate::composite::{EntryParts, InPlace, Taken};
+use crate::composite::{EntryParts, InPlace, Seen, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
@@ -26,17 +26,14 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         entries.collect()
     }
 
-    /// Whether each of its entries has a value in every part. It copies no value.
+    /// Whether each of its entries can be read whole (TIME-1). It copies no value.
     fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
-        let mut bits = Vec::with_capacity(P::LEAVES as usize);
         (0..self.slots().count()).all(|at| {
             let Some(entry) = self.value(at) else {
                 return true;
             };
             walked();
-            bits.clear();
-            P::validity(&P::views(Some(&entry.0), view), &mut bits);
-            bits.iter().all(|valid| *valid)
+            P::views(Some(&entry.0), view).complete()
         })
     }
 }

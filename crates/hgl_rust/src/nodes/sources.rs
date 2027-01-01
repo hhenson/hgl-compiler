@@ -154,6 +154,11 @@ pub(super) fn source(
         parameters.push(format!("{}: {ty}", writer.locals[local]));
         settings.push((local, ty));
     }
+    // FN-20, ERR-17.3. The place of the call, for a check that is false.
+    let placed = super::takes_its_call(node);
+    if placed {
+        parameters.push(format!("{}: Place", super::checks::CALLED));
+    }
     let Some(output) = &node.output else {
         return Piece::left_out(node.at, "a source with no result");
     };
@@ -184,8 +189,8 @@ pub(super) fn source(
     for &(local, ty) in &settings {
         let name = &writer.locals[local];
         let from = match (settings.len(), ty) {
-            (1, STR) => "temp1".to_owned(),
-            (1, _) => "*temp1".to_owned(),
+            (1, STR) if !placed => "temp1".to_owned(),
+            (1, _) if !placed => "*temp1".to_owned(),
             (_, STR) => format!("&temp1.{name}"),
             _ => format!("temp1.{name}"),
         };
@@ -194,7 +199,7 @@ pub(super) fn source(
     let cells = writer.cells();
     let hooks = writer.hooks(&given);
     let mut text = String::new();
-    let (const_type, const_values) = writer.settings(&mut text, &settings);
+    let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let key = writer.shared(&settings);
     let loops = loops(source);
     let fields = writer.keep(source, &loops);
@@ -402,7 +407,12 @@ impl Writer<'_> {
             let hook = hook.as_ref()?;
             Some(self.block(&hook.code, 3))
         });
-        let start = start.map_or_else(String::new, |body| format!("{given}{body}"));
+        // FN-20. The checks come before the hook's own statements.
+        let checks = self.start_checks(3);
+        let start = match start {
+            None if checks.is_empty() => String::new(),
+            start => format!("{given}{checks}{}", start.unwrap_or_default()),
+        };
         let mut text = format!(
             "        fn start(&mut self, temp1: &Self::Consts, temp4: &mut Cx<'_>) -> Result<(), Fault> {{
             self.{SOURCE}.start(temp4);
@@ -695,6 +705,7 @@ impl Writer<'_> {
                     return self.missing(value.at, what);
                 }
                 let from = self.value(value, DEPTH);
+                let from = self.to_engine(&value.ty, from);
                 let form = if delta { "Delta" } else { "Whole" };
                 format!("{COLLECTIONS}::EntriesEdit::{form}({from})")
             }

@@ -96,7 +96,7 @@ const fn lots() -> list<Lot> => [Lot(size: 2, side: .buy), Lot(size: 1, side: .s
 const fn sides() -> tuple<Side, str, f64?> => (.sell, "a\"b", null)
 const fn book() -> dict<str, list<f64>> => {"x": [1.0, 2.5], "y": []}
 const fn nothing() -> dict<str, i64> => {:}
-const fn ones() -> set<i64> => {7}
+const fn ones() -> set<i64> => {7,}
 const fn days() -> list<date?> => [@2026-05-02, null]
 
 test a_value_of_parts_has_the_text_of_each {
@@ -112,13 +112,13 @@ test a_value_of_parts_has_the_text_of_each {
 }
 
 # FMT-7, FMT-9: a value that may be none, with the texts of the call for it.
-const fn marked(value: f64?, ticked: bool) -> str =>
+const fn marked(ticked: bool, value: f64?) -> str =>
     format{not_valid: "none", ticked: "!"}("{*x:.1f}", x: Marked<f64>(value: value, ticked: ticked))
 
 test a_marked_value_says_whether_it_ticked {
-    assert marked(1.25, true) == "!1.2"
-    assert marked(1.25, false) == "1.2"
-    assert marked(null, true) == "!none"
+    assert marked(true, 1.25) == "!1.2"
+    assert marked(false, 1.25) == "1.2"
+    assert marked(true, null) == "!none"
     assert format("{wall_time:%%}") == "%"
 }
 
@@ -156,7 +156,7 @@ test a_line_is_no_part_of_a_trace {
 fn quoted{const both: bool}(bid: f64, ask: f64) -> str =>
     format{require_valid: both, not_valid: "missing"}("{engine_time:%S.6} {*:.2f} {ask}", bid, ask: ask)
 fn every_second(value: i64) -> str => format{sample: 2}("{}", value)
-fn never(value: i64) -> str => format{sample: 0}("{}", value)
+fn at_no_tick(value: i64) -> str => format{sample: 0}("{}", value)
 fn printed(value: i64) -> i64 {
     debug_print("value {*}", value)
     return value
@@ -168,7 +168,7 @@ test a_graph_makes_a_text_of_its_inputs {
     assert eval quoted{both: true}(bid: [1.5, _, 2.5], ask: [_, 3.5, _]) == [
         _, "00.000002 1.50 3.5", "00.000003 *2.50 3.5"]
     assert eval every_second([1, 2, 3, 4]) == [_, "2", _, "4"]
-    assert raises("numeric.out_of_range") { eval never([1]) }
+    assert raises("numeric.out_of_range") { eval at_no_tick([1]) }
     assert eval printed([1, _, 2]) == [1, _, 2]
 }
 
@@ -185,7 +185,7 @@ fn shown_quote(quote: Quote) -> str => format("{}", quote)
 fn shown_pair(pair: tuple<i64, bool>) -> str => format("{}", pair)
 
 test a_graph_makes_a_text_of_a_value_of_parts {
-    assert eval shown_set([{"a"}, _], at: [_, @2026-05-02]) == [_, "2026-05-02 {\"a\",}"]
+    assert eval shown_set([{"a",}, _], at: [_, @2026-05-02]) == [_, "2026-05-02 {\"a\",}"]
     assert eval shown_quote([Quote(bid: 1.0, ask: 2.0)]) == ["1.0/2.0"]
     assert eval shown_pair([(1, true), _, (2, false)]) == ["(1, true)", _, "(2, false)"]
 }

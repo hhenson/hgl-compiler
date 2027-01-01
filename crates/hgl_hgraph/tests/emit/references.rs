@@ -1,7 +1,7 @@
 //! `ref` parameters and results, and the children they designate (FN-16,
 //! TIME-10).
 
-use super::{assert_goldens, emit_with};
+use super::{assert_goldens, emit_with, in_order, module};
 
 /// FN-16, TIME-10: a `ref` parameter is hgraph's `REF` input and a `ref`
 /// result its `REF` output, which the wiring function gives as a
@@ -307,4 +307,95 @@ fn wide_reference_selector_keeps_field_slots() {
         }
     }
     assert_eq!(slots, 200);
+}
+
+/// TIME-7, END-5: one evaluation holds the designations of a `ref` result that a
+/// path can write twice, whatever its type, and the node's state takes the input
+/// followed at each write.
+#[test]
+fn repeated_designations_share_an_evaluation() {
+    for ty in ["i64", "list<i64>", "dict<str, i64>", "Pair"] {
+        let unit = module(&format!(
+            "module m
+struct Pair {{ a: i64
+    b: i64 }}
+export fn twice(low: {ty}, ref high: {ty}) -> ref {ty} {{
+    inject out
+    when valid([]) {{
+        out = low
+        out = high
+        return low
+    }}
+}}
+"
+        ));
+        assert_eq!(unit.matches("Evaluation<").count(), 1, "{ty}:\n{unit}");
+        in_order(
+            &unit,
+            &[
+                "::hglrt::FollowedInput designates_{state_.modify().designates_};",
+                "const auto refresh_ = ::hglrt::after_eval([&]",
+                // A write or a clear decides over the refresh, a repeat too.
+                "if (designates_.written())",
+                "::hglrt::publish_designation(out_, ::hglrt::designation(designated_00_));",
+                "::hglrt::ReferenceEvaluation<decltype(out_)> reference_evaluation_{out_};",
+                "reference_evaluation_.run([&](auto& out_) {",
+                "designates_ = 0;",
+                "out_.set(::hglrt::designation(designated_00_));",
+                "designates_ = -1;",
+                "out_.set(::hglrt::designation(high_hgl));",
+                "designates_ = 0;",
+                "out_.set(::hglrt::designation(designated_00_));",
+                "return;",
+                "        });",
+            ],
+        );
+    }
+}
+
+/// TIME-7: a path that designates once publishes it where it is made.
+#[test]
+fn alternative_designations_stay_direct() {
+    let unit = module(
+        "module m
+export fn once(flag: bool, low: i64, high: i64) -> ref i64 {
+    inject out
+    when modified(flag) {
+        if flag { return high }
+        out = low
+    }
+}
+",
+    );
+    assert!(!unit.contains("Evaluation<"), "{unit}");
+    // One for each branch. The refresh of each input gives no repeat.
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+    let refreshed = "::hglrt::publish_designation(out_, ";
+    assert_eq!(unit.matches(refreshed).count(), 2, "{unit}");
+}
+
+/// TIME-9: the time of a part of a `ref` result is that of the reference before
+/// the evaluation, so a node that asks for it holds a single write too.
+#[test]
+fn a_reference_result_is_asked_for_the_time_of_a_part() {
+    let unit = module(
+        "module m
+struct Pair { a: i64
+    b: i64 }
+export fn asked(low: Pair) -> ref Pair {
+    inject out
+    when valid([]) {
+        if last_modified(out.a) == null { out = low }
+    }
+}
+",
+    );
+    in_order(
+        &unit,
+        &[
+            "::hglrt::ReferenceEvaluation<decltype(out_)> reference_evaluation_{out_};",
+            "::hglrt::fn_last_modified(::hglrt::child<0>(out_))",
+            "out_.set(::hglrt::designation(designated_00_));",
+        ],
+    );
 }

@@ -103,7 +103,12 @@ names. Its `while` has no condition, so it lasts as long as the run
 ([SOURCE-4][sources]):
 
 ```hgl
-export fn market(const instruments: list<tuple<str, i64>>, const seed: i64, const volatility: i64, const every: duration) -> dict<str, i64> {
+export fn market(
+    const instruments: list<tuple<str, i64>>,
+    const seed: i64,
+    const volatility: i64,
+    const every: duration,
+) -> dict<str, i64> {
     state draw: i64 = seed
     state mids: list<i64> = opens_of(instruments)
     while {
@@ -140,7 +145,13 @@ The number of the order is the beat's. `traders` is a node: it keeps its
 draw in `state`, and wakes on the beat alone ([TIME-3][temporal]):
 
 ```hgl
-export fn traders(beat: i64, mids: dict<str, i64>, const names: list<str>, const seed: i64, const reach: i64) -> atomic<Order> {
+export fn traders(
+    beat: i64,
+    mids: dict<str, i64>,
+    const names: list<str>,
+    const seed: i64,
+    const reach: i64,
+) -> atomic<Order> {
     state draw: i64 = seed
     when modified(beat) {
         draw = next_seed(draw)
@@ -266,11 +277,23 @@ order is checked and worked, in place of the one before it, or refused:
 export const fn ordered(book: Book, order: Order, mid: i64, limits: Limits) -> Book {
     let outcome = checked(order, mid, book.position, limits)
     if is_err(outcome) {
-        return Book(position: book.position, cash: book.cash, working: book.working, last: book.last,
-                    status: book.status, refusal: format("#{} {}", order.id, outcome.error.code))
+        return Book(
+            position: book.position,
+            cash: book.cash,
+            working: book.working,
+            last: book.last,
+            status: book.status,
+            refusal: format("#{} {}", order.id, outcome.error.code),
+        )
     }
-    return Book(position: book.position, cash: book.cash, working: order, last: order.id,
-                status: .working, refusal: book.refusal)
+    return Book(
+        position: book.position,
+        cash: book.cash,
+        working: order,
+        last: order.id,
+        status: .working,
+        refusal: book.refusal,
+    )
 }
 ```
 
@@ -284,17 +307,28 @@ export const fn matched(book: Book, quote: Quote) -> Book {
     let price = if order.quantity > 0 { quote.ask } else { quote.bid }
     let reached = if order.quantity > 0 { price <= order.limit } else { price >= order.limit }
     if !reached { return book }
-    return Book(position: book.position + order.quantity, cash: book.cash - order.quantity * price,
-                working: null, last: book.last, status: .filled, refusal: book.refusal)
+    return Book(
+        position: book.position + order.quantity,
+        cash: book.cash - order.quantity * price,
+        working: null,
+        last: book.last,
+        status: .filled,
+        refusal: book.refusal,
+    )
 }
 ```
 
 And an order whose time is up expires:
 
 ```hgl
-export const fn expired(book: Book) -> Book =>
-    Book(position: book.position, cash: book.cash, working: null, last: book.last,
-         status: .expired, refusal: book.refusal)
+export const fn expired(book: Book) -> Book => Book(
+    position: book.position,
+    cash: book.cash,
+    working: null,
+    last: book.last,
+    status: .expired,
+    refusal: book.refusal,
+)
 ```
 
 The node `book` remembers and is timed, so it is a node. It keeps the
@@ -397,8 +431,10 @@ anonymous function, which reads the `order` text it closes over
 ```hgl
 const fn orders_text(row: Row) -> str {
     let order = if row.last == 0 { "" } else { format("#{} {}", row.last, status_text(row.status)) }
-    return (fn(refusal: str) -> str =>
-        if refusal == "" { order } else { format("{:<12} {}", order, refusal) })(row.refusal)
+    return (
+        fn(refusal: str) -> str =>
+            if refusal == "" { order } else { format("{:<12} {}", order, refusal) }
+    )(row.refusal)
 }
 ```
 
@@ -561,8 +597,10 @@ export fn desk(
     const redraw: bool = false,
 ) -> str {
     let names = names_of(instruments)
-    let rows = desk_rows(instruments, seed, volatility, spread, quote_every, order_every, reach,
-                         lot, position_limit, exposure_limit, band_bps, good_for)
+    let rows = desk_rows(
+        instruments, seed, volatility, spread, quote_every, order_every, reach, lot, position_limit, exposure_limit,
+        band_bps, good_for
+    )
     shown(table(rows, names), redraw)
     return blotter(rows, names)
 }
@@ -619,7 +657,6 @@ use examples.trading_desk::{desk}
 inject run_config{length: 8s}
 inject global_state
 put(global_state, "venue", "SIM")
-
 eval desk()
 ```
 
@@ -631,7 +668,6 @@ use examples.trading_desk::{desk}
 inject run_config{length: 60s}
 inject global_state
 put(global_state, "venue", "LIVE")
-
 run desk(quote_every: 500ms, redraw: true)
 ```
 
@@ -864,9 +900,7 @@ that it changes, and the program stays the same:
 
 ```console
 $ hgl format --width 100 .
-./backtest.hgl
 ./desk.hgl
-./live.hgl
 ```
 
 `--check` writes nothing, and says whether that is done:
@@ -874,6 +908,14 @@ $ hgl format --width 100 .
 ```console
 $ hgl format --check --width 100 .
 0 files would change, 3 have the layout
+```
+
+To keep a width, set it in the project's `hgl.toml`. Then no run needs the
+option:
+
+```toml
+[format]
+width = 100
 ```
 
 ### Left out

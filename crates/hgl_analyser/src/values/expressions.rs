@@ -180,6 +180,15 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-34.9, FN-19: whether `cast`, or the binding that holds it, is a
+    /// connection. That of a pack's entry is one whatever entries the
+    /// instance gives, though its general category waits for them.
+    pub(super) fn casts_connection(&self, cast: &Expr) -> bool {
+        self.composes(cast)
+            || self.in_composition()
+                && self.constant_place_category(cast) == ValueCategory::Connection
+    }
+
     /// EXPR-34.9: ask the connection once, without reading its payload.
     pub(super) fn cast_presence(&self, kind: ExprKind) -> ExprKind {
         if let ExprKind::Binary {
@@ -194,7 +203,7 @@ impl<'a> Typer<'a> {
                 (ExprKind::Literal(Value::Null), _) => right,
                 _ => return kind,
             };
-            if self.build_time_cast(tested) && self.composes(tested) {
+            if self.build_time_cast(tested) && self.casts_connection(tested) {
                 return ExprKind::CastPresence {
                     value: tested.clone(),
                     present: *operator == BinaryOperator::NotEqual,
@@ -495,7 +504,7 @@ impl<'a> Typer<'a> {
         // `atomic<S>`, or a `let` that holds one or a child.
         let input = self.held_input(local).unwrap_or(local);
         let declared = &self.flow.locals()[input].ty;
-        let endpoint = self.flow.holds_child(local)
+        let endpoint = self.flow.holds_child(local) && self.entry_pack(local).is_none()
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
                 && !matches!(self.omission_removed(declared), Type::Atomic(_));
@@ -944,7 +953,6 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
-        self.held_entry_read(local, node.view());
         if self.is_temporal_input(local)
             && (self.modes.hook().is_some() || self.modes.initializer().is_some())
         {
@@ -955,7 +963,10 @@ impl<'a> Typer<'a> {
             let ty = &self.flow.locals()[local].ty;
             let child = self.reads_children()
                 && (self.continues_chain(node.view(), ty) || self.names_fields(node.view(), ty));
-            if !child && self.modes.naming() != Some(at) {
+            if !child
+                && self.modes.naming() != Some(at)
+                && !self.defers_entry_child(local, node.view())
+            {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
                 // it is read (`child_read`).

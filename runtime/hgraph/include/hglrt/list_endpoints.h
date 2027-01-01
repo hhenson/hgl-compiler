@@ -85,6 +85,40 @@ struct schema_value<hgraph::TSL<C, N>> {
 
 // ---- Children (TIME-1, TIME-9) --------------------------------------------
 
+namespace detail {
+
+/// The position that `index` names in a list of `Shape` that holds `held`
+/// positions, counted from the start (EXPR-3, EXPR-7).
+template <class Shape>
+i64 place_from_start([[maybe_unused]] std::size_t held, i64 index, std::source_location where) {
+    if constexpr (Shape::growing) {
+        return index >= 0 ? index : static_cast<i64>(list_position(index, held, where));
+    } else {
+        return static_cast<i64>(list_position(index, Shape::size, where));
+    }
+}
+
+} // namespace detail
+
+/// The position that `index` names in the temporal list `values`, a view or a
+/// child of one, counted from the start, and fails as `child` does. It reads at
+/// most the list's size, so it can be asked before a write extends the list
+/// (`Invalidation::admit`).
+template <class E>
+    requires detail::list_schema<schema_of<E>>::value
+i64 list_place([[maybe_unused]] const E& values, i64 index,
+               std::source_location where = std::source_location::current()) {
+    using Shape = detail::list_schema<schema_of<E>>;
+    std::size_t held = 0;
+    if constexpr (Shape::growing) {
+        // Only an index from the end needs the size.
+        if (index < 0 && detail::present(values)) {
+            held = detail::viewed(values).size();
+        }
+    }
+    return detail::place_from_start<Shape>(held, index, where);
+}
+
 /// `values[index]`, the child at `index` of the temporal list `values`, a
 /// view or a child of one (TIME-1, TIME-9): an endpoint whether or not it is
 /// valid. A position past a growing list's end is a child that is not valid,
@@ -95,12 +129,10 @@ struct schema_value<hgraph::TSL<C, N>> {
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
 auto child(const E& values, i64 index, std::source_location where = std::source_location::current()) {
-    using Shape = detail::list_schema<schema_of<E>>;
     using View = std::remove_cvref_t<decltype(std::declval<const detail::viewed_t<E>&>()[std::size_t{}])>;
     const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-    const auto position = !Shape::growing || index < 0
-                              ? detail::list_position(index, Shape::growing ? held : Shape::size, where)
-                              : static_cast<std::uint64_t>(index);
+    const auto position = static_cast<std::uint64_t>(
+        detail::place_from_start<detail::list_schema<schema_of<E>>>(held, index, where));
     if constexpr (detail::staged_place<detail::viewed_t<E>>) {
         // TIME-7: what an evaluation holds of a fixed list has every position.
         return detail::viewed(values)[static_cast<std::size_t>(position)];
@@ -479,6 +511,16 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             if (before) {
                 for (const auto& [index, held] : *before) {
                     if (held && (index >= view.size() || !fn_valid(view[index]))) {
+                        change.removed.insert(static_cast<i64>(index));
+                    } else {
+                        change.removed.erase(static_cast<i64>(index));
+                    }
+                }
+            } else if constexpr (!Shape::growing) {
+                // CTRL-13: the result of a selection forwards part by part and has no
+                // record of its own. What each part follows says whether it lost.
+                for (std::size_t index = 0; index < view.size(); ++index) {
+                    if (detail::lost(view, view[index], index)) {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
