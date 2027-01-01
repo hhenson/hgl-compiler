@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::common::branch_parts::tell;
-use crate::common::members::{Act::Set, Count, Div, MAP, dict, gives, said};
+use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives, said};
 use crate::common::{Alone, Step, Ticks, branches::Check, branches::IF};
 use crate::{CapturedError, Dict, In, Join, Wiring, trial, trial::drive_working};
 
