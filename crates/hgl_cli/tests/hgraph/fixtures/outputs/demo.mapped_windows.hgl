@@ -108,6 +108,33 @@ fn book(x: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
     when { return delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {2: x}) }
 }
 
+# CTRL-13.5, CTRL-13.6: a restarted branch publishes its own arrival.
+# The reader held no dictionary immediately before the restart.
+fn changes(d: dict<i64, rolling_window<i64, 3, 1>>) -> str {
+    when modified(d) {
+        let change = delta_value(d)
+        for key, value in change.updated {
+            return format("{} {} {}", key, value, len(change.removed))
+        }
+        return "no arrival"
+    }
+}
+
+fn restarted(c: bool, x: i64) -> str =>
+    changes(if c { book(x) })
+
+fn moving_book(x: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
+    when { return delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {x: x}) }
+}
+
+fn restarted_at_new_key(c: bool, x: i64) -> str =>
+    changes(if c { moving_book(x) })
+
+test window_arrival_after_a_gap {
+    assert eval restarted(c: [true, false, true], x: [1, _, 3]) == ["2 1 0", _, "2 3 0"]
+    assert eval restarted_at_new_key(c: [true, false, true], x: [1, _, 3]) == ["1 1 0", _, "3 3 0"]
+}
+
 fn nested(d: dict<i64, dict<i64, rolling_window<i64, 3, 1>>>) -> dict<i64, i64> {
     when modified(d) {
         for key, item in delta_value(d).updated { return item.updated }
@@ -540,4 +567,4 @@ test switched_outputs_keep_separate_histories {
     assert eval second([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
         [[6], [6, 7], [8]]
 }
-# eval-run: compiler, 37 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
+# eval-run: compiler, 38 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177

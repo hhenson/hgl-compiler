@@ -415,6 +415,10 @@ namespace keyed_detail {
 /// dictionary may be another one, or the one that it had already (CTRL-13.2).
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
 
+/// CTRL-13.5, CTRL-13.6: whether the selected dictionary had no value
+/// before this cycle's publication of its own window arrivals.
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary);
+
 /// Give `take` each key of the dictionary `view`, whose entries have the form
 /// `V`, that lost its value in the cycle (TIME-7, END-5). A key without a value
 /// can leave, which loses none, and an entry can lose its value while its key
@@ -427,6 +431,9 @@ void each_lost_key(const D& view, F&& take) {
             for (const auto& key : keys_lost_by_a_switch(view)) {
                 take(key.view());
             }
+            return;
+        }
+        if (view.base().schema()->contains_window() && was_vacant_dictionary(view.base())) {
             return;
         }
     }

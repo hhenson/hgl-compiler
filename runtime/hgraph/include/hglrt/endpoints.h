@@ -995,9 +995,9 @@ struct ListBefore {
 /// where nothing is sampled, or it held nothing.
 [[nodiscard]] std::optional<ListBefore> list_before(const hgraph::TSInputView& list);
 
-/// Keeps, for the cycle, that `part` of the output of a struct, a tuple or a
-/// list, which holds no value now and was not cleared in the cycle, held none before it. A
-/// reader that moves asks it once the part is written (END-3, CTRL-13.2).
+/// Records that a part held no value before this cycle (END-3, CTRL-13.2).
+/// A writer notes it before writing, or a selection on publishing a dictionary
+/// after a gap (CTRL-13.6). A part cleared in the cycle is left alone.
 void remember_vacant(const hgraph::TSOutputView& part);
 
 /// Keeps, for the cycle, what a reader that moves asks of `target`, an output that

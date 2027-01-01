@@ -400,6 +400,15 @@ bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool cha
 
 } // namespace
 
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary) {
+    if (!dictionary.is_bindable()) {
+        return false;
+    }
+    const auto owner = hgraph::resolve_forwarding_source(dictionary.bound_output().borrowed_ref());
+    return owner.bound() && !owner.forwarding() &&
+           detail::ListGrowth::was_vacant(owner.data_view(), dictionary.evaluation_time());
+}
+
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;
     // TIME-10, CTRL-13, END-5: a row can inherit the switch. shown_before

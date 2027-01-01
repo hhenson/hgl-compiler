@@ -108,6 +108,13 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
         if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
             note_held(output);
         } else if (after_gap) {
+            // CTRL-13.5: a rebind would turn a new window arrival into a
+            // sample. Keep the publication and tell each_lost_key that the
+            // dictionary had no value before this cycle (CTRL-13.6).
+            if (output.schema()->contains_window()) {
+                remember_vacant(output);
+                return;
+            }
             // CTRL-13.6: the switch writes into its previous output. Take a
             // first sample even if the write reports pre-gap removals.
             if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
