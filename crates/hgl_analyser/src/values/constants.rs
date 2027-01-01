@@ -17,7 +17,7 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 use std::ops::Range;
 
 use super::env::{Env, InstanceInputs};
@@ -38,6 +38,14 @@ use crate::types::{
     Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
+
+/// What an enum's construction names that the enum has none of (TYPE-7).
+enum Missing {
+    /// A member of this number.
+    Number(i64),
+    /// A member of this name.
+    Name(String),
+}
 
 #[cfg(test)]
 thread_local! {
@@ -1671,6 +1679,14 @@ impl<'a> Typer<'a> {
                 member,
             },
             Some(Err(missing)) => {
+                let (given, missing) = match missing {
+                    Missing::Number(given) => (None, format!("no member numbered {given}")),
+                    Missing::Name(given) => {
+                        let missing = format!("no member named `{given}`");
+                        (Some(given), missing)
+                    }
+                };
+                let members = Among::Members(module, declaration);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -1679,7 +1695,11 @@ impl<'a> Typer<'a> {
                         format!("`{name}` has {missing}"),
                         "TYPE-7",
                     )
-                    .with_note("a member's name is matched exactly"),
+                    .with_note("a member's name is matched exactly")
+                    .seeking(
+                        given.as_deref().unwrap_or_default(),
+                        given.is_some().then_some(members),
+                    ),
                 );
                 ExprKind::Unread
             }
@@ -1704,7 +1724,7 @@ impl<'a> Typer<'a> {
         module: usize,
         declaration: usize,
         argument: &SourceUse,
-    ) -> Option<Result<usize, String>> {
+    ) -> Option<Result<usize, Missing>> {
         let Some(Detail::Enum(read)) = self.env.program.modules[module].details.get(declaration)
         else {
             return None;
@@ -1716,14 +1736,14 @@ impl<'a> Typer<'a> {
                     members
                         .iter()
                         .position(|member| member.value == Some(given))
-                        .ok_or_else(|| format!("no member numbered {given}")),
+                        .ok_or(Missing::Number(given)),
                 )
             }
             ConstantValue::Str(given) => Some(
                 members
                     .iter()
                     .position(|member| member.name == given)
-                    .ok_or_else(|| format!("no member named `{given}`")),
+                    .ok_or(Missing::Name(given)),
             ),
             // GEN-7l: the instance knows which member it is, or that it
             // is none.
