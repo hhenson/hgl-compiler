@@ -218,7 +218,7 @@ impl<'a> Typer<'a> {
                     }
                     _ => false,
                 },
-                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
+                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(..)) => false,
                 // GEN-6g: a call need not be constant for its result to be known.
                 Err(Fault::NotConstant) => self
                     .default_call_result(&default)
