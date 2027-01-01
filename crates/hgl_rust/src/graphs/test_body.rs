@@ -16,7 +16,7 @@ use hgl_lower::wire::Operand;
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
-use crate::composites::{PATH, Shape, nullable_scalar};
+use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
 use crate::names;
 use crate::nodes::Code;
 use crate::program::place;
@@ -305,6 +305,7 @@ impl Writer<'_> {
                         Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
                             self.expected_parts(cells, ty, start)
                         }
+                        Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
                         _ => self.cells(cells, start, matches!(recorded, Some(Type::Nullable(_)))),
                     };
                     format!(
@@ -456,7 +457,7 @@ impl Writer<'_> {
             return self.parts_replay(replayed, start);
         }
         if let Type::Atomic(whole) = &replayed.ty
-            && Shape::of(program, whole).is_some()
+            && atomic_type(program, whole).is_some()
         {
             return self.atomic_replay(replayed, whole, start);
         }
@@ -540,7 +541,7 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, TST-5. A null is a publication in either spelling.
-    fn nullable_cell(&mut self, value: &Expr) -> String {
+    pub(super) fn nullable_cell(&mut self, value: &Expr) -> String {
         let Some(plain) = simple::nullable_payload(value) else {
             return "None".into();
         };
@@ -707,6 +708,11 @@ impl Writer<'_> {
         if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
             let name = self.describe(ty);
             return format!("{PATH}::PartsRecord<{}, {name}>", shape.places());
+        }
+        if let Type::Atomic(whole) = ty
+            && let Some(record) = self.atomic_record(whole)
+        {
+            return record;
         }
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");

@@ -235,9 +235,9 @@ impl const fn getattr_(value: Side, const name: str) -> str => name
 const fn text<T>(x: T) -> str requires T in {Pair} => x[0]
 const fn number<T>(x: T) -> i64 requires T in {Pair} => x[0]
 const fn both<T>(x: T) -> str requires T in {Pair} {
-    let number: i64 = x[0]
-    let text: str = x[0]
-    return text
+    let whole: i64 = x[0]
+    let written: str = x[0]
+    return written
 }
 const fn dot<T>(x: T) -> str requires T in {Side} => x.label
 const fn neither<T>(x: T) -> bool requires T in {Pair} => x[0] #! operator/operator.no_candidate GEN-7, GEN-19
