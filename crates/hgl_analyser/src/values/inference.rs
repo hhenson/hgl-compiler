@@ -548,7 +548,7 @@ impl<'a> Typer<'a> {
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
-                            if !crate::constant::worked_out(&constant.value)
+                            if self.has_no_value(&constant.value)
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
@@ -591,6 +591,14 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == before_reports {
             self.check_default_operators(at, declaration, generics, defaulted, found);
         }
+    }
+
+    /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time
+    /// constant: it is not worked out, or holds a comparison whose candidate
+    /// this compiler does not evaluate.
+    fn has_no_value(&self, value: &ConstantValue) -> bool {
+        !crate::constant::worked_out(value)
+            || crate::constant::unsettled_comparison(value, self.env.program, &self.constants)
     }
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`

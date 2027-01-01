@@ -1237,7 +1237,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fault = read.fault(&own, found, (program, &self.constants));
+            let mut fault = read.fault(&own, found, (program, &self.constants));
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -1247,6 +1247,16 @@ impl Typer<'_> {
                 &read.constant.value,
                 &given,
             );
+            // GEN-2d.7, OPS-12: nor has a comparison a value whose candidate
+            // this compiler does not evaluate. One that names no parameter is
+            // reported where it is declared.
+            if fault.is_none()
+                && crate::constant::unselected(&value)
+                && (default.as_ref())
+                    .is_some_and(|default| default.generic_reads(program).next().is_some())
+            {
+                fault = Some(NoDefault::Unknown);
+            }
             // The operator's default names its own parameters: the
             // candidate's of the same names stand for them, and what the
             // call gives the operator for the others.

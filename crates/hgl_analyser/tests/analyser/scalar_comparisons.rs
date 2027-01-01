@@ -384,3 +384,122 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
         );
     }
 }
+
+/// The codes that `text` is rejected with.
+fn codes(text: &str) -> Vec<String> {
+    let checked = case(text);
+    (checked.findings.iter())
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+/// GEN-8c, GEN-2d.7, OPS-12: nor does one that reaches the parameter through
+/// another parameter or a default. The comparison is of a type of the
+/// program's own.
+#[test]
+fn a_comparison_with_no_outcome_is_none_through_a_parameter_or_a_default() {
+    let native = "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult
+const fn told<const B: bool>() -> bool => B
+const fn defaulted<const N: Tone, const B: bool = N < Tone.light>() -> bool => B
+";
+    for text in [
+        "const fn indirect<const N: Tone>() -> bool => told<(N < Tone.light)>()
+const fn calls() -> bool => indirect<Tone.dark>()
+",
+        "const fn calls() -> bool => defaulted<Tone.dark>()\n",
+        "const fn outer<const N: Tone>() -> bool => defaulted<N>()
+const fn calls() -> bool => outer<Tone.dark>()
+",
+        "struct Marked<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls() -> i64 => Marked(value: 1).value
+",
+        "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls(x: Bare) -> i64 => 1
+",
+        "operator marked<const N: Tone>(x: i64) -> bool
+impl const fn marked<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool => B
+const fn calls() -> bool => marked<Tone.dark>(1)
+",
+        // GEN-2d.8: one that no call decides is reported where it is declared.
+        "const fn fixed<const B: bool = Tone.dark < Tone.light>() -> bool => B
+const fn calls() -> bool => fixed()
+",
+    ] {
+        let text = format!("{native}{text}");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+    // EXPR-6: `true ||` does not evaluate the comparison.
+    let skipped = format!(
+        "{native}const fn either<const S: bool, const N: Tone, const B: bool = S || N < Tone.light>() -> bool => B
+const fn calls() -> bool => either<true, Tone.dark>()
+"
+    );
+    assert_eq!(codes(&skipped), NONE, "{skipped}");
+}
+
+/// GEN-2d, OPS-12: the defaults of a struct named bare, and what its `requires`
+/// equates, compare by the declared candidate in whatever order the parameters
+/// stand.
+#[test]
+fn a_bare_struct_takes_a_scoped_comparison_from_a_default_or_an_equality() {
+    for (declared, applied) in [
+        (
+            "<const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<false, Tone.dark>",
+        ),
+        (
+            "<const C: bool = !B, const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<true, false, Tone.dark>",
+        ),
+        // The equality binds B before any default is taken.
+        (
+            "<const B: bool = true> requires B == (Tone.dark < Tone.light)",
+            "<false>",
+        ),
+        // B and C wait for each other, and the equality for N.
+        (
+            "<const B: bool = C, const C: bool = B, const N: Tone = Tone.dark> \
+             requires B == (N < Tone.light)",
+            "<false, false, Tone.dark>",
+        ),
+    ] {
+        let text = format!(
+            "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .greater
+struct Bare{declared} {{ value: i64 }}
+const fn keep(x: Bare) -> Bare{applied} => x
+const fn held(x: Bare{applied}) -> i64 {{
+    let y: Bare = x
+    return y.value
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7l, ERR-9, OPS-12: the declared candidate decides the guard of a size,
+/// and the value it selects fails.
+#[test]
+fn a_size_that_a_scoped_comparison_selects_reports_its_failure() {
+    let size = "(if N > Tone.light { 1 // 0 } else { 1 })";
+    let list = format!(
+        "native const fn sized<const N: Tone>() -> list<i64, {size}>
+const fn calls() -> list<i64, 1> => sized<Tone.dark>()
+"
+    );
+    let window = format!(
+        "native fn sized<const N: Tone>(x: i64) -> rolling_window<i64, {size}>
+fn calls(x: i64) -> rolling_window<i64, 1> => sized<Tone.dark>(x)
+"
+    );
+    for text in [list, window] {
+        let by = |outcome: &str| {
+            codes(&format!(
+                "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}\n{text}"
+            ))
+        };
+        assert_eq!(by("less"), NONE, "{text}");
+        assert_eq!(by("greater"), ["type/constant.failure"], "{text}");
+    }
+}

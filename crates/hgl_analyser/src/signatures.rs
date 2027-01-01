@@ -21,7 +21,9 @@ use hgl_source::FileId;
 use crate::TestCandidateScope;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
-use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::{
+    BodyStore, OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm,
+};
 use crate::constant::{Constants, Fault, Refused, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
@@ -668,6 +670,32 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
     }
 }
 
+/// GEN-2d.8: why the default `used`, of a generic value parameter of the type
+/// `ty`, is no compile-time constant whatever a call gives. `None` for one that
+/// reads a parameter, which is judged at the call (GEN-2d, item 7).
+fn no_constant(used: (OwnerId, Use), ty: &Type, scope: &Scope) -> Option<Refused> {
+    let program = scope.program;
+    if crate::constant_terms::names_generic_parameter(program, used) {
+        return None;
+    }
+    // EXPR-6: a side that a call stands in is followed, so that one that
+    // `true ||` skips leaves the default its value.
+    let read = crate::constant::computed(used, Some(ty), scope)
+        .map(|read| crate::constant::fit(read, Some(ty), program));
+    let (unknown, unselected) = match &read {
+        Ok(Ok(value)) => (
+            !crate::constant::worked_out(value),
+            crate::constant::unselected(value),
+        ),
+        Ok(Err(_)) => (false, false),
+        Err(fault) => (*fault == Fault::NotConstant, false),
+    };
+    // LEX-12: one computed from a zoned datetime with no offset is none. Nor,
+    // OPS-12, is a comparison whose candidate this compiler does not evaluate.
+    let left_out = unknown && scope.constants.reads_left_out(program, used);
+    (left_out || unselected).then(|| Refused::unvalued(program, used, false, scope.constants))
+}
+
 fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
     for module in &program.modules {
@@ -864,25 +892,15 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 check((default, &siblings), ty, &place, false, diagnostics);
-                // LEX-12: one computed from a zoned datetime with no offset
-                // is no compile-time constant whatever a call gives. GEN-2d,
-                // item 7: one that reads a parameter is judged at the call.
-                // EXPR-6: a side that a call stands in is followed, so that one
-                // that `true ||` skips leaves the default its value.
-                let unknown = match crate::constant::computed((owner, default), Some(ty), &scope) {
-                    Ok(read) => crate::constant::fit(read, Some(ty), program)
-                        .is_ok_and(|value| !crate::constant::worked_out(&value)),
-                    Err(fault) => fault == Fault::NotConstant,
-                };
-                let reads_parameter =
-                    crate::constant_terms::names_generic_parameter(program, (owner, default));
-                if unknown
-                    && !reads_parameter
-                    && constants.reads_left_out(program, (owner, default))
-                {
-                    let why = Refused::NoConstant(crate::constant::LEFT_OUT);
+                if let Some(why) = no_constant((owner, default), ty, &scope) {
                     let at = Location::new(file, span(default));
-                    diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                    // ERR-9: a struct named bare may have it reported already.
+                    let reported = (diagnostics.as_slice().iter()).any(|earlier| {
+                        earlier.primary == at && earlier.code == codes::GENERIC_ARGUMENT_CONSTANT
+                    });
+                    if !reported {
+                        diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                    }
                 }
             }
             // The requirement: the clause's condition, without what the
