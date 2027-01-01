@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_analyser::{Declaration, DeclarationKind, Role};
+use hgl_analyser::{DeclarationKind, Phase, Program, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 
@@ -212,16 +212,28 @@ pub(crate) fn type_name(name: &str) -> String {
         .collect()
 }
 
-/// FMT-6, DBG-2. Whether `declared`, of `module`, is a candidate by which core writes a
-/// `format` or a `debug_print` of a graph. They are the candidates with a graph's or a
-/// node's body that are written so far.
-pub(crate) fn writes_text(core: Option<usize>, module: usize, declared: &Declaration) -> bool {
-    core == Some(module)
-        && matches!(
-            declared.kind,
-            DeclarationKind::Implementation(Role::Temporal, _)
-        )
-        && matches!(declared.name.as_str(), "format" | "debug_print")
+/// GEN-5. Whether the declaration `id` is a candidate with a graph's or a node's body. A
+/// call of its operator that selects it is a call of its own Rust function.
+pub(crate) fn is_candidate(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    let unit = &program.modules[module];
+    matches!(
+        unit.declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) && matches!(unit.phases[declaration], Some(Phase::Node | Phase::Graph))
+        && unit.bodies[declaration].is_some()
+}
+
+/// FN-3, GEN-5. Whether a graph calls the declaration `id` as a Rust function: a function
+/// that is a graph or a node, or such a candidate.
+pub(crate) fn is_called(program: &Program, id: (usize, usize)) -> bool {
+    program.modules[id.0].declarations[id.1].kind == DeclarationKind::Function(Role::Temporal)
+        || is_candidate(program, id)
+}
+
+/// UNIT-7, GEN-5. Whether the function of `id` is public in its crate. A candidate is
+/// selected also where its module does not export it.
+pub(crate) fn is_public(program: &Program, id: (usize, usize)) -> bool {
+    program.modules[id.0].declarations[id.1].exported || is_candidate(program, id)
 }
 
 /// The names that one crate has and another may use.
@@ -231,7 +243,7 @@ pub(crate) struct ProgramNames {
     pub(crate) core: Option<usize>,
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each function and of each constant, by its module and its
+    /// The function of each function, candidate and constant, by its module and its
     /// place there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
@@ -255,13 +267,14 @@ impl ProgramNames {
                 let functions: Vec<_> = module
                     .declarations
                     .iter()
-                    .map(|declared| {
+                    .enumerate()
+                    .map(|(declaration, declared)| {
                         match matches!(
                             declared.kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
                                 | DeclarationKind::Constant
-                        ) || writes_text(core, index, declared)
+                        ) || is_candidate(program, (index, declaration))
                         {
                             true => names.give(&declared.name),
                             false => String::new(),

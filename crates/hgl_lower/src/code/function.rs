@@ -181,7 +181,7 @@ impl Functions {
                         instance: None,
                     },
                     at: unit.declarations[index].at,
-                    locals: locals(&body),
+                    locals: locals(program, &body),
                     parameters: 0,
                     result: Some(ty.clone()),
                     checks: Vec::new(),
@@ -268,13 +268,13 @@ impl Function {
                         holds: guard.values().value(&line.condition),
                     });
                 }
-                checked = locals(guard.body);
+                checked = locals(guard.program, guard.body);
             });
         }
         Self {
             of,
             at,
-            locals: locals(lower.body),
+            locals: locals(lower.program, lower.body),
             parameters: lower.signature.parameters.len(),
             result: lower.signature.result.clone(),
             checks,
@@ -533,17 +533,16 @@ fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-pub(crate) fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(program: &Program, body: &Body) -> Vec<Local> {
     body.locals
         .iter()
-        .map(|local| Local {
-            name: local.name.clone(),
-            ty: local.ty.clone(),
-            role: if matches!(local.ty, Type::Endpoint(_)) {
+        .map(|local| {
+            let role = if matches!(local.ty, Type::Endpoint(_)) {
                 Role::Held
             } else {
                 Role::Plain
-            },
+            };
+            Local::of(program, local, role)
         })
         .collect()
 }

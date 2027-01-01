@@ -2223,37 +2223,6 @@ impl Emitter<'_> {
             .then(|| LAST_MODIFIED.to_string())
     }
 
-    /// The report of `operation` on `child` where it asks for the time of a part of
-    /// `out` in a handler and no evaluation holds the node's writes (TIME-9): a
-    /// write already published has moved that time. `None` for anything else.
-    pub(super) fn own_part_left(
-        &mut self,
-        operation: EndpointOperation,
-        child: &Expr,
-    ) -> Option<String> {
-        let local = child.place_root().local_read()?;
-        if self.role(local) != Role::Out
-            || operation != EndpointOperation::LastModified
-            || self.kind() != Some(Kind::Hook(Hook::When))
-        {
-            return None;
-        }
-        let held = self.temporal.as_ref().is_some_and(|context| {
-            // FN-16: a designation is held whatever the type it is of.
-            let designates = context
-                .signature
-                .as_ref()
-                .is_some_and(|signature| signature.reference);
-            context.multiple_writes
-                && (designates
-                    || context
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| super::parts::holds_writes(self.program, result)))
-        });
-        (!held).then(|| self.missing(child.at, "`last_modified` of a part of this `out`"))
-    }
-
     /// Invalidate the declared output and each field that is published with
     /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {

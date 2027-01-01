@@ -546,7 +546,7 @@ invalidate check by path in place of "some handler invalidates and some handler 
 2. **[O] SOURCE-2 to 4 are proposed in the rules:** to be settled before slice 3; no change to the IR.
 3. **[O] A native node on hgl-rust:** a design note before the first one. Its `Node` has every input active and not
    required, `uses` all, `writes: Many`, `clears`, `read` and `asks_before` true.
-4. **[S] GEN-20d to f and configured compound assignment** are not stored until the compiler has them (#1051).
+4. **[S] GEN-20d to f** are not stored until the compiler has them (#1051). A configured compound assignment is stored as the call of its symbol.
 5. **[S] A held endpoint's index is evaluated at the `let`, once** (endpoints.rs:116); the missing sentence is hgl_spec#642.
 6. **[S] A malformed delta at run time stays undefined** (TYPE-16h.3); the comparison of targets leaves such programs out.
 7. **[S] `Use::Move`** waits for a last-use pass, as 4.

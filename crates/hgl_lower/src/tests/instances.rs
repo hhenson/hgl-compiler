@@ -1425,3 +1425,25 @@ const fn relayed() -> bool => relay<LIFTED>()
     reads.sort();
     assert_eq!(reads, [(false, true), (true, false), (true, true)]);
 }
+
+/// MAP-2, FN-8, UNIT-8: the function given to a map takes its own default for
+/// an input that the map leaves out. What the default calls has its instance,
+/// over a list of a fixed size, one that grows and a dictionary.
+#[test]
+fn a_default_that_a_map_leaves_out_has_its_instance() {
+    for ty in ["list<f64, 2>", "list<f64>", "dict<str, f64>"] {
+        let program = program(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 const fn spare<T>() -> i64 => 3\n\
+                 fn kept<T>(x: T, tag: i64 = spare<T>()) -> T => x\n\
+                 fn entry(xs: {ty}) -> {ty} => map(kept<f64>, xs)\n"
+            ),
+        )]);
+        let module = program.module_index("m").expect("fixture module");
+        let spare = declaration(&program.modules[module], "spare");
+        let instances = crate::tests::typed(&program, LIMITS);
+        assert_eq!(instances.declared(module, spare).len(), 1, "{ty}");
+    }
+}

@@ -555,6 +555,16 @@ fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
 
 test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
 
+# SOURCE-1, CAP-3. The body reads the clock before the value is out.
+fn stamped_source() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+
+test a_source_reads_its_clock {
+    assert eval{start: @2026-01-05T09:30:00Z} stamped_source() == [_, @2026-01-05T09:30:00Z]
+}
+
 # TIME-3, EXPR-6. On the first tick the output has no value yet.
 fn ordered(n: i64) -> i64 {
     inject out

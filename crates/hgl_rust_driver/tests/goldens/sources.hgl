@@ -151,4 +151,73 @@ test a_source_in_a_member {
     ]
 }
 
-# eval-run: compiler, 13 tests: sources written in HGL, by one record for both targets
+# CAP-3: a source reads its clock when its body runs, and not when it publishes.
+fn stamped(const n: i64) -> datetime {
+    inject clock
+    for k in 0..<n { yield 1us: clock.evaluation_time }
+}
+const fn is_late(clock: Clock) -> bool { return clock.now >= clock.evaluation_time }
+fn measured() -> bool {
+    inject clock
+    {
+        yield 0s: is_late(clock)
+        yield 1us: clock.cycle_time >= 0s
+    }
+}
+test a_source_reads_the_clock {
+    assert eval{start: @2026-01-05T09:30:00Z} stamped(n: 2) == [_, @2026-01-05T09:30:00Z, @2026-01-05T09:30:00.000001Z]
+    assert eval measured() == [true, true]
+}
+
+# CAP-2: each hook of a source writes to the log.
+fn logged(const n: i64) -> i64 {
+    inject logger
+    start { log_info(logger, "starts") }
+    for k in 0..<n {
+        log_info(logger, format("sends {}", k))
+        yield 1us: k
+    }
+    stop { log_debug(logger, "stops") }
+}
+test a_source_writes_to_the_log { assert eval logged(n: 2) == [_, 0, 1] }
+
+# CAP-6: each hook of a source uses the run's store.
+fn tallied(const limit: i64) -> i64 {
+    inject global_state
+    start { put(global_state, "sent", 10) }
+    for k in 0..<2 {
+        let before: i64 = get(global_state, "sent")
+        put(global_state, "sent", before + 1)
+        yield 1us: before
+    }
+    stop {
+        let sent: i64 = get(global_state, "sent")
+        let quotient = 1 // (limit - sent)
+    }
+}
+test a_source_uses_the_store {
+    assert eval tallied(limit: 0) == [_, 10, 11]
+    assert raises("numeric.division_by_zero") { eval{length: 1us} tallied(limit: 11) }
+}
+
+# TIME-7: the same where the result has parts, whose edit borrows the run.
+struct Seen {
+    at: datetime
+    count: i64
+}
+fn sightings() -> Seen {
+    inject clock, global_state
+    start { put(global_state, "count", 5) }
+    {
+        let count: i64 = get(global_state, "count")
+        yield 0s: Seen(at: clock.evaluation_time, count: count)
+        yield 1us: delta<Seen>(at: clock.next_cycle_evaluation_time)
+    }
+}
+fn seen_at(seen: Seen) -> datetime { when all_valid(seen) { return seen.at + 1us * seen.count } }
+fn sighted() -> datetime => seen_at(sightings())
+test a_source_with_parts_asks_its_run {
+    assert eval{start: @2026-01-05T09:30:00Z} sighted() == [@2026-01-05T09:30:00.000005Z, @2026-01-05T09:30:00.000006Z]
+}
+
+# eval-run: compiler, 17 tests: sources written in HGL, by one record for both targets
