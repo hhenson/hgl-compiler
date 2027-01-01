@@ -81,4 +81,5 @@ hgl-rust: partial
   #4736). Test: `generated::captures`. Window expiry, reference and nested
   collection results and service inputs remain open.
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
-  of a struct is held and published alone (`generated::captures`, #5191).
+  of a struct is held and published alone (`generated::captures`, #5191). Its readers and
+  those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
