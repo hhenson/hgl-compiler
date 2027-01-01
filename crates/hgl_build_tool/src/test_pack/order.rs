@@ -1,13 +1,15 @@
 //! The order in which the test programs of a step start (#4677).
 
 use std::path::Path;
+use std::time::Duration;
 
 use super::Program;
 
 /// The long programs by their processor time, longest first, each with the
 /// crate's folder and the label that Cargo prints. A long program that starts
 /// last keeps one lane busy while the others stand idle. A wrong place costs
-/// time only, so the list needs no change for a small difference.
+/// time only, so the list needs no change for a small difference. The step
+/// names the programs that [`misplaced`] finds.
 const LONGEST_FIRST: &[(&str, &str)] = &[
     ("crates/hgl_analyser", "tests/analyser/analyser_values.rs"),
     ("crates/hgl_analyser", "tests/analyser/analyser_calls.rs"),
@@ -42,6 +44,59 @@ pub(super) fn place(program: &Program) -> usize {
             program.crate_dir == Path::new(folder) && program.label == label
         })
         .unwrap_or(LONGEST_FIRST.len())
+}
+
+/// Whether the list names the program.
+pub(super) fn is_listed(program: &Program) -> bool {
+    place(program) < LONGEST_FIRST.len()
+}
+
+/// The programs whose measured time does not fit the list, as a note for each:
+/// over 2 % of `total` and not listed, or listed and under 0.5 %. Each program
+/// has its name, whether it is listed, and its processor time.
+pub(super) fn misplaced<'a>(
+    programs: impl Iterator<Item = (&'a str, bool, Duration)>,
+    total: Duration,
+) -> Vec<String> {
+    programs
+        .filter_map(|(name, listed, cpu)| {
+            let percent = 100.0 * cpu.as_secs_f64() / total.as_secs_f64();
+            let advice = match listed {
+                false if percent > 2.0 => "not listed",
+                true if percent < 0.5 => "listed",
+                _ => return None,
+            };
+            Some(format!(
+                "LONGEST_FIRST: {name} is {advice} and took {percent:.2} % of the processor time"
+            ))
+        })
+        .collect()
+}
+
+/// A program at a limit is left where it is.
+#[test]
+fn a_program_in_the_wrong_place_is_named() {
+    let programs = [
+        ("new and long", false, 210),
+        ("new at the limit", false, 200),
+        ("old and long", true, 500),
+        ("old at the limit", true, 50),
+        ("old and short", true, 30),
+        ("new and short", false, 10),
+    ];
+    let notes = misplaced(
+        programs
+            .into_iter()
+            .map(|(name, listed, ms)| (name, listed, Duration::from_millis(ms))),
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        notes,
+        [
+            "LONGEST_FIRST: new and long is not listed and took 2.10 % of the processor time",
+            "LONGEST_FIRST: old and short is listed and took 0.30 % of the processor time",
+        ]
+    );
 }
 
 /// A renamed program would lose its place without a word.

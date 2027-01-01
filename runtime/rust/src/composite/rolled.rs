@@ -48,6 +48,10 @@ impl<W: Rolling> SnapshotParts for Rolled<W> {
     fn snapshot_parts(&self) -> Self {
         Rolled(self.0.snapshot_parts())
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        self.0.snapshot_part(at.window(), part)
+    }
 }
 
 impl<W: Rolling> Placed for Rolled<W> {
@@ -75,6 +79,10 @@ impl<W: Rolling> Placed for Rolled<W> {
 
     fn lose(&mut self, now: Time, lost: bool) {
         self.0.lose(now, lost);
+    }
+
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        self.0.take_leaf(at.window(), part)
     }
 
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
