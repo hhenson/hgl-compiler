@@ -317,11 +317,7 @@ impl Meshes {
         for run in &self.runs {
             let (module, None) = run.view else { continue };
             // What is not known may ask the mesh in line.
-            if run.unknown
-                || services
-                    .refused(run.at)
-                    .is_some_and(|report| report.category != Category::Build)
-            {
+            if run.unknown || services.refused(run.at).is_some() {
                 continue;
             }
             let Some(at) = entry_name(program, module) else {

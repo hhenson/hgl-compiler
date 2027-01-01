@@ -1156,6 +1156,33 @@ fn deny_missing_docs_on_the_documents_sources() {
     assert_eq!(status, Some(0), "{report}");
 }
 
+/// GEN-8c, UNIT-13: the cheat sheet and the sized-batches example each give a
+/// generic value that a generic function computes, and both sources are
+/// accepted (#4908). The example's `list<f64, 5>` holds only for that value.
+/// `hgraph/documents.rs` runs the two documents.
+#[test]
+fn a_generic_call_computes_a_generic_value_in_the_documents_sources() {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+    for (path, case) in [
+        (
+            "docs/cheat-sheet/values.hgl",
+            "sized_by<kept_count<i64>(4)>(3) == 12",
+        ),
+        (
+            "examples/sized-batches/sized_batches.hgl",
+            "list<f64, 5> = flat_batch<with_reserve<f64>(readings_for(VENUES))>(2.5)",
+        ),
+    ] {
+        let source = root.join(path);
+        assert!(
+            fs::read_to_string(&source).unwrap().contains(case),
+            "{path}"
+        );
+        let (status, report) = json_check(&[&argument(&source)]);
+        assert_eq!(status, Some(0), "{path}: {report}");
+    }
+}
+
 /// #461: everything the pinned core exports has its documentation comment
 /// (SDOC-1, SDOC-10). Core is given as a source root here, as the check does
 /// not ask the core that the compiler supplies. The count of files shows that
