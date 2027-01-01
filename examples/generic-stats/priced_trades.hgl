@@ -229,6 +229,16 @@ fn quoted_spread<T>(const input: T, const tight: bool) -> f64 {
 }
 fn opening_spread() -> f64 => quoted_spread(1, false)
 
+# GEN-2, EXPR-5. The live bid also fixes the type of an operand of the ask.
+/** A price written as a whole number, in the number type its place has. */
+const fn whole_price<T>(price: T) -> T => price
+fn stepped_spread<T>(const input: T) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: bid, ask: whole_price(100) + 1)
+    return book.ask - book.bid
+}
+fn next_spread() -> f64 => stepped_spread(1)
+
 # GEN-1c, GEN-7, CTRL-10. The late trade is of any kind, so the hedge can be too.
 struct TradeSet<T> {
     opening: T

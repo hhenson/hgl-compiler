@@ -500,35 +500,3 @@ fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
 fn dictionaries_nested_around_a_late_value_are_read_once() {
     assert_eq!(on_sized_stack(nested_late_dictionaries(40)), [""; 0]);
 }
-
-/// TEMPORARY (#5298): the time of both nestings before and after the change.
-#[test]
-fn temporary_times_of_both_nestings() {
-    use std::io::Write;
-    let time = |before: bool, text: String| {
-        std::thread::Builder::new()
-            .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
-            .spawn(move || {
-                hgl_program::BEFORE_5298.set(before);
-                let started = std::time::Instant::now();
-                let found = check(&[("m.hgl", &text)]).summary();
-                (started.elapsed(), found)
-            })
-            .expect("a thread starts")
-    };
-    for depth in [12, 16, 20] {
-        let runs = [true, false].map(|before| {
-            [
-                nested_dependent_calls(depth, "HELD"),
-                nested_late_dictionaries(depth),
-            ]
-            .map(|text| time(before, text))
-        });
-        let [before, after] = runs.map(|run| run.map(|thread| thread.join().expect("it ends")));
-        let line = format!("TIMES {depth}: before {before:?} after {after:?}\n");
-        // Not `eprintln!`: the harness would hide it where the test passes.
-        std::io::stderr()
-            .write_all(line.as_bytes())
-            .expect("stderr");
-    }
-}

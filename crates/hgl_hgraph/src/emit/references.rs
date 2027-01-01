@@ -22,6 +22,7 @@
 //! | `return items[idx]` of a position of a growing list | the list given to the node again as an input it is active on (`designated_01_elem_`), the index held in node state as it is written (`::hglrt::designate_element`), and the reference of the child it names, one below zero counted from the list's current end, or the empty reference where the list does not reach it, published again as the list grows or is bound again (`::hglrt::refresh_element_designation`) |
 //! | `return items[idx]`, `pair.left`, `book[key]` of a `ref` parameter | as of an input that is no `ref` parameter: the connection given to the node again, the child followed through it. Returning the whole parameter is the sample above |
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
+//! | Handlers that can write or invalidate a `ref` result more than once in one evaluation (TIME-7), or that ask `last_modified` of a part of it (TIME-9) | `::hglrt::ReferenceEvaluation`, which stands for `out_` in them and gives hgraph the last designation, or the clear, once, when they have ended or failed (END-5, ERR-8). The statements in them are the same. The node's state takes the input followed at each write, so a repeat that publishes nothing still moves it |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
 //! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | the library's node `::hglrt::SelectedEntry`, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
 //! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
@@ -407,18 +408,18 @@ impl Emitter<'_> {
         }
         let indent = INDENT.repeat(2);
         let inner = INDENT.repeat(3);
+        let lib = runtime::NAMESPACE;
         let mut text = format!(
             "{indent}// FN-16: the input the `ref` result follows, kept in the node's state.\n\
-             {indent}::hgraph::Int& {DESIGNATES} = {STATE}.modify().{DESIGNATES};\n\
+             {indent}::{lib}::FollowedInput {DESIGNATES}{{{STATE}.modify().{DESIGNATES}}};\n\
              {indent}// FN-16: \"Readers follow a later rebinding of that endpoint without\n\
              {indent}// waking the node for it\". The refresh runs as `eval` ends, so that\n\
              {indent}// a handler's designation of this wake is the one a reader observes,\n\
              {indent}// and the designation the node held is not published first (TIME-10).\n"
         );
-        let lib = runtime::NAMESPACE;
         text.push_str(&format!(
             "{indent}[[maybe_unused]] const auto {REFRESH} = ::{lib}::after_eval([&]\n{indent}{{\n\
-             {inner}if ({OUT}.modified())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+             {inner}if ({DESIGNATES}.written())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
         ));
         for (place, (followed, _)) in designated.followed.iter().enumerate() {
             let view = followed.follower();
@@ -438,7 +439,7 @@ impl Emitter<'_> {
                 // designation and keep following the selected path.
                 text.push_str(&format!(
                     "{inner}if ({DESIGNATES} == {place} && (::{lib}::ticked({view}) || !{view}.valid()))\n{inner}{{\n\
-                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
+                     {inner}{INDENT}::{lib}::publish_designation({OUT}, ::{lib}::designation({view}));\n{inner}}}\n"
                 ));
             }
         }

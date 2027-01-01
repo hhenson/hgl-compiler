@@ -665,9 +665,7 @@ impl<'a> Typer<'a> {
     ) -> (ReadEntries, ReadEntries) {
         // The pack takes each entry's own type, unless the call writes the
         // types or another argument says what they are.
-        let before = hgl_program::BEFORE_5298.get(); // TEMPORARY (#5298)
-        let own_types = !before
-            && places.written_pack.is_none()
+        let own_types = places.written_pack.is_none()
             && !matches!(
                 places.patterns[slot],
                 Type::Trace { .. } | Type::Endpoint(_)
@@ -731,7 +729,7 @@ impl<'a> Typer<'a> {
         }
         for (position, ty) in again {
             // The call is rejected with the report of the spent allowance.
-            if !before && !self.may_reread() {
+            if !self.may_reread() {
                 let at = assigned[position].value.at();
                 kept.push((position, Expr::unsettled(ExprKind::Unread, ty, at)));
             }

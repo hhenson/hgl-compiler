@@ -970,6 +970,56 @@ fn selections_for_constants_grow_no_faster_than_the_program() {
     assert_eq!(more.selected, once.selected);
 }
 
+/// EXPR-5 (#5298): the expressions read for a value nested `depth` deep.
+/// `HELD` in `level` is the value inside, and `NESTED` in `text` the whole.
+fn nested_reads(text: &str, (level, innermost): (&str, &str), depth: usize) -> usize {
+    use crate::values::READS;
+
+    let nested = (0..depth).fold(innermost.to_string(), |held, _| {
+        level.replace("HELD", &held)
+    });
+    let text = text.replace("NESTED", &nested);
+    let (diagnostics, reads) = analyse_with_core(&text, || READS.set(0), || READS.get());
+    assert!(!diagnostics.has_errors(), "{text}{diagnostics:?}");
+    reads
+}
+
+/// EXPR-5, EXPR-9, FN-8, FN-17 (#5298): what nests is not read again at each
+/// level. Eight more levels may cost a few times what the first eight do, as
+/// the work at one level can grow with its depth. Two readings at each level
+/// would cost 256 times as much.
+#[test]
+fn readings_do_not_multiply_with_nesting() {
+    let dependent = "const fn pick<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R \
+         => g(...args)\n\
+         const fn taken(f: i64, x: i64) -> i64 => f\n\
+         const fn nested(x: i64) -> i64 => NESTED\n";
+    let late = "operator predicate<T>(input: T) -> bool\n\
+         impl const fn predicate<T>(input: T) -> bool => true\n\
+         impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n\
+         fn wrapper<T>(const input: T) -> bool {\n\
+         let late = if predicate(input) { 1.5 }\n\
+         let kept = NESTED\n\
+         return true\n}\n\
+         fn run_it() -> bool => wrapper(1)\n";
+    let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
+         fn nested(d: dict<str, i64>) -> dict<str, i64> => NESTED\n";
+    for (text, level) in [
+        (dependent, ("pick(taken, 1, HELD)", "x")),
+        (late, ("{1: HELD}", "late")),
+        (mapped, ("map(same, HELD)", "d")),
+    ] {
+        // The readings of Core and of one level are in each count.
+        let [one, half, full] = [1, 8, 16].map(|depth| nested_reads(text, level, depth));
+        assert!(half > one, "{}: {one} and then {half}", level.0);
+        assert!(
+            full - half <= 8 * (half - one),
+            "{}: {one}, {half} and {full} readings at 1, 8 and 16 levels",
+            level.0
+        );
+    }
+}
+
 /// OPS-12: a comparison that finds no candidate is not kept, so that a later
 /// reading, which can find one, selects it.
 #[test]

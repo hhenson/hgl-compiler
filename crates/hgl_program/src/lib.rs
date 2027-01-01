@@ -1043,8 +1043,3 @@ pub const MAKE_BUFFER_POOL: &str = "make_buffer_pool";
 /// application's and an integration test's, and no function's, and the
 /// one capability an `inject` gives a configuration in braces.
 pub const RUN_CONFIG: &str = "run_config";
-
-thread_local! {
-    /// TEMPORARY (#5298): reads as before the change, to time both in one run.
-    pub static BEFORE_5298: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
