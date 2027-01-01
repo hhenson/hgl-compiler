@@ -1,5 +1,7 @@
 module sheet.failures
 
+use sheet.unmatched_switch::{case_price}
+
 errors { "lots.negative", "lots\u{0}zero", "node.no_activation" }
 
 # FN-20, ERR-16, TST-10: the zero byte is part of the code.
@@ -128,24 +130,13 @@ fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
     return code_seen(seen.error)
 }
 
-# ERR-8, CTRL-6: a switch that then matches no case fails too, before the last
-# `return`, which FN-7 asks for. The test of `last_case` ends there: ERR-8.5 has a
-# later price go on, and hgraph stays at the one it held (#5887).
-fn case_price(key: i64, price: i64) -> i64 {
-    switch key { case 1: return price }
-    return 0
-}
-fn last_case(key: i64, price: i64) -> i64 {
-    let seen = capture{restart: false}(case_price, key, price)
-    return seen.value
-}
+# ERR-8, CTRL-6: a switch that matches no case ticks `seen.error` too.
 fn case_code(key: i64, price: i64) -> str {
     let seen = capture{restart: false}(case_price, key, price)
     return code_seen(seen.error)
 }
 
 test an_unmatched_switch_is_captured {
-    assert eval last_case(key: [1, 2], price: [7, _]) == [7, _]
     assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
 }
 

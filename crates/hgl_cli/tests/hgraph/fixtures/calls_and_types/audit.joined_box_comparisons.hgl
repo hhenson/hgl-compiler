@@ -11,6 +11,11 @@ const LEFT: any? = NUMBER
 const RIGHT: any? = TEXT
 const OTHER: any? = 1
 const ITEMS: list<any> = make_items<1>()
+const fn given<T>(value: T) -> T => value
+const ONE: i64 = given<i64>(1)
+const WORD: str = given<str>("a")
+const FIRST: any = ONE
+const SECOND: any = WORD
 const fn flag<const enabled: bool>() -> bool => enabled
 
 fn live() -> bool => flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
@@ -20,6 +25,9 @@ test joined_values {
     assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
     assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
     assert flag<((LEFT == RIGHT) && (ITEMS[0] == 1))>()
+    # TYPE-8, OPS-2 (#5766): two required boxes, by the equality of `any`.
+    assert flag<(!(FIRST == SECOND) && (FIRST == FIRST))>()
+    assert !flag<((FIRST == SECOND) || (FIRST != FIRST))>()
 }
 
 test joined_in_a_graph {

@@ -1595,15 +1595,19 @@ test a_comparison_as_a_generic_argument {
     assert is_on<((TIGHT <=> 3) == .less)>()
 }
 
-# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+# GEN-8, EXPR-9: a generic value parameter takes a dictionary, a set or a list.
 const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
 const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+const fn best_of<const prices: list<i64>>() -> i64 => prices[0]
 
 test braces_as_generic_values {
     assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
     assert price_of("bid", book: {"bid": 3}) == 3
     assert levels<{1, 2}>() == 2
     assert levels<{1,}>() == 1
+    assert levels{sizes: {1,}}() == 1 && levels{sizes: {1, 2}}() == 2
+    assert price_of{book: {"bid": 3, "ask": 4}}("ask") == 4
+    assert best_of{prices: [102, 101]}() == 102
 }
 
 test collections_in_value_code {
@@ -1877,6 +1881,14 @@ const ROUND_LOT: LotSize = LotSize(size: 100)
 const ODD_LOT: LotSize = LotSize(size: 7)
 const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 
+# GEN-8, UNIT-13: a struct constant and its fields written out name one type.
+struct SizedLots<const size: LotSize> { v: i64 }
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+# GEN-2, GEN-13a: the rate has the type that T is given.
+struct RatedLots<T, const rate: T> { lots: T }
+const fn rated_lots(x: RatedLots<f64, 1>) -> RatedLots<f64, 1.0> => x
+
 # GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
 const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
@@ -1888,6 +1900,8 @@ test constants_in_types {
     assert weighted_lots<true, 0.5>() == 2.0
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+    assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
 }

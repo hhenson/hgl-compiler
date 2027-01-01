@@ -28,6 +28,7 @@
 pub mod apart;
 pub mod assemble;
 pub mod body;
+pub mod candidate_options;
 pub mod canonical;
 pub mod capability;
 pub mod declare;
@@ -37,6 +38,7 @@ pub mod imports;
 pub mod instance_set;
 pub mod limits;
 pub mod lookup;
+pub mod near_names;
 pub mod octets;
 pub mod program;
 pub mod program_tables;
