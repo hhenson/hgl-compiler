@@ -2155,7 +2155,12 @@ fn f(a: i64, c: bool) -> {result} {{
 }}
 "
         ));
-        assert!(checked.summary().is_empty(), "{call}: {}", checked.report);
+        // GEN-5: over `add_` a warning says that a set reading also fits.
+        assert!(
+            !checked.report.contains("error["),
+            "{call}: {}",
+            checked.report
+        );
         let Some(Stmt::Return {
             value: Some(value), ..
         }) = body(&checked, "f").statements.last()
