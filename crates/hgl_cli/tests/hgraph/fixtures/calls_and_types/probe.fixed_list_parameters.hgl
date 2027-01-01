@@ -1,6 +1,6 @@
 module probe.fixed_list_parameters
 
-# eval-run: compiler, 12 tests: lowering fixed-size lists at call sites
+# eval-run: compiler, 13 tests: lowering fixed-size lists at call sites
 # TYPE-10, GEN-5d, EXPR-9, FN-12, FN-17
 
 const L: list<i64, 2> = [4, 5]
@@ -139,4 +139,25 @@ fn captured_last(pair: list<i64, 2>) -> i64 {
 test a_child_graph_takes_a_fixed_list {
     assert eval each_last(book: [{"a": [3, 4]}]) == [{"a": 4}]
     assert eval captured_last(pair: [[3, 4], [5, 6]]) == [4, 6]
+}
+
+# TIME-9a: each position keeps the struct that it was given.
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn measure(shape: Shape) -> f64 {
+    if shape is Square { return shape.side }
+    if shape is Round { return shape.radius }
+    return -1.0
+}
+fn measure_second(shapes: list<Shape>) -> f64 => measure(shapes[1])
+fn second_measured(round: Round, square: Square) -> f64 {
+    let pair: list<Shape, 2> = [round, square]
+    return measure_second(pair)
+}
+
+test each_position_keeps_its_struct {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert eval second_measured(round: [round], square: [square]) == [3.0]
 }

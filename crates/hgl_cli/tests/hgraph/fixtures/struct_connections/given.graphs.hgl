@@ -76,14 +76,6 @@ fn grown_end(round: Round, square: Square) -> f64 {
     return build(xs[-1])
 }
 
-# TYPE-10: each position of a fixed list taken as an unsized one keeps its struct
-fn build_last(xs: list<Shape>) -> f64 => build(xs[1])
-
-fn fixed_grown(round: Round, square: Square) -> f64 {
-    let xs: list<Shape, 2> = [round, square]
-    return build_last(xs)
-}
-
 fn flat(square: Square) -> f64 {
     let f: Flat = square
     return build(f)
@@ -197,7 +189,6 @@ test graphs {
     assert eval paired(round: [round], square: [square]) == [3.0]
     assert eval keyed(round: [round], square: [square]) == [3.0]
     assert eval grown(round: [round], square: [square]) == [3.0]
-    assert eval fixed_grown(round: [round], square: [square]) == [3.0]
     assert raises("struct.unknown") { eval grown_end(round: [round], square: [square]) }
     assert eval flat(square: [square]) == [3.0]
     assert eval given_sides(square: [square]) == [4]
