@@ -208,6 +208,7 @@ integration_test check {
         let mut prepared = hgl_runner::prepare_all(
             &parsed.sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             &Default::default(),
             &[],

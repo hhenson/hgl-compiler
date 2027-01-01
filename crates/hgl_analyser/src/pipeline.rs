@@ -67,22 +67,53 @@ impl From<View> for Asked<'_> {
     }
 }
 
+/// The bundled core resolved alone, kept from one analysis to the next
+/// (UNIT-11). Its owner decides how long: whoever analyses several programs
+/// gives each analysis the same one.
+///
+/// The first analysis of a program with the unchanged bundle fills it. It
+/// changes no result: a program that brings another core, or a part of it
+/// changed, is analysed without it.
+#[derive(Default)]
+pub struct Kept {
+    /// `None` inside: the bundle cannot be resolved alone, and that is not
+    /// tried again.
+    core: OnceLock<Option<ResolvedCore>>,
+}
+
+impl Kept {
+    /// One that keeps nothing yet. It is `const`, so a static can hold one.
+    pub const fn new() -> Self {
+        Self {
+            core: OnceLock::new(),
+        }
+    }
+}
+
 /// Analyses a program: every file of every module it is made of.
 ///
 /// The files may be given in any order; the result does not depend on it
 /// (UNIT-1). A file whose `module` line the parser could not read belongs
 /// to no module and is left out; the parser has reported it.
+///
+/// It keeps nothing for a later analysis: see [`analyse_with`].
 pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Tests.into()).0
+    analyse_with(files, &Kept::new(), diagnostics)
+}
+
+/// [`analyse`], with the core that earlier analyses left in `kept`.
+pub fn analyse_with(files: &[ParsedFile], kept: &Kept, diagnostics: &mut Diagnostics) -> Program {
+    analyse_in(files, kept, diagnostics, View::Tests.into()).0
 }
 
 /// Analyse the same program as [`analyse`], retaining GEN-5 decisions
 /// in source order. Compiler-supplied files and generic bodies are omitted.
 pub fn analyse_with_selections(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<selections::Call>) {
-    analyse_reported(files, diagnostics, values::Reports::default())
+    analyse_reported(files, kept, diagnostics, values::Reports::default())
 }
 
 /// Analyse the same program as [`analyse`], and give the operator calls
@@ -91,9 +122,10 @@ pub fn analyse_with_selections(
 /// out. Every body is asked, a generic one too.
 pub fn analyse_open_calls(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<open_calls::OpenCall>) {
-    let (program, calls) = analyse_every_call(files, diagnostics);
+    let (program, calls) = analyse_every_call(files, kept, diagnostics);
     let calls = open_calls::open_calls(&program, calls);
     (program, calls)
 }
@@ -103,15 +135,17 @@ pub fn analyse_open_calls(
 #[doc(hidden)]
 pub fn analyse_every_call(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<selections::Call>) {
-    analyse_reported(files, diagnostics, values::Reports::of_every_call())
+    analyse_reported(files, kept, diagnostics, values::Reports::of_every_call())
 }
 
 /// The program, and the calls `reports` observes in the files the compiler
 /// did not supply.
 fn analyse_reported(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
     reports: values::Reports,
 ) -> (Program, Vec<selections::Call>) {
@@ -119,7 +153,7 @@ fn analyse_reported(
         reports: Some(&reports),
         ..View::Tests.into()
     };
-    let (mut program, _) = analyse_in(files, diagnostics, asked);
+    let (mut program, _) = analyse_in(files, kept, diagnostics, asked);
     let equalities = program.instance_set.get_mut().test_equalities.take();
     let mut calls = reports.finish(equalities.as_deref());
     calls.retain(|call| {
@@ -132,8 +166,12 @@ fn analyse_reported(
 
 /// Analyse for a production build or run, retaining diagnostics from every body.
 /// Test-view instances are kept out of the resulting production units (TST-1).
-pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Production.into()).0
+pub fn analyse_production(
+    files: &[ParsedFile],
+    kept: &Kept,
+    diagnostics: &mut Diagnostics,
+) -> Program {
+    analyse_in(files, kept, diagnostics, View::Production.into()).0
 }
 
 /// Analyse the surviving source and retain the unbound bodies for TST-13.
@@ -141,16 +179,19 @@ pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -
 /// [`RejectionChecks::check_file_errors`].
 pub fn analyse_for_rejections<'a>(
     files: &'a [ParsedFile],
+    kept: &'a Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, RejectionChecks<'a>) {
-    analyse_in(files, diagnostics, View::Tests.into())
+    analyse_in(files, kept, diagnostics, View::Tests.into())
 }
 
 /// The original builder output, before name resolution and GEN-14 choices.
 /// Each TST-13 case starts here, never from another case's typed program.
 pub struct RejectionChecks<'a> {
     store: Arc<body::BodyStore>,
-    core: Option<&'static ResolvedCore>,
+    /// For a case that is a whole file, whose program is analysed afresh.
+    kept: &'a Kept,
+    core: Option<&'a ResolvedCore>,
     omitted: Vec<&'a [Span]>,
     rejection_owners: Vec<bool>,
     surviving: Surviving,
@@ -180,7 +221,7 @@ impl RejectionChecks<'_> {
     /// are the surviving source with that file put back.
     pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {
         self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
-            let (program, checks) = analyse_in(files, found, asked);
+            let (program, checks) = analyse_in(files, self.kept, found, asked);
             (program, checks.surviving.into_program_keys())
         })
     }
@@ -291,6 +332,7 @@ fn warn_return_labels(
 
 fn analyse_in<'a>(
     files: &'a [ParsedFile],
+    kept: &'a Kept,
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
 ) -> (Program, RejectionChecks<'a>) {
@@ -318,8 +360,8 @@ fn analyse_in<'a>(
         {
             return None;
         }
-        static CORE: OnceLock<Option<ResolvedCore>> = OnceLock::new();
-        CORE.get_or_init(|| ResolvedCore::build(&body::build(prefix), &omitted[..count]))
+        kept.core
+            .get_or_init(|| ResolvedCore::build(&body::build(prefix), &omitted[..count]))
             .as_ref()
             .filter(|core| core.matches(&store))
     });
@@ -334,6 +376,7 @@ fn analyse_in<'a>(
     let surviving = Surviving::of(&program, keys, !diagnostics.has_errors());
     let checks = RejectionChecks {
         store,
+        kept,
         core,
         omitted,
         rejection_owners,
@@ -863,7 +906,7 @@ fn unrelated_enum_preserves_core_set_bounds() {
     assert!(!searched.iter().any(|name| name == "convert"));
 }
 
-/// UNIT-11, TST-13: exercise the process cache itself. Output equality
+/// UNIT-11, TST-13: exercise the kept core itself. Output equality
 /// alone would also pass if every check took the fallback.
 #[test]
 fn resolved_core_requires_all_unchanged_inputs() {
@@ -877,8 +920,9 @@ fn resolved_core_requires_all_unchanged_inputs() {
         parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
             .unwrap()
             .files;
+    let kept = Kept::new();
     values::take_core_searches();
-    let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let (mut first, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert!(values::take_core_searches().is_empty());
     let frozen = checks.core.expect("silent core resolved in isolation");
     let index = frozen.position(&first).unwrap();
@@ -886,10 +930,16 @@ fn resolved_core_requires_all_unchanged_inputs() {
     drop(first);
     drop(checks);
 
-    let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let (second, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert_eq!(values::take_core_searches().len(), 0);
     assert!(std::ptr::eq(frozen, checks.core.unwrap()));
     assert!(!second.modules[index].scope.is_empty());
+    // Another owner's core is its own: nothing is kept beside the value.
+    let other = Kept::new();
+    let (_, apart) = analyse_for_rejections(&files, &other, &mut Diagnostics::new());
+    assert!(!std::ptr::eq(frozen, apart.core.unwrap()));
+    drop(apart);
+    values::take_core_searches();
     // The same semantic passes against the same unbound store, with just
     // scope reuse disabled, search Core again and find the same scope.
     let (fresh, _) = analyse_store(
@@ -910,7 +960,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
 
     // A changed omission on just one part invalidates the whole scope.
     files[1].omit.push(Span::empty(0));
-    let (_, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let (_, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert!(checks.core.is_none());
 }
 
