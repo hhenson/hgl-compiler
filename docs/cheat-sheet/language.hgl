@@ -145,8 +145,19 @@ fn oldest(w: rolling_window<i64, 2>) -> i64 {
     when all_valid(w) { return w[0] }
 }
 fn first_price(what: atomic<Contract>, price: i64) -> i64 => oldest(recent(what, price))
+# A window inside a larger result keeps its samples too.
+struct PriceHistory {
+    last: i64
+    prices: rolling_window<i64, 2>
+}
+dispatch history(what: atomic<Contract>, price: i64) -> PriceHistory {
+    when { return delta<PriceHistory>(last: price, prices: price) }
+}
+impl fn history(what: atomic<Warrant>, price: i64) -> PriceHistory => history(not_null(what.on), price)
+fn first_in_history(what: atomic<Contract>, price: i64) -> i64 => oldest(history(what, price).prices)
 test contract_prices {
     assert eval first_price([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+    assert eval first_in_history([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
 }
 
 # TYPE-12. Such a call can give a `signal` on.
