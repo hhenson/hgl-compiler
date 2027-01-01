@@ -25,7 +25,9 @@ hgl-rust: partial
 
 - Writes a line in each cycle an argument ticks, over scalars, and over an enum, a set, a
   dictionary of scalars or of tuples, a tuple or a fixed list.
-- Left: a call with no arguments, as the graph is built and with an option; an argument whose
+- With no arguments it writes one line as the graph is built, and with an option one at each
+  start (FN-3, #5310). Tests: `hgl_rust`'s `graph_code`.
+- Left: an argument whose
   text needs a `convert` of the program's, such as a struct or a dictionary of structs, since
   Core's specialization cannot call back into the program (DBG-3 too); and a dictionary whose
   entries are or hold a fixed list.

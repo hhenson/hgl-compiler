@@ -4,6 +4,7 @@
 //! FixedMap --[Writer]--> { let member0: &[Wire<i64>; 2] = xs;
 //!                          let member1 = factor;
 //!                          wiring.each_position::<_, 2>(|wiring, position| {
+//!                              if wiring.failure().is_some() { return wiring.replay::<i64>(vec![]); }
 //!                              let member0 = member0[position];
 //!                              crate::scaled(wiring, member0, member1)
 //!                          }) }
@@ -132,11 +133,14 @@ impl Writer<'_> {
             Some(ty) => format!("return {};", self.silent(ty, at)),
             None => "return;".to_owned(),
         };
+        // ERR-17: `return` leaves the closure of one position alone, and the engine calls it
+        // for each. Those after a failure wire nothing and do no ordinary work.
+        let guard = format!("{inner}if wiring.failure().is_some() {{ {left} }}\n");
         let made = self.child_call(&map.child, inputs, left, &mut text, 2);
         // FN-3: a position gives its tuple or list by value.
         let end = if map.gives.is_some() { "" } else { ";" };
         Some(format!(
-            "{before}{tab}wiring.each_position::<_, {}>(|wiring, position| {{\n{text}{inner}{made}{end}\n{tab}}})\n}}",
+            "{before}{tab}wiring.each_position::<_, {}>(|wiring, position| {{\n{guard}{text}{inner}{made}{end}\n{tab}}})\n}}",
             map.count
         ))
     }

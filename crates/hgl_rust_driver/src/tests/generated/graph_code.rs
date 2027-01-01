@@ -11,11 +11,12 @@ fn a_graph_runs_its_ordinary_code_once() {
     // `the_program_that_cargo_runs_is_written_whole` of `hgl_rust` checks the same file.
     let source = include_str!("../../../tests/goldens/graph_code/graph_code.hgl");
     let directory = scratch();
-    let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
-    let (outcomes, _) = recorded(&file, directory.path());
-    let (last, others) = outcomes.split_last().unwrap();
-    for outcome in others {
+    let workspace = directory.path().join("w");
+    shared_runtime::write_to(&workspace);
+    let made = Checked::from_source(directory.path(), source);
+    let (_, ran) = made.run(&made.output).unwrap();
+    let ((last, _), others) = ran.split_last().unwrap();
+    for (outcome, _) in others {
         assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
     }
     // ERR-17.3. The operation that failed, and not the graph that asked for it.
@@ -25,4 +26,8 @@ fn a_graph_runs_its_ordinary_code_once() {
         .unwrap();
     let failed = format!("m.hgl:{line}: numeric.division_by_zero, in build");
     assert!(said(last).contains(&failed), "{last:?}");
+
+    // ERR-17, DBG-2. The second position of the `map` does not print after the first failed.
+    let output = streams_of(&made, &workspace, "m::printed_once");
+    assert_eq!(output.stdout, b"plain\n");
 }

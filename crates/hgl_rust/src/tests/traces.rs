@@ -174,6 +174,7 @@ fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
 fn grown(xs: list<i64>) -> list<i64> => xs
 fn quoted(quote: Quote) -> Quote { when { return quote } }
 fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+fn booked(book: dict<i64, i64>) -> dict<i64, i64> { when { return book } }
 test wholes {
     let ids = {1, 2}
     assert eval kept(ids: [ids]) == [{twice(1), 1}]
@@ -182,13 +183,15 @@ test wholes {
     let quote = Quote(bid: 1.0, ask: 2.0)
     assert eval quoted(quote: [quote]) == [quote]
     eval pair(xs: [[twice(2), 7]])
+    let book = {1: 2}
+    assert eval booked(book: [book]) == [book]
 }
 ",
     );
     in_order(
         &text,
         &[
-            "SetEdit::Whole(cell0)",
+            "SetEdit::Whole(cell0.into_vec())",
             "let cell1: i64 = (||",
             "SetEdit::Whole(vec![cell1, 1])",
             "ListEdit::Whole(cell2)",
@@ -197,6 +200,8 @@ test wholes {
             "first: cell4.first.clone()",
             "(0, cell5)",
             "(0, 7)",
+            "DictEdit::Whole(cell6.into_vec())",
+            "DictEdit::Whole(cell7.into_vec())",
         ],
     );
 }
@@ -278,6 +283,8 @@ fn a_computed_value_takes_the_form_of_its_trace() {
     let text = written(
         "struct Tag { size: i64? }
 struct Row { sides: list<i64, 2> }
+struct Mark { size: i64 }
+fn marked(book: dict<str, Mark>) -> dict<str, Mark> { when { return book } }
 fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
 fn tagged(tag: Tag) -> i64 { when { return 1 } }
 fn whole(row: atomic<Row>) -> i64 { when { return 1 } }
@@ -287,6 +294,8 @@ test forms {
     eval tagged(tag: [Tag(size: twice(1))])
     let row = Row(sides: [1, 2])
     eval whole(row: [row])
+    let marks: dict<str, Mark> = {\"a\": Mark(size: 1)}
+    assert eval marked(book: [marks]) == [marks]
 }
 ",
     );
@@ -300,6 +309,8 @@ test forms {
             "let cell2: ::std::option::Option<i64> = match",
             "(0, cell2)",
             "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+            "EntriesEdit::Whole(cell4.into_vec())",
+            "EntriesEdit::Whole(cell5.into_vec())",
         ],
     );
 }

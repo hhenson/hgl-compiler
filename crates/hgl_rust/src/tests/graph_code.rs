@@ -183,12 +183,17 @@ fn ends(x: i64, const n: i64) -> i64 {
 fn an_ordinary_value_is_a_connection_of_each_part() {
     let (text, said) = module(
         "module m
+struct Mark { bid: i64 }
 struct Quote { bid: i64
     sizes: list<i64, 2> }
 fn number(const n: i64) -> i64 => n + 1
 fn absent(const n: i64?) -> i64? => n
 fn row(const n: i64) -> list<i64, 2> => [n, 3]
 fn members(const n: i64) -> set<i64> => {n + 1,}
+fn entries(const n: i64) -> dict<str, i64> => {\"a\": n + 1}
+fn marks(const book: dict<str, Mark>) -> dict<str, Mark> => book
+fn quotes(const book: dict<str, Quote>) -> dict<str, Quote> => book
+fn rows(const n: i64) -> dict<str, list<i64, 2>> => {\"a\": [n, n + 1]}
 fn grows(const n: i64) -> list<i64> => [n, 1]
 fn whole(const n: i64) -> Quote => Quote(bid: n, sizes: [n, n + 1])
 fn together(const n: i64) -> atomic<Quote> => Quote(bid: n, sizes: [n, 2])
@@ -202,7 +207,16 @@ fn together(const n: i64) -> atomic<Quote> => Quote(bid: n, sizes: [n, 2])
             "let value = n; wiring.replay::<::std::option::Option<i64>>(vec![(0, value)])",
         ),
         ("row", "let held = &held[place]; wiring.replay::<i64>"),
-        ("members", "SetEdit::Whole(value))])"),
+        ("members", "SetEdit::Whole(value.into_vec()))])"),
+        ("entries", "DictEdit::Whole(value.into_vec()))])"),
+        ("marks", "EntriesEdit::Whole(value.into_vec()))])"),
+        // TYPE-10: the index is dropped before the fixed list of an entry is converted.
+        (
+            "quotes",
+            "EntriesEdit::Whole(::hgl_engine::composite::engine::<::std::vec::Vec<(",
+        ),
+        ("quotes", ")>>(value.into_vec())))])"),
+        ("rows", ")>>(value.into_vec())))])"),
         ("grows", "ListEdit::Whole(value))])"),
         ("whole", "let held = &value; let parts = "),
         ("together", "::hgl_engine::composite::engine::<"),
@@ -232,6 +246,34 @@ fn calls(const n: i64) -> i64 => first([n, 1 // n])
             "crate::first(wiring, ",
         ],
     );
+}
+
+/// ERR-17, MAP-7: a position of a `map` over a fixed list does nothing after a failure in
+/// the one before it, also where it has no result.
+#[test]
+fn a_position_after_a_failure_does_nothing() {
+    let (text, said) = module(
+        "module m
+fn part(x: i64, const by: i64) -> i64 {
+    debug_print(\"plain\")
+    let quotient = 1 // by
+    return x
+}
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn parts(xs: list<i64, 2>, const by: i64) -> list<i64, 2> => map(part, xs, by: by)
+fn checks(xs: list<i64, 2>) { map(check, xs) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for (name, rest) in [
+        ("parts", " wiring.replay::<i64>(vec![]); }"),
+        ("checks", "; }"),
+    ] {
+        let body = function(&text, name);
+        let (_, pass) = body.split_once("(|wiring, position| {").unwrap();
+        let guard = format!("if wiring.failure().is_some() {{ return{rest}");
+        assert!(pass.trim_start().starts_with(&guard), "{body}");
+    }
 }
 
 /// FN-3, CTRL-4: each form that is not written says what it is, and where.

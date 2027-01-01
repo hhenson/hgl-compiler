@@ -1077,7 +1077,10 @@ impl Writer<'_> {
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         };
-        let made = |_: &Self, whole: &str| Some(format!("{}({whole})", keyed.made("Edit::Whole")));
+        // COLL-1, COLL-2. Value code holds an index beside them, and the edit does not.
+        let made = |_: &Self, whole: &str| {
+            Some(format!("{}({whole}.into_vec())", keyed.made("Edit::Whole")))
+        };
         let written = self.edits((cells, plain.as_deref()), ty, start, edit, made);
         timed(&written)
     }

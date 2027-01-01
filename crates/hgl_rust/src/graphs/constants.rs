@@ -76,9 +76,10 @@ impl Writer<'_> {
         if let Some(leaf) = leaf_type(ty).or_else(|| failure_type(ty)) {
             return Some(format!("wiring.replay::<{leaf}>(vec![(0, value)])"));
         }
+        // COLL-1, COLL-2. Value code holds an index beside the entries, and an edit does not.
         if let Some(keyed) = Keyed::of(ty) {
             return Some(format!(
-                "wiring.replay_edits::<{}>(vec![(0, {}(value))])",
+                "wiring.replay_edits::<{}>(vec![(0, {}(value.into_vec()))])",
                 keyed.endpoint(),
                 keyed.made("Edit::Whole")
             ));
@@ -86,11 +87,19 @@ impl Writer<'_> {
         // TYPE-12. What holds a window is no ordinary value, and has no whole to publish.
         let whole = |entries: &Entries| !entries.shape.holds_window();
         if let Some(entries) = Entries::of(program, ty).filter(whole) {
+            let Type::Dict { value: entry, .. } = held else {
+                return None;
+            };
+            let [to, from] = entries.sequences(&ordinary_type(program, entry)?);
+            let given = if to == from {
+                "value.into_vec()".to_owned()
+            } else {
+                format!("{PATH}::engine::<{to}, {from}>(value.into_vec())")
+            };
             return Some(format!(
-                "wiring.replay_entries::<{}, {}>(vec![(0, {COLLECTIONS}::EntriesEdit::Whole({}))])",
+                "wiring.replay_entries::<{}, {}>(vec![(0, {COLLECTIONS}::EntriesEdit::Whole({given}))])",
                 entries.key,
-                entries.shape.places(),
-                engine(&entries.value())
+                entries.shape.places()
             ));
         }
         if let Some(element) = listed(ty) {
