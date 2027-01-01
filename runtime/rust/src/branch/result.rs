@@ -15,12 +15,9 @@ use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
-use crate::types::{Member, Str};
 use crate::whole::Gave;
 use crate::wiring::{Connection, Signal, Sources};
 use crate::{CapturedError, Dict, In, Outcome};
-use hgl_value_rules::compare::CmpResult;
-use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as TimeOfDay};
 
 /// What one walk changed in the host's output. It is `pub` only because
 /// [`BranchResult`] names it.
@@ -187,30 +184,29 @@ macro_rules! wholes {
         }
     )*};
 }
-macro_rules! scalars {
-    ($($ty:ty),*) => {
-        wholes!($([] $ty),*);
+/// The scalars that a branch gives: each `branch` and `null` of `roles!`.
+mod scalars {
+    use hgl_value_rules::compare::CmpResult;
+    use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
+    use super::{In, Out, Single};
+    use crate::types::{Member, Str};
+
+    macro_rules! role {
+        ($ty:tt branch) => {
+            wholes!([] $ty);
+        };
         // TYPE-14, TYPE-15. A null is a value: a branch that publishes one gives it, and
         // one that has published nothing gives nothing.
-        wholes!($([] Option<$ty>),*);
-    };
+        ($ty:tt null) => {
+            wholes!([] Option<$ty>);
+        };
+        ($ty:tt $other:ident) => {};
+    }
+    crate::roles!(role);
 }
-scalars!(
-    i64,
-    bool,
-    f64,
-    Str,
-    Member,
-    Date,
-    TimeOfDay,
-    DateTime,
-    CivilDateTime,
-    Duration
-);
-// TYPE-9. The last two are the value of an `atomic` composite.
+// TYPE-12, TYPE-9. The last two are the value of an `atomic` composite.
 wholes!(
-    [] (),
-    [] CmpResult,
     [] Signal,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
