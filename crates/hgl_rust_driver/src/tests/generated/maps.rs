@@ -312,14 +312,13 @@ const PRICED: [&str; 4] = [
 #[test]
 fn the_pricing_example_is_written_as_its_readme_says() {
     let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
-    let waiting = unwritten(&example.join("pricing.hgl"));
-    let mut waiting = waiting.unwrap_or_else(|text| panic!("{text}"));
+    let cases = executable_cases(&example.join("pricing.hgl"));
+    let cases = cases.unwrap_or_else(|text| panic!("{text}"));
     // Other tests of the file may still wait for this target.
-    waiting.retain(|(test, _)| {
-        let name = test.strip_prefix("examples.pricing::");
-        name.is_some_and(|name| PRICED.contains(&name))
-    });
-    assert_eq!(waiting, Vec::new());
+    for name in PRICED {
+        let case = cases.get(&format!("examples.pricing::{name}"));
+        assert_eq!(case, Some(&None), "{name}");
+    }
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,

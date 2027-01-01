@@ -7,6 +7,10 @@
 //! hgraph's record of it, made in that directory with
 //! `hgl test hgl --target hgraph --record hgraph.txt`.
 
+use std::collections::BTreeMap;
+
+use hgl_runner::CaseKind;
+
 use super::*;
 
 mod arithmetic;
@@ -220,10 +224,10 @@ fn ends_uncaught(
     assert_eq!(record, expected);
 }
 
-/// What keeps the tests of the program at `root` from being built: the error is what its
-/// check reports, and else there is the name of each test that the target does not write,
-/// with the reason. It needs no Cargo.
-fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
+/// Each executable case of the program at `root`, with what keeps it from being built, if
+/// anything does: the target blocks its test or writes none. The error is what the check
+/// reports. It needs no Cargo.
+fn executable_cases(root: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
     let (sources, prepared) = Checked::prepare(&arguments(root, root));
     let Some(program) = prepared.program else {
         let problems = prepared.report.problems.iter();
@@ -235,11 +239,32 @@ fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
         return Err(text);
     };
     let output = transpiled(&program, &mut Diagnostics::new());
-    let blocked = output.tests.iter().filter_map(|test| {
-        let outcome = CaseOutcome::blocked(test.blocked.as_ref()?, &sources);
-        Some((test.identity(), said(&outcome).to_owned()))
-    });
-    Ok(blocked.collect())
+    let cases = prepared.report.cases.iter();
+    let cases = cases.filter(|case| case.kind == CaseKind::Executable);
+    let cases: BTreeMap<_, _> = cases
+        .map(|case| {
+            let mut tests = output.tests.iter();
+            let reason = match tests.find(|test| test.identity() == case.identity) {
+                None => Some(format!("the target wrote no test {}", case.identity)),
+                Some(test) => test.blocked.as_ref().map(|blocked| {
+                    let outcome = CaseOutcome::blocked(blocked, &sources);
+                    said(&outcome).to_owned()
+                }),
+            };
+            (case.identity.clone(), reason)
+        })
+        .collect();
+    assert!(!cases.is_empty(), "no executable cases in the program");
+    Ok(cases)
+}
+
+/// The executable cases of the program at `root` that the target does not write, with the
+/// reason of each.
+fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let cases = executable_cases(root)?.into_iter();
+    Ok(cases
+        .filter_map(|(case, reason)| Some((case, reason?)))
+        .collect())
 }
 
 /// The fixtures with a record of hgraph check, and the target writes each of their tests.
