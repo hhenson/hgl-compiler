@@ -1758,3 +1758,34 @@ fn a_composed_callback_injects_the_global_state_alone() {
         .collect();
     assert_eq!(found, expected, "{}", checked.report);
 }
+
+/// EXPR-34.9, FN-19, CTRL-14: a null test of a cast of a pack's entry asks
+/// the struct alone, by itself, through a `let` and in a loop over the pack. A
+/// cast of a value the entry holds is still a connection.
+#[test]
+fn a_null_test_of_a_cast_of_a_pack_entry_is_an_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn kb(const x: bool) -> i64 => 1
+abstract struct Shape { name: str }
+struct Round: Shape { radius: i64 }
+fn held(rest: ...Shape{2}) -> i64 {
+    let r = rest[0] as Round
+    return kb(r != null)
+}
+fn inline(rest: ...Shape{2}) -> i64 => kb((rest[0] as Round) != null)
+fn turned(rest: ...Shape{2}) -> i64 => kb(null == (rest[0] as Round))
+fn looped(rest: ...Shape{2}) -> i64 {
+    var s = 0
+    for x in rest {
+        let r = x as Round
+        s = s + kb(r != null)
+    }
+    return s
+}
+fn given(a: Shape, b: Shape) -> i64 => held(a, b) + inline(a, b) + turned(a, b) + looped(a, b)
+fn compared(rest: ...i64{2}) -> i64 => kb(rest[0] != 1) #! phase/connection.as_constant FN-3
+"#,
+    )]);
+}
