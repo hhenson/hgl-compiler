@@ -589,7 +589,7 @@ fn relisted(step: i64) -> dict<Option with key {.id}, list<i64>> {
 }
 fn relisted_strikes(step: i64) -> f64 => listed_strikes(relisted(step))
 
-# TYPE-25.5: and where a write of one entry keeps the node from staging.
+# TYPE-25.5: and where the evaluation writes one entry by its key.
 fn placed(step: i64) -> dict<Option with key {.id}, f64> {
     inject out
     when {
@@ -611,6 +611,57 @@ test a_write_of_one_entry_keeps_the_same_keys {
 
 test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TYPE-25.4, TYPE-16e: a list that grows keeps the keys of a position that stays, and
+# none of one that it dropped.
+const fn position_strikes(rows: list<set<Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for held in rows { total += strikes(held) }
+    return total
+}
+fn repositioned(step: i64) -> list<set<Option with key {.id}>> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        if step == 0 { out = [{low,}] }
+        if step == 1 { out = delta<list<set<Option with key {.id}>>>(updated: {0: delta<set<Option with key {.id}>>(removed: {low,})}) }
+        if step == 2 {
+            out = []
+            return
+        }
+        if step == 3 {
+            out = [{low,}]
+            out = []
+        }
+        out = [{high,}]
+    }
+}
+fn repositioned_strikes(step: i64) -> f64 => position_strikes(repositioned(step))
+
+# The same of a list in an entry, where the dictionary is given whole.
+const fn shelved_strikes(shelf: dict<str, list<set<Option with key {.id}>>>) -> f64 {
+    var total = 0.0
+    for name, rows in shelf { total += position_strikes(rows) }
+    return total
+}
+fn reshelved(step: i64) -> dict<str, list<set<Option with key {.id}>>> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        out = {"x": [{low,}]}
+        if step == 1 { out = delta<dict<str, list<set<Option with key {.id}>>>>(removed: {"x",}) }
+        out = {"x": [{high,}]}
+    }
+}
+fn reshelved_strikes(step: i64) -> f64 => shelved_strikes(reshelved(step))
+
+test a_list_that_grows_keeps_the_keys_in_its_positions {
+    assert eval repositioned_strikes(step: [0, 1, 2, 3]) == [1.0, _, 0.0, 2.0]
+    assert eval reshelved_strikes(step: [0]) == [1.0]
+    assert eval reshelved_strikes(step: [1]) == [2.0]
 }
 
 # TYPE-1, TYPE-25.5: a key that has such keys in it, a set of them or a struct
@@ -754,8 +805,7 @@ test a_whole_value_keeps_the_keys_that_are_there {
     assert eval overwritten_read_total(step: [1]) == [21.0]
 }
 
-# TYPE-1, TYPE-3: a key inside a struct that is known by its abstract parent. A
-# dictionary of lists writes each change to hgraph at once.
+# TYPE-1, TYPE-3: a key inside a struct that is known by its abstract parent.
 abstract struct Holder { items: set<Option with key {.id}> }
 struct Tray : Holder {}
 struct Crate { what: Holder }

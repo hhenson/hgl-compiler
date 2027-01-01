@@ -384,20 +384,45 @@ struct Rows {
     }
 };
 
-/// A tuple with a set of such keys in it, whose parts an evaluation holds.
-struct Parted {
-    using Schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", hgraph::TSS<Key>>>;
-    using Value = std::tuple<i64, hglrt::set<Key>>;
+/// A list that grows, whose one position is of the form `Child`. A removal changes the
+/// position and keeps it.
+template <class Child>
+struct Growing {
+    using Schema = hgraph::TSL<typename Child::Schema>;
+    using Value = hglrt::list<typename Child::Value>;
     using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
-    static Value value(const Option& what) { return {1, {Key{what}}}; }
-    static Delta removal(const Option& what) { return change(Members<Key>::removal(what)); }
-    static Delta update(const Option& what) { return change(Members<Key>::update(what)); }
+    static Value value(const Option& what) {
+        Value made;
+        made.push_back(Child::value(what));
+        return made;
+    }
+    static Delta removal(const Option& what) { return position(Child::removal(what)); }
+    static Delta update(const Option& what) { return position(Child::update(what)); }
 
   private:
-    static Delta change(const hglrt::set_delta<Key>& members) {
+    static Delta position(const typename Child::Delta& change) {
+        Delta made;
+        made.updated.emplace(i64{0}, change);
+        return made;
+    }
+};
+
+/// A tuple with such keys in its part of the form `Child`, whose parts an evaluation holds.
+template <class Child>
+struct Parted {
+    using Schema =
+        hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", typename Child::Schema>>;
+    using Value = std::tuple<i64, typename Child::Value>;
+    using Delta = typename hglrt::endpoint_read<Schema>::delta_type;
+    static Value value(const Option& what) { return Value{i64{1}, Child::value(what)}; }
+    static Delta removal(const Option& what) { return change(Child::removal(what)); }
+    static Delta update(const Option& what) { return change(Child::update(what)); }
+
+  private:
+    static Delta change(const typename Child::Delta& part) {
         Delta made;
         std::get<0>(made.updated) = i64{1};
-        std::get<1>(made.updated) = members;
+        std::get<1>(made.updated) = part;
         return made;
     }
 };
@@ -430,7 +455,7 @@ f64 strike_of(const T& value) {
         return value.value.strike;
     } else if constexpr (std::is_same_v<T, Holder>) {
         return strike_of(value.items());
-    } else if constexpr (hglrt::detail::is_set<T>::value) {
+    } else if constexpr (hglrt::detail::is_set<T>::value || hglrt::detail::is_list<T>::value) {
         f64 total = 0;
         for (const auto& member : value) {
             total += strike_of(member);
@@ -559,9 +584,22 @@ TEST_CASE("an evaluation that holds its writes keeps the same keys (TYPE-25.5, E
 }
 
 TEST_CASE("the parts that an evaluation holds keep the same keys (TYPE-25.5, END-5, TIME-7)") {
-    check_rewrites<Parted, true>();
-    check_rewrites<Rows<Parted>, true>();
+    check_rewrites<Parted<Members<Key>>, true>();
+    check_rewrites<Rows<Parted<Members<Key>>>, true>();
     check_rewrites<PartedEntries, true>();
+}
+
+TEST_CASE("a list that grows keeps the same keys in its positions (TYPE-25.4, TYPE-16e, TIME-7)") {
+    check_rewrites<Growing<Members<Key>>, true>();
+    check_rewrites<Growing<Parted<Members<Key>>>, true>();
+    // What holds the list is given whole, and the list with it.
+    check_rewrites<Parted<Growing<Members<Key>>>, true>();
+    check_rewrites<Rows<Growing<Members<Key>>>, true>();
+    check_rewrites<Lists<Key>, true>();
+    // A window has no keys, and the dictionary that it is an entry of has.
+    using Samples = hgraph::TSW<i64, 3, 1>;
+    static_assert(!hglrt::keyed_detail::KeyedWrites<Samples>::keeps_keys);
+    static_assert(hglrt::keyed_detail::KeyedWrites<hgraph::TSD<Key, Samples>>::keeps_keys);
 }
 
 std::vector<f64> held_within;

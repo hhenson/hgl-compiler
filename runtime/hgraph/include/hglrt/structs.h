@@ -367,19 +367,31 @@ auto& part_of(D& change) {
     }
 }
 
+/// What `delta_check` asks of the field `I`, of the form `F`, of what an evaluation
+/// holds: nothing where no size in it matters.
+template <std::size_t I, class F, class E>
+auto checked_field(const E& at) {
+    if constexpr (std::is_same_v<E, not_held> || !can_resize<F>) {
+        return not_held{};
+    } else {
+        return at.template own_child<I>();
+    }
+}
+
 /// A struct's or a tuple's own parts, and then what the delta of each names.
 template <class S>
     requires bundle<S>
 struct delta_check<S> {
-    template <class D>
-    static void of(const D& delta, std::source_location where) {
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
         if constexpr (field_count<S> != 0) {
             check_removed(delta, where);
             [&]<std::size_t... I>(std::index_sequence<I...>) {
                 (
                     [&] {
                         if (const auto& part = part_of<I>(delta); part.has_value()) {
-                            delta_check<typename field_of<I, S>::schema>::of(*part, where);
+                            using F = typename field_of<I, S>::schema;
+                            delta_check<F>::of(checked_field<I, F>(at), *part, where);
                         }
                     }(),
                     ...);
@@ -393,10 +405,10 @@ struct delta_check<S> {
 /// A nullable's V: a null names no part.
 template <class S>
 struct delta_check<null_or<S>> {
-    template <class D>
-    static void of(const D& delta, std::source_location where) {
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
         if (delta.value.has_value()) {
-            delta_check<S>::of(*delta.value, where);
+            delta_check<S>::of(checked_field<1, S>(at), *delta.value, where);
         }
     }
 };

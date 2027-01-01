@@ -1114,11 +1114,11 @@ fn a_graph_locals_list_size_cannot_be_a_connection() {
     );
 }
 
-/// TYPE-10 and TIME-2: a local given an immediate call and named as a size
-/// also reads the call's lexical captures. A body that is only formed
-/// contributes no read.
+/// TYPE-10, TIME-2, FN-7: a graph's direct call composes a `fn`, so a local
+/// given one is a connection and no size, whatever the call captures, is
+/// given or returns.
 #[test]
-fn a_local_list_size_checks_immediate_anonymous_captures() {
+fn a_local_list_size_takes_no_direct_call() {
     expect(
         concat!(
             "fn captured(input: i64) -> i64 {\n",
@@ -1221,8 +1221,44 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "    return output\n",
             "}\n",
         ),
-        &[],
+        &[
+            "6 list.size",
+            "14 list.size",
+            "19 list.size",
+            "24 list.size",
+            "32 list.size",
+            "41 list.size",
+            "49 list.size",
+        ],
     );
+}
+
+/// FN-7, CTRL-14, CTRL-15, EXPR-16: the body of a graph's direct call is
+/// composition: a parameter is a connection there even where it is given a
+/// literal, and a captured ordinary value stays one.
+#[test]
+fn a_direct_call_given_a_size_is_checked_as_composition() {
+    let bound: &[&str] = &["3 connection.as_constant"];
+    let cases: [(&str, &[&str]); 9] = [
+        ("switch input { case 0: return 3\ndefault: return 4 }", &[]),
+        ("while input > 0 { return 3 }\nreturn 4", bound),
+        ("for i in 0..<input { return 3 }\nreturn 4", bound),
+        ("for i in 0..<k { return 3 }\nreturn 4", bound),
+        ("for i in 0..<fixed { return 3 }\nreturn 4", &[]),
+        ("switch fixed { case 0: return 3\ndefault: return 4 }", &[]),
+        ("if false { return input }\nreturn 4", &[]),
+        ("var n = 3\nn = fixed + 2\nreturn n", &[]),
+        ("var n = 3\nn = k\nreturn n", &["4 binding.category"]),
+    ];
+    for (body, findings) in cases {
+        let text = format!(
+            "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
+             let width = (fn(k: i64) -> i64 {{ {body} }})(2)\n\
+             var held: list<i64, width>\n\
+             return input\n}}\n"
+        );
+        expect_size_rejected(&text, findings, 3 + body.lines().count());
+    }
 }
 
 /// EXPR-6, EXPR-13, EXPR-20, TYPE-10: a known left operand cannot
@@ -1241,9 +1277,11 @@ fn a_configured_link_in_an_immediate_call_reads_every_argument() {
     };
     // CTRL-14: `n` holds an ordinary value, so the write of `live` rejects.
     let write: &[&str] = &["6 binding.category"];
-    let cases: [(&str, &[&str]); 4] = [
+    let cases: [(&str, &[&str]); 6] = [
         ("if false &&{flip: true} input { return 3 }\nreturn 4", &[]),
         ("if true ||{flip: false} input { return 3 }\nreturn 4", &[]),
+        ("if false && input { return 3 }\nreturn 4", &[]),
+        ("if true || input { return 3 }\nreturn 4", &[]),
         (
             "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
             write,
@@ -1256,16 +1294,10 @@ fn a_configured_link_in_an_immediate_call_reads_every_argument() {
     for (body, findings) in cases {
         expect_size_rejected(&inline(body), findings, 5 + body.lines().count());
     }
-    for body in [
-        "if false && input { return 3 }\nreturn 4",
-        "if true || input { return 3 }\nreturn 4",
-    ] {
-        expect(&inline(body), &[]);
-    }
 }
 
-/// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
-/// of a reached supplied callback, including through a local binding.
+/// TYPE-10, FN-7 and FN-17: a direct call of a supplied value function is
+/// no size either, whatever the callers supply.
 #[test]
 fn a_local_list_size_checks_immediately_invoked_supplied_callbacks() {
     expect(
@@ -1284,568 +1316,8 @@ fn a_local_list_size_checks_immediately_invoked_supplied_callbacks() {
             "fn capture_free(n: i64) -> i64 => work(fn(x) => x + 1, n)\n",
             "fn unused(n: i64) -> i64 => cold(fn(x) => x + n, n)\n",
         ),
-        &["12 list.size"],
+        &["4 list.size", "9 list.size"],
     );
-}
-
-/// CTRL-13, CTRL-15 and TYPE-10: a live selection can choose the result
-/// of an immediate call even where each return gives an ordinary value.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
-    let inline = |body| {
-        format!(
-            "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             let width = (fn(k: i64) -> i64 {{ {body} }})(2)\n\
-             var held: list<i64, width>\n\
-             return input\n}}\n"
-        )
-    };
-    // CTRL-15, EXPR-16: a loop's condition and a range's bounds are no
-    // connection.
-    let bound: &[&str] = &["3 connection.as_constant"];
-    let cases: [(&str, &[&str]); 6] = [
-        ("switch input { case 0: return 3\ndefault: return 4 }", &[]),
-        ("if input > 0 { return 3 }\nreturn 4", &[]),
-        ("while input > 0 { return 3 }\nreturn 4", bound),
-        (
-            "switch fixed { case 0: return 3\ndefault: return input }",
-            &[],
-        ),
-        ("for i in 0..<input { return 3 }\nreturn 4", bound),
-        ("for i in input..<4 { return 3 }\nreturn 4", bound),
-    ];
-    for (body, findings) in cases {
-        expect_size_rejected(&inline(body), findings, 3 + body.lines().count());
-    }
-    for body in [
-        "switch fixed { case 0: return 3\ndefault: return 4 }",
-        "let selector = k\nswitch selector { case 0: return input\ndefault: return 3 }",
-        "switch k { case 0: return 3\ndefault: return 4 }\nreturn input",
-        "if false { return input }\nreturn 4",
-        "while false { return input }\nreturn 4",
-        "while true { return 3 }\nreturn input",
-        "for i in 0..<0 { return input }\nreturn 4",
-        "for i in 0..<fixed { return 3 }\nreturn 4",
-        "for i in 0..<k { return 3 }\nreturn input",
-    ] {
-        expect(&inline(body), &[]);
-    }
-    expect(
-        concat!(
-            "fn measured(input: i64) -> i64 {\n",
-            "    let width = (fn() -> i64 {\n",
-            "        switch input { case 0: return 3\n",
-            "                       default: return 4 }\n",
-            "    })()\n",
-            "    var held: list<i64, width>\n",
-            "    return input\n",
-            "}\n",
-        ),
-        &["7 list.size"],
-    );
-    expect(
-        concat!(
-            "fn measured(input: i64) -> i64 {\n",
-            "    let width = (fn() -> i64 {\n",
-            "        for i in 0..<input { return 3 }\n",
-            "        return 4\n",
-            "    })()\n",
-            "    var held: list<i64, width>\n",
-            "    return input\n",
-            "}\n",
-        ),
-        &["4 connection.as_constant", "7 list.size"],
-    );
-}
-
-/// EXPR-16 and TYPE-10: fixed range bindings decide which returns are
-/// reached, including nested bounds and the first return in range order.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_uses_reached_fixed_range_values() {
-    let program = |body: &str| {
-        format!(
-            "fn measured(input: i64) -> i64 {{\n\
-                 let width = (fn() -> i64 {{\n\
-                     {body}\n\
-                     return 3\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    for body in [
-        "for n in 2..<4 { if n == 4 { return input } }",
-        "for n in 4..<4 { return input }",
-        "for n in 4..<2 { return input }",
-        "for n in 2..<4 { let m = n + 1\nif m == 5 { return input } }",
-        "for n in 2..<4 { for m in n..<(n + 2) { if m == n + 2 { return input } } }",
-        "for n in 2..<4 { return if n == 4 { input } else { 3 } }",
-        "for n in 2..<4 { if n == 2 { return 3 }\nif n == 3 { return input } }",
-        "for n in 0..<100 { for m in 0..<3 { if n == 100 && m == 2 { return input } } }",
-        "for n in 0..<1000000000000 { if n == 1000000000000 { return input } }",
-        "for n in 0..<1000000000000 { if n == 0 { return 3 }\nif n == 1 { return input } }",
-        "for n in 10..<150 { if n == 11 { return 3 }\nif n == 12 { return input } }",
-        "for n in 10..<210 { if n == 160 { return 3 }\nif n == 161 { return input } }",
-        "for n in 10..<210 { let index = n\nif index == 160 { return 3 }\nif index == 161 { return input } }",
-        "for n in 10..<1000000000000 { if n == 999999999998 { return 3 }\nif n == 999999999999 { return input } }",
-        "for n in 10..<210 { switch n { case 160: return 3\ncase 161: return input } }",
-        "for n in 10..<210 { let index = n\nswitch index { case 161: return input\ncase 160: return 3 } }",
-        "for n in 2..<4 { if 4 <= n || n < 2 || n > 3 || 2 > n || n >= 4 || n != n { return input } }",
-        "for n in 0..<1000000000000 { for m in 2..<4 { if 1000000000000 <= n { return input } } }",
-        "for n in 0..<1000000000000 { if 999999999999 < n || 0 > n || 1000000000000 <= n || n >= 1000000000000 || n != n { return input } }",
-        "for n in 10..<1000000000000 { if n <= 999999999998 { return 3 }\nif n <= 999999999999 { return input } }",
-    ] {
-        expect(&program(body), &[]);
-    }
-    for body in [
-        "for n in 2..<4 { if n == 3 { return input } }",
-        "for n in 2..<4 { if n != 2 { return input } }",
-        "for n in 2..<4 { if n <= 2 { return input } }",
-        "for n in 2..<4 { if n =={abs: 1.0} 4 { return input } }",
-        "for n in 2..<4 { let m = n + 1\nif m == 4 { return input } }",
-        "for n in 2..<4 { for m in n..<(n + 2) { if m == n + 1 { return input } } }",
-        "for n in 2..<4 { return if n == 2 { input } else { 3 } }",
-        "for n in 0..<100 { for m in 0..<3 { if n == 99 && m == 2 { return input } } }",
-        "for n in 0..<1000000000000 { if n == 999999999999 { return input } }",
-        "for n in 0..<1000000000000 { if n == 500000000000 { return input } }",
-        "for n in 0..<1000000000000 { if 999999999999 <= n { return input } }",
-        "for n in 0..<1000000000000 { if n < 1 { return input } }",
-        "for n in 0..<1000000000000 { if n > 999999999998 { return input } }",
-        "for n in 0..<1000000000000 { if n >= 999999999999 { return input } }",
-        "for n in 0..<1000000000000 { if n != 0 { return input } }",
-        "for n in 0..<1000000000000 { if 1000000000000 =={abs: 1.0} n { return input } }",
-        "for n in 10..<150 { if n == 13 { return 3 }\nif n == 12 { return input } }",
-        "for n in 10..<210 { if n == 162 { return 3 }\nif n == 161 { return input } }",
-        "for n in 10..<210 { let index = n\nif index == 162 { return 3 }\nif index == 161 { return input } }",
-        "for n in 10..<1000000000000 { if n == 999999999999 { return 3 }\nif n == 999999999998 { return input } }",
-        "for n in 10..<210 { switch n { case 161: return input\ncase 162: return 3 } }",
-        "for n in 10..<210 { let index = n\nswitch index { case 161: return input\ncase 162: return 3 } }",
-    ] {
-        let line = 6 + body.lines().count();
-        expect(&program(body), &[&format!("{line} list.size")]);
-    }
-}
-
-/// EXPR-16, ERR-12 and TYPE-10: a copy of a fixed range binding through a
-/// nullable that a null test proved present keeps the binding's bounds, as
-/// a direct copy does, past the passes a range is walked for.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_keeps_the_bounds_of_a_range_copied_through_a_nullable() {
-    let program = |body: &str| {
-        format!(
-            "fn measured(input: i64) -> i64 {{\n\
-                 let width = (fn() -> i64 {{\n\
-                     {body}\n\
-                     return 3\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    let copied = |last: i64| {
-        format!(
-            "for n in 0..<130 {{ let opt: i64? = n\nif opt != null {{ let index = opt\nif index == {last} {{ return input }} }} }}"
-        )
-    };
-    // The bound is `130`, so no pass has `index == 130`.
-    expect(&program(&copied(130)), &[]);
-    // `129` is the last pass's.
-    let body = copied(129);
-    let line = 6 + body.lines().count();
-    expect(&program(&body), &[&format!("{line} list.size")]);
-}
-
-/// EXPR-16, GEN-5, OPS-12 and TYPE-10: a program-supplied comparison candidate
-/// overrides Core's ordering, so the range proof does not assume built-in bounds.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_respects_user_comparison_candidates() {
-    let program = |candidate: &str, body: &str| {
-        format!(
-            "{candidate}\n\
-             fn measured(input: i64) -> i64 {{\n\
-                 let width = (fn() -> i64 {{\n\
-                     {body}\n\
-                     return 3\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    for (candidate, body) in [
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 0..<1000000000000 { if 1000000000000 <= n { return input } }",
-        ),
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => false",
-            "for n in 0..<1000000000000 { if n <= 999999999999 { return 3 }\nreturn input }",
-        ),
-        (
-            "impl const fn lt_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 2..<4 { if n < 2 { return input } }",
-        ),
-        (
-            "impl const fn gt_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 0..<1000000000000 { if n > 1000000000000 { return input } }",
-        ),
-        (
-            "impl const fn ge_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 0..<1000000000000 { if n >= 1000000000000 { return input } }",
-        ),
-    ] {
-        let line = 7 + body.lines().count();
-        expect(&program(candidate, body), &[&format!("{line} list.size")]);
-    }
-}
-
-/// GEN-43, OPS-12, EXPR-16 and TYPE-10: core's closed comparisons
-/// follow compare_ even when a core part writes another body.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_uses_closed_comparisons_across_core_parts() {
-    for (part_decl, body) in [
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 2..<4 { if 4 <= n { return input } }",
-        ),
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 0..<1000000000000 { if 1000000000000 <= n { return input } }",
-        ),
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => lhs > rhs",
-            "for n in 2..<4 { if 4 <= n { return input } }",
-        ),
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool => false",
-            "for n in 0..<1000000000000 { if n <= 999999999999 { return 3 }\nreturn input }",
-        ),
-        (
-            "impl const fn lt_(lhs: i64, rhs: i64) -> bool => true",
-            "for n in 2..<4 { if n < 2 { return input } }",
-        ),
-        (
-            "impl const fn le_(lhs: i64, rhs: i64) -> bool =>\n\
-             compare_(lhs, rhs) == CmpResult.greater",
-            "for n in 2..<4 { if 4 <= n { return input } }",
-        ),
-    ] {
-        let mut files = hgl_analyser::CORE_FILES.to_vec();
-        let core_part = format!("module core part reviewer_order\n{part_decl}\n");
-        let caller = format!(
-            "module m\n\
-             fn measured(input: i64) -> i64 {{\n\
-                 let width = (fn() -> i64 {{\n\
-                     {body}\n\
-                     return 3\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n"
-        );
-        files.push(("reviewer_order.hgl", &core_part));
-        files.push(("m.hgl", &caller));
-        let checked = check(&files);
-        let findings: Vec<_> = found(&checked);
-        assert!(
-            findings.is_empty(),
-            "{core_part}\n{caller}\n{}",
-            checked.report
-        );
-    }
-}
-
-/// OPS-12, EXPR-16 and TYPE-10: the defaults on the selected closed
-/// comparison determine the tolerance, independently of its body.
-#[test]
-fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
-    let caller = "module m\n\
-                  fn measured(input: i64) -> i64 {\n\
-                      let width = (fn() -> i64 {\n\
-                          for n in 2..<4 {\n\
-                              if n != 4 { return 3 }\n\
-                              return input\n\
-                          }\n\
-                          return 3\n\
-                      })()\n\
-                      var held: list<i64, width>\n\
-                      return input\n\
-                  }\n";
-    let exact = check(&[("m.hgl", caller)]);
-    assert_eq!(found(&exact), Vec::<String>::new(), "{}", exact.report);
-
-    // OPS-12: omitting the options inside ne_ cannot change its own
-    // defaults, even when eq_ has different defaults.
-    let original = "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-    let inner = original.replace("ne_", "eq_");
-    let body = format!("{original} =>\n    !eq_{{abs: abs, rel: rel}}(lhs, rhs)");
-    let mut patched_core: Vec<_> = hgl_analyser::CORE_FILES
-        .iter()
-        .map(|&(name, text)| (name, text.replace("\r\n", "\n")))
-        .collect();
-    let patch = |files: &mut [(&str, String)], before: &str, after: &str| {
-        let (_, core) = files
-            .iter_mut()
-            .find(|(_, text)| text.contains(before))
-            .unwrap();
-        *core = core.replace(before, after);
-    };
-    patch(
-        &mut patched_core,
-        &inner,
-        &inner.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
-    );
-    patch(
-        &mut patched_core,
-        &body,
-        &format!("{original} => !eq_(lhs, rhs)"),
-    );
-    patched_core.push(("m.hgl", caller.to_string()));
-    let inspect = |sources: &[(&str, String)]| {
-        let files: Vec<_> = sources
-            .iter()
-            .map(|(name, text)| (*name, text.as_str()))
-            .collect();
-        check(&files)
-    };
-    let exact = inspect(&patched_core);
-    assert!(found(&exact).is_empty(), "{}", exact.report);
-
-    // The same tolerance on the selected comparison reaches input.
-    patch(
-        &mut patched_core,
-        original,
-        &original.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
-    );
-    let checked = inspect(&patched_core);
-    assert_eq!(found(&checked), ["10 list.size"], "{}", checked.report);
-}
-
-/// EXPR-16 and TYPE-10: an immediate call inside a fixed iteration reads
-/// the enclosing bindings from the pass in which it is reached.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_checks_nested_calls_with_reached_range_bindings() {
-    let program = |body: &str| {
-        format!(
-            "fn measured(tick: i64) -> i64 {{\n\
-                 let span = (fn() -> i64 {{\n\
-                     for idx in 7..<9 {{\n\
-                         {body}\n\
-                     }}\n\
-                     return 2\n\
-                 }})()\n\
-                 var row: list<i64, span>\n\
-                 return tick\n\
-             }}\n"
-        )
-    };
-    for selected in [11, 7] {
-        let branch = format!("if idx == {selected} {{ return tick }}\nreturn 6");
-        let nested = format!("return (fn() -> i64 {{ {branch} }})()");
-        let through_parameter = format!(
-            "return (fn(n: i64) -> i64 {{\n\
-                 let key = n\n\
-                 return (fn() -> i64 {{ if key == {selected} {{ return tick }}\nreturn 6 }})()\n\
-             }})(idx)"
-        );
-        for body in [branch, nested, through_parameter] {
-            if selected == 11 {
-                expect(&program(&body), &[]);
-            } else {
-                let extent = body.lines().count() + 8;
-                expect(&program(&body), &[&format!("{extent} list.size")]);
-            }
-        }
-    }
-}
-
-/// CTRL-13, CTRL-15 and TYPE-10: an initializer's reached category is
-/// what a later capture or loop binding reads at a fixed range step.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_uses_the_reached_category_of_an_initializer() {
-    let program = |body: &str, step: u32| {
-        format!(
-            "fn measured(input: i64) -> i64 {{\n\
-                 let width = (fn() -> i64 {{\n\
-                     for step in 3..<5 {{ {} }}\n\
-                     return 5\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n",
-            body.replace("STEP", &step.to_string()),
-        )
-    };
-    for body in [
-        "let width = if step == STEP { input } else { 6 }\nreturn width",
-        "let width = if step == STEP { input } else { 6 }\nlet other = width\nreturn other",
-        "let items: list<i64, 1> = if step == STEP { [input] } else { [6] }\nfor item in items { return item }",
-    ] {
-        expect(&program(body, 9), &[]);
-        let line = 6 + body.lines().count();
-        expect(&program(body, 3), &[&format!("{line} list.size")]);
-    }
-
-    let body = "let items: list<i64, 1> = if step == 4 { [input] } else { [6] }\n\
-                for item in items { if step == STEP { return item } }";
-    expect(&program(body, 3), &[]);
-    expect(&program(body, 4), &["8 list.size"]);
-}
-
-/// EXPR-3, CTRL-14 and TYPE-10: a reached write can supply a later
-/// return, including across passes of a loop or via a live case.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
-    let inline = |body| {
-        format!(
-            "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             let width = (fn() -> i64 {{ var n = 3\n{body} }})()\n\
-             var held: list<i64, width>\n\
-             return input\n}}\n"
-        )
-    };
-    // CTRL-14: `n` and `m` hold ordinary values, so a connection assigned to
-    // one rejects, and so does a value assigned in a branch that a
-    // connection selects. CTRL-15: a loop's condition is no connection.
-    let cases: [(&str, &[&str]); 5] = [
-        ("n = input + 2\nreturn n", &["4 binding.category"]),
-        ("if input > 0 { n = 4 }\nreturn n", &["4 binding.category"]),
-        (
-            "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-            &["4 binding.category", "5 binding.category"],
-        ),
-        (
-            "while input > n { n += 1 }\nreturn n",
-            &["4 connection.as_constant"],
-        ),
-        (
-            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
-            &["7 binding.category"],
-        ),
-    ];
-    for (body, findings) in cases {
-        expect_size_rejected(&inline(body), findings, 4 + body.lines().count());
-    }
-    let cases: [(&str, &[&str]); 5] = [
-        ("n = fixed + 2\nreturn n", &[]),
-        ("n = input\nreturn 3", &["4 binding.category"]),
-        (
-            "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-            &[],
-        ),
-        (
-            "while false { n = input }\nreturn n",
-            &["4 binding.category"],
-        ),
-        (
-            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
-            &[],
-        ),
-    ];
-    for (body, findings) in cases {
-        expect(&inline(body), findings);
-    }
-}
-
-/// CTRL-15 and UNIT-13: a module constant or checked arithmetic selects
-/// one switch case just as its literal does, including through a local.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_uses_the_resolved_value_of_a_switch_selector() {
-    let program = |selector: &str, label: &str, argument: &str| {
-        format!(
-            "const INDEX: i64 = 7\n\
-             const SIDE: str = \"west\"\n\
-             fn measured(input: i64) -> i64 {{\n\
-                 let count = (fn(k: i64) -> i64 {{\n\
-                     switch {selector} {{ case {label}: return 3\n\
-                                         default: return input }}\n\
-                 }})({argument})\n\
-                 var held: list<i64, count>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    for (selector, label, argument) in [
-        ("INDEX", "7", "0"),
-        ("INDEX - 1", "6", "0"),
-        ("1 + 2", "3", "0"),
-        ("k + INDEX", "9", "1 + 1"),
-        ("SIDE", "\"west\"", "0"),
-        ("SIDE + \"erly\"", "\"westerly\"", "0"),
-    ] {
-        expect(&program(selector, label, argument), &[]);
-    }
-    expect(&program("INDEX - 1", "7", "0"), &["9 list.size"]);
-
-    let aliases = |initializer: &str, selector: &str| {
-        format!(
-            "const INDEX: i64 = 7\n\
-             fn measured(input: i64) -> i64 {{\n\
-                 let configured = {initializer}\n\
-                 let selected = configured\n\
-                 let count = (fn(key: i64) -> i64 {{\n\
-                     switch {selector} {{ case 7: return 3\n\
-                                         default: return input }}\n\
-                 }})(selected)\n\
-                 var held: list<i64, count>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    for initializer in ["INDEX", "7", "INDEX + 0"] {
-        expect(&aliases(initializer, "key"), &[]);
-        expect(&aliases(initializer, "selected"), &[]);
-    }
-    expect(&aliases("INDEX - 1", "key"), &["10 list.size"]);
-    expect(&aliases("input", "key"), &["10 list.size"]);
-}
-
-/// CTRL-10, CTRL-15 and EXPR-7: an immutable block value or a known
-/// ordinary dictionary entry can select the reached case.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_local_list_size_resolves_ordinary_block_and_dictionary_selectors() {
-    let selector = |before: &str, value: &str| {
-        format!(
-            "const NUMBER: i64 = 8\n\
-             const WORDS: dict<str, i64> = {{\"primary\": 8, \"secondary\": 9}}\n\
-             const NUMBERS: dict<i64, i64> = {{0: 8, 1: 9}}\n\
-             fn measured(input: i64) -> i64 {{\n\
-                 let first = {before}\n\
-                 let second = first + 1\n\
-                 let width = (fn() -> i64 {{\n\
-                     switch {value} {{ case 7: return 3\n\
-                                      default: return input }}\n\
-                 }})()\n\
-                 var held: list<i64, width>\n\
-                 return input\n\
-             }}\n"
-        )
-    };
-    for value in [
-        "NUMBER - 2",
-        "{ let item = NUMBER - 2\nitem }",
-        "WORDS[\"primary\"] - 2",
-        "NUMBERS[0] - 2",
-    ] {
-        expect(&selector(value, "second"), &[]);
-    }
-    expect(
-        &selector("WORDS[\"secondary\"] - 2", "second"),
-        &["12 list.size"],
-    );
-    expect(&selector("NUMBERS[input] - 2", "second"), &["12 list.size"]);
 }
 
 /// TYPE-10 and FN-17: a static callback can still capture a connection.
@@ -4068,9 +3540,10 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
     );
 }
 
-/// CTRL-6, FN-14, TYPE-10: a covered default cannot make a width live.
+/// FN-7, CTRL-6, TYPE-10: a graph's direct call gives a connection, also where
+/// each return it can reach is a literal, so its result is no width.
 #[test]
-fn an_unreachable_connection_return_leaves_the_width_ordinary() {
+fn a_direct_call_with_ordinary_reachable_returns_is_no_width() {
     expect(
         "fn measured(input: i64, const fixed: i64) -> i64 {
     let width = (fn(k: i64) -> i64 {
@@ -4084,7 +3557,7 @@ fn an_unreachable_connection_return_leaves_the_width_ordinary() {
     return input
 }
 ",
-        &[],
+        &["10 list.size"],
     );
 }
 

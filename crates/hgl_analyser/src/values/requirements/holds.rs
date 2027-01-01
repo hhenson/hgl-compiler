@@ -220,6 +220,71 @@ pub(super) struct Told<'t> {
     pub(super) nested_member: Option<&'t Cell<Option<Unjudged>>>,
 }
 
+/// GEN-13b: the generic parameters that the queries `type(e)` in `node` read.
+pub(in crate::values) fn queried_values(program: &Program, node: &SourceUse) -> Vec<Location> {
+    (node.operations())
+        .filter(SourceUse::type_query_operand)
+        .flat_map(|query| query.generic_reads(program).collect::<Vec<_>>())
+        .collect()
+}
+
+/// GEN-13b: `generics` with no value in the slots to which `value_types` gives
+/// an unknown type.
+pub(super) fn with_open_values<'g>(
+    generics: &'g [Argument],
+    value_types: &[(usize, Type)],
+) -> Cow<'g, [Argument]> {
+    let mut opened = Cow::Borrowed(generics);
+    for (slot, _) in (value_types.iter()).filter(|(_, ty)| *ty == Type::Unknown) {
+        if *slot < generics.len() {
+            opened.to_mut()[*slot] = Argument::Constant(unsaid());
+        }
+    }
+    opened
+}
+
+/// GEN-3, GEN-13b: the generic arguments as each part of a condition reads them.
+/// A value whose type is not known stays for what compares it. A part that asks
+/// for that type, `Held<type(n)>`, would take it from the value, and reads none.
+pub(super) struct AskedArguments<'a> {
+    program: &'a Program,
+    given: Vec<(Location, &'a Argument)>,
+    opened: Vec<(Location, &'a Argument)>,
+}
+
+impl<'a> AskedArguments<'a> {
+    /// `opened` is what [`with_open_values`] makes of `generics`, the arguments
+    /// of the parameters declared at `own`.
+    pub(super) fn new(
+        program: &'a Program,
+        own: &[Location],
+        (generics, opened): (&'a [Argument], &'a [Argument]),
+    ) -> Self {
+        let by_place = |arguments: &'a [Argument]| own.iter().copied().zip(arguments).collect();
+        Self {
+            program,
+            given: by_place(generics),
+            opened: by_place(opened),
+        }
+    }
+
+    /// The arguments for a reading of `nodes` together.
+    pub(super) fn of(&self, nodes: &[&SourceUse]) -> &[(Location, &'a Argument)] {
+        let open: Vec<_> = (self.given.iter().zip(&self.opened))
+            .filter(|((_, given), (_, opened))| !std::ptr::eq(*given, *opened) && given != opened)
+            .map(|((at, _), _)| *at)
+            .collect();
+        let asks = |node: &&SourceUse| {
+            (queried_values(self.program, node).iter()).any(|at| open.contains(at))
+        };
+        if !open.is_empty() && nodes.iter().any(asks) {
+            &self.opened
+        } else {
+            &self.given
+        }
+    }
+}
+
 /// Whether `condition`, the `requires` of `declaration` of `module`,
 /// holds with `generics` for the declaration's generic parameters
 /// (GEN-3). `None` when it cannot be told: a generic argument is not
@@ -265,6 +330,8 @@ pub(super) fn requires_holds(
     };
     let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+    let opened = with_open_values(generics, place.value_types);
+    let asked = AskedArguments::new(program, &own, (generics, &opened));
     let value_type = |query: &SourceUse| {
         let parameter = queried_parameter(program, query)?;
         let index = parameters
@@ -389,7 +456,7 @@ pub(super) fn requires_holds(
         {
             return None;
         }
-        let mut map = map.clone();
+        let mut map = asked.of(&[node]).to_vec();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
@@ -448,7 +515,7 @@ pub(super) fn requires_holds(
         (place.constant)(node, Some(&ty))
     };
     let equal = |left: &SourceUse, right: &SourceUse, keys: &[(Location, &Argument)]| {
-        (place.equal)(left, right, &[map.as_slice(), keys].concat())
+        (place.equal)(left, right, &[asked.of(&[left, right]), keys].concat())
     };
     let caller_type = |node: &SourceUse| {
         (node.named_type())
@@ -466,7 +533,7 @@ pub(super) fn requires_holds(
             })
             .or_else(|| {
                 let read = program.written_of(node.owner, node.used)?;
-                pack_types.project(&read.ty, &map).ok()
+                pack_types.project(&read.ty, asked.of(&[node])).ok()
             })
     };
     // GEN-7c: a few forms are read by every instance. Any other condition is
@@ -719,7 +786,7 @@ pub(super) struct PackScope<'a> {
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
-pub(super) fn declared_value_type(
+pub(in crate::values) fn declared_value_type(
     program: &Program,
     parameter: &GenericParameter,
     given: &[(Location, &Argument)],
@@ -1030,9 +1097,10 @@ fn holds_subtree(
                 _ => None,
             };
             let written = |operand: &SourceUse| {
-                (of.annotation)(operand)
+                scope
+                    .and_then(|scope| (scope.value_type)(operand))
+                    .or_else(|| (of.annotation)(operand))
                     .or_else(|| (of.type_of)(option(operand)?))
-                    .or_else(|| (scope?.value_type)(operand))
                     .or_else(|| (scope?.annotation)(operand, keys))
                     .or_else(|| described(operand))
             };

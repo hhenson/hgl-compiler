@@ -14,8 +14,7 @@
 //!   `tests/conformance_warnings.toml`.
 //!
 //! What the analyser does not do yet is listed with its reason:
-//! `pending_modules` and two declarations of `examples.function_parameters`
-//! for the examples, and the `[rejections]` of
+//! `pending_modules` for the examples, and the `[rejections]` of
 //! `crates/hgl_hgraph/ci/unsupported_cases.toml` for core's cases.
 
 use crate::common;
@@ -409,19 +408,6 @@ fn declaration_lines(text: &str, name: &str) -> std::ops::Range<usize> {
         .expect("the declaration exists")
 }
 
-/// Whether `entry`, a `file:line category/code` of one of `files`, stands
-/// in one of the declarations `names` of its file.
-fn in_declarations(files: &[(&str, &str)], names: &[&str], entry: &str) -> bool {
-    let Some((file, rest)) = entry.rsplit_once(':') else {
-        return false;
-    };
-    let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
-    let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
-    names
-        .iter()
-        .any(|name| declaration_lines(text, name).contains(&line))
-}
-
 /// Runs `work` on a thread with [`hgl_analyser::stack_size`].
 fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -533,23 +519,6 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             if let Some(entry) = expected.iter_mut().find(|e| **e == at(unstated.start)) {
                 *entry = at(call);
             }
-        }
-        // FN-7, FN-17: `examples.function_parameters` is checked except for
-        // one rejection not built yet, the only one its declaration states:
-        // the connection a direct call gives a `const` parameter (#2448).
-        if module == "examples.function_parameters" {
-            let (name, code, issue) = ("graph_arg", "phase/connection.as_constant", "#2448");
-            let in_gap = |entry: &String| in_declarations(files, &[name], entry);
-            let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
-            assert!(
-                omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
-                "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
-            );
-            let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
-            assert!(
-                reported.is_empty(),
-                "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
-            );
         }
         // UNIT-12: this example's local `keys` hides the prelude's, and the
         // specification has no annotation for a warning (hgl_spec#369).
