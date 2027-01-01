@@ -11,7 +11,8 @@ struct Book {
     held: rolling_window<i64, 2>
 }
 fn kept(x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
-fn summary(b: Book) -> i64 { when all_valid(b) { return b.held[0] * 10 + b.last } }
+# TIME-1: `all_valid` is one level deep, so the window has a guard of its own.
+fn summary(b: Book) -> i64 { when all_valid(b) { if all_valid(b.held) { return b.held[0] * 10 + b.last } } }
 
 # The window is of a node in the graph that the round chooses.
 dispatch made(what: atomic<Instrument>, x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
@@ -82,7 +83,9 @@ fn two(x: i64) -> list<rolling_window<i64, 2>, 2> {
 dispatch paired(what: atomic<Instrument>, p: list<rolling_window<i64, 2>, 2>) -> list<rolling_window<i64, 2>, 2> => p
 impl fn paired(what: atomic<Loan>, p: list<rolling_window<i64, 2>, 2>) -> list<rolling_window<i64, 2>, 2> =>
     paired(not_null(what.on), p)
-fn both(p: list<rolling_window<i64, 2>, 2>) -> i64 { when all_valid(p) { return p[0][0] + p[1][0] } }
+fn both(p: list<rolling_window<i64, 2>, 2>) -> i64 {
+    when all_valid(p) { if all_valid(p[0]) && all_valid(p[1]) { return p[0][0] + p[1][0] } }
+}
 fn by_pair(what: atomic<Instrument>, x: i64) -> i64 => both(paired(what, two(x)))
 test fixed_list {
     let a = Loan(id: "b", on: Share(id: "a"))
