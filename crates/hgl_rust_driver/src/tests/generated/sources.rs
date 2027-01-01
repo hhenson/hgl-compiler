@@ -12,8 +12,8 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn sources_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/sources.hgl"),
-        include_str!("../../../tests/goldens/sources.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sources.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sources.txt"),
     );
 }
 
@@ -41,10 +41,12 @@ fn the_scalar_example_runs_whole() {
 fn a_failure_in_a_source_names_its_line() {
     let directory = scratch();
     let file = directory.path().join("source_failures.hgl");
-    let source = include_str!("../../../tests/goldens/source_failures.hgl");
+    let source =
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/source_failures.hgl");
     fs::write(&file, source).unwrap();
     let (outcomes, record) = recorded(&file, directory.path());
-    let expected = include_str!("../../../tests/goldens/source_failures.txt");
+    let expected =
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/source_failures.txt");
     assert_eq!(
         record,
         expected.replacen("target hgraph\n", "target hgl-rust\n", 1)
@@ -63,7 +65,7 @@ fn a_failure_in_a_source_names_its_line() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_source_logs_from_each_hook() {
-    let source = include_str!("../../../tests/goldens/source_log.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
     let directory = scratch();
     let keep = directory.path().join("w");
     shared_runtime::write_to(&keep);
@@ -253,6 +255,6 @@ test smoke {{
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/sources_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sources_probe.rs"),
     );
 }
