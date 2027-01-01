@@ -35,8 +35,8 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: match &parameter.ty {
-                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
-                        _ => Type::Unknown,
+                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Hole)),
+                        _ => Type::Hole,
                     },
                     required: must_be_given(parameter),
                     pack: parameter.pack,
@@ -245,7 +245,7 @@ impl<'a> Typer<'a> {
             // GEN-13: a pending witness can still supply the place
             // of a written literal. Its retained source is read then.
             let ready = ready_values(program, signature, values, found, &packs.known);
-            self.generic_values(name, signature, &ready, &packs.known, found);
+            self.generic_values(&name.text, signature, &ready, &packs.known, found);
         } else {
             self.settle_omitted_generics(call, read, packs);
         }
@@ -292,7 +292,7 @@ impl<'a> Typer<'a> {
             let mut trial = found.clone();
             settle(self, &defaults, &mut trial);
             let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
-            self.generic_values(name, signature, values, &packs.known, &mut trial);
+            self.generic_values(&name.text, signature, values, &packs.known, &mut trial);
             for (index, value) in trial.into_iter().enumerate() {
                 if open[index] || values.iter().any(|(written, _)| *written == index) {
                     found[index] = value;

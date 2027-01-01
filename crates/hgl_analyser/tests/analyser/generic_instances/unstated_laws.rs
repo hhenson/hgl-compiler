@@ -543,6 +543,33 @@ fn a_tuple_read_in_no_pass_is_not_reported() {
     }
 }
 
+/// EXPR-7, GEN-10f: each struct of a chain has two fields of the next, so 20
+/// nested quantifiers over their fields have a million passes, all alike. A
+/// read behind them needs to know only that there is one (#5777).
+#[test]
+fn a_tuple_read_behind_repeated_field_types_is_judged_once() {
+    let structs: String = (0..20)
+        .map(|link| format!("struct S{link} {{ a: S{0}\n b: S{0} }}\n", link + 1))
+        .collect();
+    let nested = (0..20)
+        .rev()
+        .fold("(7, 9)[p] == 7".to_string(), |body, depth| {
+            let subject = match depth {
+                0 => "S0".to_string(),
+                _ => format!("F{}", depth - 1),
+            };
+            format!("any F{depth} in field_types({subject}) {{ {body} }}")
+        });
+    for (arguments, expected) in [("1, 2", vec![]), ("1, 2, 3", vec!["type/tuple.index"])] {
+        let (codes, report) = reported(&format!(
+            "{structs}struct S20 {{ v: i64 }}\n\
+             const fn f<...Ts>(xs: ...Ts) -> i64 requires each p in arg_keys(Ts) {{ p == p || {nested} }} => 1\n\
+             const fn e() -> i64 => f({arguments})\n"
+        ));
+        assert_eq!(codes, expected, "{arguments}: {report}");
+    }
+}
+
 /// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a
 /// generic parameter, for a struct's pack, and for the positions that a
 /// callback's own pack has in a named pack (#5777).

@@ -98,7 +98,7 @@ mod parts;
 mod refusals;
 mod scalars;
 pub(crate) use comparisons::{
-    awaits_selection, compared_in, compared_read, compares_in_scope, fold_instance_operation,
+    awaits_instance, compared_in, compared_read, compares_in_scope, fold_instance_operation,
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
@@ -168,6 +168,10 @@ pub(crate) use crate::program_tables::{
 pub(crate) struct Constants {
     /// TST-1, UNIT-14: a projection without a caller cannot select equality.
     defer_comparisons: bool,
+    /// TST-1, GEN-7: set while a type is settled, which can hold comparisons
+    /// of several declarations: each of two collections is then selected in
+    /// the view of the one that wrote it ([`with_type`]).
+    by_origin: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -219,6 +223,15 @@ impl Constants {
     pub(crate) fn unscoped() -> Self {
         Self {
             defer_comparisons: true,
+            ..Self::default()
+        }
+    }
+
+    /// What settles the comparisons in a type, each of two collections as the
+    /// declaration that wrote it sees the candidates (TST-1, GEN-7).
+    pub(crate) fn by_origin() -> Self {
+        Self {
+            by_origin: true,
             ..Self::default()
         }
     }
@@ -931,7 +944,7 @@ pub(crate) fn typed(
 }
 
 /// EXPR-9: find literals by their aggregate term, including inside call arguments.
-fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+pub(crate) fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
     walk::reached(body, [root]).into_iter().any(|part| {
         matches!(
             body.term(part.term),
@@ -1113,7 +1126,7 @@ pub(crate) fn fit(
         // `{,}` says no type of its members; an empty constant has its own.
         (ConstantValue::Set(values, _), Type::Set(element))
             if values.is_empty()
-                && !matches!(&read.ty, Some(Type::Set(own)) if **own != Type::Unknown) =>
+                && !matches!(&read.ty, Some(Type::Set(own)) if !own.is_untold()) =>
         {
             let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
             Typed::of(value, Some(expected.clone()))
@@ -1471,7 +1484,7 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
 pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 
@@ -1972,7 +1985,10 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let read = name(key, scope)?;
     let pass_key = is_pack_key(key, scope);
     if !read.ty().map_or(pass_key, |ty| {
-        matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+        matches!(
+            ty,
+            Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+        )
     }) {
         // Leave the key diagnostic to the expression checker.
         return Err(Fault::NotConstant);
@@ -3970,8 +3986,9 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         });
     }
     if compares && let Some([of_left, of_right]) = operand_types(equality, &left, &right, scope) {
-        left.value = with_type(of_left, left.value);
-        right.value = with_type(of_right, right.value);
+        let tests = tests_of(scope.program, at.owner);
+        left.value = with_type(of_left, left.value, tests);
+        right.value = with_type(of_right, right.value, tests);
     }
     // EXPR-6, GEN-7l: an instance decides whether this operand is evaluated, so
     // its failure is held until then.
@@ -4114,25 +4131,52 @@ fn compared_by_type(
 /// a `Type` and a tuple as its values. A `null` beside a `Type` is a
 /// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
 /// Parameters in both are given their arguments as in any other list.
-fn with_type(ty: Type, value: ConstantValue) -> ConstantValue {
+/// TST-1: where a test of the module at `tests` wrote it, that is beside the
+/// value, `[type, (value, module)]`: an instance settles a type far from the
+/// declaration that wrote it ([`settled_in_type`]).
+fn with_type(ty: Type, value: ConstantValue, tests: Option<usize>) -> ConstantValue {
+    let module = tests.and_then(|module| i64::try_from(module).ok());
     ConstantValue::List(vec![
         ConstantValue::Type(Box::new(ty)),
-        ConstantValue::Tuple(vec![value]),
+        ConstantValue::Tuple(
+            std::iter::once(value)
+                .chain(module.map(ConstantValue::Int))
+                .collect(),
+        ),
     ])
+}
+
+/// TST-1: the position of the module of `owner` where that is a test's
+/// statements or what a test declares. `None` for the module's own code.
+fn tests_of(program: &Program, owner: OwnerId) -> Option<usize> {
+    let module = program.module_of(owner)?;
+    let declared = (module.declarations.iter())
+        .any(|declared| declared.test_only && declared.owner == Some(owner));
+    if !declared && !module.tests.iter().any(|test| test.owner == owner) {
+        return None;
+    }
+    (program.modules.iter()).position(|other| std::ptr::eq(other, module))
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
 fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
+    held_operand(operand).map(|(ty, value, _)| (ty, value))
+}
+
+/// The declared type and the value of an operand that [`with_type`] made, and
+/// the module whose test wrote it.
+fn held_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue, Option<usize>)> {
     let ConstantValue::List(parts) = operand else {
         return None;
     };
     let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
         return None;
     };
-    let [value] = held.as_slice() else {
-        return None;
-    };
-    Some((ty, value))
+    match held.as_slice() {
+        [value] => Some((ty, value, None)),
+        [value, ConstantValue::Int(module)] => Some((ty, value, usize::try_from(*module).ok())),
+        _ => None,
+    }
 }
 
 /// `read`, an operation that core's operators do not take. A candidate that a
@@ -4402,7 +4446,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let value = match equated_as_written(left, right, scope)? {
+    let value = match equated_as_written((left, None), (right, None), scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4419,16 +4463,19 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// An operand of `==`, and the type that its place expects where it has one.
+pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |used| {
+    let read = |(used, expected): Expecting| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
+        Some((node, value(node, expected, scope).ok()?))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -4443,8 +4490,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;
