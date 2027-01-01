@@ -1673,6 +1673,28 @@ fn a_rejected_call_leaves_an_unknown_and_no_hole() {
     assert_eq!(wrong.ty, hgl_analyser::Type::Unknown);
 }
 
+/// ERR-9, GEN-10: a call with a type pack and a rejected argument is not read
+/// again, so nothing in its type is still to be inferred.
+#[test]
+fn a_rejected_call_with_a_pack_leaves_no_hole() {
+    let checked = module(concat!(
+        "const fn held<T, ...Ts>(items: tuple<...Ts>) -> list<T> => []\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = held((missing, 1))\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert!(!checked.findings.is_empty(), "the operand has no name");
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let hole = |part: &hgl_analyser::Type| *part == hgl_analyser::Type::Hole;
+    assert!(!wrong.ty.any_part(&hole, &|_| false), "{:?}", wrong.ty);
+}
+
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.
 #[test]
 fn a_capture_reads_the_bound_result_of_a_generic_call() {

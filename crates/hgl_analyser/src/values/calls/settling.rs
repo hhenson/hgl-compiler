@@ -431,6 +431,9 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        if self.results.diagnostics.len() != before {
+            call.ty = rejected(std::mem::replace(&mut call.ty, Type::Unknown));
+        }
         *generics = resolved;
         *type_packs = packs;
         contextual.clear();

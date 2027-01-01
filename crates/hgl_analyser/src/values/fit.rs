@@ -6,7 +6,7 @@
 //! Part of the typing pass ([`super`]).
 
 use crate::declared::{MemberTypes, parents_above};
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
@@ -2867,6 +2867,23 @@ pub(super) fn uninferred(generic: &GenericParameter) -> Argument {
         GenericKind::Pack { .. } => Type::Unknown,
         _ => Type::Hole,
     })
+}
+
+/// `ty` of a call that was reported: what it still left to infer is not
+/// inferred any more, so each hole in it is an unknown (ERR-9).
+pub(super) fn rejected(mut ty: Type) -> Type {
+    fn close(ty: &mut Type) {
+        if *ty == Type::Hole {
+            *ty = Type::Unknown;
+        }
+        for_each_part(ty, &mut |part| {
+            if let TypePart::Type(part) | TypePart::Key(part) = part {
+                close(part);
+            }
+        });
+    }
+    close(&mut ty);
+    ty
 }
 
 /// A type once generic arguments are put in place of the parameters

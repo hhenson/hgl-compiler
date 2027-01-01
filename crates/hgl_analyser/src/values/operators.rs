@@ -398,7 +398,13 @@ impl<'a> Typer<'a> {
         // FN-8, FN-18. Reflecting a callback against the written prefix
         // alone would bind its dependent pack as empty.
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
-            return (self.unselected(given, Form::Named), Type::Hole);
+            // ERR-9: a written operand that was rejected is what the call stands on.
+            let ty = if self.results.diagnostics.len() == request.reported {
+                Type::Hole
+            } else {
+                Type::Unknown
+            };
+            return (self.unselected(given, Form::Named), ty);
         }
         let failed_option = self.constants_given(&given, public);
         if !failed_option && self.results.diagnostics.len() == request.reported {
@@ -415,13 +421,16 @@ impl<'a> Typer<'a> {
         let faulty = failed_option || self.results.diagnostics.len() != request.reported;
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
-        let unknown = given.iter().any(|given| {
+        let mut untyped = given.iter().filter(|given| {
             !given.by_place
                 && !given.by_function
                 && open(given.ty())
                 && self.listed_value(&given.value).is_none()
                 && !self.forwarded_function(given)
         });
+        let unknown = untyped.clone().next().is_some();
+        // A call that only waits for its operands waits with them.
+        let waits = !faulty && unknown && untyped.all(|given| *given.ty() == Type::Hole);
         if self.modes.graph()
             && call.replay.is_none()
             && !faulty
@@ -441,7 +450,8 @@ impl<'a> Typer<'a> {
             return self.defer_operator_call(call, given);
         }
         if faulty || unknown {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            let ty = if waits { Type::Hole } else { Type::Unknown };
+            return (self.unselected(given, Form::Named), ty);
         }
         if list.spreads().next().is_some()
             && self.reject_expanded_slice_step(operator, public, &given)

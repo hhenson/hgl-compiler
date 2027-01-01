@@ -985,11 +985,18 @@ impl<'a> Typer<'a> {
             }
             return (read(self, template), false);
         }
+        let reported = self.results.diagnostics.len();
         let mark = by_function.then(|| self.mark());
         let mut value = read(self, template);
         if mark.is_some_and(|mark| !self.take_back(mark, false)) {
             value.kind = ExprKind::Unread;
-            value.ty = Type::Hole;
+            // The report of a spent reading limit is kept (EXPR-5), and then
+            // no candidate reads the callback again.
+            value.ty = if self.results.diagnostics.len() == reported {
+                Type::Hole
+            } else {
+                Type::Unknown
+            };
         }
         (value, by_function)
     }
@@ -2010,7 +2017,7 @@ fn may_be_null(value: &Expr) -> bool {
 
 /// GEN-2b, EXPR-5, EXPR-9: `value`'s analysed type with every part that
 /// comes solely from untyped integer literals (directly or inside an
-/// aggregate, block, or conditional) replaced by `Type::Unknown`. All else
+/// aggregate, block, or conditional) replaced by `Type::Hole`. All else
 /// is kept, so it still constrains callbacks normally (#3065): a string key,
 /// a typed variable, or the `T?` of an `if` with no `else` (CTRL-10).
 pub(in crate::values) fn non_literal_type(value: &Expr) -> Type {

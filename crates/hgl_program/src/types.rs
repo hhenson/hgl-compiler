@@ -449,8 +449,9 @@ pub enum Type {
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
-    /// reported of it. Every reader still takes the two the same way
-    /// ([`Type::is_untold`]).
+    /// reported of it. A reader that asks only whether a type is known uses
+    /// [`Type::is_untold`], which is true of both. Equality and `Debug` tell
+    /// them apart.
     Hole,
 }
 
