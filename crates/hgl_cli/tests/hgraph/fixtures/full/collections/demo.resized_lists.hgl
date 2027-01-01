@@ -390,4 +390,76 @@ test fixed_update_bounds {
     assert raises("value.size_mismatch") { eval resize([-1]) }
 }
 
-# eval-run: compiler, 16 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
+# TIME-7, TYPE-16, EXPR-9, MAP-1: a row that loses its last value is in
+# `removed` of the list it is a position of, also where each row has a
+# writer of its own (#4170).
+fn feed_row(step: i64) -> list<i64> {
+    when {
+        if step == 0 { return [10] }
+        return delta<list<i64>>(removed: {0,})
+    }
+}
+struct Cell { a: i64 }
+fn feed_cell(step: i64) -> Cell {
+    when {
+        if step == 0 { return Cell(a: 10) }
+        return delta<Cell>(removed: {"a",})
+    }
+}
+fn rows_lost<T, const N: i64>(rows: list<T, N>) -> str {
+    when modified(rows) { return format("{}", delta_value(rows).removed) }
+}
+fn all_rows_lost(rows: list<list<i64>>) -> str {
+    when modified(rows) { return format("{}", delta_value(rows).removed) }
+}
+fn written_rows(step: i64) -> str => rows_lost([feed_row(step), [99]])
+fn written_cells(step: i64) -> str => rows_lost([feed_cell(step), Cell(a: 99)])
+fn mapped_rows(steps: list<i64>) -> str => all_rows_lost(map(feed_row, steps))
+fn mapped_fixed(steps: list<i64, 2>) -> str => rows_lost(map(feed_row, steps))
+test a_row_with_its_own_writer_is_lost {
+    assert eval written_rows(step: [0, 1]) == ["{,}", "{0,}"]
+}
+test a_struct_with_its_own_writer_is_lost {
+    assert eval written_cells(step: [0, 1]) == ["{,}", "{0,}"]
+}
+test a_mapped_row_is_lost {
+    assert eval mapped_rows(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
+}
+test a_mapped_row_of_a_fixed_list_is_lost {
+    assert eval mapped_fixed(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
+}
+
+# TIME-7, END-5: a position with no part, removed and given back in one
+# evaluation, is as it was. Its reader sees no change (#4170).
+fn unit_row(step: i64) -> list<tuple<>, 1> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<tuple<>, 1>>(removed: {0,}) }
+        out = [()]
+    }
+}
+fn no_rows(step: i64) -> list<list<i64>, 1> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<list<i64>, 1>>(removed: {0,}) }
+        out = [[]]
+    }
+}
+fn empty_row(step: i64) -> list<Empty> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<Empty>>(removed: {0,}) }
+        out = [Empty()]
+    }
+}
+fn part_changed<T>(step: i64, part: T) -> bool {
+    when valid([]) && modified(step) { return modified(part) }
+}
+fn unit_changed(step: i64) -> bool => part_changed(step, unit_row(step)[0])
+fn rows_changed(step: i64) -> bool => part_changed(step, no_rows(step)[0])
+fn empty_part_changed(step: i64) -> bool => part_changed(step, empty_row(step)[0])
+test a_removed_empty_list_given_back { assert eval rows_changed(step: [0, 1]) == [true, false] }
+test a_removed_unit_given_back { assert eval unit_changed(step: [0, 1]) == [true, false] }
+test a_removed_fieldless_struct_given_back { assert eval empty_part_changed(step: [0, 1]) == [true, false] }
+
+# eval-run: compiler, 23 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)

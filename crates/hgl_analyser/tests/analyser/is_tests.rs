@@ -615,3 +615,144 @@ fn use_pack(shape: Shape) -> bool => inspect(shape)
         checked.report
     );
 }
+
+/// The structs of the #4170 cases.
+const SHAPES: &str = r#"module m
+abstract struct Shape { x: f64 }
+abstract struct Flat : Shape { area: f64 }
+struct Square : Flat { side: f64 }
+struct Held { shape: atomic<Shape> }
+"#;
+
+/// Checks `text` after [`SHAPES`] against its annotations.
+#[track_caller]
+fn shapes(text: &str) {
+    as_annotated("m.hgl", &format!("{SHAPES}{text}"));
+}
+
+/// TIME-7, TIME-9a.3, TYPE-11: an arrival in a window is a whole Shape,
+/// which a plain abstract input has not and an atomic one has (#4170).
+#[test]
+fn a_plain_abstract_input_is_no_arrival_of_a_window() {
+    shapes(
+        r#"fn plain(shape: Shape) -> rolling_window<Shape, 2> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return shape
+    }
+}
+fn assigned(shape: Shape) -> rolling_window<Shape, 2> {
+    inject out
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        out = shape
+    }
+}
+fn held(shape: atomic<Shape>) -> rolling_window<Shape, 2> {
+    when { return shape }
+}
+"#,
+    );
+}
+
+/// TIME-7, TIME-9a.3, TYPE-9: an atomic field or element of `out` takes a
+/// whole Shape, which a plain abstract input has not (#4170).
+#[test]
+fn a_plain_abstract_input_is_no_value_of_an_atomic_place() {
+    shapes(
+        r#"fn field(shape: Shape) -> Held {
+    inject out
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        out.shape = shape
+    }
+}
+fn element(shape: Shape) -> list<atomic<Shape>, 1> {
+    inject out
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        out[0] = shape
+    }
+}
+fn from_atomic(shape: atomic<Shape>) -> Held {
+    inject out
+    when { out.shape = shape }
+}
+fn plain_element(shape: Shape) -> list<Shape, 1> {
+    inject out
+    when { out[0] = shape }
+}
+"#,
+    );
+}
+
+/// TIME-9a.3, CTRL-12: no struct selects a case, a plain input's or any
+/// other (#4170).
+#[test]
+fn a_plain_abstract_input_selects_no_case() {
+    shapes(
+        r#"fn selected(shape: Shape) -> f64 {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        switch shape {
+            default: { return shape.x }
+        }
+    }
+}
+"#,
+    );
+}
+
+/// EXPR-34.8, EXPR-34.9: a null test makes the `let` that holds a cast a
+/// connection of S, whose own test proves a struct that inherits from S
+/// (#4170).
+#[test]
+fn a_present_cast_is_tested_for_a_further_struct() {
+    shapes(
+        r#"fn side(shape: Shape) -> f64 {
+    let flat = shape as Flat
+    if flat != null {
+        if flat is Square { return flat.side }
+        return flat.area
+    }
+    return shape.x
+}
+"#,
+    );
+}
+
+/// EXPR-34.9: so a cast of it is one of a plain connection (#4170).
+#[test]
+fn a_present_cast_is_cast_to_a_further_struct() {
+    shapes(
+        r#"fn side(shape: Shape) -> f64 {
+    let flat = shape as Flat
+    if flat != null {
+        let square = flat as Square
+        if square != null { return square.side }
+        return flat.area
+    }
+    return shape.x
+}
+"#,
+    );
+}
+
+/// EXPR-34.9: the null test of a `let` that holds a cast is an ordinary
+/// `bool`, also where a test before it proved the same (#4170).
+#[test]
+fn a_second_null_test_of_a_cast_is_an_ordinary_bool() {
+    shapes(
+        r#"fn flagged(const sure: bool, x: f64) -> f64 => x
+fn first(shape: Shape) -> f64 {
+    let square = shape as Square
+    return flagged(square != null, shape.x)
+}
+fn second(shape: Shape) -> f64 {
+    let square = shape as Square
+    if square != null { return flagged(square != null, square.side) }
+    return shape.x
+}
+"#,
+    );
+}
