@@ -1510,7 +1510,7 @@ impl<'a> Typer<'a> {
             }
             let mark = self.mark();
             let reported = self.results.diagnostics.len();
-            let value = self.read_source(argument.source(), Some(&ty));
+            let value = self.read_generic_argument(argument.source(), &ty);
             let place = format!("the parameter `{}`", public.generics[index].name);
             let value = self.fit_input(value, &ty, &place);
             if self.results.diagnostics.len() == reported {
@@ -1565,7 +1565,7 @@ impl<'a> Typer<'a> {
         };
         let ty = substitute_within(declared, bindings);
         (whole(&ty) && !names_parameter(&ty)).then(|| {
-            let value = self.read_source(node, Some(&ty));
+            let value = self.read_generic_argument(node, &ty);
             self.fit_input(value, &ty, &format!("the parameter `{}`", generic.name))
         })
     }
