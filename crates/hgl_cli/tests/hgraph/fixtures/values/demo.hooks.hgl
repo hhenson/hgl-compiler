@@ -30,7 +30,7 @@ test a_member_starts_and_stops_with_its_key {
 
 fn selected(on: bool, x: i64) -> i64 => if on { counted(x) } else { x }
 test a_branch_starts_and_stops_with_its_selection {
-    eval selected(on: [true, false, true], x: [1, 2, 3])
+    assert eval selected(on: [true, false, true], x: [1, 2, 3]) == [10, 2, 11]
 }
 
 fn opened(x: i64, const by: i64) -> i64 {
@@ -40,7 +40,7 @@ fn opened(x: i64, const by: i64) -> i64 {
 }
 fn opened_by(x: i64, const n: i64) -> i64 => opened(x, n)
 test a_start_can_fail {
-    eval opened_by(x: [1, 2], n: 4)
+    assert eval opened_by(x: [1, 2], n: 4) == [4, 5]
     assert raises("numeric.division_by_zero") { eval opened_by(x: [1, 2], n: 0) }
 }
 
@@ -52,8 +52,8 @@ fn closed(x: i64) -> i64 {
     }
 }
 test a_stop_reads_its_input_and_its_output {
-    eval closed(x: [])
-    eval closed(x: [0, 2])
+    assert eval closed(x: []) == []
+    assert eval closed(x: [0, 2]) == [0, 2]
     assert raises("numeric.division_by_zero") { eval closed(x: [2, 0]) }
 }
 
@@ -61,7 +61,7 @@ fn ignores(x: i64) -> i64 {
     let unused = opened(x, 0)
     return x
 }
-test a_hook_keeps_no_node { eval ignores(x: [1, 2]) }
+test a_hook_keeps_no_node { assert eval ignores(x: [1, 2]) == [1, 2] }
 
 # A line that reads no input is checked as the node starts, and another at each wake.
 fn bounded(x: i64, limit: i64, const least: i64) -> i64
@@ -72,11 +72,11 @@ fn bounded(x: i64, limit: i64, const least: i64) -> i64
 }
 fn bounded_by(x: i64, limit: i64, const n: i64) -> i64 => bounded(x, limit, n)
 test a_check_of_a_setting {
-    eval bounded_by(x: [1], limit: [5], n: 2)
+    assert eval bounded_by(x: [1], limit: [5], n: 2) == [3]
     assert raises("hooks.low") { eval bounded_by(x: [1], limit: [5], n: 0) }
 }
 test a_check_of_inputs {
-    eval bounded_by(x: [9, 1, _], limit: [_, 5, 0], n: 1)
+    assert eval bounded_by(x: [9, 1, _], limit: [_, 5, 0], n: 1) == [_, 2, _]
     assert raises("hooks.high") { eval bounded_by(x: [1, _, 2], limit: [5, 0, _], n: 1) }
 }
 
@@ -87,6 +87,8 @@ fn ticks(const n: i64) -> i64
 }
 fn ticks_by(const n: i64) -> i64 => ticks(n)
 test a_check_of_a_source {
-    eval ticks_by(n: 3)
+    assert eval ticks_by(n: 3) == [_, 3]
     assert raises("hooks.low") { eval ticks_by(n: 0) }
 }
+
+# eval-run: compiler, 8 tests: hooks and node checks, by one record for both targets

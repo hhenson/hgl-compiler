@@ -63,6 +63,6 @@ eval 91
 broke hooks.low
 passed
 test demo.hooks::uncaught
-eval 94
+eval 96
 broke hooks.high
-failed 94
+failed 96

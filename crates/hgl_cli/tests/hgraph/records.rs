@@ -266,15 +266,19 @@ fn split_departure_on_the_application_host() {
 /// Records `NAME.hgl` of the Rust driver's goldens, with `more` after it, on
 /// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
-    golden_in("", name, more, status)
+    let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
+    let [source, record] = ["hgl", "txt"].map(|kind| root.join(format!("{name}.{kind}")));
+    same_record_on_the_sdk(name, (&source, &record), more, status)
 }
 
-/// The same for a golden in `folder` of its own.
-fn golden_in(folder: &str, name: &str, more: &str, status: i32) -> String {
-    let root = workspace()
-        .join("crates/hgl_rust_driver/tests/goldens")
-        .join(folder);
-    let source = fs::read_to_string(root.join(format!("{name}.hgl"))).unwrap();
+/// The same for the program in the file `source` and the record in `expected`.
+fn same_record_on_the_sdk(
+    name: &str,
+    (source, expected): (&Path, &Path),
+    more: &str,
+    status: i32,
+) -> String {
+    let source = fs::read_to_string(source).unwrap();
     let directory = scratch(&format!("records_{name}"));
     let file = write(
         &directory,
@@ -287,7 +291,7 @@ fn golden_in(folder: &str, name: &str, more: &str, status: i32) -> String {
     assert_eq!(output.status.code(), Some(status), "{said}");
     assert_eq!(
         fs::read_to_string(record).unwrap(),
-        fs::read_to_string(root.join(format!("{name}.txt"))).unwrap()
+        fs::read_to_string(expected).unwrap()
     );
     said
 }
@@ -434,7 +438,10 @@ fn capabilities_on_the_sdk() {
 fn hooks_on_the_sdk() {
     if sdk_named() {
         let uncaught = "\ntest uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }\n";
-        let said = golden_in("hooks", "hooks", uncaught, 1);
+        let crates = workspace().join("crates");
+        let source = crates.join("hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl");
+        let record = crates.join("hgl_rust_driver/tests/goldens/hooks/hooks.txt");
+        let said = same_record_on_the_sdk("hooks", (&source, &record), uncaught, 1);
         assert!(said.contains("hooks.hgl:73"), "{said}");
     }
 }

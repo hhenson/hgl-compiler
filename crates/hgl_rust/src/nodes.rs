@@ -34,6 +34,7 @@ mod outcomes;
 mod parts;
 mod repr;
 mod sources;
+mod statements;
 mod texts;
 mod values;
 pub(crate) use checks::takes_its_call;
@@ -581,7 +582,7 @@ impl Writer<'_> {
             && self.publishes_entries().is_none()
             && self.edited().is_none();
         let mut bodies = handlers.iter().map(|handler| &handler.body.code);
-        whole && bodies.any(values::clears_whole)
+        whole && bodies.any(statements::clears_whole)
     }
 
     /// TIME-4. Only elide checks that the node already made, in the

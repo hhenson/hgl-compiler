@@ -2,7 +2,10 @@
 //! (`nodes::capabilities`, `nodes::checks`). The driver's `generated::hooks` compiles and
 //! runs a program of them.
 
-use crate::tests::module;
+use hgl_diagnostics::Diagnostics;
+
+use crate::tests::{lowering, module};
+use crate::transpile;
 
 /// The Rust function of `name` in `text`.
 fn function<'a>(text: &'a str, name: &str) -> &'a str {
@@ -125,5 +128,67 @@ fn spread(quote: Quote) -> i64
     assert_eq!(
         said,
         ["7: an `expect` check of an input of the type `Quote`"]
+    );
+}
+
+/// What the target does not write of each test of `files`, by the name of the test.
+fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    // Some of core's runs fail admission on purpose, so what lowering says is left.
+    let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
+    let tests = output.tests.into_iter();
+    tests
+        .map(|test| (test.name, test.blocked.map(|report| report.message)))
+        .collect()
+}
+
+/// TIME-5: each of core's cases that needs a hook is written whole, or names the next form
+/// that it needs. `core_cases_that_pass` of the driver runs those that are written.
+#[test]
+fn core_cases_with_hooks_are_written_or_name_what_is_left() {
+    macro_rules! core {
+        ($($name:literal),*) => {
+            [$(($name, include_str!(concat!(
+                "../../../../spec/hgl_core/tests/conformance/runtime/", $name
+            )))),*]
+        };
+    }
+    let found = blocked(&core![
+        "endpoint_hooks.hgl",
+        "failure_eval.hgl",
+        "run_lifecycle.hgl",
+        "scalar_endpoints.hgl",
+        "scalar_eval.hgl",
+        "scalar_transitions.hgl",
+        "unused_nodes.hgl"
+    ]);
+    let expected = [
+        ("branch_sink_keeps_the_charge", None),
+        ("branch_sink_keeps_the_other_branch_result", None),
+        ("direct_call_keeps_only_the_receipt", None),
+        ("map_keeps_the_child_with_a_sink", None),
+        ("null_sink_keeps_the_charge", None),
+        ("scalar_out_reads_the_staged_or_retained_value", None),
+        (
+            "stop_can_distinguish_input_and_output_publication_times",
+            Some("the hgl-rust target does not write the `last_modified` endpoint question yet"),
+        ),
+        ("stop_reads_the_final_input_of_an_outputless_node", None),
+        ("unused_charge_is_wired_out", None),
+        ("unused_conditional_is_wired_out", None),
+    ];
+    let made = expected.map(|(name, _)| {
+        let case = found.iter().find(|(test, _)| test == name);
+        (name, case.expect(name).1.as_deref())
+    });
+    assert_eq!(made, expected);
+}
+
+/// FN-20, #1216: the example of a node with checks is written whole.
+#[test]
+fn the_desk_cap_example_is_written() {
+    let source = include_str!("../../../../examples/order-validation/desk_cap.hgl");
+    assert_eq!(
+        blocked(&[("desk_cap.hgl", source)]),
+        [("a_desk_caps_each_order".to_owned(), None)]
     );
 }
