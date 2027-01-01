@@ -295,7 +295,7 @@ impl Writer<'_> {
                 // TIME-10, IDX-6: whichever entry the key has. A tick of another entry
                 // wakes no reader of this one.
                 Selector::Followed {
-                    by: Follow::Key,
+                    by: Follow::Key(_),
                     key,
                     ..
                 } if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) => {
@@ -306,7 +306,7 @@ impl Writer<'_> {
                 // TYPE-9, TIME-1: a connection for each part of the entry, which ticks
                 // as that part does.
                 Selector::Followed {
-                    by: Follow::Key,
+                    by: Follow::Key(_),
                     key,
                     ..
                 } if let Some(value) = Entries::held(self.lowered.program, parent) => {

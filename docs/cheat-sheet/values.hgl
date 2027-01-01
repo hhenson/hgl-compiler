@@ -488,7 +488,7 @@ test optional_quotes_in_a_list {
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 # GEN-21c, GEN-21g
-fn rebid(quote: Quote?, price: i64) -> Quote? {
+fn rebid(price: i64, quote: Quote?) -> Quote? {
     var next = quote
     next.bid = price
     return next
@@ -1009,6 +1009,25 @@ fn resting(book: dict<Level, i64>) -> i64 {
     when { return at_ten(book) }
 }
 
+# GEN-21a, GEN-21e. One whole level is the key, in a read and in a write.
+struct Queue {
+    lots: i64
+    orders: i64
+}
+fn lots_resting(resting: dict<Level, i64>, level: atomic<Level>) -> i64 => resting[level]
+fn lots_and_orders(depth: dict<Level, Queue>, level: atomic<Level>, lots: i64) -> i64 {
+    var next = depth
+    next[level].lots = lots
+    return next[level].lots + next[level].orders
+}
+
+test a_whole_struct_as_the_key {
+    let low = Level(side: Side.buy, price: 10)
+    let high = Level(side: Side.buy, price: 11)
+    assert eval lots_resting(resting: [{low: 7, high: 8}], level: [low, high]) == [7, 8]
+    assert eval lots_and_orders(depth: [{low: Queue(lots: 7, orders: 2)}], level: [low], lots: [9]) == [11]
+}
+
 abstract struct Asset { symbol: str }
 struct ListedAsset : Asset {}
 struct PricedAsset : Asset { price: f64 }
@@ -1426,6 +1445,9 @@ test collections_in_value_code {
     var next = book
     remove(next, "a")
     assert next == {"b": 2}
+    var lots = {1: "a", 2: "b"}
+    remove(lots, len(lots))
+    assert lots == {1: "a"}
 }
 
 const fn nullable_sum(a: i64?, b: i64?) -> i64? {
