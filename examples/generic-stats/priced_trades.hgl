@@ -228,3 +228,29 @@ fn quoted_spread<T>(const input: T, const tight: bool) -> f64 {
     return book.ask.price - book.bid.price
 }
 fn opening_spread() -> f64 => quoted_spread(1, false)
+
+# GEN-1c, GEN-7, CTRL-10. The late trade is of any kind, so the hedge can be too.
+struct TradeSet<T> {
+    opening: T
+    hedge: T
+    late: T
+}
+const fn late_trade() -> Trade => ForwardTrade(book: "metals", quantity: 3, months: 6)
+fn hedge_size<T>(const input: T, const deferred: bool) -> i64 {
+    let price = Money(currency: "GBP", minor: 150)
+    let late = if quoting(input) { late_trade() }
+    let trades = TradeSet(
+        opening: SpotTrade(book: "metals", quantity: 10, price: price),
+        hedge: {
+            let lots = -10
+            if deferred {
+                ForwardTrade(book: "metals", quantity: lots, months: 3)
+            } else {
+                SpotTrade(book: "metals", quantity: lots, price: price)
+            }
+        },
+        late: late,
+    )
+    return trades.hedge.quantity
+}
+fn forward_hedge() -> i64 => hedge_size(1, true)

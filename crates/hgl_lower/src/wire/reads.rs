@@ -281,8 +281,8 @@ pub fn property(value: &Expr) -> Option<&Expr> {
 }
 
 /// True where a connection of `ty` is compared by one reader: a nullable with
-/// null, and, where it has `another` connection beside it, one of a scalar or
-/// a tuple (OPS-2).
+/// null, and, where it has `another` connection beside it, one of a scalar, a
+/// tuple or a struct (OPS-2).
 fn compared(ty: &Type, another: bool) -> bool {
     // ERR-12, TYPE-9: a null test can inspect the held optional of an
     // atomic connection without expanding its payload into children.
@@ -293,7 +293,12 @@ fn compared(ty: &Type, another: bool) -> bool {
         return false;
     };
     match **payload {
-        Type::Scalar(_) | Type::Tuple(_) => true,
+        Type::Scalar(_)
+        | Type::Tuple(_)
+        | Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => true,
         Type::Error
         | Type::Result { .. }
         | Type::Named { .. }

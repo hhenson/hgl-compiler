@@ -900,7 +900,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar, tuple or struct connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -915,7 +915,7 @@ hgraph: partial
   Boolean on each publication of either. Of two `Quote?` it publishes nothing
   while either is valid but not `all_valid`. A published null is `all_valid`
   (TIME-9). It is compared as null, and so is one that is not valid, as before
-  its first publication (FN-11, #1605).
+  its first publication (FN-11, #1605, #5189). Test: `demo.nullable_children.hgl`.
 - A graph's comparison of a `Quote?` with null publishes on each publication,
   of a quote with only some fields valid too (ERR-12, #1605). Test:
   `demo.nullable_children.hgl`.
