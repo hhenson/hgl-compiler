@@ -456,17 +456,23 @@ impl Diagnostics {
     pub fn remove(&mut self, index: usize) -> Diagnostic {
         let removed = self.items.remove(index);
         self.forget(&removed, index);
-        // Each report after it has moved one place to the left. They are
-        // taken in order, so the places of one key keep ascending.
+        // Each report after it has moved one place to the left. The places of
+        // one key move together, at the last report of that key, so each place
+        // is visited once however many reports share a key.
         for (now, item) in self.items.iter().enumerate().skip(index) {
-            #[cfg(test)]
-            {
-                self.visited += 1;
-            }
             let key = (item.primary, item.code.clone());
             let alike = self.said.get_mut(&key).expect("each report is indexed");
-            let at = alike.binary_search(&(now + 1)).expect("at its old place");
-            alike[at] = now;
+            if alike.last() != Some(&(now + 1)) {
+                continue;
+            }
+            let later = alike.iter_mut().rev().take_while(|place| **place > index);
+            for place in later {
+                #[cfg(test)]
+                {
+                    self.visited += 1;
+                }
+                *place -= 1;
+            }
         }
         removed
     }
@@ -737,6 +743,36 @@ mod tests {
         diagnostics.extend((0..COUNT).map(report));
         diagnostics.remove(COUNT - 11);
         assert_eq!(diagnostics.visited, 10);
+    }
+
+    /// ERR-9: reports of one place and code move together when an earlier one
+    /// is taken out, and each is visited once. Those of another place among
+    /// them move too.
+    #[test]
+    fn reports_of_one_place_move_once_when_the_first_is_taken_out() {
+        const COUNT: usize = 100;
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abc").unwrap();
+        // Each third report is at the other place.
+        let report = |index: usize| {
+            let start = u32::from(index % 3 == 2);
+            sample(file, start, Severity::Error).with_note(index.to_string())
+        };
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.extend((0..COUNT).map(report));
+        assert_eq!(diagnostics.remove(0), report(0));
+        assert_eq!(diagnostics.visited, COUNT - 1);
+        // The next is between others of its key, and only those after it move.
+        assert_eq!(diagnostics.remove(49), report(50));
+        assert_eq!(diagnostics.visited, COUNT - 1 + COUNT - 51);
+        let mut places: Vec<usize> = diagnostics.said.values().flatten().copied().collect();
+        places.sort_unstable();
+        assert!(places.into_iter().eq(0..COUNT - 2));
+        for (index, item) in diagnostics.as_slice().iter().enumerate() {
+            let alike = &diagnostics.said[&(item.primary, item.code.clone())];
+            assert!(alike.is_sorted(), "{alike:?}");
+            assert!(alike.contains(&index), "{index}: {alike:?}");
+        }
     }
 
     /// ERR-9, UNIT-14: the callers that merge the reports of several
