@@ -257,14 +257,69 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
 }
 
 /// FN-14, CTRL-7: a branch in a function given to `map` or `reduce` takes a `let` of the
-/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph.
+/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph. Here
+/// the two cases with an ordinary `let` in the graph are not run: see the test after this.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_branch_takes_a_captured_let() {
     let source =
         include_str!("../../../../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
     let directory = scratch();
-    record(directory.path(), &[("review.branch_lets.hgl", source)]);
+    let (status, record) = ran(directory.path(), &[("review.branch_lets.hgl", source)]);
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::from(EXIT_FAILED))
+    );
+    let reduced = "test review.branch_lets::a_reduced_branch\n";
+    let (_, reduced) = record.split_once(reduced).expect(&record);
+    let reduced = reduced.split("test ").next().unwrap();
+    assert!(reduced.ends_with("\npassed\n"), "{record}");
+}
+
+/// EXPR-3. The target does not write a `let` of an ordinary value in a graph yet (#5310),
+/// which two of the three cases have. The change that writes it takes them off here.
+#[test]
+fn an_ordinary_let_in_a_graph_is_refused() {
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+        .join("../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    let refused = unwritten(&file).unwrap_or_else(|text| panic!("{text}"));
+    let names: Vec<_> = refused.iter().map(|(test, _)| test.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "review.branch_lets::a_mapped_branch",
+            "review.branch_lets::a_mapped_switch"
+        ]
+    );
+    for (_, reason) in &refused {
+        assert!(
+            reason.contains("an ordinary statement in a graph"),
+            "{reason}"
+        );
+    }
+}
+
+/// The tests of the pricing example that its README says run on both targets.
+const PRICED: [&str; 5] = [
+    "one_skew_moves_every_instrument",
+    "an_instrument_without_a_skew_keeps_its_mid",
+    "each_request_has_the_next_number",
+    "a_zero_price_gives_no_count",
+    "the_opening_price_follows_its_venue",
+];
+
+/// The pricing example checks, and the target writes those tests. This needs no Cargo, so it
+/// runs with a change that breaks the example (#5400).
+#[test]
+fn the_pricing_example_is_written_as_its_readme_says() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
+    let cases = executable_cases(&example.join("pricing.hgl"));
+    let cases = cases.unwrap_or_else(|text| panic!("{text}"));
+    // Other tests of the file may still wait for this target.
+    for name in PRICED {
+        let case = cases.get(&format!("examples.pricing::{name}"));
+        assert_eq!(case, Some(&None), "{name}");
+    }
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
@@ -278,13 +333,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
     let directory = scratch();
     // Other tests of the file may still wait for this target.
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
-    for name in [
-        "one_skew_moves_every_instrument",
-        "an_instrument_without_a_skew_keeps_its_mid",
-        "each_request_has_the_next_number",
-        "a_zero_price_gives_no_count",
-        "the_opening_price_follows_its_venue",
-    ] {
+    for name in PRICED {
         let test = format!("test examples.pricing::{name}\n");
         let (_, ours) = record.split_once(&test).unwrap();
         let ours = ours.split("test ").next().unwrap();
