@@ -50,6 +50,10 @@ struct Asked<'a> {
     surviving: Option<&'a Surviving>,
     /// For the modules alone, where to put what their tests need.
     needed: Option<&'a RefCell<cycles::Needed>>,
+    /// Whether an application is read with the modules' tests only to compare
+    /// their store keys ([`Apart::keys_of_tests`]). Such a reading is never
+    /// read apart: it would ask for itself again.
+    for_keys: bool,
 }
 
 impl From<View> for Asked<'_> {
@@ -59,6 +63,7 @@ impl From<View> for Asked<'_> {
             reports: None,
             surviving: None,
             needed: None,
+            for_keys: false,
         }
     }
 }
@@ -576,8 +581,9 @@ fn analyse_store(
     // module's constant is read once, in the ordinary view. A production
     // build judges them too (TST-1).
     let module_tests = ModuleTests::of(&program);
-    let alone = (module_tests.as_ref())
-        .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
+    let alone = !asked.for_keys
+        && (module_tests.as_ref())
+            .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -589,7 +595,7 @@ fn analyse_store(
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
-    if separate || alone {
+    if !asked.for_keys && (separate || alone) {
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
@@ -597,12 +603,12 @@ fn analyse_store(
         diagnostics.truncate(before_bodies);
         let apart = Apart {
             unbound,
-            analyse: &|single, needed, local| {
-                let asked = Asked {
-                    reports: None,
-                    needed,
-                    ..asked
-                };
+            asked: Asked {
+                reports: None,
+                needed: None,
+                ..asked
+            },
+            analyse: &|single, asked, local| {
                 let store = Arc::new(single);
                 analyse_store(&store, omitted, rejection_owners, core, local, asked)
             },
@@ -622,18 +628,16 @@ fn analyse_store(
     (program, keys)
 }
 
-/// Analyses the program of a store, with the place for what its tests need.
-type Analyse<'a> = dyn Fn(
-        body::BodyStore,
-        Option<&RefCell<cycles::Needed>>,
-        &mut Diagnostics,
-    ) -> (Program, ProgramKeys)
-    + 'a;
+/// Analyses the program of a store, for what is asked of it.
+type Analyse<'a> =
+    dyn Fn(body::BodyStore, Asked<'_>, &mut Diagnostics) -> (Program, ProgramKeys) + 'a;
 
 /// UNIT-14: the readings of a program for each of its applications, and for
 /// its modules alone.
 struct Apart<'a> {
     unbound: &'a body::BodyStore,
+    /// What is asked of each reading.
+    asked: Asked<'a>,
     analyse: &'a Analyse<'a>,
 }
 
@@ -663,7 +667,7 @@ impl Apart<'_> {
                 }
             }
             let mut local = Diagnostics::new();
-            let (typed, its_keys) = (self.analyse)(single, None, &mut local);
+            let (typed, its_keys) = (self.analyse)(single, self.asked, &mut local);
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
@@ -711,7 +715,11 @@ impl Apart<'_> {
         for ((_, read), &(header, _)) in others.iter_mut().zip(&applications[read_with_them..]) {
             let mut single = self.unbound.clone();
             single.keep_application(Some(header));
-            let (_, its_keys) = (self.analyse)(single, None, &mut Diagnostics::new());
+            let asked = Asked {
+                for_keys: true,
+                ..self.asked
+            };
+            let (_, its_keys) = (self.analyse)(single, asked, &mut Diagnostics::new());
             for (_, together) in its_keys {
                 together.check_tests(&is_test, diagnostics);
                 *read = together;
@@ -737,7 +745,11 @@ impl Apart<'_> {
         loop {
             let mut local = Diagnostics::new();
             let needed = RefCell::default();
-            let (mut typed, keys) = (self.analyse)(modules.clone(), Some(&needed), &mut local);
+            let asked = Asked {
+                needed: Some(&needed),
+                ..self.asked
+            };
+            let (mut typed, keys) = (self.analyse)(modules.clone(), asked, &mut local);
             let needed = needed.into_inner();
             let errors = || {
                 let all = local.as_slice().iter();
