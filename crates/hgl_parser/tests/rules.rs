@@ -803,7 +803,7 @@ fn a_return_value_can_start_with_a_contextual_switch_name() {
 /// would begin. Every byte of the other reading keeps its place.
 #[test]
 fn the_other_reading_of_a_return_before_a_label_is_kept() {
-    use hgl_parser::{HasSpan, with_returns_ended};
+    use hgl_parser::{HasSpan, with_return_ended};
 
     let other = |text: &str| {
         let parsed = run(Entry::Statements, text);
@@ -815,9 +815,9 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
             Some((node.first_child()?.span(), label))
         });
         found.map(|(name, label)| {
-            let ended = with_returns_ended(&root, &[&comparisons], &[name]);
+            let ended = with_return_ended(&root, &[&comparisons], name);
             assert_eq!(ended.text().to_string(), text);
-            (label.text, hgl_parser::outline(&ended))
+            (label, hgl_parser::outline(&ended))
         })
     };
     for (text, label, same) in [
@@ -850,45 +850,47 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
     }
 }
 
-/// CTRL-6: several `return`s can end before their names in one tree: two that
-/// follow one another, and one in a `switch` inside an arm of another, or
-/// inside the label that the other's name begins.
+/// CTRL-6: one `return` ends before its name, and another stays as it is: one
+/// that follows it, one in an arm of its `switch`, and one in the label that
+/// its name begins.
 #[test]
-fn several_returns_end_before_their_names() {
-    use hgl_parser::{HasSpan, with_returns_ended};
+fn one_return_of_two_ends_before_its_name() {
+    use hgl_parser::{HasSpan, with_return_ended};
 
-    for (text, same) in [
+    for (text, first, second) in [
         (
             "switch x { case 1: return case case -1: return case default: return 0 }",
-            "switch x { case 1: return\ncase case -1: return\ncase default: return 0 }",
+            "switch x { case 1: return\ncase case -1: return case default: return 0 }",
+            "switch x { case 1: return case case -1: return\ncase default: return 0 }",
         ),
         (
-            "switch x { case 1: switch y { case 2: return case default: {} } return case default: return 0 }",
-            "switch x { case 1: switch y { case 2: return\ncase default: {} } return\ncase default: return 0 }",
+            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn case default: return 0 }",
+            "switch x { case 1: switch y { case 2: return\ncase default: {} }\nreturn case default: return 0 }",
+            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn\ncase default: return 0 }",
         ),
         (
             "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
-            "switch x { case 1: return\ncase case -(fn(y: i64) -> i64 { switch y { case 2: return\ncase default: return 0 } })(1): return 5 default: return 0 }",
+            "switch x { case 1: return\ncase case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
+            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return\ncase default: return 0 } })(1): return 5 default: return 0 }",
         ),
     ] {
-        // Two statements on one line are no matter here.
-        let text = text.replace("} return", "}\nreturn");
-        let same = same.replace("} return", "}\nreturn");
-        let parsed = run(Entry::Statements, &text);
+        let parsed = run(Entry::Statements, text);
         assert_eq!(parsed.findings, [], "{text}");
         let kept = &parsed.comparisons;
         let found = parsed.tree.descendants().filter_map(|node| {
-            let label = kept.label_after(&node)?;
-            assert_eq!(label.within, parsed.tree.first_child()?.span());
+            kept.label_after(&node)?;
             Some(node.first_child()?.span())
         });
-        let names: Vec<_> = found.collect();
+        let mut names: Vec<_> = found.collect();
+        names.sort_unstable();
         assert_eq!(names.len(), 2, "{text}");
-        let ended = with_returns_ended(&parsed.tree, &[kept], &names);
-        assert_eq!(ended.text().to_string(), text);
-        let same = statements(&same);
-        let outline = hgl_parser::outline(&ended);
-        assert!(outline.contains(&same), "{outline}\n{same}");
+        for (name, same) in names.into_iter().zip([first, second]) {
+            let ended = with_return_ended(&parsed.tree, &[kept], name);
+            assert_eq!(ended.text().to_string(), text);
+            let same = statements(same);
+            let outline = hgl_parser::outline(&ended);
+            assert!(outline.contains(&same), "{outline}\n{same}");
+        }
     }
 }
 
@@ -897,7 +899,7 @@ fn several_returns_end_before_their_names() {
 #[test]
 fn a_label_too_deep_for_the_tree_is_no_other_reading() {
     use common::run_within;
-    use hgl_parser::{HasSpan, Limits, SyntaxNode, with_returns_ended};
+    use hgl_parser::{HasSpan, Limits, SyntaxNode, with_return_ended};
 
     fn depth(node: &SyntaxNode) -> usize {
         1 + node
@@ -916,7 +918,7 @@ fn a_label_too_deep_for_the_tree_is_no_other_reading() {
     };
     let parsed = run(Entry::Statements, text);
     let kept = name(&parsed).expect("another reading");
-    let ended = with_returns_ended(&parsed.tree, &[&parsed.comparisons], &[kept]);
+    let ended = with_return_ended(&parsed.tree, &[&parsed.comparisons], kept);
     let needed = depth(&ended);
     assert!(needed > depth(&parsed.tree));
     for (tree_depth, expected) in [(needed, Some(kept)), (needed - 1, None)] {

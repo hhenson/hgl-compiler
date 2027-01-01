@@ -114,7 +114,7 @@ The language is exactly GEN-14; only the stage that applies it differs.
 `return case default:` returns `case` and begins the default (CTRL-6). The
 parser takes that reading. It also keeps the label `case default:`, which
 `case` would begin had the `return` no value, beside the readings of GEN-14
-(`Parse::comparisons`). `with_returns_ended` puts that label in the tree
+(`Parse::comparisons`). `with_return_ended` puts that label in the tree
 without parsing again. The analyser asks for it to warn. The label can nest
 deeper than the one it replaces, as `case(2)` is a call in `case case(2):`.
 It is kept only where the tree with it is within `Limits::tree_depth`.

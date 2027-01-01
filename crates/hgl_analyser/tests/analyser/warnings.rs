@@ -1301,6 +1301,41 @@ fn the_other_reading_is_judged_as_a_whole() {
     );
 }
 
+/// CTRL-6, GEN-7: the other reading of a generic node is judged in the instances
+/// that other bodies make of it. `case - 1` is 6, which only one of them repeats.
+#[test]
+fn the_other_reading_is_judged_in_each_instance() {
+    let node = |expected: &str| {
+        format!(
+            "fn labelled<const K: i64>(x: i64) -> i64 {{\n    when {{\n        \
+             switch x {{ case K: return 5 case 1: return case case -1: return 4 default: return 0 }}\
+             {expected}\n    }}\n}}\n"
+        )
+    };
+    labels(&format!(
+        "{}fn wired(x: i64) -> i64 => labelled<5>(x)\n",
+        node(" #! warning/switch.return_value CTRL-6")
+    ));
+    labels(&format!(
+        "{}fn wired(x: i64) -> i64 => labelled<6>(x)\n",
+        node("")
+    ));
+}
+
+/// CTRL-6, TST-1: a `return` in a node of a test, beside one that it leaves as
+/// it is.
+#[test]
+fn a_return_in_a_node_of_a_test_is_warned_of() {
+    labels(&format!(
+        "test named {{\n{}    assert eval chosen([1]) == [7]\n}}\n{}",
+        hook(
+            "switch x { case 1: return case default: return 0 } #! warning/switch.return_value CTRL-6"
+        ),
+        hook("switch x { case 3: return 5 case 1: return case default: return 0 }")
+            .replace("chosen", "other")
+    ));
+}
+
 /// ERR-9: a program with an error is accepted in neither reading, and only
 /// its error is reported.
 #[test]

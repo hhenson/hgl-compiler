@@ -47,6 +47,9 @@ struct Asked<'a> {
     /// For a rejection case, the surviving source beside it: a body that the
     /// case cannot change is left unread ([`Surviving::left_out`]).
     surviving: Option<&'a Surviving>,
+    /// Beside `surviving`: a place in the one function or test whose body is
+    /// not what it is there (CTRL-6).
+    replaced: Option<Location>,
 }
 
 impl From<View> for Asked<'_> {
@@ -55,6 +58,7 @@ impl From<View> for Asked<'_> {
             view,
             reports: None,
             surviving: None,
+            replaced: None,
         }
     }
 }
@@ -162,7 +166,7 @@ impl RejectionChecks<'_> {
     /// what its item does. The warnings that come with the errors are not all
     /// there. Gives whether the case was read whole in the end.
     pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) -> bool {
-        self.errors_in(diagnostics, |asked, found| {
+        self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
             self.check_in(asked, owner, found)
         })
     }
@@ -171,7 +175,7 @@ impl RejectionChecks<'_> {
     /// (TST-18), as [`RejectionChecks::check_errors`] gives an item's. `files`
     /// are the surviving source with that file put back.
     pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {
-        self.errors_in(diagnostics, |asked, found| {
+        self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
             let (program, checks) = analyse_in(files, found, asked);
             (program, checks.surviving.into_keys())
         })
@@ -179,25 +183,27 @@ impl RejectionChecks<'_> {
 
     /// Runs the check of a case with the bodies it cannot change left unread,
     /// and once more with all of them where a store key it uses may have
-    /// another type in one of those (TIME-12). Gives whether all were read.
+    /// another type in one of those (TIME-12). `whole` asks for that second
+    /// check. Gives whether all were read.
     fn errors_in(
         &self,
+        whole: Asked<'_>,
         diagnostics: &mut Diagnostics,
         check: impl Fn(Asked<'_>, &mut Diagnostics) -> (Program, ProgramKeys),
     ) -> bool {
         let asked = Asked {
             surviving: Some(&self.surviving),
-            ..View::TestErrors.into()
+            ..whole
         };
         let mut found = diagnostics.clone();
         let (program, keys) = check(asked, &mut found);
         let mut views = std::iter::once(&program).chain(&program.application_views);
-        let whole = views.all(|view| view.left_out.is_empty());
-        if whole || self.surviving.agrees(&keys) {
+        let all_read = views.all(|view| view.left_out.is_empty());
+        if all_read || self.surviving.agrees(&keys) {
             *diagnostics = found;
-            return whole;
+            return all_read;
         }
-        check(View::TestErrors.into(), diagnostics);
+        check(whole, diagnostics);
         true
     }
 
@@ -240,8 +246,9 @@ impl RejectionChecks<'_> {
 
 /// CTRL-6: `return case default:` takes the value, and is warned of where the
 /// program would be accepted too with the `return` ended before the name.
-/// [`return_labels::warn`] chooses which to end, and asks for the errors of
-/// that whole program. One that has none is analysed once.
+/// Each is judged alone, by the errors of that whole program. Its function is
+/// then to the rest what the item of a rejection case is, so the bodies it
+/// cannot change are left unread ([`RejectionChecks::errors_in`]).
 fn warn_return_labels(
     files: &[ParsedFile],
     program: &Program,
@@ -257,18 +264,24 @@ fn warn_return_labels(
         View::Production => View::Production,
         View::Tests | View::TestErrors => View::TestErrors,
     };
-    return_labels::warn(program, diagnostics, |ended| {
-        let store = checks.store.with_returns_ended(files, ended);
+    return_labels::warn(program, diagnostics, |name| {
+        let store = Arc::new(checks.store.with_return_ended(files, name));
+        let asked = Asked {
+            replaced: Some(name),
+            ..errors_only.into()
+        };
         let mut found = Diagnostics::new();
-        analyse_store(
-            &Arc::new(store),
-            &checks.omitted,
-            &checks.rejection_owners,
-            checks.core,
-            &mut found,
-            errors_only.into(),
-        );
-        found
+        checks.errors_in(asked, &mut found, |asked, found| {
+            analyse_store(
+                &store,
+                &checks.omitted,
+                &checks.rejection_owners,
+                checks.core,
+                found,
+                asked,
+            )
+        });
+        !found.has_errors()
     });
 }
 
@@ -563,7 +576,7 @@ fn analyse_store(
     let store = &selected;
     prepare_signatures(&mut program, diagnostics, tests);
     if let Some(surviving) = asked.surviving {
-        program.left_out = surviving.left_out(&program);
+        program.left_out = surviving.left_out(&program, asked.replaced);
     }
     values::check_candidate_contracts(&program, diagnostics);
     if view != View::TestErrors {

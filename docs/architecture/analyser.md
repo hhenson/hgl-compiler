@@ -1249,19 +1249,16 @@ for a statement with no effect (ERR-10) is given once the program is typed
 the other reading, a bare `return` and the label `case default:`, and the
 builder lists each such `return` in its owner (`label_returns`). Where an
 accepted program has one, `return_labels` has the builder make the store in
-which the `return`s end before the name, and has the passes read it. Only the
-files that hold one are built again.
-
-The warning is about each `return` alone, with the others as they stand. One
-analysis can still serve many: where it has no error, none of them has one
-alone, unless ending one takes away what another conflicts with: a label of its
-`switch`, or a use elsewhere in the program (TIME-12). So of any two `return`s
-of the program, each is judged without the other at least once, which takes two
-analyses for each binary digit of their number. Where several have an
-error together, two of them can conflict only with one another, so they are
-judged again in halves. Only an error of the reading itself, of its label or its
-bare `return`, rejects one at once. An accepted reading is warned of
+which that `return` ends before the name, and has the passes read it. Only the
+file that holds it is built again. An accepted reading is warned of
 (`switch.return_value`).
+
+Each `return` is judged alone, with the others as they stand. Several ended
+together would show nothing of each: what one of them conflicts with can go away
+with any of the others. Its function is to the rest of the program what the item
+of a rejection case is (TST-13). So the bodies that it neither reaches nor
+changes are left unread, and all are read where a store key may have another
+type (TIME-12, `rejection_cases`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

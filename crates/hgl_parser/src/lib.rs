@@ -51,7 +51,7 @@
 //!
 //! It keeps one more second reading, for a warning. `return case default:`
 //! returns `case` (CTRL-6), and [`Parse::comparisons`] has the label that
-//! `case` begins where the `return` has no value ([`with_returns_ended`]).
+//! `case` begins where the `return` has no value ([`with_return_ended`]).
 //!
 //! In brackets, `xs[a::b]` is an element named through an import alias or
 //! a slice (EXPR-35). The parser decides, since an alias stands at the
@@ -83,7 +83,7 @@ use hgl_source::{FileId, SourceMap};
 pub use grammar::allows_last_comma;
 pub use grammar::expressions::binary_tier;
 pub use kind::SyntaxKind;
-pub use return_labels::{LabelAfter, with_returns_ended};
+pub use return_labels::with_return_ended;
 pub use tree::{
     HasSpan, HglLanguage, Parse, SyntaxElement, SyntaxNode, SyntaxToken, dump, outline,
 };

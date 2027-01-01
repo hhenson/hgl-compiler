@@ -1,38 +1,34 @@
-//! CTRL-6: the store of a program in which some `return`s before a label end
+//! CTRL-6: the store of a program in which a `return` before a label ends
 //! before the name `case`. The parser kept the label that the name then begins
-//! (`hgl_parser::with_returns_ended`). Only files that hold one are built again.
+//! (`hgl_parser::with_return_ended`). Only the file that holds it is built
+//! again.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
-use hgl_parser::{Comparisons, HasSpan, SyntaxNode, with_returns_ended};
-use hgl_source::{FileId, Span};
+use hgl_parser::{Comparisons, HasSpan, SyntaxNode, with_return_ended};
+use hgl_source::Span;
 use rowan::{NodeOrToken, TextRange};
 
 use super::{BodyStore, Builder};
 use crate::ParsedFile;
 
 impl BodyStore {
-    /// This store with each `return` that takes a name of `ended` ended before
+    /// This store with the `return` that takes the name at `name` ended before
     /// it. `files` are what the store was built from, in any order.
     ///
     /// Owners keep their IDs, and every byte its position.
-    pub fn with_returns_ended(&self, files: &[ParsedFile], ended: &[Location]) -> BodyStore {
-        let mut names: HashMap<FileId, Vec<Span>> = HashMap::new();
-        for name in ended {
-            names.entry(name.file).or_default().push(name.span);
-        }
-        let parsed: HashMap<FileId, &ParsedFile> =
-            files.iter().map(|file| (file.file, file)).collect();
+    pub fn with_return_ended(&self, files: &[ParsedFile], name: Location) -> BodyStore {
+        let parsed = files.iter().find(|file| file.file == name.file);
+        let parsed = parsed.expect("a `return` stands in a file of the program");
         let mut builder = Builder::default();
         let mut owners = self.owners.as_slice();
         for (index, header) in self.files.iter().enumerate() {
             let count = owners.partition_point(|owner| owner.key.file as usize <= index);
             let (own, later) = owners.split_at(count);
             owners = later;
-            if let Some(names) = names.get(&header.file) {
-                builder.file(index as u32, &file_with_ended(parsed[&header.file], names));
+            if header.file == name.file {
+                builder.file(index as u32, &file_with_ended(parsed, name.span));
             } else {
                 builder.files.push(header.clone());
                 builder.owners.extend(own.iter().map(Arc::clone));
@@ -46,10 +42,10 @@ impl BodyStore {
     }
 }
 
-/// `parsed` and its examples with the `return`s that take `names` ended.
-fn file_with_ended(parsed: &ParsedFile, names: &[Span]) -> ParsedFile {
+/// `parsed` and its examples with the `return` that takes `name` ended.
+fn file_with_ended(parsed: &ParsedFile, name: Span) -> ParsedFile {
     let mut ended = parsed.clone();
-    ended.root = with_returns_ended(&parsed.root, &[&parsed.comparisons], names);
+    ended.root = with_return_ended(&parsed.root, &[&parsed.comparisons], name);
     // SDOC-9: the examples of a file stand in one tree beside its own.
     let fence = parsed
         .examples
@@ -61,7 +57,7 @@ fn file_with_ended(parsed: &ParsedFile, names: &[Span]) -> ParsedFile {
             .iter()
             .map(|example| &example.comparisons)
             .collect();
-        let fence = with_returns_ended(&fence, &readings, names);
+        let fence = with_return_ended(&fence, &readings, name);
         for example in &mut ended.examples {
             example.test = same_node(&fence, &example.test);
             example.owner = same_node(&ended.root, &example.owner);
