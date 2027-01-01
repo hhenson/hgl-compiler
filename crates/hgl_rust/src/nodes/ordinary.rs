@@ -133,7 +133,7 @@ impl Writer<'_> {
     pub(super) fn entries_of_local(&self, value: &Value) -> bool {
         let endpoint = value
             .local()
-            .is_some_and(|local| !matches!(self.bindings[local].role, Role::Plain | Role::Setting));
+            .is_some_and(|local| !self.plain(local) && self.bindings[local].role != Role::Setting);
         !endpoint && matches!(self.repr(&value.ty), Some(Repr::Elements(_)))
     }
 
