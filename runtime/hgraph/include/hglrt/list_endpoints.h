@@ -342,6 +342,18 @@ void writing_position(const hgraph::TSOutputView& list, std::size_t index, Posit
 bool removing_position(const hgraph::TSOutputView& list, std::size_t index);
 bool pending_removal(const hgraph::TSOutputView& child);
 
+/// TIME-7: whether the writer that reads `endpoint`, a position with no part,
+/// has removed it. The writer sees the removal immediately. Only the SDK
+/// notification waits for a possible restoration.
+template <class E>
+bool removal_pending(const E& endpoint) {
+    if constexpr (requires { pending_removal(viewed(endpoint).base()); }) {
+        return pending_removal(viewed(endpoint).base());
+    } else {
+        return false;
+    }
+}
+
 } // namespace detail
 
 /// A temporal list.
@@ -359,11 +371,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         if (!endpoint.valid()) {
             return false;
         }
-        // TIME-7: a writer sees the removal immediately. Only the SDK
-        // notification waits for a possible restoration of the empty row.
-        if constexpr (requires { detail::pending_removal(detail::viewed(endpoint).base()); }) {
-            const auto& view = detail::viewed(endpoint);
-            if (view.size() == 0 && detail::pending_removal(view.base())) {
+        if constexpr (requires { detail::viewed(endpoint).size(); }) {
+            if (detail::viewed(endpoint).size() == 0 && detail::removal_pending(endpoint)) {
                 return false;
             }
         }
@@ -581,6 +590,16 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
+                    }
+                }
+            } else {
+                // MAP-1, END-5: a row with a writer of its own can lose its last
+                // value with no clear of the row. hgraph calls such a row unmodified,
+                // and its list still records that it was written.
+                const auto rows = view.base().data_view().as_list();
+                for (const std::size_t index : rows.modified_indices()) {
+                    if (index < size && detail::lost(view, view[index], index)) {
+                        change.removed.insert(static_cast<i64>(index));
                     }
                 }
             }

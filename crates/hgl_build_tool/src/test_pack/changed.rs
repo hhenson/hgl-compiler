@@ -691,7 +691,9 @@ fn event(line: &[u8]) -> Option<Value> {
 }
 
 /// Read terminal events even when the process did not finish. Hold a
-/// separate completeness flag for deciding whether to retry the batch.
+/// separate completeness flag for deciding whether to retry the batch. A case
+/// can run a harness of its own, whose events come into the same log: those of
+/// names that were not asked for say nothing of the batch (#5874).
 fn batch_results(
     log: impl BufRead,
     names: &[&str],
@@ -713,16 +715,18 @@ fn batch_results(
         if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
             continue;
         }
-        let index = names
+        let Some(index) = names
             .iter()
-            .position(|name| event["name"].as_str() == Some(*name));
-        match (index, outcome) {
-            (Some(index), Some("ok" | "failed")) => {
-                let code = if outcome == Some("ok") { 0 } else { 101 };
-                valid &= results[index].is_none();
-                results[index] = Some(results[index].unwrap_or(0).max(code));
-            }
-            _ => valid = false,
+            .position(|name| event["name"].as_str() == Some(*name))
+        else {
+            continue;
+        };
+        if let Some("ok" | "failed") = outcome {
+            let code = if outcome == Some("ok") { 0 } else { 101 };
+            valid &= results[index].is_none();
+            results[index] = Some(results[index].unwrap_or(0).max(code));
+        } else {
+            valid = false;
         }
     }
     let exit = if results.contains(&Some(101)) { 101 } else { 0 };
@@ -1118,6 +1122,31 @@ mod tests {
         let line = br#"building... { "type": "test", "name": "a", "event": "ok" }"#;
         assert_eq!(event(line).unwrap()["event"], "ok");
         assert_eq!(event(b"test a ... ok"), None);
+    }
+
+    /// #5874: a case that runs a harness of its own passes by its own result.
+    #[test]
+    fn the_events_of_a_harness_inside_a_case_are_not_its_result() -> io::Result<()> {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let inner = br#"{ "type": "test", "event": "started", "name": "inner" }
+{ "type": "test", "name": "inner", "event": "failed", "stdout": "why" }
+{ "type": "suite", "event": "failed", "passed": 0, "failed": 1 }
+"#;
+        let outer = br#"{ "type": "test", "name": "outer", "event": "ok" }
+{ "type": "suite", "event": "ok", "passed": 1, "failed": 0 }
+"#;
+        let status = Some(ExitStatus::from_raw(0));
+        let both = [&inner[..], outer].concat();
+        assert_eq!(
+            batch_results(&both[..], &["outer"], status)?,
+            (vec![Some(0)], true)
+        );
+        assert_eq!(
+            batch_results(&inner[..], &["outer"], status)?,
+            (vec![None], false)
+        );
+        Ok(())
     }
 
     /// #5287: the log of a batch that the limit stopped while `late` ran.
