@@ -490,7 +490,9 @@ mod tests {
     use crate::hir::BinaryOperator;
     use crate::substitution::Equalities;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
-    use crate::types::{NamedKind, Pack, Parameter, Scalar, StructWidths, TraceStyle};
+    use crate::types::{
+        NamedKind, Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle,
+    };
 
     fn sum(left: ConstantValue, right: i64) -> ConstantValue {
         let right = Box::new(ConstantValue::Int(right));
@@ -569,6 +571,31 @@ mod tests {
         for (left, right, answer) in rows {
             assert_eq!(same(left, right, facts), *answer, "{left:?} and {right:?}");
             assert_eq!(same(right, left, facts), *answer, "{right:?} and {left:?}");
+        }
+    }
+
+    /// A constant that holds one type.
+    type Holding = fn(Type) -> ConstantValue;
+
+    /// `[type(ty)]`.
+    fn listed(ty: Type) -> ConstantValue {
+        ConstantValue::List(vec![held(ty)])
+    }
+
+    /// Each row of types held as `holding` has them, by themselves and as an
+    /// argument, in both orders.
+    fn check_held(rows: &[(Type, Type, Same)], holding: &[Holding], facts: &Facts<'_>) {
+        for (left, right, answer) in rows {
+            for holding in holding {
+                let (left, right) = (holding(left.clone()), holding(right.clone()));
+                let row = (tagged(left.clone()), tagged(right.clone()), *answer);
+                check(&[row], facts);
+                let (left, right) = (constant(left), constant(right));
+                for (one, other) in [(&left, &right), (&right, &left)] {
+                    let given = same_constant(one, other, facts);
+                    assert_eq!(given, *answer, "{one:?} and {other:?}");
+                }
+            }
         }
     }
 
@@ -858,6 +885,7 @@ mod tests {
     #[test]
     fn equal_constants_decide() {
         let (n, m) = (value(2), value(3));
+        let point = |x| ConstantValue::Struct(Box::new(named(1, vec![])), vec![("x".into(), x)]);
         let mut read = Equalities::new();
         read.add(n.clone(), sum(m.clone(), 1), 10);
         read.add(m.clone(), ConstantValue::Int(3), 10);
@@ -872,6 +900,17 @@ mod tests {
                 (sized(n.clone()), sized(ConstantValue::Int(4)), Same::Yes),
                 (sized(n.clone()), sized(ConstantValue::Int(5)), Same::No),
                 (sized(n.clone()), sized(value(1)), Same::Open),
+                // UNIT-13: in a field of a struct constant too.
+                (
+                    tagged(point(n.clone())),
+                    tagged(point(ConstantValue::Int(4))),
+                    Same::Yes,
+                ),
+                (
+                    tagged(point(n.clone())),
+                    tagged(point(ConstantValue::Int(5))),
+                    Same::No,
+                ),
             ],
             &facts,
         );
@@ -1005,5 +1044,90 @@ mod tests {
                 &Facts::default(),
             );
         }
+    }
+
+    /// ERR-9, FN-18: the configuration of a callback is a part of its type,
+    /// so one that is not known leaves the type open.
+    #[test]
+    fn a_hole_in_a_configuration_input_is_open() {
+        let taking = |ty| {
+            Type::Function(Box::new(FunctionType {
+                parameters: vec![FunctionParameter::Declared(Parameter {
+                    configuration: true,
+                    ..input(ty)
+                })],
+                ..template(vec![], None)
+            }))
+        };
+        let rows = [
+            (taking(int()), taking(int()), Same::Yes),
+            (taking(Type::Hole), taking(Type::Hole), Same::Open),
+            (taking(set(Type::Hole)), taking(set(Type::Hole)), Same::Open),
+        ];
+        check(&rows, &Facts::default());
+        check_held(&rows, &[held, listed], &Facts::default());
+    }
+
+    /// GEN-17, TYPE-18: a pack still to be given can add inputs to a function
+    /// type, wherever in a constant that type is held.
+    #[test]
+    fn a_reflected_pack_in_a_constant_is_open() {
+        let reflecting = |pack| {
+            Type::Function(Box::new(FunctionType {
+                named_pack: Some(ReflectedPack {
+                    at: at(pack),
+                    name: "Ps".to_string(),
+                    bounds: (0, None),
+                }),
+                ..template(vec![], None)
+            }))
+        };
+        let braced = |ty| ConstantValue::Set(vec![held(ty)], Vec::new());
+        check_held(
+            &[
+                (reflecting(4), reflecting(4), Same::Yes),
+                (reflecting(4), reflecting(5), Same::Open),
+                (reflecting(4), function(vec![], None), Same::Open),
+                (reflecting(4), function(vec![int()], None), Same::Open),
+                (
+                    tagged(held(reflecting(4))),
+                    tagged(held(function(vec![], None))),
+                    Same::Open,
+                ),
+            ],
+            &[held, listed, braced],
+            &Facts::default(),
+        );
+    }
+
+    /// TYPE-18, GEN-13: a type inside a composite constant is compared as one
+    /// by itself is.
+    #[test]
+    fn a_type_in_a_composite_constant_has_three_answers() {
+        let paired = |ty| ConstantValue::Tuple(vec![ConstantValue::Int(1), held(ty)]);
+        let field = |ty| {
+            let of = Box::new(named(1, vec![]));
+            ConstantValue::Struct(of, vec![("kind".to_string(), held(ty))])
+        };
+        let holding: &[Holding] = &[held, listed, paired, field];
+        let t = parameter(0);
+        check_held(
+            &[
+                (set(t.clone()), list(), Same::No),
+                (set(t.clone()), set(int()), Same::Open),
+                (set(t.clone()), set(t.clone()), Same::Yes),
+                (t.clone(), int(), Same::Open),
+            ],
+            holding,
+            &Facts::default(),
+        );
+        let facts = Facts {
+            fixed: &[at(0)],
+            ..Facts::default()
+        };
+        check_held(&[(t, int(), Same::No)], holding, &facts);
+        let one = constant(listed(int()));
+        let two = constant(ConstantValue::List(vec![held(int()), held(int())]));
+        assert_eq!(same_constant(&one, &two, &Facts::default()), Same::No);
     }
 }

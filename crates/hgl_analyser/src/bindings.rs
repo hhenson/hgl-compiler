@@ -178,11 +178,15 @@ impl<'a> Bindings<'a> {
 
 #[cfg(test)]
 mod tests {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
     use super::*;
     use crate::hir::{BinaryOperator, TypePackArgument};
     use crate::substitution::Equalities;
+    use crate::tests::analyse_files;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
-    use crate::types::{GenericKind, GenericParameter, NamedKind, Scalar};
+    use crate::types::{Detail, GenericKind, GenericParameter, NamedKind, Scalar};
 
     fn next(value: ConstantValue) -> ConstantValue {
         let one = Box::new(ConstantValue::Int(1));
@@ -255,11 +259,32 @@ mod tests {
         assert_eq!(bindings.apply(&int()), Ok(int()));
     }
 
-    /// GEN-10, GEN-17: a pack spreads in a tuple and gives its members. A
-    /// member that it does not have is not known, and is not past the bound.
+    /// GEN-10, GEN-13d: a type held as a value is bounded as it is by itself,
+    /// and a constant by all that it holds.
     #[test]
-    fn packs_spread_and_give_their_members() {
-        let generics = [GenericParameter {
+    fn a_held_type_past_the_bound_is_an_error() {
+        let heavy = Argument::Type(Type::Tuple(vec![int(); 4_000]));
+        let arguments = [(at(0), &heavy)];
+        let bindings = Bindings::of(&arguments);
+        let held = |ty| ConstantValue::Type(Box::new(ty));
+        let times = |count| Type::Tuple(vec![parameter(0); count]);
+        let listed = |count| ConstantValue::List(vec![held(parameter(0)); count]);
+        assert_eq!(bindings.apply(&times(3)), Err(TooLarge));
+        for (value, fits) in [
+            (held(times(1)), true),
+            (held(times(3)), false),
+            (listed(2), true),
+            (listed(3), false),
+        ] {
+            assert_eq!(bindings.apply_constant(&value).is_ok(), fits);
+            let argument = Argument::Constant(constant(value));
+            assert_eq!(bindings.apply_argument(&argument).is_ok(), fits);
+        }
+    }
+
+    /// `...Ps`, declared at 3.
+    fn pack_parameter() -> GenericParameter {
+        GenericParameter {
             name: "Ps".to_string(),
             at: at(3),
             kind: GenericKind::Pack {
@@ -270,24 +295,56 @@ mod tests {
             stated_types: None,
             result_only: false,
             keyed_by_name: false,
-        }];
+        }
+    }
+
+    /// `Ps[key]`.
+    fn member(key: ConstantValue) -> Type {
+        Type::PackMember {
+            pack: at(3),
+            name: "Ps".to_string(),
+            key: constant(key),
+            by_position: false,
+            sequence: None,
+        }
+    }
+
+    /// GEN-10, GEN-17: a pack spreads in a tuple and gives its members. A
+    /// member that it does not have is not known, and is not past the bound.
+    #[test]
+    fn packs_spread_and_give_their_members() {
+        let generics = [pack_parameter()];
         let types = vec![int(), Type::Scalar(Scalar::F64)];
         let packs = [TypePackArgument::positional(0, types.clone())];
         let packs = PackTypes::new(&generics, &packs);
         let bindings = Bindings::of(&[]).with_packs(&packs);
-        let member = |position| Type::PackMember {
-            pack: at(3),
-            name: "Ps".to_string(),
-            key: constant(ConstantValue::Int(position)),
-            by_position: false,
-            sequence: None,
-        };
         for (ty, applied) in [
             (Type::Tuple(vec![parameter(3)]), Type::Tuple(types.clone())),
-            (member(1), types[1].clone()),
-            (member(5), Type::Unknown),
+            (member(ConstantValue::Int(1)), types[1].clone()),
+            (member(ConstantValue::Int(5)), Type::Unknown),
         ] {
             assert_eq!(bindings.apply(&ty), Ok(applied));
+        }
+    }
+
+    /// GEN-7, GEN-17: a key that an equality settles gives its member, as the
+    /// key itself does.
+    #[test]
+    fn an_equal_constant_gives_the_member_of_a_pack() {
+        let generics = [pack_parameter()];
+        let float = Type::Scalar(Scalar::F64);
+        let packs = [TypePackArgument::positional(0, vec![int(), float.clone()])];
+        let packs = PackTypes::new(&generics, &packs);
+        for (key, given) in [(1, float), (5, Type::Unknown)] {
+            let mut read = Equalities::new();
+            read.add(value(2), ConstantValue::Int(key), 10);
+            let equal = read.follow();
+            let bindings = Bindings::of(&[]).with_packs(&packs).with_equal(&equal);
+            assert_eq!(bindings.apply(&member(value(2))), Ok(given.clone()));
+            let set = |ty| Type::Set(Box::new(ty));
+            assert_eq!(bindings.apply(&set(member(value(2)))), Ok(set(given)));
+            // Another key still waits.
+            assert_eq!(bindings.apply(&member(value(1))), Ok(member(value(1))));
         }
     }
 
@@ -336,6 +393,41 @@ mod tests {
         assert_eq!(bindings.apply(&sized(value(4))), Ok(sized(value(2))));
     }
 
+    /// `Point(x: value)`.
+    fn point(value: ConstantValue) -> ConstantValue {
+        let of = Type::Named {
+            widths: None,
+            name: "Point".to_string(),
+            module: 0,
+            declaration: 1,
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        };
+        ConstantValue::Struct(Box::new(of), vec![("x".to_string(), value)])
+    }
+
+    /// GEN-7, UNIT-13: an equal constant takes its place in a field of a
+    /// struct constant too, as it does in an element of a list.
+    #[test]
+    fn an_equal_constant_is_placed_in_a_struct_constant() {
+        let mut read = Equalities::new();
+        read.add(value(2), ConstantValue::Int(2), 10);
+        let equal = read.follow();
+        let bindings = Bindings::of(&[]).with_equal(&equal);
+        let listed = |value| ConstantValue::List(vec![value]);
+        let two = || ConstantValue::Int(2);
+        for (written, placed) in [
+            (listed(value(2)), listed(two())),
+            (point(value(2)), point(two())),
+            (point(next(value(2))), point(ConstantValue::Int(3))),
+            (listed(point(value(2))), listed(point(two()))),
+            (point(value(1)), point(value(1))),
+        ] {
+            let applied = bindings.apply_constant(&written).unwrap();
+            assert_eq!(constant(applied), constant(placed));
+        }
+    }
+
     /// GEN-7, GEN-10: an equal constant that makes a result too heavy is an
     /// error too, and the type does not come back as it was written.
     #[test]
@@ -375,6 +467,56 @@ mod tests {
         for bindings in [bindings, bindings.in_instance(&program)] {
             let applied = bindings.apply_constant(&query(parameter(0))).unwrap();
             assert_eq!(constant(applied), constant(query(parameter(2))));
+        }
+    }
+
+    /// TYPE-18: in an instance, a `type(e)` that the arguments settle is
+    /// answered. Elsewhere it still waits with them.
+    #[test]
+    fn a_settled_type_query_is_answered_in_an_instance() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        // Which `descriptor` is called waits for T, so the query does.
+        let text = r#"module m
+struct Tag<const K: Type> { rank: i64 }
+const fn values<T>() -> list<T> => []
+operator descriptor<I, O>(input: I) -> O
+impl const fn descriptor(input: list<i64>) -> bool => true
+impl const fn descriptor(input: list<str>) -> str => ""
+const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> i64 => 1
+"#;
+        let file = sources.add("m.hgl", text).unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let module = &program.modules[0];
+        let Detail::Callable(signature) = &module.details[module.scope["probe"][0]] else {
+            panic!("probe is a function");
+        };
+        let written = &signature.parameters[1].ty;
+        // The `K` of a `Tag<K>`.
+        let kind = |ty: &Type| match ty {
+            Type::Named { arguments, .. } => match &arguments[..] {
+                [Argument::Constant(constant)] => constant.value.clone(),
+                _ => panic!("a tag has one constant"),
+            },
+            _ => panic!("{ty:?} is no tag"),
+        };
+        let waits = |value| matches!(value, ConstantValue::InstanceTypeQuery { .. });
+        assert!(waits(kind(written)));
+        for (given, answer) in [
+            (int(), Scalar::Bool),
+            (Type::Scalar(Scalar::Str), Scalar::Str),
+        ] {
+            let given = Argument::Type(given);
+            let arguments = [(signature.generics[0].at, &given)];
+            let bindings = Bindings::of(&arguments);
+            assert!(waits(kind(&bindings.apply(written).unwrap())));
+            let answer = ConstantValue::Type(Box::new(Type::Scalar(answer)));
+            let bindings = bindings.in_instance(&program);
+            let applied = kind(&bindings.apply(written).unwrap());
+            assert_eq!(constant(applied), constant(answer.clone()));
+            let applied = bindings.apply_constant(&kind(written)).unwrap();
+            assert_eq!(constant(applied), constant(answer));
         }
     }
 }

@@ -1689,6 +1689,46 @@ impl Type {
 mod tests {
     use super::*;
 
+    /// ERR-9, TYPE-9, TYPE-16: an atomic or a delta has the identity of what it
+    /// is formed as, and none where a part is not known. Such a part is not
+    /// equal to itself, so the two forms are not compared to tell this.
+    #[test]
+    fn the_identity_of_an_atomic_or_a_delta_ends() {
+        let constant = |value| Constant {
+            text: "N".to_string(),
+            value,
+        };
+        let int = || Type::Scalar(Scalar::I64);
+        let (atomic, delta) = (
+            |of| Type::Atomic(Box::new(of)),
+            |of| Type::Delta(Box::new(of)),
+        );
+        let list = |size| Type::list(int(), Some(constant(size)));
+        let three = || list(ConstantValue::Int(3));
+        let window = |maximum| Type::RollingWindow {
+            value: Box::new(int()),
+            maximum: constant(maximum),
+            minimum: None,
+        };
+        for (ty, identity) in [
+            (atomic(int()), Some("i64")),
+            (atomic(atomic(int())), Some("i64")),
+            (atomic(three()), Some("atomic<list<i64,3>>")),
+            (atomic(atomic(three())), Some("atomic<list<i64,3>>")),
+            (delta(int()), Some("i64")),
+            (delta(three()), Some("delta<list<i64,3>>")),
+            (delta(delta(three())), Some("delta<list<i64,3>>")),
+            (delta(atomic(three())), Some("list<i64,3>")),
+            (delta(window(ConstantValue::Int(3))), Some("i64")),
+            (delta(window(ConstantValue::Unknown)), Some("i64")),
+            (atomic(list(ConstantValue::Unknown)), None),
+            (delta(list(ConstantValue::Unknown)), None),
+            (delta(atomic(window(ConstantValue::Unknown))), None),
+        ] {
+            assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
+        }
+    }
+
     /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
     /// less its offset, from the first date to the last ("years 1 to 9999").
     #[test]
