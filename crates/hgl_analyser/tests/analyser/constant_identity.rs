@@ -1846,3 +1846,43 @@ fn candidates_for_different_written_types_do_not_tie() {
         );
     }
 }
+
+/// GEN-6h.2, GEN-8d (#5642): the trial calls for a tie take the types that the
+/// operator's own `requires` names too, and keep to what it admits.
+#[test]
+fn a_tie_by_a_written_type_keeps_to_the_operators_requirement() {
+    let tie: &[&str] = &["12 operator.candidates_tie", "13 operator.candidates_tie"];
+    for (public, first, second, expected) in [
+        ("U == F<true>", "!(U == i64)", "!(U == i64)", tie),
+        // The one type that both candidates take is not the operator's.
+        ("!(U == i64)", "U in {i64, str}", "U in {i64, bool}", &[]),
+    ] {
+        let checked = module(&format!(
+            "{COMPARED}operator pick<U>(x: i64) -> i64 requires {public}\n\
+             impl const fn pick<U>(x: i64) -> i64 requires {first} => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires {second} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{public}\n{}", checked.report);
+        assert_eq!(found(&checked), expected, "{public}\n{}", checked.report);
+    }
+}
+
+/// GEN-6h.2, GEN-8d (#5642): a type parameter that no condition reads takes
+/// none of the bounded trials from one that a condition does read.
+#[test]
+fn unread_type_parameters_do_not_hide_a_tie() {
+    for generics in ["U, A, B, C", "A, B, C, U"] {
+        let checked = module(&format!(
+            "{COMPARED}operator pick<{generics}>(x: i64) -> i64\n\
+             impl const fn pick<{generics}>(x: i64) -> i64 requires U in {{i64, str}} => x\n\
+             impl const fn pick<{generics}>(x: i64) -> i64 requires U in {{str, bool}} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{generics}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            ["12 operator.candidates_tie", "13 operator.candidates_tie"],
+            "{generics}\n{}",
+            checked.report
+        );
+    }
+}

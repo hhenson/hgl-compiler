@@ -44,7 +44,7 @@ fn unpacked(root: &Path, changed: &[&str], present: &[&str], harness: &str) {
     .unwrap();
     fs::write(
         debug.join("changed-test-cases.json"),
-        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
     )
     .unwrap();
     let paths: String = changed

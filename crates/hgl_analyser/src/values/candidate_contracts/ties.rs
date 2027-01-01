@@ -654,28 +654,44 @@ fn witness_ties<'a>(
     }
 }
 
+/// The scalars that stand for a type that no condition names.
+const WITNESS_SCALARS: [Scalar; 4] = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str];
+
+/// Adds to `types` those of `more` that it does not hold.
+fn add_types(types: &mut Vec<Type>, more: impl IntoIterator<Item = Type>) {
+    for ty in more {
+        if !types.contains(&ty) {
+            types.push(ty);
+        }
+    }
+}
+
+/// The whole types that the `requires` of `declaration` names, without those
+/// that name a generic parameter, in written order.
+fn guard_types(program: &Program, declaration: &Declaration) -> Vec<Type> {
+    let mut types = Vec::new();
+    if let Some(condition) = declaration.written_condition(program) {
+        for node in condition.operations() {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && whole(&read.ty)
+                && !names_parameter(&read.ty)
+            {
+                add_types(&mut types, [read.ty.clone()]);
+            }
+        }
+    }
+    types
+}
+
 /// GEN-6h: named members of a finite set can witness an overlap
 /// just as a scalar can. The call matcher judges the actual conditions.
 fn witness_types(program: &Program, pair: [Candidate<'_>; 2]) -> Vec<Type> {
-    let mut types = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str]
-        .map(Type::Scalar)
-        .to_vec();
+    let mut types = WITNESS_SCALARS.map(Type::Scalar).to_vec();
     for (module, index, _) in pair {
-        let Some(condition) =
-            program.modules[module].declarations[index].written_condition(program)
-        else {
-            continue;
-        };
-        for node in condition.operations() {
-            if let Some(read) = program.written_of(node.owner, node.used)
-                && matches!(read.ty, Type::Named { .. })
-                && whole(&read.ty)
-                && !names_parameter(&read.ty)
-                && !types.contains(&read.ty)
-            {
-                types.push(read.ty.clone());
-            }
-        }
+        let named = guard_types(program, &program.modules[module].declarations[index])
+            .into_iter()
+            .filter(|ty| matches!(ty, Type::Named { .. }));
+        add_types(&mut types, named);
     }
     types
 }
@@ -2192,9 +2208,11 @@ fn judge_witness<'t>(
 /// GEN-6, GEN-8d: only what a call writes says a type parameter that the
 /// candidates take by its name. The first list has the operator's own, as a
 /// generic caller writes it, which admits the candidates that take every type.
-/// The others have the types that the candidates' conditions name, and the
-/// common scalars: two candidates with `requires U == F<true>` tie for
-/// `pick<F<true>>(1)`.
+/// The others have the types that the conditions of the candidates and of the
+/// operator name, and the common scalars: two candidates with
+/// `requires U == F<true>` tie for `pick<F<true>>(1)`. Only a parameter that a
+/// candidate's condition reads takes them. Another keeps the operator's own, so
+/// it uses up none of the [`MAX_WRITINGS`] lists.
 fn witness_writings(
     program: &Program,
     declaration: &Declaration,
@@ -2210,36 +2228,31 @@ fn witness_writings(
     if by_name.is_empty() || candidates.len() < 2 {
         return writings;
     }
-    let mut conditioned = false;
+    let mut read = BTreeSet::new();
     let mut types = Vec::new();
-    for &(module, index, _) in candidates {
-        let condition = program.modules[module].declarations[index].written_condition(program);
-        conditioned |= condition.is_some();
-        for node in condition
-            .iter()
-            .flat_map(|condition| condition.operations())
-        {
-            if let Some(read) = program.written_of(node.owner, node.used)
-                && whole(&read.ty)
-                && !names_parameter(&read.ty)
-                && !types.contains(&read.ty)
-            {
-                types.push(read.ty.clone());
-            }
+    for &(module, index, signature) in candidates {
+        let candidate = &program.modules[module].declarations[index];
+        if let Some(condition) = candidate.written_condition(program) {
+            let reads: Vec<_> = condition.generic_reads(program).collect();
+            let named = (signature.generics.iter())
+                .filter(|generic| reads.contains(&generic.at))
+                .map(|generic| generic.name.as_str());
+            read.extend(named);
         }
+        add_types(&mut types, guard_types(program, candidate));
     }
-    // Without a condition, the operator's own parameter tells all there is.
-    if !conditioned {
+    // Without a condition on it, the operator's own parameter tells all there is.
+    let constrained: Vec<_> = (by_name.iter())
+        .filter(|(_, generic)| read.contains(generic.name.as_str()))
+        .map(|(index, _)| *index)
+        .collect();
+    if constrained.is_empty() {
         return writings;
     }
-    for scalar in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
-        let ty = Type::Scalar(scalar);
-        if !types.contains(&ty) {
-            types.push(ty);
-        }
-    }
+    add_types(&mut types, guard_types(program, declaration));
+    add_types(&mut types, WITNESS_SCALARS.map(Type::Scalar));
     let mut lists = vec![symbolic];
-    for (index, _) in by_name {
+    for index in constrained {
         lists = (lists.iter())
             .flat_map(|list| {
                 types.iter().map(move |ty| {
@@ -3116,7 +3129,7 @@ fn next_witness_generic_choices(
         };
         match &generic.kind {
             GenericKind::Plain | GenericKind::Type => {
-                for scalar in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+                for scalar in WITNESS_SCALARS {
                     DomainValues::merge_unique(&mut pool, [Argument::Type(Type::Scalar(scalar))]);
                 }
                 for arg in arguments {
