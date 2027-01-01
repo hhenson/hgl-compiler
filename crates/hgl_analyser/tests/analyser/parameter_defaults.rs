@@ -2070,9 +2070,9 @@ fn call_of(program: &hgl_analyser::Program, body: &hgl_analyser::hir::Body, name
     found.unwrap_or_else(|| panic!("no call of `{name}`"))
 }
 
-/// TST-1: "a call inside a function or an operator a test calls" is one in a
-/// default too: it is part of the function (#771). An ordinary caller still
-/// takes the production candidate.
+/// A call in a default that a test's call leaves out selects a test's
+/// candidate (#771). An ordinary caller takes the production candidate. TST-26
+/// proposes that the test's call does too, which is left (#5706).
 #[test]
 fn a_default_selects_among_the_candidates_of_the_tests() {
     for (declared, name) in [

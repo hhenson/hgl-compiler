@@ -376,6 +376,33 @@ fn a_conditional_with_a_null_arm_supplies_the_type_of_a_list() {
     }
 }
 
+/// ERR-2, EXPR-9: an `ok(...)` or `err(...)` takes its type from its place, and
+/// is no `null`: what holds it is not made nullable (#5723).
+#[test]
+fn a_result_tag_makes_no_entry_nullable() {
+    for (entries, ty) in [
+        ("[if flag { r } else { ok(1) }]", "list<result<i64, str>>"),
+        (
+            "[if flag { err(\"a\") } else { r }]",
+            "list<result<i64, str>>",
+        ),
+        ("[r, ok(1)]", "list<result<i64, str>>"),
+        ("{1: r, 2: ok(1)}", "dict<i64, result<i64, str>>"),
+        ("[if flag { r } else { null }]", "list<result<i64, str>?>"),
+        (
+            "[if flag { r } else { null }, ok(1)]",
+            "list<result<i64, str>?>",
+        ),
+    ] {
+        let checked = module(&format!(
+            "const fn uses(r: result<i64, str>, flag: bool) {{\n    let d = {entries}\n}}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        let found = locals(&checked, "uses");
+        assert!(found.contains(&format!("d: {ty}")), "{entries}: {found:?}");
+    }
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved." A call that is itself an argument is read before its
 /// place is known. A parameter its result names may yet be resolved by

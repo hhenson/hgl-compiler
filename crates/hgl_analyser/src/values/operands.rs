@@ -183,7 +183,8 @@ pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
-/// it, is `null`.
+/// it, is `null`. An `ok(...)` or `err(...)` waits for its place too, and is
+/// no null (ERR-2).
 pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
@@ -194,7 +195,7 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_is_null(&inner)),
-        _ => takes_its_type(branch) && !branch.implied(),
+        _ => written_null(branch),
     }
 }
 
