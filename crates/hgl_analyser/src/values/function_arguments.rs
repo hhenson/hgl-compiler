@@ -617,9 +617,13 @@ impl<'a> Typer<'a> {
         } else {
             ReflectedArguments::default()
         };
-        if bindings.is_none() {
-            self.settle_anonymous_operands(public, template, inputs.anonymous_entries, &mut given);
-        }
+        let written = bindings.as_ref().map(|bindings| &bindings.explicit);
+        self.settle_anonymous_operands(
+            (public, written),
+            template,
+            inputs.anonymous_entries,
+            &mut given,
+        );
         // FN-17: the types that select a candidate are those the call's
         // other arguments give the pack's parameters; where they give
         // none and the function still declares parameters, nothing
@@ -1383,13 +1387,13 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// FN-17c, FN-17e, GEN-2: gives each anonymous entry of a bare operator
-    /// the function type of the public parameter it reaches, with the result
-    /// that its body settles, so that it selects a candidate as a named
-    /// function does.
+    /// FN-17c, FN-17d, FN-17e, GEN-2: gives each anonymous entry of an
+    /// operator, bare or with the `written` arguments, the function type of
+    /// the public parameter it reaches, with the result that its body
+    /// settles, so that it selects a candidate as a named function does.
     fn settle_anonymous_operands(
         &mut self,
-        public: &Signature,
+        (public, written): (&Signature, Option<&ExplicitGenerics<'_>>),
         template: &FunctionType,
         anonymous_entries: &[&SourceUse],
         given: &mut [Given],
@@ -1398,7 +1402,13 @@ impl<'a> Typer<'a> {
         if anonymous.is_empty() {
             return;
         }
-        let mut found = vec![None; public.generics.len()];
+        let mut found = written.map_or_else(
+            || vec![None; public.generics.len()],
+            |written| written.fixed.clone(),
+        );
+        if let Some(pack) = written.and_then(|written| written.pack.as_ref()) {
+            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
         infer_from_template(
             self.env.program,
             public,

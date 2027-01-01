@@ -350,6 +350,33 @@ impl fn loose<U>(x: atomic<C>, a: list<U?>, b: list<U>) {}
     )]);
 }
 
+/// GEN-39b.6-8, TYPE-9, TYPE-14: each use of a candidate's own type parameter
+/// counts by its own wrapper, an option's type and a pack's element included.
+#[test]
+fn a_candidates_own_parameter_is_one_type_at_each_use() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: i64 }
+struct C : S {}
+dispatch row(x: atomic<S>, a: tuple<i64, i64?, i64?>)
+impl fn row<U>(x: atomic<C>, a: tuple<U, U?, U>) {} #! operator/impl.parameter GEN-39b
+dispatch row_kept(x: atomic<S>, a: tuple<i64, i64?, i64>)
+impl fn row_kept<U>(x: atomic<C>, a: tuple<U, U?, U>) {}
+dispatch whole(x: atomic<S>, a: atomic<C>, b: atomic<C>)
+impl fn whole<U>(x: atomic<C>, a: U, b: atomic<U>) {}
+dispatch keyed<const k: str>(x: atomic<S>, a: i64)
+impl fn keyed<U, const k: U>(x: atomic<C>, a: U) {} #! operator/impl.parameter GEN-39b
+dispatch keyed_kept<const k: i64>(x: atomic<S>, a: i64)
+impl fn keyed_kept<U, const k: U>(x: atomic<C>, a: U) {}
+dispatch many(x: atomic<S>, a: i64, xs: ...str)
+impl fn many<U>(x: atomic<C>, a: U, xs: ...U) {} #! operator/impl.parameter GEN-39b
+dispatch many_kept(x: atomic<S>, a: i64, xs: ...i64)
+impl fn many_kept<U>(x: atomic<C>, a: U, xs: ...U) {}
+"#,
+    )]);
+}
+
 /// GEN-39b.2: parentheses around the selector's type change nothing.
 #[test]
 fn a_grouped_selector_type_is_bounded() {

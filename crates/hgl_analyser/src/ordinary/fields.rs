@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
-use super::places::{ALL, Area, END, Line, Places, Run, Runs, solved};
+use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
 use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, may_be_own_atomic, structure};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
@@ -41,10 +41,40 @@ pub(super) struct Shown {
     /// The numbers with which a symbolic key selects one member of the pack
     /// outside any `delta` (GEN-17, TYPE-12).
     pub(super) selected: Runs,
-    /// The places beside the pack whose argument such a key can select, where
-    /// a field puts it before or behind the pack that it forwards: the `H` of
-    /// `Pick<k, H, ...Us>`. An ordinary type at one is enough for the key.
-    pub(super) beside: Places,
+    /// The members that such a key can select. One ordinary type among them
+    /// is enough for the key.
+    pub(super) choices: Vec<Choice>,
+}
+
+/// A member that a symbolic key can select, by what makes it ordinary. A
+/// field can build one from several arguments, before or behind the pack that
+/// it forwards: the `tuple<H, G>` of `Pick<k, tuple<H, G>, ...Us>` is ordinary
+/// where the types given for both are.
+#[derive(Clone)]
+pub(super) struct Choice {
+    /// The numbers of arguments with which it is there and is not ruled out.
+    pub(super) counts: Runs,
+    /// The places whose arguments have to be ordinary, each of them.
+    pub(super) places: Places,
+    /// Whether a type of the pack has to be ordinary too, any one.
+    pub(super) member: bool,
+}
+
+/// How many choices a struct holds apart (GEN-13). Past them a key is taken
+/// to find an ordinary member, which the concrete instance checks.
+const CHOICES: usize = 64;
+
+impl Choice {
+    /// True where both ask the same of the arguments.
+    fn asks_as(&self, other: &Choice) -> bool {
+        let holds = |all: &Places, some: &Places| {
+            let mut all = all.clone();
+            some.iter().all(|area| !all.add(area))
+        };
+        self.member == other.member
+            && holds(&self.places, &other.places)
+            && holds(&other.places, &self.places)
+    }
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -74,13 +104,34 @@ impl Shown {
         for area in other.keyed.iter() {
             new |= self.keyed.add(area);
         }
-        for area in other.beside.iter() {
-            new |= self.beside.add(area);
+        for choice in &other.choices {
+            new |= self.choose(choice);
         }
         for area in other.places.iter() {
             new |= self.places.add(area);
         }
         new
+    }
+
+    /// Adds a member that a symbolic key can select. True where it is new.
+    fn choose(&mut self, choice: &Choice) -> bool {
+        if let Some(own) = self.choices.iter_mut().find(|own| own.asks_as(choice)) {
+            let mut new = false;
+            for run in choice.counts.iter() {
+                new |= own.counts.add(run);
+            }
+            return new;
+        }
+        match self.choices.len() {
+            0..CHOICES => self.choices.push(choice.clone()),
+            CHOICES => self.choices.push(Choice {
+                counts: Runs::of(ALL),
+                places: Places::default(),
+                member: false,
+            }),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -117,7 +168,12 @@ impl Part {
                 places: restrict(&self.shown.places),
                 keyed: restrict(&self.shown.keyed),
                 selected: self.shown.selected.within(run),
-                beside: restrict(&self.shown.beside),
+                choices: (self.shown.choices.iter())
+                    .map(|choice| Choice {
+                        counts: choice.counts.within(run),
+                        ..choice.clone()
+                    })
+                    .collect(),
             },
             each: self.each.within(run),
             atomic: self.atomic.within(run),
@@ -405,7 +461,13 @@ impl<'p> Fields<'p> {
                                 };
                                 let last = fixed.saturating_add(offset);
                                 part.shown.lost = Runs::of((fixed, last));
-                                part.shown.selected = Runs::of((last.saturating_add(1), END));
+                                let selected = Runs::of((last.saturating_add(1), END));
+                                part.shown.selected = selected.clone();
+                                part.shown.choices.push(Choice {
+                                    counts: selected,
+                                    places: Places::default(),
+                                    member: true,
+                                });
                                 return part;
                             }
                         },
@@ -586,6 +648,15 @@ impl<'p> Fields<'p> {
                 part.shown.lost.add(run);
             }
         }
+        let projection = |given: &Given, (front, back): (Span, Span), area: Area| {
+            if given.spread {
+                given.where_seen(scope, (front, back), area)
+            } else {
+                scope
+                    .fitting(&[(front, area.front), (back, area.back)])
+                    .map_or_else(Part::default, |run| given.part.within(run))
+            }
+        };
         if let Some((slot, _)) = shape.pack
             && shown.selected.iter().next().is_some()
         {
@@ -595,46 +666,77 @@ impl<'p> Fields<'p> {
                     selected.add(run);
                 }
             }
-            let behind = read.generics.len() - slot - 1;
-            let pack = Area {
-                front: (slot as u64, END),
-                back: (behind as u64, END),
-            };
-            let choices: Vec<Area> = std::iter::once(pack).chain(shown.beside.iter()).collect();
-            let mut beside = Places::default();
-            for (given, &(front, back)) in given.iter().zip(&sides) {
-                for run in choices.iter().filter_map(|&area| {
-                    scope.fitting(&[
-                        (front, (0, area.front.1)),
-                        (
-                            front.with(given.spread),
-                            (area.front.0.saturating_add(1), END),
-                        ),
-                        (back, (0, area.back.1)),
-                        (
-                            back.with(given.spread),
-                            (area.back.0.saturating_add(1), END),
-                        ),
-                    ])
-                }) {
-                    // An argument that is ordinary whatever the outer ones
-                    // are is the member. One that shows an outer argument is
-                    // it where that one is ordinary, and one that is none
-                    // itself never is.
+            // The arguments that reach the pack, and the numbers with which
+            // each does.
+            let behind = (read.generics.len() - slot - 1) as u64;
+            let members: Vec<(Run, &Part)> = given
+                .iter()
+                .zip(&sides)
+                .filter_map(|(given, &(front, back))| {
+                    let run = scope.fitting(&[
+                        (front.with(given.spread), (slot as u64 + 1, END)),
+                        (back.with(given.spread), (behind + 1, END)),
+                    ])?;
+                    Some((run, &given.part))
+                })
+                .collect();
+            let empty = Part::default();
+            let lone = [(ALL, &empty)];
+            for choice in &shown.choices {
+                // What one choice shows has to be ordinary together.
+                let mut shared = Part::default();
+                for area in choice.places.iter() {
+                    for (given, &sides) in given.iter().zip(&sides) {
+                        shared.add(&projection(given, sides, area));
+                    }
+                }
+                let members = if choice.member {
+                    members.as_slice()
+                } else {
+                    &lone
+                };
+                let counts = (choice.counts.iter())
+                    .filter_map(|run| scope.fitting(&[(whole, run)]))
+                    .collect::<Vec<_>>();
+                for (run, member) in counts
+                    .iter()
+                    .flat_map(|&counts| members.iter().map(move |one| (counts, one)))
+                    .filter_map(|(counts, &(run, member))| Some((common(counts, run)?, member)))
+                {
+                    let mut all = shared.within(run);
+                    all.add(&member.within(run));
+                    // One that is no ordinary type itself never is the
+                    // member, whatever the outer arguments are.
                     let mut ordinary = Runs::of(run);
-                    let part = &given.part;
-                    for none in (part.each.iter())
-                        .chain(part.atomic.iter())
-                        .chain(part.shown.found.iter())
-                        .chain(part.shown.places.iter().map(Area::counts))
-                    {
+                    for none in all.atomic.iter().chain(all.shown.found.iter()) {
                         ordinary.remove(none);
                     }
-                    for run in ordinary.iter() {
-                        selected.remove(run);
+                    // One that shows no outer argument is it.
+                    let mut settled = ordinary.clone();
+                    for shows in (all.each.iter()).chain(all.shown.places.iter().map(Area::counts))
+                    {
+                        settled.remove(shows);
                     }
-                    for area in part.shown.places.iter() {
-                        beside.add(area);
+                    for run in settled.iter() {
+                        selected.remove(run);
+                        ordinary.remove(run);
+                    }
+                    let mut alone = ordinary.clone();
+                    for run in all.each.iter() {
+                        alone.remove(run);
+                    }
+                    let mut beside = ordinary;
+                    for run in alone.iter() {
+                        beside.remove(run);
+                    }
+                    for (counts, member) in [(alone, false), (beside, true)] {
+                        if counts.iter().next().is_some() {
+                            part.shown.choose(&Choice {
+                                counts,
+                                places: all.shown.places.clone(),
+                                member,
+                            });
+                        }
                     }
                 }
             }
@@ -644,30 +746,21 @@ impl<'p> Fields<'p> {
             for run in selected.within(nonempty).iter() {
                 part.shown.selected.add(run);
             }
-            if part.shown.selected.iter().next().is_some() {
-                part.shown.beside = beside;
+            if part.shown.selected.iter().next().is_none() {
+                part.shown.choices.clear();
             }
         }
-        for (given, &(front, back)) in given.iter().zip(&sides) {
+        for (given, &sides) in given.iter().zip(&sides) {
             if given.shows_nothing() {
                 continue;
             }
-            let projection = |area: Area| {
-                if given.spread {
-                    given.where_seen(scope, (front, back), area)
-                } else {
-                    scope
-                        .fitting(&[(front, area.front), (back, area.back)])
-                        .map_or_else(Part::default, |run| given.part.within(run))
-                }
-            };
             for area in shown.places.iter() {
                 // Keep atomics exposed by ordinary fields available to a
                 // surrounding keyed projection.
-                part.add(&projection(area));
+                part.add(&projection(given, sides, area));
             }
             for area in shown.keyed.iter() {
-                let projected = projection(area);
+                let projected = projection(given, sides, area);
                 // TYPE-12: this atomic is passed to the nested field through
                 // its parameter. A declaration's own atomic remains ordinary.
                 for run in projected.atomic.iter() {

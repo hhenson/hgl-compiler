@@ -6,7 +6,9 @@ use super::in_scope;
 use crate::body::Slot;
 use crate::body::terms::{Literal, Operand, Predicate, Term};
 use crate::constant::{self, Constants, Scope};
-use crate::declared::{names_parameter, parents_above, same_type, substitute_within};
+use crate::declared::{
+    mentions, names_parameter, parents_above, result_types_differ, same_type, substitute_within,
+};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::substitution::infer_type_occurrences;
 use crate::types::{
@@ -1219,74 +1221,162 @@ fn accepts(expected: &Type, given: &Type) -> bool {
         && (!matches!(expected, Type::Nullable(_)) || matches!(given, Type::Nullable(_)))
 }
 
-/// The types that the other inputs need for a candidate's own type parameters.
-#[derive(Default)]
-struct OwnTypes {
-    /// The parameter, a type it has to be, and whether `T?` of that will do.
-    needed: Vec<(Location, Type, bool)>,
+/// What the inputs and options of a dispatch need of a candidate's own type
+/// parameters.
+struct OwnTypes<'a> {
+    generics: &'a [GenericParameter],
+    /// Each of the type parameters.
+    own: Vec<Location>,
+    needed: Vec<Needed>,
 }
 
-impl OwnTypes {
+/// One type that the candidate writes, and the dispatch's for the same place.
+struct Needed {
+    written: Type,
+    expected: Type,
+    /// What each type parameter stands for where the two are read together.
+    readings: Vec<(Location, Type)>,
+}
+
+impl<'a> OwnTypes<'a> {
+    fn new(generics: &'a [GenericParameter]) -> Self {
+        let types = generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Type));
+        Self {
+            generics,
+            own: types.map(|generic| generic.at).collect(),
+            needed: Vec::new(),
+        }
+    }
+
     /// GEN-39b.7: one call gives each type parameter of the candidate one
-    /// type. False where `given`, which has to take every `expected`, needs
-    /// another for one than an earlier input does.
-    fn agree(&mut self, generics: &[GenericParameter], given: &Type, expected: &Type) -> bool {
+    /// type. False where `written`, which has to take every `expected`, and
+    /// what was read before it leave no type for one of them.
+    fn agree(&mut self, written: &Type, expected: &Type) -> bool {
         let first = self.needed.len();
-        let mut found = vec![None; generics.len()];
-        infer_type_occurrences(given, expected, generics, &mut found, &mut |at, ty| {
-            // TYPE-14: a `U?` takes an `i64?` with U either of the two.
-            let widens = given.any_part(
-                &|part| {
-                    matches!(part, Type::Nullable(inner)
-                        if matches!(**inner, Type::Parameter { at: own, .. } if own == at))
-                },
-                &|_| false,
-            );
-            self.needed.push((at, ty.without_key_parts(), widens));
-        });
-        (first..self.needed.len()).all(|new| {
-            let (at, ty, widens) = &self.needed[new];
-            self.needed[..new]
-                .iter()
-                .filter(|(other, ..)| other == at)
-                .all(|(_, other, also)| one_type((ty, *widens), (other, *also)))
-        })
+        self.read(written, expected);
+        let (_, new) = self.needed.split_at(first);
+        self.own
+            .iter()
+            .filter(|own| new.iter().any(|needed| needed.names(**own)))
+            .all(|own| self.one_type(*own))
+    }
+
+    /// Reads each part of a callback and of a tuple by itself. The name of
+    /// a callback's input is no part of its type (FN-17).
+    fn read(&mut self, written: &Type, expected: &Type) {
+        match (written, expected) {
+            (Type::Function(written), Type::Function(expected)) => {
+                let inputs = written.ordinary_parameters();
+                for (written, expected) in inputs.zip(expected.ordinary_parameters()) {
+                    self.read(written.ty(), expected.ty());
+                }
+                if let (Some(written), Some(expected)) = (&written.result, &expected.result) {
+                    self.read(written, expected);
+                }
+            }
+            (Type::Tuple(written), Type::Tuple(expected))
+                if written.len() == expected.len()
+                    && !written.iter().any(|ty| self.spreads(ty)) =>
+            {
+                for (written, expected) in written.iter().zip(expected) {
+                    self.read(written, expected);
+                }
+            }
+            _ => {
+                let (written, expected) =
+                    (written.without_key_parts(), expected.without_key_parts());
+                // A part that is settled only in an instance tells nothing.
+                let waits = |ty: &Type| {
+                    ty.any_part(
+                        &|part| {
+                            matches!(
+                                part,
+                                Type::PackMember { .. }
+                                    | Type::StripNull(_)
+                                    | Type::Expansion { .. }
+                            )
+                        },
+                        &|_| false,
+                    )
+                };
+                // Another check owns two types that differ whatever the type
+                // parameters are.
+                if waits(&written)
+                    || waits(&expected)
+                    || result_types_differ(&expected, &self.placed(&written, None), &self.own)
+                {
+                    return;
+                }
+                let mut readings = Vec::new();
+                infer_type_occurrences(
+                    &written,
+                    &expected,
+                    self.generics,
+                    &mut vec![None; self.generics.len()],
+                    &mut |at, ty| readings.push((at, ty.clone())),
+                );
+                self.needed.push(Needed {
+                    written,
+                    expected,
+                    readings,
+                });
+            }
+        }
+    }
+
+    /// Whether `ty`, in a tuple, stands for any number of types.
+    fn spreads(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Expansion { .. } => true,
+            Type::Parameter { at, .. } => self.generics.iter().any(|generic| {
+                generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+            }),
+            _ => false,
+        }
+    }
+
+    /// Whether the parameter `own` can be one type everywhere. TYPE-9,
+    /// TYPE-14: a `U?` takes an `i64?` and an `atomic<U>` an `atomic<C>` with U
+    /// either of the two, so each reading is put in every place it has to
+    /// serve, where the wrappers fold. A single reading has no rival.
+    fn one_type(&self, own: Location) -> bool {
+        let mut readings: Vec<&Type> = Vec::new();
+        for (at, ty) in self.needed.iter().flat_map(|needed| &needed.readings) {
+            if *at == own && !readings.contains(&ty) {
+                readings.push(ty);
+            }
+        }
+        readings.len() < 2
+            || readings.iter().any(|ty| {
+                let mut places = self.needed.iter().filter(|needed| needed.names(own));
+                places.all(|needed| {
+                    let placed = self.placed(&needed.written, Some((own, *ty)));
+                    !result_types_differ(&needed.expected, &placed, &self.own)
+                })
+            })
+    }
+
+    /// `written` with `chosen` for one type parameter, and every other open.
+    fn placed(&self, written: &Type, chosen: Option<(Location, &Type)>) -> Type {
+        let arguments: Vec<(Location, Argument)> = self
+            .own
+            .iter()
+            .map(|own| match chosen {
+                Some((at, ty)) if at == *own => (*own, Argument::Type(ty.clone())),
+                _ => (*own, Argument::Type(Type::Unknown)),
+            })
+            .collect();
+        let map: Vec<_> = arguments.iter().map(|(at, ty)| (*at, ty)).collect();
+        substitute_within(written, &map)
     }
 }
 
-/// Whether one type parameter can be both types. Each comes with whether the
-/// nullable of it will do too. What is not known to differ is no fault.
-fn one_type((one, one_widens): (&Type, bool), (two, two_widens): (&Type, bool)) -> bool {
-    let (left, right) = match (one, two) {
-        (Type::Nullable(inner), plain) if !matches!(plain, Type::Nullable(_)) => {
-            if !two_widens && never_null(plain) {
-                return false;
-            }
-            (&**inner, plain)
-        }
-        (plain, Type::Nullable(inner)) if !matches!(plain, Type::Nullable(_)) => {
-            if !one_widens && never_null(plain) {
-                return false;
-            }
-            (plain, &**inner)
-        }
-        _ => (one, two),
-    };
-    same_type(left, right) != Some(false)
-}
-
-/// GEN-39b.6: a type that is not its own nullable for every call. A form that
-/// an argument can still turn into a nullable is not told.
-fn never_null(ty: &Type) -> bool {
-    !matches!(
-        ty,
-        Type::Unknown
-            | Type::PackMember { .. }
-            | Type::StripNull(_)
-            | Type::Atomic(_)
-            | Type::Delta(_)
-            | Type::Expansion { .. }
-    )
+impl Needed {
+    fn names(&self, own: Location) -> bool {
+        mentions(&self.written, &[own])
+    }
 }
 
 /// GEN-6b, GEN-39b.7: use the same generic bindings as the result check.
@@ -1305,14 +1395,15 @@ fn parameter_types(
     {
         infer_candidate_result(pattern, own, public, &mut result);
     }
+    let mut own = OwnTypes::new(&signature.generics);
     for option in &signature.generics {
         let GenericKind::Value(ty) = &option.kind else {
             continue;
         };
-        let matches = public.generics.iter().zip(bindings).zip(&result).any(
+        let matched = public.generics.iter().zip(bindings).zip(&result).find_map(
             |((parameter, (_, input)), output)| {
                 let GenericKind::Value(expected) = &parameter.kind else {
-                    return false;
+                    return None;
                 };
                 // GEN-40: the mesh key can bind a size under a new name.
                 // An independent option still needs its declared name (GEN-39b).
@@ -1327,10 +1418,12 @@ fn parameter_types(
                     })) if choice.mesh => *at == option.at,
                     _ => parameter.name == option.name,
                 };
-                paired && accepts(&substitute_within(expected, bindings), ty)
+                let expected = substitute_within(expected, bindings);
+                (paired && accepts(&expected, ty)).then_some(expected)
             },
         );
-        if !matches {
+        // GEN-39b.6-8: an option's type is one more use of a type parameter.
+        if !matched.is_some_and(|expected| own.agree(ty, &expected)) {
             return Some(choice.parameter_error(
                 option.at,
                 &format!(
@@ -1341,7 +1434,6 @@ fn parameter_types(
         }
     }
     let first = selector(public)?;
-    let mut own = OwnTypes::default();
     for (parameter, slot) in public
         .parameters
         .iter()
@@ -1352,6 +1444,12 @@ fn parameter_types(
             continue;
         }
         let given = &signature.parameters[slot?];
+        // FN-8, GEN-10: every element of a homogeneous pack has the type
+        // written. A type pack has one for each, and an empty pack has none.
+        let single = parameter.pack.is_none()
+            || parameter.type_pack(&public.generics).is_none()
+                && given.type_pack(&signature.generics).is_none()
+                && pack_bounds(parameter, &public.generics, None).1 != Some(0);
         // GEN-40: a candidate takes the key as the mesh declares it.
         let widens = !chooses && matches!(given.ty, Type::Scalar(Scalar::Any));
         let expected =
@@ -1371,9 +1469,7 @@ fn parameter_types(
         if given.constant && !parameter.constant
             || matches!((&expected, &given.ty), (Type::Function(a), Type::Function(b)) if !a.value && b.value)
             || (!widens && !accepts(&expected, &given.ty))
-            || (!widens
-                && parameter.pack.is_none()
-                && !own.agree(&signature.generics, &given.ty, &expected))
+            || (!widens && single && !own.agree(&given.ty, &expected))
         {
             return Some(choice.parameter_error(
                 given.at,

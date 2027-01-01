@@ -13,7 +13,9 @@ use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
 use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
-use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
+use crate::body::{
+    BodyStore, OwnerId, OwnerRole, Site, Slot, Term, TermKey, Use, WrittenForm, walk,
+};
 use crate::program::{Binding, Declaration, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Signature, Type, WrittenType};
@@ -942,8 +944,18 @@ pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site>
 }
 
 /// Those of [`type_test_branches`] that no reading of the declaration itself
-/// has judged ([`Program::judged_branches`]), once the bodies are read.
+/// has judged ([`Program::judged_branches`]), once the bodies are read. A body
+/// that is left unread has judged nothing written in it, and is one such
+/// region whole ([`Program::left_out`]).
 pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    if program.left_out.contains(&owner) {
+        let body = program.body_tree.owner(owner);
+        let block = match body.declaration.role {
+            OwnerRole::Test | OwnerRole::Example => Some(body.at),
+            _ => body.root(Slot::Body).map(|root| root.at),
+        };
+        return Vec::from_iter(block.map(|origin| Site { owner, origin }));
+    }
     let mut branches = type_test_branches(program, owner);
     let judged = program.judged_branches.borrow();
     branches.retain(|branch| !judged.contains(branch));

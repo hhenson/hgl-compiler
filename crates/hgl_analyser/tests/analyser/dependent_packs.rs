@@ -1082,6 +1082,8 @@ const fn mapped_any<T, R>(f: const fn(T) -> R, value: T) -> R => f(value)
 const fn mapped_pair<T, R>(f: const fn(T) -> tuple<Color, R>, value: T) -> tuple<Color, R> => f(value)
 operator mapped_op<T, R>(f: const fn(T) -> R, value: T) -> R
 impl const fn mapped_op<T, R>(f: const fn(T) -> R, value: T) -> R => f(value)
+operator run_one<T, R>(f: const fn(T) -> R) -> list<R>
+impl const fn run_one<T, R>(f: const fn(T) -> R) -> list<R> => []
 const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
 "#;
 
@@ -1142,13 +1144,15 @@ fn a_dependent_pack_keeps_the_shape_of_a_callbacks_result() {
 }
 
 /// FN-17c.3, FN-17d.5, FN-17d.6: an operator given to a pack reads the
-/// anonymous function among the pack's entries as a function given does.
+/// anonymous function among the pack's entries as a function given does, also
+/// where that is the only entry.
 #[test]
 fn a_dependent_pack_gives_an_operator_its_anonymous_entry() {
     let wrong = structured_calls(
         &[
             "picked(mapped_op<i64>, fn(x) => x + 1, 2)",
             "picked(mapped_op, fn(x) => x + 1, 2)",
+            "picked(run_one<i64>, fn(x) => x + 1)",
         ],
         &[],
     );

@@ -60,6 +60,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- A change written in place, `fn(minor) => ("fee", minor + 5)`, handed
+  with its amount through `run_step` to a function or an operator
+  ([FN-8][functions], [FN-17][functions]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
