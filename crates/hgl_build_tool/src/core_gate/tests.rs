@@ -309,10 +309,55 @@ fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result
     let at = |file: &str, line| {
         cases
             .iter()
-            .any(|(_, p)| p.file.ends_with(file) && p.line == line)
+            .any(|(_, site)| site.place.file.ends_with(file) && site.place.line == line)
     };
     assert_eq!(cases.len(), 3, "{cases:?}");
     assert!(at("members.hgl", 3) && at("members.hgl", 17) && at("other.hgl", 7));
+    Ok(())
+}
+
+/// TST-14, TST-15, SDOC-9: a result counts for the case at its place only under
+/// the name that the source gives it: of a test, a rejection and an example.
+#[test]
+fn a_result_under_another_name_is_no_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut cases = Vec::from(rows(root.path(), "programs")?);
+    let example = "/** Value.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/";
+    let file = root.path().join("documented.hgl");
+    fs::write(
+        &file,
+        format!("module conformance.runtime.more\n{example}\nconst fn one() -> i64 => 1\n"),
+    )?;
+    let parsed =
+        parse_program_as_written(&[SourcePath::given(file)], Default::default(), true).unwrap();
+    let found = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false);
+    let [(kind, site)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    // As `hgl test` names it.
+    assert_eq!(
+        (site.module.as_str(), site.name.as_str(), site.place.line),
+        ("conformance.runtime.more", "one#example-1", 5)
+    );
+    cases.push(CaseResult {
+        site: site.clone(),
+        kind: *kind,
+        outcome: Passed,
+        reason: None,
+        cause: None,
+    });
+    let problems = inventory_problems(root.path(), &cases)?;
+    assert!(problems.is_empty(), "{problems:?}");
+    for index in 0..cases.len() {
+        let name = std::mem::replace(&mut cases[index].site.name, "earlier".into());
+        let problems = inventory_problems(root.path(), &cases)?;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(&format!("::{name}, and its result is of")),
+            "{problems:?}"
+        );
+        cases[index].site.name = name;
+    }
     Ok(())
 }
 

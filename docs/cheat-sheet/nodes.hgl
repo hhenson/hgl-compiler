@@ -366,7 +366,31 @@ fn arrived(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(fresh) { return fresh.value }
     }
 }
+# ERR-14, TYPE-14. The success can be the `i64?` of the arrival. With none, the read fails.
+fn arrived_or(ask: bool, prices: rolling_window<i64, 2>, const missing: i64) -> i64? {
+    when modified(ask) && valid(prices) {
+        let fresh: result<i64?, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+        return missing
+    }
+}
 fn left(price: i64) -> i64 => dropped(last_two(price))
+
+# ERR-14, TYPE-16g. With no departure the read fails. A null that left is no change.
+fn last_readings(reading: i64?) -> rolling_window<i64?, 2, 1> {
+    when { return reading }
+}
+fn departed(readings: rolling_window<i64?, 2, 1>) -> str {
+    when modified(readings) {
+        let gone: result<delta<i64?>?, error> = removed_value(readings)
+        if is_ok(gone) {
+            if gone.value == null { return "a null" }
+            return "a number"
+        }
+        return "none"
+    }
+}
+fn departures(reading: i64?) -> str => departed(last_readings(reading))
 
 # TIME-7. Read the updated window and replace this cycle's arrival.
 fn adjusted(price: i64) -> rolling_window<i64, 2, 1> {
@@ -382,7 +406,9 @@ test leaves_a_window {
     # TST-16. A window trace shows arrivals.
     assert eval adjusted([2, 5, 6]) == [4, 9, 15]
     assert eval arrived([1, _, 3]) == [1, _, 3]
+    assert eval arrived_or(ask: [true, true, true], prices: [1, _, 3], missing: -1) == [1, -1, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
+    assert eval departures([null, 7, 8, 9]) == ["none", "none", "a null", "a number"]
 }
 
 fn risen(prices: rolling_window<i64, 2>) -> i64 {

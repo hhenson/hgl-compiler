@@ -284,18 +284,8 @@ fn the_passing_cases_list_has_unique_names() {
     assert!(!passing.is_empty(), "passing_cases.toml is empty");
 }
 
-/// Listed with #5309 before a run had shown that they pass. They are refused until core can
-/// call back into the program (#5308, #5563).
-const LISTED_TOO_EARLY: [&str; 4] = [
-    "core_conformance.business_days_always_less::business_days_always_less_does_not_affect_counts",
-    "core_conformance.business_days_never_greater::business_days_never_greater_does_not_affect_counts",
-    "core_conformance.rolling_always_equal::rolling_always_equal_does_not_affect_rules",
-    "core_conformance::unordered_outcome_is_only_unequal",
-];
-
-/// TST-15: a case that the target refuses cannot pass, so none is listed but those of
-/// [`LISTED_TOO_EARLY`]. This needs no Cargo. Whether a case that is written passes, only
-/// `core_cases_that_pass` can say.
+/// TST-15: a case that the target refuses cannot pass, so none is listed. This needs no
+/// Cargo. Whether a case that is written passes, only `core_cases_that_pass` can say.
 #[test]
 fn the_passing_cases_are_written() {
     let limits = hgl_parser::Limits::default();
@@ -317,7 +307,6 @@ fn the_passing_cases_are_written() {
     let Listed { passing, .. } = listed_cases(LIST);
     let problems = passing.iter().filter_map(|name| match cases.get(name) {
         Some(Action::Run(_)) => None,
-        Some(Action::Checked(_)) if LISTED_TOO_EARLY.contains(&name.as_str()) => None,
         Some(Action::Checked(outcome)) => {
             let why = outcome.reason().unwrap_or("it is not run");
             Some(format!("listed, and refused: {name}: {why}"))

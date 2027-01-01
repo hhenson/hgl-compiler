@@ -288,6 +288,17 @@ test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
 }
 
+# FN-14, FN-17. The adjustment is written in place and captures the fee.
+const fn adjusted(amount: Money, adjust: const fn(i64) -> i64) -> Money =>
+    Money(currency: amount.currency, minor: adjust(amount.minor))
+
+const fn with_fee(amount: Money, fee: i64) -> Money => adjusted(amount, fn(minor) => minor + fee)
+
+test a_fee_adjusts_an_amount {
+    let amount = Money(currency: "GBP", minor: 150)
+    assert with_fee(amount, 25) == Money(currency: "GBP", minor: 175)
+}
+
 # GEN-7c, GEN-10, FN-19. A desk carries its open fill count into the next
 # session. Each later count is added to it, however many there are.
 const fn total_fills<...Cs>(counts: ...Cs) -> i64

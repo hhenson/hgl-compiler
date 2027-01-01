@@ -567,7 +567,7 @@ fn failures_in_a_source_on_the_sdk() {
         return;
     }
     let said = golden_on_the_sdk("source_failures", "", 1);
-    for line in [6, 10] {
+    for line in [6, 10, 16] {
         let site = format!("source_failures.hgl:{line}\n");
         assert!(said.contains(&site), "{said}");
     }

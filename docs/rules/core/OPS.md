@@ -94,6 +94,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
+- A `T?` and a `delta<T?>?`, on either side, are compared as the latter, `==` and `!=` alike.
+  A null `T?` equals no change, and differs from a published null (TYPE-16g, #5732,
+  `a_nullable_is_compared_with_a_change_as_one`, `a_compared_change` in `deltas.hgl`).
 - The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
   declares an `==` of the payload (#5311).
 - Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
@@ -234,7 +237,8 @@ hgraph: done
 hgl-rust: partial
 
 - Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
-- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
+- One over an operation that the program declares is written in the program's crate (GEN-16, #5308). Tests, of an atomic struct and an atomic list: `identity_arithmetic_of_atomic_structs`, `identity_arithmetic_reads_a_literal_beside_an_atomic`.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307).
 
 ## OPS-10
 
