@@ -649,24 +649,15 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Whether a process reports in JSON. Only that format gives each case of a
-/// batch its result, and the result of a third group's case that the limit
-/// stops. So a retry of one case of that group uses it too.
-fn reports_json(program: &Program, names: &[&str], group: Group) -> bool {
-    names.len() > 1
-        || matches!(group, Group::Crate(_))
-        || program.crate_dir == Path::new("crates/hgl_analyser")
-}
-
 /// Start a libtest process with exact filters and the worker's thread share.
+/// It reports in JSON, which gives each case its result by name. The exit code
+/// does not say that a case ran: no case at all is a success too (#5874).
 fn start_cases<'a>(
     tree: &Path,
     program: &'a Program,
     names: &[&str],
     threads: usize,
-    group: Group,
 ) -> HarnessResult<Harness<'a, Child>> {
-    let json = reports_json(program, names, group);
     let threads = threads.to_string();
     let single = (names.len() == 1).then_some(names[0]);
     Harness::start(tree, program, single, |command| {
@@ -674,19 +665,23 @@ fn start_cases<'a>(
             .process_group(0)
             .env("RUST_TEST_THREADS", &threads)
             .env("CARGO_BUILD_JOBS", &threads)
-            .args(["--exact", "--color=never"]);
-        if json {
-            command
-                .env("RUSTC_BOOTSTRAP", "1")
-                .args(["-Z", "unstable-options", "--format=json"]);
-        }
-        command.arg("--").args(names);
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["--exact", "--color=never"])
+            .args(["-Z", "unstable-options", "--format=json"])
+            .arg("--")
+            .args(names);
     })
 }
 
-/// The libtest event of a line. The limit can stop a process while it writes
-/// the output of a failed case: what comes before that output still counts.
+/// The libtest event of a line. A process that the case started can write to
+/// the same log, and leave its last line open before the event. The limit can
+/// stop a process while it writes the output of a failed case: what comes
+/// before that output still counts.
 fn event(line: &[u8]) -> Option<Value> {
+    // No output inside an event matches, as its quotes are escaped there.
+    const START: &[u8] = br#"{ "type": ""#;
+    let start = line.windows(START.len()).position(|part| part == START)?;
+    let line = &line[start..];
     serde_json::from_slice(line).ok().or_else(|| {
         // Look at bytes, as the cut can be inside a character.
         const OUTPUT: &[u8] = br#", "stdout": "#;
@@ -738,6 +733,22 @@ fn batch_results(
     Ok((results, complete))
 }
 
+/// Whether the log shows that the case began. A program can fail before its
+/// first test, as where the loader does not find a library (#5874).
+fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
+    for line in log.split(b'\n') {
+        let began = event(&line?).is_some_and(|event| {
+            event["type"] == "test"
+                && event["name"] == name
+                && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
+        });
+        if began {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Wait, using the same deadline for a batch and its individual retries.
 fn wait_cases(
     harness: Harness<'_, Child>,
@@ -753,13 +764,12 @@ fn record_cases(
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    let json = reports_json(ended.program, names, group);
     let report = Report::default();
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
         return record_stopped(ended, names, out);
     }
-    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
         let ran = ended.state.is_ok();
         return Ok(runner::BatchResult {
             ran,
@@ -781,7 +791,10 @@ fn record_cases(
     };
     let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
     if names.len() == 1 {
-        let mut ran = ended.state.is_ok();
+        ended.log.rewind()?;
+        // A case that the limit stopped has no result, and is counted as that.
+        let mut ran =
+            matches!(ended.state, Ok(Ok(None))) || began(BufReader::new(&ended.log), names[0])?;
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
             // A result without the end of its suite is of a case that ran.
@@ -911,7 +924,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let harness = start_cases(tree, program, &names, threads, group)?;
+            let harness = start_cases(tree, program, &names, threads)?;
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
@@ -970,11 +983,10 @@ mod tests {
             "test_pack::changed::fixture_second::new_case",
         ];
         let deadline = Instant::now() + LIMIT;
-        // A single case of this group reports in JSON too, in any crate.
         let group = Group::Crate(0);
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
-            let child = start_cases(tree, &program, names, 1, group)?;
+            let child = start_cases(tree, &program, names, 1)?;
             record_cases(wait_cases(child, deadline), names, group, record)
         };
         let batch = run(&names, &mut record)?;
@@ -993,7 +1005,7 @@ mod tests {
         assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
         // A case with a result has run, also where the end of its suite is missing.
         let passing = &names[..1];
-        let child = start_cases(tree, &program, passing, 1, group)?;
+        let child = start_cases(tree, &program, passing, 1)?;
         let mut ended = wait_cases(child, deadline);
         ended.log = tempfile::tempfile()?;
         writeln!(
@@ -1003,22 +1015,26 @@ mod tests {
         )?;
         let cut = record_cases(ended, passing, group, &mut record)?;
         assert_eq!((cut.codes, cut.ran, cut.retry), (vec![Some(1)], true, true));
-        // A program that cannot start has run no case, with and without JSON.
-        let absent = Program {
-            crate_dir: PathBuf::new(),
-            kind: "bin".into(),
-            label: "absent".into(),
-            path: tree.join("absent"),
-        };
-        for group in [Group::Crate(0), Group::Edited] {
-            let child = start_cases(tree, &absent, &names[..1], 1, group)?;
-            let ended = wait_cases(child, deadline);
-            let result = record_cases(ended, &names[..1], group, &mut record)?;
-            assert_eq!((result.codes, result.ran), (vec![Some(1)], false));
+        // A program that cannot start has run no case, and neither has one that
+        // fails before its first test: the shell refuses the options.
+        let absent = tree.join("absent");
+        for (path, code) in [(absent, 1), (PathBuf::from("/bin/sh"), 2)] {
+            let program = Program {
+                crate_dir: PathBuf::new(),
+                kind: "bin".into(),
+                label: "no tests".into(),
+                path,
+            };
+            for group in [Group::Crate(0), Group::Edited] {
+                let child = start_cases(tree, &program, passing, 1)?;
+                let ended = wait_cases(child, deadline);
+                let result = record_cases(ended, passing, group, &mut record)?;
+                assert_eq!((result.codes, result.ran), (vec![Some(code)], false));
+            }
         }
         // The limit stops a single case after it failed and before its process ends.
         let failing = [names[1]];
-        let child = start_cases(tree, &program, &failing, 1, group)?;
+        let child = start_cases(tree, &program, &failing, 1)?;
         let mut ended = wait_cases(child, deadline);
         ended.state = Ok(Ok(None));
         let stopped = record_cases(ended, &failing, group, &mut record)?;
@@ -1051,7 +1067,7 @@ mod tests {
         fs::create_dir_all(tree.join(&analyser.crate_dir))?;
         for (program, group) in [(&program, group), (&analyser, Group::Edited)] {
             let mut stopped = |names: &[&str]| {
-                let ended = start_cases(tree, program, names, 1, group)?
+                let ended = start_cases(tree, program, names, 1)?
                     .wait(|child| children::wait(child).map(|_| None));
                 record_cases(ended, names, group, &mut record)
             };
@@ -1064,6 +1080,44 @@ mod tests {
             assert!(single.retry);
         }
         Ok(())
+    }
+
+    /// #5874: the exit code alone does not show that an edited test ran.
+    #[test]
+    fn an_edited_test_passes_only_with_a_result_under_its_name() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        let mut record = tempfile::tempfile()?;
+        let mut run = |name: &str| {
+            let child = start_cases(tree, program, &[name], 1)?;
+            let ended = wait_cases(child, Instant::now() + LIMIT);
+            let result = record_cases(ended, &[name], Group::Edited, &mut record)?;
+            HarnessResult::Ok((result.codes[0], result.ran))
+        };
+        let case = "test_pack::changed::fixture_second::new_case";
+        assert_eq!(run(case)?, (Some(0), true));
+        let missing = "test_pack::changed::fixture::does_not_exist";
+        assert_eq!(run(missing)?, (Some(1), false));
+        let inputs = tree.join(&program.crate_dir);
+        // The case ends its process with 0 before it reports.
+        fs::write(inputs.join("exit-changed-case"), "")?;
+        assert_eq!(run(case)?, (Some(1), false));
+        fs::remove_file(inputs.join("exit-changed-case"))?;
+        // A case that began and then crashed has run.
+        fs::write(inputs.join("crash-changed-case"), "")?;
+        let (code, ran) = run(case)?;
+        assert!(ran && code.is_some_and(|code| code != 0), "{code:?}");
+        Ok(())
+    }
+
+    /// What a child of the case wrote last can stand before the event.
+    #[test]
+    fn an_event_is_read_after_an_open_line_of_output() {
+        let line = br#"building... { "type": "test", "name": "a", "event": "ok" }"#;
+        assert_eq!(event(line).unwrap()["event"], "ok");
+        assert_eq!(event(b"test a ... ok"), None);
     }
 
     /// #5287: the log of a batch that the limit stopped while `late` ran.

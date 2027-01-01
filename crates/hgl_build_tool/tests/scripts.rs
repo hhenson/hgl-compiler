@@ -178,7 +178,11 @@ fn the_packed_rust_driver_tests_run_as_cargo_runs_them() {
     program(
         packed,
         r#"if [ "$1" = --list ]; then
-  echo "$LISTED"
+  if [ "${3:-}" = --skip ]; then
+    echo "$LISTED" | sed "/^$4: test\$/d"
+  else
+    echo "$LISTED"
+  fi
   exit 0
 fi
 if [ "${2:-}" = --exact ]; then
@@ -217,7 +221,9 @@ exit "$RESULT""#,
             .unwrap()
     };
     let run = |listed: &str, result: &str| run_with(&[], listed, result);
-    let listed = "one: test\ntwo: test\n\n2 tests, 0 benchmarks";
+    let packing = "tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo";
+    let listed = format!("one: test\n{packing}: test\ntwo: test\n\n3 tests, 0 benchmarks");
+    let listed = listed.as_str();
     pack("tree");
 
     // No archive is made without the test, or where it fails.
@@ -240,18 +246,22 @@ exit "$RESULT""#,
         String::from_utf8(output.stdout).unwrap(),
         format!(
             "run-rust-driver-tests: 2 tests\n\
-             tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo\n\
-             --ignored 1 6 pinned\n{folder}\n{folder}\n"
+             {packing}\n\
+             --ignored --skip {packing} 1 6 pinned\n{folder}\n{folder}\n"
         )
     );
     let fetched = std::fs::read_to_string(at("fetched")).unwrap();
     assert_eq!(fetched, "fetch --locked\n");
 
-    // A program without such a test would pass.
-    let output = run("0 tests, 0 benchmarks", "0");
-    assert_eq!(output.status.code(), Some(1));
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.contains("lists no ignored test"), "{errors}");
+    // A program without such a test would pass, and so would one that has only
+    // the test of the packing step (#5874).
+    let only_packing = format!("{packing}: test\n\n1 test, 0 benchmarks");
+    for listed in ["0 tests, 0 benchmarks", only_packing.as_str()] {
+        let output = run(listed, "0");
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("lists no ignored test"), "{errors}");
+    }
 
     // The program of the run that failed is still there, and is not taken again.
     assert_eq!(run(listed, "101").status.code(), Some(101));

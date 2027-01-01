@@ -234,7 +234,7 @@ pub(super) struct BatchResult {
     /// alone (#5484).
     pub(super) crash: Option<String>,
     /// False where a single case failed without running: its program did not
-    /// start, or ended well without a result for it.
+    /// start, failed before the case, or ended well without a result for it.
     pub(super) ran: bool,
 }
 

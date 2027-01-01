@@ -57,23 +57,9 @@ use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
-use hgl_lower::instances::CallableLimits;
 
 /// The name `--target` takes for this target.
 pub const TARGET: &str = "hgl-rust";
-
-/// FN-17: the bounds on copied callable bodies. They are the hgraph target's,
-/// so that `check` and `test` accept the same programs on both.
-pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
-    size: 200_000,
-    total: 2_000_000,
-    depth: 512,
-    growth: 64,
-};
-
-/// CTRL-5: the passes of loops that return that one graph may hold, the hgraph
-/// target's too.
-pub const RETURNING_PASSES: usize = 128;
 
 /// The codes of this target's own diagnostics, which are local to the compiler.
 pub mod codes {
