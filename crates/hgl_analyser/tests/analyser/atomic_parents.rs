@@ -274,6 +274,36 @@ const fn group(x: Square) -> i64 => grouped([x])
     assert_eq!(selected(&checked, "group"), ["grouped(set<Flat>)"]);
 }
 
+/// TYPE-3, TYPE-11, GEN-5d: a window of a child lifts to a list of it, and a
+/// `list<Child>` is no `list<Base>`. Neither candidate admits it, so GEN-41
+/// has nothing to rank. A list of the child itself does.
+#[test]
+fn a_lifted_window_of_a_child_is_no_list_of_its_parent() {
+    let types = "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator tier<T>(xs: T) -> i64
+impl const fn tier(xs: list<Flat>) -> i64 => 1
+impl const fn tier(xs: list<Shape>) -> i64 => 2
+";
+    let call = "fn windowed(w: rolling_window<Square, 3>) -> i64 => tier(w)\n";
+    let checked = module(&format!("{types}{call}"));
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+    let own = "impl const fn tier(xs: list<Square>) -> i64 => 3\n";
+    let checked = module(&format!("{types}{own}{call}"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "windowed"),
+        ["lifted tier(list<Square>)"]
+    );
+}
+
 /// GEN-5e.4 and GEN-41: the fourth candidate outranks each generic
 /// parent candidate, whose preferences among themselves form a cycle.
 #[test]
