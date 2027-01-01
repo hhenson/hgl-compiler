@@ -294,6 +294,7 @@ fn a_rejected_adaptor_instance_ends_its_check_each_time() {
 export feed numbers<T, const K: i64>() -> T
 channel wire(send: i64) -> i64
 fn quiet<R>(x: i64) -> R { when valid(x) { } }
+@suppress_warning("requires.unused")
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
 const fn mid<V>() -> i64 => need_add<V>()
 export adaptor bad<T, const K: i64> serves numbers<T, K> {
