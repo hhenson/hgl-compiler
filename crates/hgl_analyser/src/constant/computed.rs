@@ -942,7 +942,7 @@ fn runtime_name(at: At, scope: &Scope, root: Location) -> bool {
 }
 
 /// A constant of the type `expected` whose evaluation fails (ERR-9).
-fn failure(expected: Option<&Type>) -> Typed {
+pub(super) fn failure(expected: Option<&Type>) -> Typed {
     Typed {
         failed: true,
         ..Typed::unevaluated(expected.cloned())
