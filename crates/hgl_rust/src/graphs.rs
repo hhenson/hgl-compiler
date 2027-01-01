@@ -34,7 +34,7 @@ use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
-use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
+use hgl_lower::wire::{Call, Lifted, Operand, Read, Unwritten, Wire, Wired};
 
 use crate::collections::nested;
 use crate::composites::{Shape, port_type};
@@ -52,6 +52,7 @@ mod lifted;
 mod list_traces;
 mod map_forms;
 mod maps;
+mod reads;
 mod reductions;
 mod results;
 mod store;
@@ -761,6 +762,12 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
             Wired::Capture { .. } => "a `capture` in this place",
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
@@ -845,8 +852,8 @@ impl<'a> Writer<'a> {
         graph: Option<&Signature>,
         placed: bool,
     ) -> String {
-        let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
-        if reads || !call.publishes.is_empty() {
+        let reads = |reads: &[Read]| !reads.is_empty() && !captures::gives_nullable(reads);
+        if call.inputs.iter().any(|input| reads(&input.reads)) || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
         }
         let mut before = String::new();
@@ -859,6 +866,14 @@ impl<'a> Writer<'a> {
                 && let Some(name) = self.borrowed_name(from)
             {
                 arguments[slot] = name;
+                continue;
+            }
+            // ERR-15. That a `result` is taken as a `T?` cannot fail, so a node of its own can
+            // read it, and the node that is called has a connection of the `T?`.
+            if captures::gives_nullable(&input.reads) {
+                let value = self.read_failure(&input.from, &input.reads, at);
+                let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                arguments[slot] = format!("default_arg_{slot}");
                 continue;
             }
             arguments[slot] = match &input.from {

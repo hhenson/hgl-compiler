@@ -2,6 +2,8 @@
 //! OPS-2, OPS-3 and OPS-12 use the shared generic comparison declaration in the
 //! numbers inventory. Rust ordering and equality implement the temporal value rules.
 
+use hgl_analyser::{Scalar, ScalarProperty, Type};
+
 use super::{Native, Policy::Zero};
 
 /// The declarations with Rust bodies. Result payloads still need emitter support.
@@ -43,6 +45,43 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("convert", &["date"], "datetime", "hgl_value_rules::temporal::Date::in_utc(value)"),
     Native::new("convert", &["datetime"], "date", "hgl_value_rules::temporal::DateTime::date(value)"),
 ];
+
+/// IDX-8, TYPE-2, TYPE-24. The Rust of the property `member` of `value`, which is the Rust
+/// of a place that holds a `ty`. A `datetime` is read in UTC. `None` for a type with a
+/// zone, which has no Rust here.
+pub(crate) fn property(ty: &Type, member: usize, value: &str) -> Option<String> {
+    let property = ty.scalar_properties().get(member)?;
+    let Type::Scalar(scalar) = ty else {
+        return None;
+    };
+    let both = matches!(scalar, Scalar::Datetime | Scalar::CivilDatetime);
+    let date = match scalar {
+        Scalar::Date => Some(value.to_owned()),
+        _ => both.then(|| format!("{value}.date()")),
+    };
+    let time = match scalar {
+        Scalar::Time => Some(value.to_owned()),
+        _ => both.then(|| format!("{value}.time()")),
+    };
+    let part = |place: usize| Some(format!("i64::from({}.parts().{place})", date.as_ref()?));
+    // A time of day is not below zero. So these are whole divisions, and as calls they need
+    // no parentheses.
+    let clock = |unit: &str, of: &str| {
+        let micros = format!("{}.micros()", time.as_ref()?);
+        Some(format!("{micros}.div_euclid({unit}).rem_euclid({of})"))
+    };
+    match property {
+        // TYPE-24. The engine has the octets of a `bytes` in one block.
+        ScalarProperty::IsContiguous => Some("true".to_owned()),
+        ScalarProperty::Year => part(0),
+        ScalarProperty::Month => part(1),
+        ScalarProperty::Day => part(2),
+        ScalarProperty::Hour => clock("3_600_000_000", "24"),
+        ScalarProperty::Minute => clock("60_000_000", "60"),
+        ScalarProperty::Second => clock("1_000_000", "60"),
+        ScalarProperty::Microsecond => clock("1", "1_000_000"),
+    }
+}
 
 /// Every declaration owned by this family has a body.
 #[cfg(test)]

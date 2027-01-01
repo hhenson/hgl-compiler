@@ -42,6 +42,7 @@ mod mesh;
 mod parts;
 mod reduce;
 mod refs;
+mod signals;
 
 pub use branch::{Cases, Selector};
 pub use capture::Captured;
@@ -52,6 +53,7 @@ pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
+pub use signals::Signal;
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///

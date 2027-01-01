@@ -39,7 +39,7 @@ use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together,
+    self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_scalar, together,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -297,8 +297,11 @@ impl Writer<'_> {
             Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
+            // TYPE-12: that it ticks, and no more.
+            Wired::View { of, ty, .. } if is_signal(ty) => {
+                return Ok(format!("wiring.signal(&{})", self.taken(of, at)));
+            }
             Wired::View { .. } => return Err(TAKEN),
-            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
             Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload) => {
@@ -628,7 +631,7 @@ impl Writer<'_> {
     }
 
     /// An operand, or nothing where lowering refused it.
-    fn taken(
+    pub(super) fn taken(
         &mut self,
         operand: &Result<Operand, hgl_lower::wire::Unwritten>,
         at: Location,

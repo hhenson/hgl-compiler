@@ -13,6 +13,8 @@ mod temporal;
 mod tenors;
 mod text;
 
+pub(crate) use temporal::property;
+
 /// The policy argument a candidate takes (NUM-3, NUM-12, OPS-7, OPS-8).
 /// An argument with no known member cannot select a Rust body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

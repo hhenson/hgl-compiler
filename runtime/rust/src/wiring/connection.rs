@@ -16,6 +16,8 @@ pub enum Bring {
     Outer,
     /// As [`Wiring::held`] does.
     Held,
+    /// It does not come in: its signal stands in its place, for [`Wiring::signal`].
+    Signal,
 }
 
 impl Bring {
@@ -25,6 +27,7 @@ impl Bring {
         match self {
             Bring::Outer => wiring.outer(wire).node,
             Bring::Held => wiring.held(wire).node,
+            Bring::Signal => wiring.ticked(wire).node,
         }
     }
 }

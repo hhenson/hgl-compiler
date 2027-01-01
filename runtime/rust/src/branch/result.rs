@@ -17,7 +17,7 @@ use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::types::{Member, Str};
 use crate::whole::Gave;
-use crate::wiring::{Connection, Sources};
+use crate::wiring::{Connection, Signal, Sources};
 use crate::{CapturedError, Dict, In, Outcome};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as TimeOfDay};
@@ -187,6 +187,7 @@ scalars!(
 wholes!(
     [] (),
     [] CmpResult,
+    [] Signal,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
     [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,

@@ -361,6 +361,14 @@ pub(crate) fn nullable_scalar(ty: &Type) -> Option<String> {
     Some(optional(scalar))
 }
 
+/// The Rust type of what a connection of a `signal` carries (TYPE-12).
+pub(crate) const SIGNAL: &str = "::hgl_engine::Signal";
+
+/// Whether `ty` is a `signal`, or one that a call can leave out (TYPE-14).
+pub(crate) fn is_signal(ty: &Type) -> bool {
+    *ty.omission_removed() == Type::Signal
+}
+
 /// The Rust type of an `error`.
 pub(crate) const ERROR: &str = "::hgl_engine::CapturedError";
 
@@ -380,7 +388,7 @@ pub(crate) fn failure_type(ty: &Type) -> Option<String> {
 }
 
 /// The Rust type of what one connection of `ty` carries: a scalar, an enum, a nullable of
-/// one, an `error` or a `result`, a window, a set or a dictionary of some, a dictionary of
+/// one, a `signal`, an `error` or a `result`, a window, a set or a dictionary of some, a dictionary of
 /// composites, or the plain value of an `atomic`
 /// composite (TYPE-9). `None` for a type that is not written, and for a composite,
 /// which is a connection for each part.
@@ -390,6 +398,9 @@ pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     }
     if let Some(nullable) = nullable_scalar(ty) {
         return Some(nullable);
+    }
+    if is_signal(ty) {
+        return Some(SIGNAL.to_owned());
     }
     if let Some(failure) = failure_type(ty) {
         return Some(failure);

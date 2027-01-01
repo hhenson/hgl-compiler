@@ -58,4 +58,6 @@ hgl-rust: partial
   binding only in the selected branch. Checked reads of folded nulls keep
   the operand's optional type and raise `value.null` when evaluated. Null
   tests preserve evaluation and early returns for compound operands (#3813).
-- Left: nullable connections, reference and composite payloads, and shape tests.
+- A graph reads the payload of a nullable scalar or enum connection where a test
+  proved it. A null or a loss takes the payload away (`graphs::reads`, #5311).
+- Left: reference and composite payloads, and shape tests.

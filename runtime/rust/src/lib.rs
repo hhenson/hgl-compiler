@@ -160,6 +160,6 @@ pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::Captured;
 pub use wiring::{Asks, Implementations};
-pub use wiring::{Cases, Connection, Selector};
+pub use wiring::{Cases, Connection, Selector, Signal};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
 pub use wiring::{ReduceStep, Reduction};

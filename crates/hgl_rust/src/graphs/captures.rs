@@ -50,6 +50,11 @@ pub(super) fn reads_failure(reads: &[Read]) -> bool {
     first.is_some_and(|read| failure_type(&read.input).is_some())
 }
 
+/// ERR-15. Whether `reads` only take a `result` as the nullable of its value.
+pub(super) fn gives_nullable(reads: &[Read]) -> bool {
+    matches!(reads, [read] if read.kind == ReadKind::OrNull) && reads_failure(reads)
+}
+
 impl Writer<'_> {
     /// ERR-7. The statement that gives the two connections of `capture` their name.
     pub(super) fn capture(&mut self, wire: &Wire, capture: &Capture, depth: usize) -> String {

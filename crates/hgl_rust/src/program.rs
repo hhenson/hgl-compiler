@@ -525,6 +525,8 @@ fn declared(
                         | "duration"
                         | "datetime"
                         | "civil_datetime"
+                        // TYPE-12. A pack's entry, which an input takes whole.
+                        | "signal"
                 )
             })
         {

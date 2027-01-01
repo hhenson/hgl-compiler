@@ -79,6 +79,11 @@ hgraph: partial
 - Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
 - Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
 
+hgl-rust: partial
+
+- Core's trigger candidate writes a line at each tick of the trigger, with or without arguments (#5311).
+- Left: what the `hgraph` entry lists.
+
 ## DBG-9
 
 hgraph: partial

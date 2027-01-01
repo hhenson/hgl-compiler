@@ -98,6 +98,11 @@ hgraph: done
 
 - Reads each property in UTC, in the value's zone or as written, and ticks with the input (#2499). Tests: `date_parts`, `demo.date_parts`.
 
+hgl-rust: partial
+
+- A property of a connection is read at each tick, a `datetime` in UTC (#5311).
+- Left: a value with a zone.
+
 ## IDX-9
 
 analyser: done
