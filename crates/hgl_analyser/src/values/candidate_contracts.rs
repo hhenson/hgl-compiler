@@ -25,7 +25,7 @@ use crate::hir::TypePackArgument;
 use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -698,7 +698,7 @@ fn bound_parameters<'a>(
                 parameter,
             ),
             // GEN-22 reports a fixed parameter in a pack's place.
-            Unpaired::Pack(Input { parameter, given }) if parameter.pack.is_none() => (
+            Unpaired::Pack { parameter, given } if parameter.pack.is_none() => (
                 given.at,
                 format!(
                     "parameter `{}` must be no pack, as the operator's `{}` is none",
@@ -709,7 +709,10 @@ fn bound_parameters<'a>(
             _ => return None,
         };
         Some(Box::new(parameter_problem(
-            at, message, parameter, declared,
+            at,
+            message,
+            parameter.at,
+            declared,
         )))
     })
 }
@@ -814,7 +817,12 @@ fn compared_constraints(
     parameters: &mut ParameterTypes<'_>,
     read: &dyn Fn(&ParameterTypes<'_>) -> Constraints,
 ) -> Result<Constraints, Box<Diagnostic>> {
-    let (Input { parameter, given }, expected) = loop {
+    let (
+        Input {
+            parameter, given, ..
+        },
+        expected,
+    ) = loop {
         let constraints = read(parameters);
         parameters.limited.clone_from(&constraints.open);
         // A pack of the candidate is a sequence of its own, and so is a size of
@@ -850,7 +858,10 @@ fn compared_constraints(
         given.name, given.ty, parameter.name
     );
     Err(Box::new(parameter_problem(
-        given.at, message, parameter, declared,
+        given.at,
+        message,
+        parameter.at,
+        declared,
     )))
 }
 
@@ -858,7 +869,7 @@ fn compared_constraints(
 fn parameter_problem(
     at: Location,
     message: String,
-    parameter: &Parameter,
+    parameter: Location,
     declared: &Declaration,
 ) -> Diagnostic {
     error(
@@ -868,7 +879,7 @@ fn parameter_problem(
         message,
         "GEN-6",
     )
-    .with_related(parameter.at, "the operator's parameter")
+    .with_related(parameter, "the operator's parameter")
     .with_related(declared.at, "the operator's declaration")
 }
 
