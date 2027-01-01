@@ -33,5 +33,6 @@ hgl-rust: partial
   Omitted non-const temporal inputs still require a supported literal or a
   silent connection.
 - After all required inputs are valid, missing connected inputs take their
-  defaults in written argument order (EXPR-2, FN-11). Delayed admission and
-  collection inputs remain unsupported.
+  defaults in written argument order (EXPR-2, FN-11). A set or a dictionary is given as a
+  list of its own, once each entry is whole, and a result of either is published whole
+  (#5199). Other delayed admission remains unsupported.

@@ -186,7 +186,9 @@ impl<'a> Typer<'a> {
 
     /// ERR-12, TYPE-14. An intrinsic null test can accept a compound
     /// operand that yields null or returns without inferring a payload.
-    /// No outcome is left to check when that reading suffices.
+    /// No outcome is left to check when that reading suffices. In
+    /// composition a temporal condition makes the operand a connection,
+    /// and a connection has a type (CTRL-13).
     pub(super) fn flow_for_expression(
         &mut self,
         node: &SourceUse,
@@ -199,6 +201,18 @@ impl<'a> Typer<'a> {
             let (value, outcome, source) =
                 self.flow_with_fit(node, Some(&Type::Unknown), value_use, fit);
             if matches!(outcome, Outcome::Null | Outcome::Returns) {
+                if matches!(outcome, Outcome::Null) && self.selected_at_runtime(&value) {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::NULL_CONTEXT,
+                        node.at(),
+                        "a temporal condition makes this a connection, and no branch gives \
+                         it a type: give a branch a value of a type, or write the type of \
+                         a `let` that holds it"
+                            .to_string(),
+                        "TYPE-14",
+                    ));
+                }
                 return (value, None, source);
             }
             self.take_back(mark, false);
@@ -208,6 +222,25 @@ impl<'a> Typer<'a> {
         };
         let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
         (value, Some(outcome), source)
+    }
+
+    /// CTRL-13: whether a connection is the condition of an `if` that
+    /// `value` comes from, in a graph's composition. [`Typer::category`]
+    /// does not say so of an `if` with no branch that gives a value.
+    fn selected_at_runtime(&self, value: &Expr) -> bool {
+        // CTRL-5: a block that has returned on every path gives no value.
+        if !self.in_composition() || matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return false;
+        }
+        let selects = matches!(&value.kind, ExprKind::If { condition, .. }
+            if self.category(condition) == ValueCategory::Connection);
+        selects
+            || value
+                .kind
+                .branch_values()
+                .into_iter()
+                .flatten()
+                .any(|branch| self.selected_at_runtime(branch))
     }
 
     /// CTRL-16: carry the selected occurrence through nested conditionals.
@@ -322,6 +355,7 @@ impl<'a> Typer<'a> {
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {
+                self.note_tail_facts(&last);
                 let (value, outcome, _) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {

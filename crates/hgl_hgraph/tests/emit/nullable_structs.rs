@@ -84,6 +84,59 @@ fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
     }
 }
 
+/// TYPE-9, TYPE-14 (#1604): a list of a nullable struct or tuple is a list of its
+/// `null_or` form. A field of a position is selected in a graph with no node, and
+/// a null test in a hook asks the position's mark.
+#[test]
+fn a_list_of_nullable_structs_keeps_the_children_of_each_position() {
+    for (size, extent) in [("", ""), (", 2", ", 2")] {
+        let source = format!(
+            r#"module m
+struct Quote {{
+    bid: i64
+    ask: i64
+}}
+export fn ask(rows: list<Quote?{size}>) -> i64 => rows[0].ask
+export fn absent(rows: list<Quote?{size}>) -> bool {{ when valid(rows[0]) {{ return rows[0] == null }} }}
+export fn pairs(rows: list<tuple<i64, i64>?{size}>) -> i64 {{ when {{ return 1 }} }}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, [] as [&str; 0]);
+        let unit = emitted.module_cpp("m");
+        for written in [
+            format!(
+                "::hgraph::TSL<::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>{extent}>"
+            ),
+            "::hgraph::TSL<::hglrt::null_or<::hgraph::UnNamedTSB<".to_string(),
+            "::hglrt::element_port(rows_hgl, 0".to_string(),
+            "::hglrt::held_port(".to_string(),
+            "::hglrt::fn_is_null(::hglrt::child(rows_hgl, 0".to_string(),
+        ] {
+            assert!(unit.contains(&written), "{written} in\n{unit}");
+        }
+        assert!(!unit.contains("ProjectNullablePayload"), "{unit}");
+    }
+}
+
+/// TYPE-9, TYPE-14: a list of a nullable that has no form alone, one of a struct
+/// with a list field among them, is reported, as is one of a nullable list.
+#[test]
+fn a_list_of_an_unwritten_nullable_is_reported() {
+    for ty in ["list<Listed?>", "list<Listed?, 2>", "list<list<i64>?>"] {
+        let source = format!(
+            "module m\nstruct Listed {{\n    items: list<i64>\n}}\nfn seen(rows: {ty}) -> i64 {{ when {{ return 1 }} }}\n"
+        );
+        let emitted = emit(&[("m.hgl", &source)]);
+        let reason = format!("a temporal value of `{ty}`");
+        assert!(
+            emitted.reported.iter().any(|line| line.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// TYPE-14: shared nested structs in a nullable struct are memoized by
 /// concrete type so repeated occurrences do not trigger exponential revisits
 /// (#1234).

@@ -13,6 +13,10 @@ hgraph: partial
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 
+hgl-rust: partial
+
+- `keys` and `_dict_keys` in value code (#5199). A graph's key set remains unsupported.
+
 ## SET-2
 
 hgraph: planned

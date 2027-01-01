@@ -58,6 +58,26 @@ fn offer_available(price: i64, offering: bool) -> bool {
     return available(quote.ask)
 }
 
+# TIME-1, TIME-7. Each venue's quote, no wider than 2. The quote just written is
+# read back whole, and its readers see one change.
+fn narrow_markets(venue: str, bid: i64, ask: i64) -> dict<str, Market> {
+    inject out
+    when {
+        out[venue] = Market(bid: bid, ask: ask)
+        if all_valid(out[venue]) {
+            let quote = out[venue]
+            if quote.ask - quote.bid > 2 { out[venue].ask = quote.bid + 2 }
+        }
+    }
+}
+
+test a_wide_quote_is_narrowed_in_one_change {
+    assert eval narrow_markets(["north", "south"], [100, 101], [109, 102]) == [
+        {"north": Market(bid: 100, ask: 102)},
+        delta<dict<str, Market>>(updated: {"south": delta<Market>(bid: 101, ask: 102)}),
+    ]
+}
+
 # TYPE-9, TIME-9, ERR-12. A venue may answer with one side of a quote, or with
 # no quote at all. The side it left out is not valid, and never reads as zero.
 fn answered(bid: i64, closed: bool) -> Market? {

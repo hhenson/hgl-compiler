@@ -40,7 +40,7 @@ enum Held {
     Views,
     /// As the one value of an `atomic`, which the read binds to `temp3`.
     Atomic,
-    /// As an ordinary value, in a local.
+    /// As an ordinary value, in a local or a cell.
     Plain,
 }
 
@@ -213,7 +213,11 @@ impl Writer<'_> {
         let bindings = self.bindings;
         let binding = &bindings[of.root];
         let ty = &binding.ty;
-        let view = self.view(of.root).to_owned();
+        let view = if self.plain(of.root) {
+            self.name(of.root)
+        } else {
+            self.view(of.root).to_owned()
+        };
         let entries = self.entries(ty);
         let (held, mut place, mut shape, path) =
             if let ([Step::Key(key), path @ ..], Some(entries)) = (of.path.as_slice(), entries) {
@@ -229,7 +233,7 @@ impl Writer<'_> {
                 let (held, place, whole) = match ty {
                     // TYPE-9. A part of an `atomic` is a part of the one value it holds.
                     Type::Atomic(whole) => (Held::Atomic, "temp3".to_owned(), &**whole),
-                    _ if binding.role == Role::Plain => (Held::Plain, view, ty),
+                    _ if self.plain(of.root) => (Held::Plain, view, ty),
                     _ if binding.role == Role::Out => {
                         if self.edited().is_none() {
                             self.decline(at, "a part of this output");
@@ -361,15 +365,15 @@ impl Writer<'_> {
     /// of an endpoint, and of a local that a node holds so.
     pub(super) fn through_engine(&self, of: &Part) -> bool {
         let root = &self.bindings[of.root];
-        root.role != Role::Plain || self.repr(&root.ty).is_none() || self.one_form(&root.ty)
+        !self.plain(of.root) || self.repr(&root.ty).is_none() || self.one_form(&root.ty)
     }
 
     /// TYPE-9. The whole of `local` in the engine's form, for a result. An `atomic`
     /// holds that, and so does a local.
     pub(super) fn whole(&mut self, local: LocalId, at: Location) -> String {
         let binding = &self.bindings[local];
-        if binding.role == Role::Plain {
-            let name = &self.locals[local];
+        if self.plain(local) {
+            let name = self.name(local);
             match (self.repr(&binding.ty), self.shape(&binding.ty)) {
                 (None, _) => return format!("{name}.clone()"),
                 // TYPE-10. A list of a fixed length is an ordinary one in a local.
@@ -382,7 +386,8 @@ impl Writer<'_> {
             }
         }
         if !matches!(binding.role, Role::Input | Role::Out) {
-            if matches!(binding.role, Role::Plain | Role::Setting) && self.one_form(&binding.ty) {
+            let held = self.plain(local) || binding.role == Role::Setting;
+            if held && self.one_form(&binding.ty) {
                 return self.read(local, at);
             }
             let what = format!("the local `{}` as a result with parts", binding.name);

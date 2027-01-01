@@ -475,7 +475,7 @@ const fn calls() -> str => combine(plus, 1)
 /// excludes the integer reading, whatever the option is (#4159).
 #[test]
 fn a_stated_size_beside_an_option_can_exclude_the_integer_reading() {
-    for condition in ["N == 0", "on && N == 0", "!(on || N != 0)"] {
+    for condition in ["!(N != 0)", "on && !(N != 0)", "!(on || N != 0)"] {
         let (checked, errors) = checked(&format!(
             r#"operator sized<X, Y>(xs: X, n: Y) -> str
 impl const fn sized<const N: i64, const on: bool = false>(xs: list<i64, N>, n: i64) -> str requires {condition} => "none"
