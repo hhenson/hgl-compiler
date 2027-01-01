@@ -2168,9 +2168,9 @@ fn written_name(name: &str, at: Location) -> Expr {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _, _) => {
-            named_key(operand)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Compared(operand) => named_key(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }

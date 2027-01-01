@@ -31,7 +31,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{Scalar, Type};
+use crate::types::{NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -229,19 +229,34 @@ fn comparison_operators(
     name: BinaryOperator,
     compares: bool,
 ) -> impl Iterator<Item = Id> {
-    let compare = compares.then_some(()).and_then(|()| {
-        let core = program.core()?;
-        let module = &program.modules[core];
-        let mut found = module.scope.get("compare_")?.iter();
-        found
-            .find(|&&declaration| {
-                module.declarations[declaration].kind == DeclarationKind::Operator
-            })
-            .map(|&declaration| (core, declaration))
-    });
+    let compare = compares.then(|| compare_operator(program)).flatten();
     of_symbol(program, CoreName::Binary(name))
         .into_iter()
         .chain(compare)
+}
+
+/// Core's `compare_`, which a program declares an order with (OPS-12).
+fn compare_operator(program: &Program) -> Option<Id> {
+    let core = program.core()?;
+    let module = &program.modules[core];
+    let mut found = module.scope.get("compare_")?.iter();
+    found
+        .find(|&&declaration| module.declarations[declaration].kind == DeclarationKind::Operator)
+        .map(|&declaration| (core, declaration))
+}
+
+/// Whether a test or an application declares a candidate of `compare_`, so
+/// that two views may select two (TST-1, UNIT-14).
+pub(super) fn compares_by_view(program: &Program) -> bool {
+    compare_operator(program).is_some_and(|(module, declaration)| {
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
+        operator_candidates(program, operator, false).any(|(module, _, candidate)| {
+            candidate.test_only || program.modules[module].application
+        })
+    })
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -312,6 +327,46 @@ impl Candidates {
                     .iter()
                     .any(|id| id.0 != operator.0)
             })
+        })
+    }
+
+    /// GEN-5, OPS-12: whether a `compare_` declared outside core may be the
+    /// one selected for two values of `ty`, a scalar or an enum, or of a type
+    /// not known yet. What the source does not say of a parameter's type, a
+    /// generic one's, leaves it possible. Any other type is compared by parts.
+    pub(super) fn may_compare(&self, program: &Program, ty: Option<&Type>) -> bool {
+        let compared = match ty {
+            None => None,
+            Some(Type::Scalar(scalar)) if *scalar != Scalar::Any => Some(Shape::Scalar(*scalar)),
+            Some(Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Enum,
+                ..
+            }) => Some(Shape::Declared((*module, *declaration))),
+            Some(_) => return false,
+        };
+        let Some(operator) = compare_operator(program) else {
+            return false;
+        };
+        self.of(program, operator).iter().any(|&id| {
+            let declared = &program.modules[id.0].declarations[id.1];
+            let Some(owner) = declared.owner.filter(|_| id.0 != operator.0) else {
+                return false;
+            };
+            let body = program.body_tree.owner(owner);
+            let takes = |parameter: &&Binder| {
+                let taken = parameter
+                    .annotation
+                    .and_then(|annotation| written_type(program, (owner, body), annotation));
+                match (taken.map(|taken| taken.shape), compared) {
+                    (None, _) => true,
+                    (Some(taken), Some(compared)) => taken == compared,
+                    (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
+                }
+            };
+            // The others are options or have a default.
+            body.declaration.parameters.iter().filter(takes).count() >= 2
         })
     }
 

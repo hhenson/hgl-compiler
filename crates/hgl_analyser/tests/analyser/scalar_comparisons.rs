@@ -1,0 +1,213 @@
+//! Constant comparisons of two scalars, and of two members of an enum, by the
+//! `compare_` that is selected in scope (GEN-5, OPS-12, hgl-compiler#5429).
+
+use crate::common;
+
+use common::{Checked, check};
+
+const NONE: [&str; 0] = [];
+
+/// A call whose result type says what its generic argument came to. A case
+/// starts on line 5.
+const SHARED: &str = "module m
+struct Truth<const B: bool> { value: i64 }
+native const fn flag<const B: bool>() -> Truth<B>
+enum Tone { dark, light }
+";
+
+const GREATER: &str = "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater\n";
+
+fn case(text: &str) -> Checked {
+    check(&[("m.hgl", &format!("{SHARED}{text}"))])
+}
+
+/// Checks that each comparison comes to the value beside it.
+fn holds(declared: &str, cases: &[(&str, bool)]) {
+    let mut text = declared.to_string();
+    for (index, (comparison, value)) in cases.iter().enumerate() {
+        text += &format!("const fn c{index}() -> Truth<{value}> => flag<({comparison})>()\n");
+    }
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{declared}{}", checked.report);
+}
+
+/// OPS-12: the outcome of the selected `compare_` decides each comparison.
+#[test]
+fn an_argument_compares_scalars_by_the_declared_candidate() {
+    holds(
+        GREATER,
+        &[
+            ("1 < 2", false),
+            ("1 <= 2", false),
+            ("2 > 2", true),
+            ("1 >= 2", true),
+            ("!(1 < 2)", true),
+            ("1 < 2 || 2 > 2", true),
+            // Core's own `==` of two numbers is the more specific.
+            ("1 == 1", true),
+            ("1 != 1", false),
+            // No candidate takes these.
+            ("1.0 < 2.0", true),
+            ("1 < 2.0", true),
+            ("\"a\" < \"b\"", true),
+        ],
+    );
+    holds(
+        "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n",
+        &[
+            ("\"a\" == \"b\"", true),
+            ("\"a\" != \"b\"", false),
+            ("\"a\" < \"b\"", false),
+            ("\"b\" <= \"a\"", true),
+            ("1 < 2", true),
+        ],
+    );
+    holds(
+        "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .less\n",
+        &[
+            ("Tone.dark < Tone.dark", true),
+            ("Tone.dark == Tone.dark", false),
+            ("Tone.light != Tone.light", true),
+        ],
+    );
+}
+
+/// GEN-5: a candidate of another type leaves core's order in place, a generic
+/// struct's included.
+#[test]
+fn an_unrelated_candidate_keeps_cores_order() {
+    holds(
+        "struct Money { amount: i64 }
+struct Part<T> { value: T }
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => rhs.amount <=> lhs.amount
+impl const fn compare_<T>(lhs: Part<T>, rhs: Part<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => rhs.value <=> lhs.value
+",
+        &[("1 < 2", true), ("\"a\" == \"b\"", false)],
+    );
+}
+
+/// UNIT-13, CTRL-10: a constant, a called value function and its guard compare
+/// by the same candidate.
+#[test]
+fn a_constant_and_a_called_function_compare_by_the_declared_candidate() {
+    holds(
+        &format!(
+            "{GREATER}const LESS: bool = 1 < 2
+const fn less(a: i64, b: i64) -> bool => a < b
+const fn pick(n: i64) -> i64 => if n < 3 {{ 1 }} else {{ 2 }}
+"
+        ),
+        &[
+            ("LESS", false),
+            ("less(1, 2)", false),
+            ("pick(1) == 2", true),
+        ],
+    );
+}
+
+/// GEN-7, GEN-8c: the comparison waits for the value that an instance gives.
+#[test]
+fn an_instance_compares_its_arguments_by_the_declared_candidate() {
+    let text = "const fn told<const B: bool>() -> bool => B
+const fn below<const N: i64>() -> bool => told<(N < 3)>()
+const fn calls() -> bool => below<2>()
+";
+    for (declared, expected) in [("", "true"), (GREATER, "false")] {
+        let checked = case(&format!("{declared}{text}"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        // The instances of `told`, which each call is a request for.
+        let program = &checked.program;
+        let module = program.modules.iter().position(|unit| unit.path == "m");
+        let module = module.expect("the module is there");
+        let told = (program.modules[module].declarations.iter())
+            .position(|declaration| declaration.name == "told")
+            .expect("`told` is declared");
+        common::monomorphise(program);
+        let made = program.instances().of_declaration((module, told)).to_vec();
+        let keys: Vec<_> = (made.into_iter())
+            .map(|id| format!("{:?}", program.instance(id).key().generics))
+            .collect();
+        assert_eq!(keys.len(), 1, "{declared}: {keys:?}");
+        assert!(keys[0].contains(expected), "{declared}: {keys:?}");
+    }
+}
+
+/// GEN-3: a `requires` compares by the candidate that the operation selects.
+#[test]
+fn a_requirement_compares_by_the_declared_candidate() {
+    let text = "const fn only<const N: str>() -> bool requires N == \"a\" => true
+const fn calls() -> bool => only<\"b\">()
+";
+    let checked = case(text);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let same = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+    let checked = case(&format!("{same}{text}"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-5: a candidate whose own `requires` compares two values of its
+/// type does not select itself without end.
+#[test]
+fn a_candidate_that_compares_its_own_type_in_a_requirement_ends() {
+    let checked = case(
+        "const KEY: str = \"a\"
+impl const fn compare_<const K: str = KEY>(lhs: str, rhs: str) -> CmpResult
+    requires K == \"a\" => .equivalent
+const fn calls() -> Truth<true> => flag<(\"a\" == \"b\")>()
+",
+    );
+    assert!(!checked.report.contains("panicked"), "{}", checked.report);
+}
+
+/// GEN-2a, TYPE-10: a type compares by the candidate that is selected, once an
+/// instance supplies an operand too.
+#[test]
+fn a_type_compares_by_the_declared_candidate() {
+    let checked = case(&format!(
+        "{GREATER}const fn less(a: i64, b: i64) -> bool => a < b
+const fn pick(n: i64) -> bool => if n < 3 {{ true }} else {{ false }}
+const fn closed(x: Truth<(1 < 2)>) -> Truth<false> => x
+const fn called(x: Truth<less(1, 2)>) -> Truth<false> => x
+const fn picked(x: Truth<pick(1)>) -> Truth<false> => x
+const fn open<const N: i64>() -> Truth<(N < 3)> => flag<(N < 3)>()
+const fn given() -> Truth<false> => open<2>()
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-1: a test's candidate counts in the test, and in no other reading.
+#[test]
+fn a_tests_candidate_compares_in_the_test_alone() {
+    let checked = case(
+        "const fn ordinary() -> Truth<true> => flag<(1 < 2)>()
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
+    let less: Truth<false> = flag<(1 < 2)>()
+    let more: Truth<true> = flag<(1 > 2)>()
+    assert true
+}
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// ERR-9: a selected comparison that fails has no value.
+#[test]
+fn a_failed_comparison_rejects_the_argument() {
+    let checked = case(
+        "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult =>
+    if 1 // (lhs - rhs) == 0 { .less } else { .greater }
+const fn calls() -> bool {
+    let read = flag<(1 < 1)>()
+    return true
+}
+",
+    );
+    assert!(
+        (checked.findings.iter()).any(|finding| finding.code == "type/constant.failure"),
+        "{}",
+        checked.report
+    );
+}

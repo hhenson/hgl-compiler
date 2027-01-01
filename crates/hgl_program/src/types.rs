@@ -1223,6 +1223,13 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// GEN-5, OPS-12: an operand of a comparison of two scalars, or of two
+    /// members of an enum, for which a `compare_` that the program declares
+    /// may be selected. It stands around both operands of a
+    /// [`ConstantValue::Binary`] and nowhere else. The comparison then waits
+    /// for the selection in the scope that reads it, where core's order
+    /// would be a guess. `ConstantValue::compared_operand` makes one.
+    Compared(Box<ConstantValue>),
     /// An `if` whose guard names a generic value parameter: the guard, the
     /// value where it holds and the value where it does not. An instance
     /// gives the guard its value and takes the one that selects (GEN-7,

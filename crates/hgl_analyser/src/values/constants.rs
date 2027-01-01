@@ -864,7 +864,7 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
-        read.substituted(&|at| {
+        let placed = read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
@@ -874,7 +874,13 @@ impl<'a> Typer<'a> {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 })
-        })
+        });
+        crate::constant::scalars_compared(
+            placed,
+            self.env.program,
+            &self.constants,
+            super::part_equalities::compare_constants,
+        )
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
