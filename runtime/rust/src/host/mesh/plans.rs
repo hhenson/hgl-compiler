@@ -352,7 +352,8 @@ pub(crate) struct Reading<'a> {
 /// after the exclusive frame borrow ends. Shared frame views can
 /// cross a scoped thread boundary (memory S7).
 pub(crate) trait Access: Sync {
-    fn retains(&self, offset: u32) -> bool;
+    /// Where the result lies that the first edit of this walk has to save, if any.
+    fn retained(&self) -> Option<u32>;
     fn before_edit(&self, value: &Value, stamp: Time);
     fn save(&self, old: Box<Value>);
     fn lease(&self) -> Lease;
@@ -409,15 +410,15 @@ impl<K> View<'_, K> {
 }
 
 impl<K: Key> Access for View<'_, K> {
-    fn retains(&self, offset: u32) -> bool {
+    fn retained(&self) -> Option<u32> {
         let m = &self.members[self.reader as usize];
         // An alias frame holds a designation. Its previous result lives
         // at the endpoint, or in the separately retained circle error.
-        m.moving != 0
+        let saves = m.moving != 0
             && self.unpublished
-            && self.offset == Some(offset)
             && (m.circle.is_none() || m.published == self.turn)
-            && !self.previous.contains_key(&self.reader)
+            && !self.previous.contains_key(&self.reader);
+        self.offset.filter(|_| saves)
     }
     fn before_edit(&self, value: &Value, stamp: Time) {
         if let Some(snapshot) = self.members[self.reader as usize].snapshot {

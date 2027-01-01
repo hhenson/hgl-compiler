@@ -5,7 +5,6 @@ use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Frame, Link, Lower};
-use crate::mesh::Access;
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::publications::{Publications, Report};
 use crate::views::News;
@@ -104,12 +103,6 @@ impl Gave<'_> {
             .report
             .map_or_else(|| input.news(), |r| self.lower.publication(link, r));
         (input, news)
-    }
-
-    /// The mesh that the host lies in, if it is at the root of a member (MESH-5).
-    pub(crate) fn mesh(&self) -> Option<&dyn Access> {
-        // The host lies in the graph around that of the child.
-        self.lower.up?.host.up?.mesh
     }
 }
 
