@@ -249,9 +249,11 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # The program is the one that `test-programs` packs, so the step compiles no crate of the
-# workspace (#5593). A build of `-p hgl_rust_driver` in that step's output directory would: the
-# whole workspace turns on features, as `test_hooks`, that the driver alone does not, and the
-# two steps strip differently. Cargo keeps a crate once for each such set.
+# workspace (#5593). A build of `-p hgl_rust_driver` in that step's output directory would
+# compile the driver's crates again, which are the analyser, the lowering and hgl_rust with what
+# they use, and not hgl_hgraph: the whole workspace turns on features, as `test_hooks`, that the
+# driver alone does not, and the two steps strip differently. Cargo keeps a crate once for each
+# such set.
 # Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
 # the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
 # workspace build their own. The emitted workspace test and the pack test run alone. The packs
