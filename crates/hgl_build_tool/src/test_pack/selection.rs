@@ -64,12 +64,17 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
     ]))?;
     let workspace: Metadata = serde_json::from_slice(&metadata.stdout)?;
     let mut required = list_checks::pack_programs(source, base)?;
-    // STATIC already uses the SDK harness. Keep the fixture consumer
-    // independent of that overlap if the list checks move.
+    // STATIC already uses the SDK harness. Keep the consumer of fixtures and
+    // checked documents independent of that overlap if the list checks move.
+    let run_by_sdk: [&[u8]; 3] = [
+        b"crates/hgl_cli/tests/hgraph/fixtures/",
+        b"docs/cheat-sheet/",
+        b"examples/",
+    ];
     if diff
         .stdout
         .split(|b| *b == 0)
-        .any(|path| path.starts_with(b"crates/hgl_cli/tests/hgraph/fixtures/"))
+        .any(|path| run_by_sdk.iter().any(|place| path.starts_with(place)))
     {
         required.insert("hgl_cli-test-hgraph".into());
     }

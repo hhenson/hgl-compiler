@@ -70,10 +70,15 @@ parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # Check each changed fixture program with the packed compiler, without the SDK.
+# The paths of the checked documents are here for `run-changed-fixtures`, which needs
+# this step to have run. It checks no document itself.
 [[step]]
 name = "check-changed-fixtures"
 on = ["workflow-dispatch"]
-paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+paths = [
+    "crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
 parallel_safe = true
 memory_per_job_mib = 448
@@ -83,7 +88,8 @@ time = "10m"
 parser = "lines"
 needs = ["tool:tar"]
 
-# Check only the changed Rust test sources before they join the landing stack.
+# Run the tests of the changed Rust files before they join the landing stack. An edit of
+# source in `crates/*/src` adds that crate's unit tests; one under `runtime/` adds none (#5545).
 # `run-changed-fixtures` runs changed SDK fixtures. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
@@ -159,7 +165,7 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose source changed take the time left (#5287).
+# Unit tests of a crate whose `crates/*/src` changed take the time left (#5287).
 # It budgets three minutes from relocation. Leave time to unpack
 # and stop a case at the deadline.
 time = "10m"
@@ -167,8 +173,8 @@ parser = "cargo"
 needs = ["tool:tar"]
 
 # Hold the examples to the layout of `hgl format` (#4659). `test-changed` starts only for
-# a change under crates/; this one starts for a change of the examples alone, and for one of
-# the code that decides the layout.
+# a change under `crates/` or of the engine in `runtime/rust`; this one starts for a change of
+# the examples alone, and for one of the code that decides the layout.
 [[step]]
 name = "check-examples-layout"
 on = ["workflow-dispatch"]
@@ -192,13 +198,18 @@ needs = ["tool:tar"]
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
 # The launcher unpacks the SDK only where the change leaves a file for the step,
 # which can be a companion with no case.
+# After the fixtures it runs the tests that the change adds or edits in the cheat sheet
+# or an example (#5295).
 # After ten minutes it stops the fixture that runs, starts no other and names
 # each as "not run here". The rest of `time` is for unpacking.
 # The step's log counts the runtime libraries built and those taken ready-made.
 [[step]]
 name = "run-changed-fixtures"
 on = ["workflow-dispatch"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -214,7 +225,10 @@ needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:
 [[step]]
 name = "macos-run-changed-fixtures"
 on = ["workflow-dispatch"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -234,7 +248,10 @@ needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "gate-changed-fixtures"
 on = ["workflow-dispatch"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -250,7 +267,10 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 [[step]]
 name = "macos-gate-changed-fixtures"
 on = ["workflow-dispatch"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -915,7 +935,7 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose source changed take the time left (#5287).
+# Unit tests of a crate whose `crates/*/src` changed take the time left (#5287).
 # It budgets three minutes from relocation. Leave time to unpack
 # and stop a case at the deadline.
 time = "10m"
@@ -943,7 +963,10 @@ needs = ["tool:tar"]
 [[step]]
 name = "pr-check-changed-fixtures"
 on = ["pull-request"]
-paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+paths = [
+    "crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request check-fixtures"
 parallel_safe = true
 memory_per_job_mib = 448
@@ -956,7 +979,10 @@ needs = ["tool:tar"]
 [[step]]
 name = "pr-run-changed-fixtures"
 on = ["pull-request"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -972,7 +998,10 @@ needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "to
 [[step]]
 name = "pr-macos-run-changed-fixtures"
 on = ["pull-request"]
-paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+paths = [
+    "crates/hgl_cli/tests/hgraph/fixtures/**",
+    "docs/cheat-sheet/**", "examples/*/**",
+]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }

@@ -83,11 +83,9 @@ fn an_encoding_error_keeps_the_prefix_without_parser_reports() {
         .add_bytes("m.hgl", b"module m\nfn f(\xff) {}".to_vec())
         .unwrap();
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = hgl_parser::parse(
+    let parsed = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         hgl_parser::Limits::DEFAULT,
         &mut diagnostics,
@@ -98,6 +96,21 @@ fn an_encoding_error_keeps_the_prefix_without_parser_reports() {
         diagnostics.as_slice()[0].code.as_str(),
         "syntax.invalid_encoding"
     );
+}
+
+#[test]
+fn a_date_that_is_none_is_refused_where_a_file_is_read() {
+    // LEX-11: `@2026-02-30` has the shape of a date, so only its value is wrong.
+    let mut sources = hgl_source::SourceMap::new();
+    let text = "module m\nconst d: date = @2026-02-30\n";
+    let file = sources.add("m.hgl", text).unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let limits = hgl_parser::Limits::DEFAULT;
+    hgl_parser::parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
+    assert_eq!(diagnostics.len(), 1);
+    let found = &diagnostics.as_slice()[0];
+    assert_eq!(found.code.as_str(), "date_time.invalid_field");
+    assert_eq!(sources.file(file).slice(found.primary.span), "@2026-02-30");
 }
 
 #[test]

@@ -24,6 +24,7 @@ use crate::{
 const MANIFEST: &str = "target/debug/programs.json";
 
 pub(crate) mod changed;
+mod documents;
 mod fixtures;
 mod kept;
 mod order;

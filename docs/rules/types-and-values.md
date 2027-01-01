@@ -80,6 +80,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The constant reader takes a child struct, written out or named, where its abstract parent is expected: in a field, a list element and a generic argument (UNIT-13, GEN-8, `constant_comparisons`, #5275).
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
 - A nullable struct inside an atomic connection can widen to its nullable parent (TYPE-14, `dispatch`).
@@ -89,6 +90,7 @@ lowering: partial
 
 - Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
+- The same view converts an `atomic<Child?>` connection to `atomic<Parent?>`, a null staying one (TYPE-14, #5275, SDK `demo.atomic_abstract`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -106,6 +108,10 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
+  Where the parent is reached through the fields of imported structs, the header of the
+  module that uses them registers the leaf, for its tests and for an application (#5579).
+  Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
+  `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
   and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
   own or a parent's, is one too: its separate bundle names its parents
@@ -797,7 +803,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter without a `const` mark (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written (EXPR-9, CTRL-13, #725)
-- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). A value function given a `signal` for its T is `type.not_ordinary`, also where its body never reads the input (FN-1). A default that puts the `signal` within another type rejects the call that leaves it out, and not one that gives it (UNIT-8, `instance_entries`). Left: one in the parts of a field's default that GEN-10 lists as left.
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
@@ -1069,7 +1075,8 @@ hgl-rust: partial
   `size_modified` (`table::endpoint::positions`, #5192).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
-  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
+  whole a part that lost its last value (#5667). A trace takes parts away too, and its record names them
   (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
   of `size_modified`, a change of a dictionary of anything else, and one of a list that
