@@ -48,7 +48,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
     // Child paths start at 0148ccf85 (#3582).
-    ("endpoints.rs", 38, 16),
+    ("endpoints.rs", 38, 19),
 ];
 
 // N5 at f9069c4ce8 (#3781). Stmt paths in statements.rs fell from 25

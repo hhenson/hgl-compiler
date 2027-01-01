@@ -173,8 +173,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
     pub(super) options: &'a [CandidateOption],
-    /// GEN-7c: the parts of the condition the caller's `requires` states.
-    pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c: the parts of the condition the caller's `requires` settles.
+    pub(super) stated: &'a [StatedPart],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -408,7 +408,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
+        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[StatedPart]),
         options: &[CandidateOption],
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         without: Option<&Testing>,
@@ -2368,7 +2368,7 @@ pub(in crate::values) fn unjudged_candidate(
 /// `?`: a `list<T>` is never one, and a bare parameter only for a type that is
 /// itself nullable, which the body says nothing of. Core's OPS-9 asks
 /// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
-/// adds with `{invalid: .identity}`.
+/// adds with `{invalid: .identity}` (TADD-1).
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
     let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
     if asked.is_some_and(|asked| !nullable(asked))

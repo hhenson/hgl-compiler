@@ -35,6 +35,8 @@
 //! struct (OPS-14): `compare__S_S<Leg>`, which compares at run time the
 //! structs the two hold, given the `compare_` that the program declares for
 //! each type it reaches (`equality`).
+//! `len`, `has`, `in` and `keys` of a set or a dictionary input ask the
+//! input, and make no value of it (COLL-1 to COLL-3, COLL-6, SET-1).
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!
@@ -46,7 +48,7 @@ use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,
-    Program, Role, Signature, Type,
+    Program, Role, Scalar, Signature, Type,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
@@ -66,6 +68,7 @@ use super::anonymous::anonymous_signature;
 use super::equality::{Written, from_entries};
 use super::expressions::integer_literal;
 use super::names;
+use super::nodes::{Kind, Role as Place};
 use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
@@ -325,6 +328,80 @@ impl Emitter<'_> {
         }
     }
 
+    /// TIME-1, COLL-1 to COLL-3, COLL-6, SET-1: a call of core's `len`, `has`,
+    /// `in` or `keys` with a set or a dictionary input of the node needs no copy of
+    /// it. Gives the parameter that takes the input, the input checked as a whole
+    /// read is, and the library's function that asks it. A key other than a scalar
+    /// or an enum is still looked up in a copy, whose `==` its type can declare
+    /// (COLL-11).
+    fn input_question(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+    ) -> Option<(usize, String, &'static str)> {
+        if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) || call.stop.is_some() {
+            return None;
+        }
+        let program = self.program;
+        let (module, index) = call.declaration?;
+        if Some(module) != program.core() {
+            return None;
+        }
+        let declared = &program.modules[module].declarations[index];
+        let (parameter, asked, looks_up) = if matches!(
+            declared.kind,
+            DeclarationKind::Implementation(Role::Value, _)
+        ) {
+            let Some(Detail::Callable(signature)) = program.modules[module].details.get(index)
+            else {
+                return None;
+            };
+            // COLL-6: an entry of a dictionary, a key with its value, is
+            // compared with the value held.
+            if declared.name != "in_" || matches!(signature.parameters[0].ty, Type::Tuple(_)) {
+                return None;
+            }
+            (1, "::hglrt::in_input", true)
+        } else {
+            let (name, _) = names::provider(program, self.operations, module, index)?;
+            match name.as_str() {
+                "len_set_T_" | "len_dict_K__V_" => (0, "::hglrt::len_input", false),
+                "has_set_T__T" | "has_dict_K__V__K" => (0, "::hglrt::has_input", true),
+                "keys_dict_K__V_" => (0, "::hglrt::keys_input", false),
+                _ => return None,
+            }
+        };
+        let mut arguments = call.arguments.iter();
+        let argument = arguments.find(|argument| argument.parameter == parameter)?;
+        if !matches!(argument.source, Source::Written)
+            || !matches!(argument.pass, Pass::Value | Pass::Refer)
+        {
+            return None;
+        }
+        let local = argument.value.local()?;
+        if self.role(local) != Place::Input || self.input_reader(local).is_some() {
+            return None;
+        }
+        let ty = &scope.body.locals[local].ty;
+        let (Type::Set(key) | Type::Dict { key, .. }) = ty else {
+            return None;
+        };
+        let plain = match &**key {
+            Type::Scalar(scalar) => *scalar != Scalar::Any,
+            Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            } => true,
+            _ => false,
+        };
+        // TIME-9a.3: one with no whole value has a reader of its own (`given`).
+        if (looks_up && !plain) || self.keeps_given(ty) || self.temporal_schema_of(ty).is_none() {
+            return None;
+        }
+        let view = self.view(&scope.body.locals, local)?;
+        Some((parameter, format!("::hglrt::readable_input({view})"), asked))
+    }
+
     /// The call of `called` with the arguments of `call`, in the order that
     /// lowering gives (EXPR-2). FN-15: the lambda completes any
     /// writebacks before the surrounding expression receives the result.
@@ -333,6 +410,9 @@ impl Emitter<'_> {
         let called = if let Some(view) = self.structural_book(scope, call) {
             borrowed.insert(0, view);
             "::hglrt::structural_has"
+        } else if let Some((parameter, input, asked)) = self.input_question(scope, call) {
+            borrowed.insert(parameter, input);
+            asked
         } else {
             called
         };

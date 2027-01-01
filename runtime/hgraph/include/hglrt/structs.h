@@ -319,12 +319,6 @@ bool asked_valid(const E& view) {
     return nullable_schema<schema_of<E>>::value || fn_valid(view);
 }
 
-/// Whether the child endpoint `view` can be read whole: a struct or a tuple
-/// whose every part can, a nullable always (null where it is not valid), and
-/// any other as its own form reads it whole (`whole`).
-template <class E>
-bool readable(const E& view);
-
 /// The whole value of the child endpoint `view`, which can be read so.
 template <class E>
 auto value_of(const E& view);
@@ -1092,6 +1086,38 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
+/// `out.tags = value` of a field `V?` whose `?` says only that it may be left out
+/// (TYPE-5, TYPE-14). Its child has the form of V, so `give` gets what a `value`
+/// that is not null holds, or the delta that `value` is, and a null, which is no
+/// value of the child, runs `withdraw` instead (TIME-7).
+template <class V, class Give, class Withdraw>
+void give_or_withdraw(const V& value, Give&& give, Withdraw&& withdraw) {
+    if constexpr (std::is_same_v<V, std::nullopt_t>) {
+        withdraw();
+    } else if constexpr (detail::is_optional<V>::value || detail::is_recursive<V>::value) {
+        if (value.has_value()) {
+            give(*value);
+        } else {
+            withdraw();
+        }
+    } else {
+        give(value);
+    }
+}
+
+/// The part of `root` at `path`, a field left out by a null, loses its value as
+/// one that `invalidate` names does. `root` is `out` or an entry of a dictionary
+/// in it, which an evaluation that holds its writes reaches by `within`.
+template <class O>
+void withdraw_part(const O& root, std::initializer_list<i64> path,
+                   std::source_location where = std::source_location::current()) {
+    if constexpr (requires { root.within([](const auto&) {}); }) {
+        root.within([&](const auto& part) { invalidate_part(part, path, where); }, where);
+    } else {
+        invalidate_part(root, path, where);
+    }
+}
+
 /// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
 /// this cycle, and does nothing where it received none. No value is read. For an
 /// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is
@@ -1590,8 +1616,11 @@ bool readable(const E& view) {
         return !fn_valid(view) || endpoint_read<S>::is_null(view) || readable(held_view(view));
     } else if constexpr (nullable_schema<S>::value) {
         return true;
-    } else {
+    } else if constexpr (requires { view.staged_whole(); }) {
+        // TIME-7: the writes that the evaluation holds say what it is.
         return read_whole(view).has_value();
+    } else {
+        return whole<S>::can_read(view);
     }
 }
 
