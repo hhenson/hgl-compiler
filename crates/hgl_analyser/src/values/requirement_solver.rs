@@ -131,6 +131,31 @@ pub(super) struct Asking {
     pub(super) temporal: bool,
     /// FN-17b–c: a callback requires its exact result, including no result.
     pub(super) callback: bool,
+    /// GEN-16g: the modifier stated before each type, empty where there is
+    /// none. It asks something of the candidate that the types select and
+    /// takes no part in selecting it, so a repeat (GEN-16d) and a kept
+    /// answer are the same whatever it is, and comparing two of these does
+    /// not look at it: [`Asking::covers`] does.
+    pub(super) marks: Vec<Option<Mark>>,
+}
+
+/// A modifier before a type of a requirement (GEN-16g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// `var`: the candidate takes a place there (FN-15).
+    Var,
+    /// `const`: the candidate takes a constant there (FN-5).
+    Const,
+}
+
+impl Mark {
+    /// Whether `parameter` is marked so.
+    pub(super) fn marks(self, parameter: &crate::types::Parameter) -> bool {
+        match self {
+            Mark::Var => parameter.var,
+            Mark::Const => parameter.constant,
+        }
+    }
 }
 
 /// GEN-16d.2: two constants with the same first reading may reach
@@ -142,6 +167,43 @@ impl PartialEq for Asking {
 }
 
 impl Asking {
+    /// GEN-16g: whether what states this states each modifier that `other`
+    /// asks for. One it states beside them asks for more.
+    pub(super) fn covers(&self, other: &Asking) -> bool {
+        other
+            .marks
+            .iter()
+            .enumerate()
+            .all(|(at, mark)| mark.is_none() || self.marks.get(at) == Some(mark))
+    }
+
+    /// GEN-16g: whether the candidate `signature` of the operator `public`
+    /// marks each parameter as this asks. The types are given in the order
+    /// of the operator's ordinary parameters (GEN-16, FN-18); what goes
+    /// into a pack has no mark to answer with.
+    pub(super) fn marked_by(
+        &self,
+        public: &crate::Signature,
+        signature: &crate::Signature,
+    ) -> bool {
+        let slots: Vec<Option<usize>> = public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+            .filter(|(parameter, _)| !parameter.configuration)
+            .map(|(_, slot)| slot)
+            .collect();
+        self.marks.iter().enumerate().all(|(at, mark)| {
+            mark.is_none_or(|mark| {
+                slots
+                    .get(at)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|slot| mark.marks(&signature.parameters[slot]))
+            })
+        })
+    }
+
     fn same_inputs(&self, other: &Self) -> bool {
         self.callback == other.callback
             && self.options.len() == other.options.len()

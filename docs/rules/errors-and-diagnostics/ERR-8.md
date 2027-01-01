@@ -39,7 +39,9 @@ hgraph: partial
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
-  the part, including in a branch selected during that cycle (ERR-8.6).
+  the part, including in a branch selected during that cycle (ERR-8.6). Such a
+  branch also samples what the part makes outside it, so a window that the
+  part makes has no arrival there (CTRL-2, TYPE-11, #4168).
   A first attempt samples the same way where its branch is selected while an
   input holds a value, with its inner captures (#3962) and the `.value` of a
   call that gives such an argument straight back. Tested by the capture
@@ -48,6 +50,8 @@ hgraph: partial
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
+- The first arrival at a window of a new part takes the place of the window held, also in the cycle
+  in which a value of that one leaves by age (END-9, #5262). Test: `demo.window_refills`.
 - `capture(map, f, xs)`: a fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
