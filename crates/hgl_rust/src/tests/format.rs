@@ -182,7 +182,7 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
     for expected in [
         "for (temp4, temp5) in temp3.iter().enumerate() { \
          if temp4 > 0 { temp2.push_str(\", \"); } \
-         match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][*temp5]); } \
+         match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][temp5.index() as usize]); } \
          None => { temp2.push_str(\"null\"); } } } temp2.push_str(\"]\"); } ",
         "if temp3.is_empty() { temp2.push_str(\"{:}\"); } else { temp2.push_str(\"{\"); \
          for (temp4, (temp5, temp6)) in temp3.iter().enumerate() { \
@@ -244,8 +244,9 @@ fn names(held: set<str>) { debug_print("{}", held) }
     );
     assert_eq!(said, [""; 0]);
     for expected in [
-        "let temp4: usize = 1_usize; let temp5: bool = false; \
-         ::hgl_value_rules::output::write(&temp3, if temp4 == 0 { ",
+        "let temp4: ::hgl_engine::types::Member = \
+         ::hgl_engine::types::Member::new(1, \"Stream.err\"); let temp5: bool = false; \
+         ::hgl_value_rules::output::write(&temp3, if temp4.index() == 0 { ",
         "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
         "Settings0 { p1: true, p2: true, ",
         "held.members().collect::<::std::vec::Vec<_>>()",

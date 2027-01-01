@@ -15,6 +15,24 @@ fn branch_parts_have_one_record_on_both_targets() {
     );
 }
 
+/// CTRL-4, CTRL-13, CTRL-14, TIME-6, TYPE-7, TYPE-9, TYPE-14: an enum and a nullable in a
+/// node and from a branch, several results of one selection, a dictionary of structs and
+/// an `atomic` struct as one, and cells of each type. The test `results_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn results_have_one_record_on_both_targets() {
+    ends_uncaught(
+        (
+            "results.hgl",
+            include_str!("../../../tests/goldens/results.hgl"),
+        ),
+        "test uncaught { eval beyond([2]) }",
+        (7, "results.hgl:263: value.index_out_of_range"),
+        include_str!("../../../tests/goldens/results.txt"),
+    );
+}
+
 /// The other places of such a result: after an early `return` (CTRL-5), in a `var` of
 /// which a branch writes one field (CTRL-14), as a `return` with no value, of a struct in a
 /// struct, of an enum, and in a graph that fails as it is built (ERR-17). A branch takes a

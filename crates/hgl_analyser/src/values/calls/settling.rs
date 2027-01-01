@@ -11,6 +11,7 @@ use crate::values::inference::{
 use crate::values::lifting::{
     branch_is_open, contextual_tail_use, fill_type, settle_type, waiting_entry,
 };
+use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
 };
