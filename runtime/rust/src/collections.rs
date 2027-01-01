@@ -127,6 +127,35 @@ pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
     }
 }
 
+/// The element of `list` at `index`, which counts from the end where it is below zero
+/// (EXPR-7).
+pub fn element<T>(list: &[T], index: i64) -> Option<&T> {
+    list.get(position(list.len(), index)?)
+}
+
+/// As [`element`], as a place to write (EXPR-3).
+pub fn element_mut<T>(list: &mut [T], index: i64) -> Option<&mut T> {
+    let at = position(list.len(), index)?;
+    list.get_mut(at)
+}
+
+fn position(length: usize, index: i64) -> Option<usize> {
+    let from = if index < 0 { length as i64 } else { 0 };
+    usize::try_from(from + index).ok()
+}
+
+/// The value of the entry of `key` in `entries` (EXPR-7).
+pub fn entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
+    let found = entries.iter().find(|(held, _)| held == key);
+    found.map(|(_, value)| value)
+}
+
+/// As [`entry`], as a place to write a part of the value (EXPR-3).
+pub fn entry_mut<'a, K: PartialEq, V>(entries: &'a mut [(K, V)], key: &K) -> Option<&'a mut V> {
+    let found = entries.iter_mut().find(|(held, _)| held == key);
+    found.map(|(_, value)| value)
+}
+
 /// The value of the entry of `key` in `entries`, or `fallback` where there is none
 /// (IDX-4).
 pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
@@ -712,6 +741,35 @@ mod tests {
             dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
             [(1, 'c'), (2, 'b')]
         );
+    }
+
+    /// EXPR-3, EXPR-7. A part of an ordinary value is found in place, by an index from
+    /// either end or by its key.
+    #[test]
+    fn a_part_is_a_place() {
+        let mut rows = vec![(1, vec![10, 20]), (2, vec![])];
+        *element_mut(entry_mut(&mut rows, &1).unwrap(), -1).unwrap() = 21;
+        assert_eq!(entry(&rows, &1), Some(&vec![10, 21]));
+        assert_eq!(element(&rows[0].1, 0), Some(&10));
+        for outside in [2, -3, i64::MIN, i64::MAX] {
+            assert_eq!(element(&rows[0].1, outside), None);
+        }
+        assert_eq!(entry(&rows, &3), None);
+        assert!(entry_mut(&mut rows, &3).is_none());
+    }
+
+    /// END-8. A key whose entry lost its value is not among those of the value.
+    #[test]
+    fn the_keys_of_a_value_have_values() {
+        let mut place = Stamped::never(Book::default());
+        let (ended, _) = cycle(&mut place, 1, |out| {
+            out.replace(vec![(1, 10), (2, 20)], AT)?;
+            out.invalidate_entry(1);
+            Ok(())
+        });
+        assert_eq!(ended, Ok(()));
+        let held = In::new(&place, 1).value().unwrap().valid_keys();
+        assert_eq!(held.collect::<Vec<_>>(), [2]);
     }
 
     /// OPS-2. Neither a set nor a dictionary has an order.

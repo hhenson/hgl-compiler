@@ -344,7 +344,7 @@ impl Writer<'_> {
                 if let Some(of) = &value.member
                     && let Some(kind) = Capability::of(self.lowered.program, &of.of.ty) =>
             {
-                Some(self.property(kind, of, value.at))
+                Some(self.run_property(kind, of, value.at))
             }
             K::Ask(EndpointOperation::IsActive, Some(inputs))
                 if let [local] = inputs.as_slice()
@@ -450,7 +450,7 @@ impl Writer<'_> {
     }
 
     /// CAP-8. A property of a capability.
-    fn property(&mut self, kind: Capability, of: &Member, at: Location) -> String {
+    fn run_property(&mut self, kind: Capability, of: &Member, at: Location) -> String {
         let program = self.lowered.program;
         let Step::Member(index) = of.step else {
             return self.missing(at, "a property that is not named");
