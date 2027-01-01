@@ -722,7 +722,7 @@ impl<'a> Typer<'a> {
     ) {
         if let Some(memberships) = self.modes.branch_memberships()
             && {
-                let condition = self.env.declaration.written_condition(self.env.program);
+                let condition = self.env.declaration.stated_condition(self.env.program);
                 let own = self.env.generic_locations();
                 let has_bound = |part: &Type| {
                     let stated_struct = self

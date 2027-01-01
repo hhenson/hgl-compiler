@@ -66,7 +66,7 @@ The writer destructures `Program` and `Module` with no `..`, as `read_apart` doe
 | One module's part of a fact of the program | `has_dependent_type_queries`, `equalities`, `private_operator_uses`, `rejected_instances` | See below |
 | Indexes | `module_by_header`, `instance_sites`, `runtime_store_key_owners`, `type_value_storage`, `float_key_storage`, `key_orders`, `layout_queries`, `comparisons`, `struct_constants` | Made again. `comparisons` holds a function pointer, which reading sets as analysis does |
 | The whole program | `instance_set`, `dispatch_tables`, `const_demands`, `selected_const_demands`, `selected_store_routes`, `changing_store_slots`, `runtime_store_keys`, `generic_store_bodies`, `generic_payload_bodies` | Made again by the link |
-| Working state, and what only an error fills | `rejected_recursive_fields`, `journal`, `witness_paths`, `given_entries`, `store_input_contexts`, `unplanned_module_patterns`, `instance_call_fits`, `cold_pool_reads`, `left_out`, `application_views` | Empty |
+| Working state, and what only an error fills | `rejected_recursive_fields`, `journal`, `witness_paths`, `given_entries`, `requirement_side`, `store_input_contexts`, `unplanned_module_patterns`, `instance_call_fits`, `cold_pool_reads`, `left_out`, `application_views` | Empty |
 
 The group of facts of the program needs a record that analysis does not keep today:
 
