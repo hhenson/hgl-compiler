@@ -64,20 +64,15 @@ fn owners(module: &Module) -> impl Iterator<Item = (usize, OwnerId)> + '_ {
 }
 
 /// Each owner written in `module` that is not left out (TST-13), with its
-/// file. Unlike [`owners`], it has what the module writes and does not use,
-/// such as a second run statement (UNIT-14).
+/// file: the [`owners`], and what the module writes and does not use, such as
+/// a second run statement (UNIT-14). An owner can be given twice.
 fn written_owners(program: &Program, module: &Module) -> Vec<(FileId, OwnerId)> {
     let store = &program.body_tree;
     let items = module.files.iter().flat_map(|file| {
         let items = store.files[file.header].items.iter();
         items.map(|&owner| (file.file, owner))
     });
-    // SDOC-9: an example is no item of its file. Those left out with what
-    // they document are no tests of the module.
-    let examples = (module.tests.iter())
-        .filter(|test| test.documentation_example)
-        .map(|test| (module.files[test.file].file, test.owner));
-    let mut pending: Vec<_> = items.chain(examples).collect();
+    let mut pending: Vec<_> = items.collect();
     // The next to visit is taken from the end.
     pending.reverse();
     let mut written = Vec::new();
@@ -89,6 +84,9 @@ fn written_owners(program: &Program, module: &Module) -> Vec<(FileId, OwnerId)> 
         written.push((file, owner));
         pending.extend(body.children.iter().rev().map(|&child| (file, child)));
     }
+    // SDOC-9: an example is no item of its file, and no owner in it says that
+    // it is left out. The module lists only those that are not.
+    written.extend(owners(module).map(|(file, owner)| (module.files[file].file, owner)));
     written
 }
 
@@ -240,7 +238,8 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
 pub(crate) fn names_before_labels(program: &Program) -> Vec<Diagnostic> {
     let code = codes::SWITCH_RETURN_VALUE;
     let mut found = Vec::new();
-    // GEN-14: both readings of an expression can hold the same `return`.
+    // GEN-14: both readings of an expression can hold the same `return`, and
+    // `written_owners` can give an owner twice.
     let mut seen = HashSet::new();
     for module in &program.modules {
         for (file, owner) in written_owners(program, module) {

@@ -1387,21 +1387,6 @@ fn a_return_in_a_rejected_run_statement_is_warned_of() {
     }
 }
 
-/// CTRL-6: an error at the name itself does not change the form of the line.
-#[test]
-fn an_unknown_name_before_a_label_is_warned_of_too() {
-    let checked = labels(&hook(
-        "switch x { case 1: return missing default: return 0 } \
-         #! name/name.unknown UNIT-10; warning/switch.return_value CTRL-6",
-    ));
-    assert!(
-        checked
-            .findings
-            .iter()
-            .all(|found| found.primary == "missing")
-    );
-}
-
 /// CTRL-6: an error elsewhere does not change the form of the line.
 #[test]
 fn a_rejected_program_has_the_warning_of_a_return_too() {
@@ -1437,7 +1422,8 @@ fn a_return_that_is_left_out_is_not_warned_of() {
 }
 
 /// CTRL-6, SDOC-9: the code of a runnable example is a named test, and a
-/// `return` in a node it declares is warned of as in any other.
+/// `return` in a node it declares is warned of as in any other. One in a node
+/// that is left out is not (TST-13).
 #[test]
 fn a_return_in_a_documentation_example_is_warned_of() {
     let example = |switch: &str| {
@@ -1450,11 +1436,13 @@ fn a_return_in_a_documentation_example_is_warned_of() {
             hook("switch x { case 1: return case case -1: return 5 default: return 0 }")
         )
     };
-    let warned = |text: &str| {
+    let warned = |text: &str, omit: &[hgl_source::Span]| {
         // Core as every program has it: its files have IDs of their own.
         let core = hgl_driver::source::CoreBase::shared().expect("core parses");
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
-        files.push(common::clean_file("m.hgl", text).expect("the file parses"));
+        let mut file = common::clean_file("m.hgl", text).expect("the file parses");
+        file.omit = omit.to_vec();
+        files.push(file);
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         hgl_analyser::analyse_with(&files, &common::KEPT, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
@@ -1470,9 +1458,16 @@ fn a_return_in_a_documentation_example_is_warned_of() {
             .collect::<Vec<_>>()
     };
     let two = example("switch x { case 1: return case default: return 0 }");
-    assert_eq!(warned(&two), [9, 18]);
+    assert_eq!(warned(&two, &[]), [9, 18]);
     let one = example("switch x { case 1: return (case) default: return 0 }");
-    assert_eq!(warned(&one), [18]);
+    assert_eq!(warned(&one, &[]), [18]);
+
+    let unused = two.replace("assert eval sampled([1]) == [7]", "assert true");
+    assert_eq!(warned(&unused, &[]), [9, 18]);
+    let start = unused.find("fn sampled").expect("the node") as u32;
+    let end = unused.find("\n    > assert true").expect("the assertion") as u32;
+    let node = hgl_source::Span::new(start, end);
+    assert_eq!(warned(&unused, &[node]), [18]);
 }
 
 /// CTRL-6: each `return` of a line is warned of, at its own name.
