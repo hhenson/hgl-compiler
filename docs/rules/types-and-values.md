@@ -860,7 +860,8 @@ hgraph: partial
   from a delta and routes its reply by that key.
 - Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
   `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
-  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
+  a comparison and a lifted test read its whole value, or the null. It keeps the struct through a
+  capture, an ordered `reduce` and a `dispatch` too. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable

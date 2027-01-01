@@ -41,6 +41,9 @@
 
 namespace hglrt {
 
+template <class S>
+hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source);
+
 /// CTRL-4: retain a selected binding's reference when a child bundles it
 /// with its siblings. hgraph adapts structural sources and paths through
 /// reference outputs before the structural terminal takes their designations.
@@ -171,11 +174,14 @@ SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& so
 bool sample_valid(const FieldSample& sample);
 bool sample_modified(const FieldSample& sample);
 
-/// RED-5, SET-1: a packet may carry keys while its value is absent.
+/// RED-5, SET-1: a packet may carry keys while its value is absent. A null
+/// beside one is a value (TYPE-15).
 template <class S, class E>
 bool crossing_valid(const E& input) {
     if constexpr (std::same_as<S, Delivery>) {
         return input.valid() && sample_valid(*endpoint_read<Delivery>::delta(input));
+    } else if constexpr (std::same_as<S, null_or<Delivery>>) {
+        return endpoint_read<S>::is_null(input) || crossing_valid<Delivery>(held_view(input));
     } else {
         return fn_valid(input);
     }
@@ -186,6 +192,9 @@ template <class S, class E>
 bool crossing_modified(const E& input) {
     if constexpr (std::same_as<S, Delivery>) {
         return fn_modified(input) && sample_modified(*endpoint_read<Delivery>::delta(input));
+    } else if constexpr (std::same_as<S, null_or<Delivery>>) {
+        return endpoint_read<S>::is_null(input) ? fn_modified(child<0>(input))
+                                                : crossing_modified<Delivery>(held_view(input));
     } else {
         return fn_modified(input);
     }
@@ -276,24 +285,110 @@ hgraph::WiringPortRef receive_fields(hgraph::Wiring& wiring, const hgraph::Wirin
     return hgraph::wire<ReceiveFields<S>>(wiring, hgraph::Port<Delivery>{wiring, port}).erased();
 }
 
+/// Whether `S` is the form of a `Shape?`, `Shape` a plain abstract struct.
+template <class S>
+inline constexpr bool abstract_nullable = false;
+template <plain_abstract S>
+inline constexpr bool abstract_nullable<null_or<S>> = true;
+
+/// Whether a connection of `S` takes its struct through a capture or a fold.
+template <class S>
+concept crosses_given = plain_abstract<S> || abstract_nullable<S>;
+
+/// The form in which one crosses. TYPE-9: a `Shape?` has its null mark beside the
+/// samples of the struct that it holds.
+template <crosses_given S>
+using CrossingSlot = std::conditional_t<abstract_nullable<S>, null_or<Delivery>, Delivery>;
+
 /// TIME-9a.1: the schema travels at composition time. Only the samples
 /// cross as temporal inputs. A declared abstract source stays abstract.
 template <class S>
 struct Crossing {
-    const SchemaMeta* own = hgraph::schema_descriptor<S>::ts_meta();
+    /// The struct whose fields cross, and what is known beside it.
+    const SchemaMeta* own = declared();
     GivenFactsRef facts;
 
-    hgraph::Port<Delivery> send(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
-        own = port.own().schema;
+    /// Takes one more connection that crosses here. They have the struct that all
+    /// have, as those of a selection. Returns whether that changed what is known.
+    bool take(const GivenSource& given) {
+        const bool none = given.facts && given.facts->none;
+        selected_.take(given);
+        carried_ = carried_ && (none || !given.facts || !given.facts->known);
+        const auto* common = selected_.common();
+        const auto* schema = common && carried_ ? common : declared();
+        const auto* known = carried_ ? nullptr : common;
+        const bool changed = schema != own || known != (facts ? facts->known : nullptr) ||
+                             selected_.none() != (facts && facts->none);
+        own = schema;
         // TIME-9a: never retain a producer or lookup from the other host.
-        facts = crossing_facts(port.given());
-        auto encode = own == hgraph::schema_descriptor<S>::ts_meta() ? send_fields<S> : struct_wiring(own).send;
-        return {wiring, encode(wiring, port.own())};
+        facts = nullptr;
+        if (selected_.none() || known != nullptr) {
+            facts = std::make_shared<const GivenFacts>(GivenFacts{.known = known, .none = selected_.none()});
+        }
+        return changed;
+    }
+    /// Whether fields beyond the declared ones cross.
+    [[nodiscard]] bool carries() const { return own != declared(); }
+
+    /// `port`, one of those taken, as it crosses.
+    hgraph::Port<Delivery> give(hgraph::Wiring& wiring, const hgraph::Port<S>& port) const {
+        const auto given = port.given();
+        check_crossing(given);
+        const auto source = given.source.schema == own
+                                ? given.source
+                                : SelectionShape{declared(), own, own, facts, {}}.pack(wiring, given);
+        const auto encode = carries() ? struct_wiring(own).send : send_fields<S>;
+        return {wiring, encode(wiring, source)};
+    }
+
+    hgraph::Port<Delivery> send(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+        take(port.given());
+        return give(wiring, port);
     }
 
     hgraph::Port<S> receive(hgraph::Wiring& wiring, const hgraph::Port<Delivery>& port) const {
-        auto decode = own == hgraph::schema_descriptor<S>::ts_meta() ? receive_fields<S> : struct_wiring(own).receive;
+        const auto decode = carries() ? struct_wiring(own).receive : receive_fields<S>;
         return {wiring, GivenSource{decode(wiring, port.erased()), facts}};
+    }
+
+  private:
+    static const SchemaMeta* declared() { return hgraph::schema_descriptor<S>::ts_meta(); }
+
+    SelectedStruct selected_{declared()};
+    bool carried_ = true;
+};
+
+/// TYPE-9, TIME-9a.1: the same of a `Shape?`, whose struct is that of what it holds.
+/// A null has none.
+template <plain_abstract S>
+struct Crossing<null_or<S>> {
+    using Slot = null_or<Delivery>;
+    Crossing<S> held;
+
+    bool take(const GivenSource& given) {
+        return held.take(given_child(given, 1, hgraph::schema_descriptor<null_or<S>>::ts_meta()));
+    }
+    [[nodiscard]] bool carries() const { return held.carries(); }
+
+    /// The two parts come from separate nodes. A terminal of its own gives a host
+    /// one output to follow.
+    hgraph::Port<Slot> give(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) const {
+        std::vector<hgraph::WiringPortRef> parts{field_port<0>(port).erased(),
+                                                 held.give(wiring, field_port<1>(port)).erased()};
+        return selected_child_result(
+            wiring, hgraph::Port<Slot>{wiring, hgraph::WiringPortRef::structural_source(
+                                                   hgraph::schema_descriptor<Slot>::ts_meta(), std::move(parts))});
+    }
+
+    hgraph::Port<Slot> send(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) {
+        take(port.given());
+        return give(wiring, port);
+    }
+
+    hgraph::Port<null_or<S>> receive(hgraph::Wiring& wiring, const hgraph::Port<Slot>& port) const {
+        std::vector<GivenSource> parts{GivenSource{field_port<0>(port).erased()},
+                                       held.receive(wiring, field_port<1>(port)).given()};
+        return {wiring, structural_given(hgraph::schema_descriptor<null_or<S>>::ts_meta(), std::move(parts))};
     }
 };
 

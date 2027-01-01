@@ -81,7 +81,10 @@ impl Emitter<'_> {
         // own, and hgraph 0.9.36 checked a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner
         // may give a widened view of a `T` producer, so it owns its terminal.
-        let call = if matches!(accumulator.omission_removed(), Type::Nullable(_)) {
+        // TIME-9a.1: one that keeps its struct gets its terminal as it crosses.
+        let call = if matches!(accumulator.omission_removed(), Type::Nullable(_))
+            && !self.keeps_given(accumulator)
+        {
             format!(
                 "::{}::selected_child_result({WIRING}, {call})",
                 runtime::NAMESPACE
@@ -154,7 +157,7 @@ impl Emitter<'_> {
         } else if reduction.gaps_as_null {
             let tree = reduction.tree;
             format!("nullable_list_reduce<{name}, {member_schema}, {tree}>")
-        } else if self.plain_abstract(&reduction.member) || self.plain_abstract(accumulator) {
+        } else if self.crosses_given(&reduction.member) || self.crosses_given(accumulator) {
             // RED-2, TIME-9a.1: each step needs the common member schema.
             format!("given_list_reduce<{name}, {accumulator_schema}, {member_schema}>")
         } else {

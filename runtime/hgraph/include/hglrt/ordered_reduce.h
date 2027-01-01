@@ -3,6 +3,7 @@
 
 #include <hglrt/calls.h>
 
+#include <hglrt/continuation.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
@@ -307,7 +308,15 @@ namespace ordered_reduce_detail {
 /// RED-2, TIME-9a.1: the SDK compiles one callback for every position.
 /// Its ports carry the common concrete fields, including the seed's.
 template <class S>
-using Slot = std::conditional_t<detail::plain_abstract<S>, detail::Delivery, S>;
+struct StepSlot {
+    using type = S;
+};
+template <detail::crosses_given S>
+struct StepSlot<S> {
+    using type = detail::CrossingSlot<S>;
+};
+template <class S>
+using Slot = typename StepSlot<S>::type;
 
 template <class Combiner, class A, class M, bool CarryMember, class... Captures>
 struct GivenStep {
@@ -316,11 +325,14 @@ struct GivenStep {
     GivenStep* outer = std::exchange(current, this);
     detail::Crossing<A> accumulator;
     detail::Crossing<M> member;
+    /// Whether the graph wired last gives another struct than its accumulator was
+    /// taken to have.
+    bool moved = false;
     ~GivenStep() { current = outer; }
 
     template <class S>
     static auto read(hgraph::Wiring& wiring, const detail::Crossing<S>& crossing, const hgraph::Port<Slot<S>>& input) {
-        if constexpr (detail::plain_abstract<S>) {
+        if constexpr (detail::crosses_given<S>) {
             return crossing.receive(wiring, input);
         } else {
             return input;
@@ -338,46 +350,63 @@ struct GivenStep {
             }
         }();
         auto result = Combiner::compose(wiring, read(wiring, step.accumulator, total), value, captures...);
-        if constexpr (detail::plain_abstract<A>) {
-            if (result.own().schema != step.accumulator.own) {
-                fail_uncoded("a reduction with different seed and step structs is not written yet",
-                     std::source_location::current());
+        if constexpr (detail::crosses_given<A>) {
+            if (step.accumulator.take(result.given())) {
+                step.moved = true;
+                return never<Slot<A>>(wiring);
             }
-            return step.accumulator.send(wiring, result);
+            return step.accumulator.give(wiring, result);
         } else {
             return result;
         }
     }
 
-    auto seed(hgraph::Wiring& wiring, const hgraph::Port<A>& zero) {
-        if constexpr (detail::plain_abstract<A>) {
-            return accumulator.send(wiring, zero);
+    /// RED-5, TIME-9a.1: an accumulator is the seed or what a step gives, and has the
+    /// struct that both have. A null seed has none. So the step is wired again where
+    /// it gives another struct than it was taken to, which can happen three times at
+    /// most: from none to a struct, to its name alone, and to the declared type.
+    template <class Item>
+    hgraph::Port<Slot<A>> fold(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<Item>>& items,
+                               const hgraph::Port<A>& zero, const Captures&... captures) {
+        if constexpr (!detail::crosses_given<A>) {
+            return ordered_list_reduce<GivenStep>(wiring, items, zero, captures...);
         } else {
-            return zero;
+            using Guarded = GuardedCombiner<GivenStep, Slot<A>, Item, Captures...>;
+            accumulator.take(zero.given());
+            std::optional<hgraph::CompiledSubGraph> step;
+            {
+                Recomposition composition;
+                do {
+                    if (step) {
+                        composition.again();
+                    }
+                    moved = false;
+                    step.emplace(hgraph::compile_subgraph<Guarded>(wiring, captures...));
+                } while (moved);
+            }
+            const auto seed = accumulator.give(wiring, zero);
+            return {wiring, hgraph::compiled::reduce_(wiring, items.erased(), *std::move(step), seed.erased(),
+                                                      hgraph::compiled::ReduceOrder::Ordered)};
         }
     }
 
-    auto positions(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<M>>& items) {
-        if constexpr (detail::plain_abstract<M>) {
-            detail::SelectedStruct selected{hgraph::schema_descriptor<M>::ts_meta()};
-            if (items.parts() && !items.facts()->open_parts) {
-                for (const auto& part : *items.parts()) {
-                    selected.take(part.second);
-                }
-            }
-            if (!selected.common()) {
-                return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
+    /// The members as they cross, where the graph knows a struct that all have.
+    std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>> positions(hgraph::Wiring& wiring,
+                                                               const hgraph::Port<hgraph::TSL<M>>& items) {
+        if constexpr (detail::crosses_given<M>) {
+            if (!items.parts() || items.facts()->open_parts) {
+                return std::nullopt;
             }
             for (const auto& part : *items.parts()) {
-                if (part.second.source.schema != selected.common()) {
-                    return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
-                }
+                member.take(part.second);
             }
-            return std::optional{detail::live_positions<Slot<M>>(wiring, items, [&](const auto& value) {
-                return member.send(wiring, value);
-            })};
+            if (!member.carries()) {
+                return std::nullopt;
+            }
+            return detail::live_positions<Slot<M>>(wiring, items,
+                                                   [&](const auto& value) { return member.give(wiring, value); });
         } else {
-            return std::optional{items};
+            return items;
         }
     }
 };
@@ -395,10 +424,10 @@ hgraph::Port<A> given_list_reduce(hgraph::Wiring& wiring, hgraph::Port<hgraph::T
         // RED-5: even an empty or heterogeneous list retains the seed.
         using Declared = ordered_reduce_detail::GivenStep<Combiner, A, M, false, Captures...>;
         Declared fallback;
-        const auto result = ordered_list_reduce<Declared>(wiring, items, fallback.seed(wiring, zero), captures...);
+        const auto result = fallback.fold(wiring, items, zero, captures...);
         return Declared::read(wiring, fallback.accumulator, result);
     }
-    const auto result = ordered_list_reduce<Step>(wiring, *positions, step.seed(wiring, zero), captures...);
+    const auto result = step.fold(wiring, *positions, zero, captures...);
     return Step::read(wiring, step.accumulator, result);
 }
 

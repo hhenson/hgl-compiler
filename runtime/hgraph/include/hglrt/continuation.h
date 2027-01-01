@@ -254,6 +254,24 @@ class SharedContinuation {
     bool rehearsing_ = false;
 };
 
+/// While it lives, a graph is wired that may be dropped and wired again: what its
+/// first wiring gives can say what it has to be given (ordered_reduce.h). Its calls
+/// are made once, and each later wiring gives what those gave.
+class Recomposition {
+  public:
+    Recomposition();
+    ~Recomposition();
+    Recomposition(const Recomposition&) = delete;
+    Recomposition& operator=(const Recomposition&) = delete;
+
+    /// Drops the graph wired last. The next one stands for it.
+    void again();
+
+  private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 /// A copy of the tail of the innermost [`SharedContinuation`] of `id`, from its
 /// first statement to its end.
 class Continuation {

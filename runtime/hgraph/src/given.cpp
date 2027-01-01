@@ -647,16 +647,11 @@ bool nested_abstract(const SchemaMeta* schema) {
 }
 } // namespace
 
-GivenFactsRef crossing_facts(const GivenSource& given) {
+void check_crossing(const GivenSource& given) {
     if (nested_abstract(given.source.schema)) {
         fail_uncoded("capture or reduction of a struct with nested abstract fields is not written yet",
                      std::source_location::current());
     }
-    const auto& facts = given.facts;
-    if (!facts || (!facts->none && !facts->known)) {
-        return {};
-    }
-    return std::make_shared<const GivenFacts>(GivenFacts{.known = facts->known, .none = facts->none});
 }
 
 SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {

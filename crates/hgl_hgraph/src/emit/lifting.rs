@@ -823,7 +823,7 @@ impl Emitter<'_> {
                 .map(|output| output.ty(&scope.body.locals)),
         ) {
             if self.keeps_given(ty) {
-                if !self.plain_abstract(ty) {
+                if !self.crosses_given(ty) {
                     return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
                 }
                 carried = true;
@@ -958,7 +958,7 @@ impl Emitter<'_> {
             && routes.passed.is_empty()
             && returned
                 .as_ref()
-                .is_some_and(|(ty, _)| self.plain_abstract(ty))
+                .is_some_and(|(ty, _)| self.crosses_given(ty))
         {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
