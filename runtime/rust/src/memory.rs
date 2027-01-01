@@ -40,7 +40,7 @@ mod slab;
 mod tests;
 
 pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
-pub(crate) use link::{Link, Node, Spot};
+pub(crate) use link::{Link, Node, Side, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
@@ -111,6 +111,16 @@ pub unsafe trait Stored: 'static + Send + Sync {
     where
         Self: Sized,
     {
+    }
+
+    /// CTRL-13, TYPE-5. Moves the part at the offset `part` out of a displaced value of
+    /// the output `whole`. `None` where no part with a value lies there.
+    #[doc(hidden)]
+    fn into_part(self, _whole: Link<Self>, _part: u32) -> Option<Box<dyn Any + Send + Sync>>
+    where
+        Self: Sized,
+    {
+        None
     }
 
     /// END-11. Retire any children on whole-output invalidation.

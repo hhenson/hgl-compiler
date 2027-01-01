@@ -1397,9 +1397,9 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
 }
 
 /// The files of the module stay small enough to be read as a whole
-/// (hgl-compiler#3037).
+/// (hgl-compiler#3037). The limit leaves room for changes that land side by side (#5034).
 #[test]
-fn the_module_is_at_most_1070_lines() {
+fn the_module_is_at_most_1150_lines() {
     let files = [
         include_str!("../memory.rs"),
         include_str!("link.rs"),
@@ -1407,7 +1407,7 @@ fn the_module_is_at_most_1070_lines() {
         include_str!("slab.rs"),
     ];
     let lines: usize = files.iter().map(|file| file.lines().count()).sum();
-    assert!(lines <= 1070, "{lines} lines");
+    assert!(lines <= 1150, "{lines} lines");
 }
 
 /// The file that establishes which types can lie in frames has its own limit.

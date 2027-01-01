@@ -4,8 +4,8 @@
 
 use std::ops::{Deref, DerefMut};
 
-use crate::keep::After;
-use crate::memory::Stored;
+use crate::keep::{After, Value};
+use crate::memory::{Link, Stored};
 use crate::refs::To;
 use crate::stored::registered;
 
@@ -348,7 +348,7 @@ pub struct Out<'c, T> {
     /// `changed` says no.
     pub(crate) keyed: bool,
     /// What is left to do as the value changes, or at the end of the evaluation.
-    pub(crate) after: Option<&'c After<T>>,
+    pub(crate) after: Option<&'c After<'c, T>>,
     /// What a reference named before the evaluation, once it was given a name in
     /// it. Of any other value nothing is kept, nor of a key with an allocation:
     /// an output needs no `drop`.
@@ -367,7 +367,11 @@ impl<'c, T> Evaluation<'c, T> {
     }
 
     /// See [`Out::with`].
-    pub(crate) fn with(place: &'c mut Stamped<T>, now: Time, after: Option<&'c After<T>>) -> Self {
+    pub(crate) fn with(
+        place: &'c mut Stamped<T>,
+        now: Time,
+        after: Option<&'c After<'c, T>>,
+    ) -> Self {
         Evaluation(Out::with(place, now, after))
     }
 }
@@ -401,7 +405,11 @@ impl<'c, T> Out<'c, T> {
     }
 
     /// The same where `after` may want the value that goes (CTRL-13).
-    pub(crate) fn with(place: &'c mut Stamped<T>, now: Time, after: Option<&'c After<T>>) -> Self {
+    pub(crate) fn with(
+        place: &'c mut Stamped<T>,
+        now: Time,
+        after: Option<&'c After<'c, T>>,
+    ) -> Self {
         debug_assert!(now > NEVER, "a cycle's time is above 0");
         let entry = place.stamp;
         Out {
@@ -487,6 +495,21 @@ impl<'c, T> Out<'c, T> {
         if let Some(After::Keep(keep)) = self.after {
             self.after = None;
             keep.save(save(&mut self.place.value));
+        }
+        &mut self.place.value
+    }
+
+    /// The same for an output with parts (TYPE-5). Where one part of it is the wanted
+    /// result, `part` copies that alone: it is given where the output lies and the
+    /// offset of the part. Else `whole` copies all.
+    pub(crate) fn inside_saving_parts(
+        &mut self,
+        whole: impl FnOnce(&T) -> T,
+        part: impl FnOnce(&T, Link<T>, u32) -> Option<Box<Value>>,
+    ) -> &mut T {
+        if let Some(After::Keep(keep)) = self.after {
+            self.after = None;
+            keep.before_parts(&self.place.value, whole, part);
         }
         &mut self.place.value
     }

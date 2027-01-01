@@ -9,7 +9,7 @@ use crate::branch::{BranchResult, Told};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::keep::Keeps;
+use crate::keep::Kept;
 use crate::memory::{Called, Frame, FrameMut, Lower, Node, Off, Stamped};
 use crate::outer::{Source, Tell};
 use crate::publications::Publications;
@@ -81,7 +81,7 @@ impl<V: BranchResult> Host<V> {
         })?;
         let mut hints = Hints::new();
         let up = up(host, cx, started, cx.walk, false, &[]);
-        let mut child = Cx::new(cx.now(), InstanceId(0), &mut hints, true).of(plan, cx.given());
+        let mut child = Cx::new(cx.now(), InstanceId(0), &mut hints, true).of(plan, cx.shared());
         if let Err(failed) = graph::start(plan, &mut frame.write().inside(&up), &mut child) {
             state.rollback = failed.stop;
             return Err(Box::new(failed.first));
@@ -122,7 +122,6 @@ impl<V: BranchResult> Host<V> {
         cx: &Cx<'_>,
         out: &mut Out<'_, V>,
         told: &mut Told,
-        kept: impl Keeps,
     ) -> Result<Walked, Box<Failure>> {
         let child = Whole {
             region: &mut part.frame,
@@ -145,7 +144,7 @@ impl<V: BranchResult> Host<V> {
                 // ERR-8.5. What an ended part gave stays until the new one has a value.
                 if happened && (!part.replacing || valid) {
                     let gave = gave.entering(!part.copied);
-                    V::retain(result, &gave, self.at.link(), out, told, kept);
+                    V::retain(result, &gave, self.at.link(), out, told);
                     part.copied = true;
                     part.replacing = false;
                 }
@@ -184,11 +183,10 @@ impl<V: BranchResult> Host<V> {
         cx: &Cx<'_>,
         out: &mut Out<'_, V>,
         told: &mut Told,
-        kept: impl Keeps,
     ) -> Result<Walked, Box<Failure>> {
         let mut walked = Ok(Walked::Done);
         if let Some(part) = &mut state.live {
-            walked = self.walk(host, part, cx, out, told, kept);
+            walked = self.walk(host, part, cx, out, told);
             match &walked {
                 Ok(Walked::Waits) => return walked,
                 Err(failure) if escapes(failure) => return walked,
@@ -199,7 +197,7 @@ impl<V: BranchResult> Host<V> {
         }
         let held = state.held.as_ref();
         if let Some(held) = held.and_then(|held| held.downcast_ref::<V::Held>()) {
-            V::follow(held, &Seen::new(&host, cx), self.at.link(), out, told, kept);
+            V::follow(held, &Seen::new(&host, cx), self.at.link(), out, told);
         }
         walked
     }
@@ -217,7 +215,7 @@ impl<V: BranchResult> Host<V> {
         node: &mut Node<V, Node<CapturedError, State>>,
         cx: &mut Cx<'_>,
         readers: &'p [u32],
-        kept: impl Keeps,
+        kept: Option<&Kept>,
     ) -> Flow<'p> {
         let now = cx.now();
         let Node {
@@ -238,9 +236,9 @@ impl<V: BranchResult> Host<V> {
         }
         let mut told = Told::touching(cx.report().is_some());
         let walked = {
-            let after = kept.at(self.at.link());
-            let mut out = Evaluation::with(&mut node.out, now, after);
-            self.turn(host, state, cx, &mut out, &mut told, kept)
+            let after = kept.and_then(|kept| kept.after(self.at.link()));
+            let mut out = Evaluation::with(&mut node.out, now, after.as_ref());
+            self.turn(host, state, cx, &mut out, &mut told)
         };
         let news = told.news;
         if V::PARTS {
@@ -266,8 +264,8 @@ impl<V: BranchResult> Host<V> {
                 if let Err(failure) = self.stop(host, state, cx) {
                     return Flow::Fail(failure);
                 }
-                let after = kept.at(self.at.second());
-                Out::with(error, now, after).write(CapturedError::caught(failure, now));
+                let after = kept.and_then(|kept| kept.after(self.at.second()));
+                Out::with(error, now, after.as_ref()).write(CapturedError::caught(failure, now));
                 cx.record(self.at.second(), News::Value);
                 failed = true;
             }
@@ -285,7 +283,7 @@ impl<V: BranchResult> Host<V> {
         mut frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        kept: impl Keeps,
+        kept: Option<&Kept>,
     ) -> Flow<'p> {
         let (host, node) = frame.again().split(self.at);
         let flow = self.run(host, node, cx, readers, kept);
@@ -359,8 +357,8 @@ impl<V: BranchResult> Called for Host<V> {
                     state.wakes.after(now, cx);
                 }
             }
-            Job::Run(frame, cx) => return self.enter(frame, readers, cx, ()),
-            Job::Keep(frame, cx, kept) => return self.enter(frame, readers, cx, kept),
+            Job::Run(frame, cx) => return self.enter(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => return self.enter(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own.own, cx) {

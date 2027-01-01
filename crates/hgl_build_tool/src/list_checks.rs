@@ -57,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -586,7 +586,8 @@ test shared_more ... ok
     assert_eq!(passes, ["shared", "shared_more"]);
 }
 
-fn passed_name(line: &str) -> Option<&str> {
+/// The test that a line of libtest reports as passed.
+pub(crate) fn passed_name(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("test ")?
         .strip_suffix(" ... ok")

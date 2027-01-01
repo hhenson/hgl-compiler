@@ -423,7 +423,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
         frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        after: Option<&After<T>>,
+        after: Option<&After<'_, T>>,
     ) -> Flow<'p> {
         let (lower, Node { out, own }) = frame.split(self.at);
         let now = cx.now();
@@ -432,7 +432,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
             let found = mesh::find(&lower, cx.node);
             let (around, path) = found.expect("an inline ask has a member");
             let Some(read) = around.ask(
-                cx.given(),
+                cx.state(),
                 self.instance,
                 key,
                 path,
@@ -473,7 +473,7 @@ impl SelectionState {
         if let Some(place) = self.0.take()
             && let Some(mesh) = mesh::around(lower)
         {
-            mesh.depart(cx.given(), place);
+            mesh.depart(cx.state(), place);
         }
     }
 }
@@ -495,7 +495,8 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
             }
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
             Job::Keep(frame, cx, kept) => {
-                return self.run(frame, readers, cx, kept.at(self.at.link()));
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
             }
             Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }

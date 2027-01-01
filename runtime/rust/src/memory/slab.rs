@@ -66,8 +66,8 @@ impl Slab {
         assert!(!self.holds(slot), "a slot holds one frame");
         while self.made.len() <= slot as usize {
             let slots = self.layout.slots.of(self.blocks.len() as u32);
-            self.blocks
-                .push(Block::new(self.stride() * u64::from(slots)));
+            let block = Block::new(self.stride() * u64::from(slots));
+            self.blocks.push(block);
             self.made.resize(self.made.len() + slots as usize, false);
         }
         let (bytes, image) = (self.bytes(slot), self.image.as_ref());

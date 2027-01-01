@@ -6,7 +6,7 @@ use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::keep::Keeps;
+use crate::keep::After;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
@@ -172,7 +172,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         };
         let branch = &self.branches[index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let stopped = whole::end(
             &branch.plan,
             region,
@@ -181,7 +181,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             own.started_walk,
             &own.storage.unseen,
         );
-        cx.given().stops_inside(failed_stops, || self.step(&key));
+        cx.state().stops_inside(failed_stops, || self.step(&key));
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok()
@@ -244,10 +244,10 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         let mut frame = region.write().inside(&up);
         own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
-            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
-        let failed_stops = cx.given().failed_stops();
+            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.shared());
+        let failed_stops = cx.state().failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
-            cx.given().stops_inside(failed_stops, || self.step(key));
+            cx.state().stops_inside(failed_stops, || self.step(key));
             own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -266,7 +266,6 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         own: &mut State<K>,
         (out, told): (&mut Out<'_, V>, &mut Told),
         cx: &Cx<'_>,
-        kept: impl Keeps,
     ) -> Result<Walked, Box<Failure>> {
         let now = cx.now();
         if !own.walking {
@@ -300,21 +299,21 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             started_walk: own.started_walk,
             walking: &mut own.walking,
         };
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let walked = child.walk(
             plan,
             host,
             cx,
             ports.iter().map(|(source, tell)| (*source, tell)),
             // CTRL-13.
-            |gave| V::retain(result, gave, self.at.link(), out, told, kept),
+            |gave| V::retain(result, gave, self.at.link(), out, told),
         );
         if !own.walking {
             own.wakes.pending = hints
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
-        cx.given().stops_inside(failed_stops, || self.step(key));
+        cx.state().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
     }
 
@@ -324,13 +323,13 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        kept: impl Keeps,
+        after: Option<&After<'_, V>>,
     ) -> Flow<'p> {
         let (host, Node { out, own }) = frame.split(self.at);
         let mut told = Told::new(cx.report().is_some());
         let walked = {
-            let mut out = Evaluation::with(out, cx.now(), kept.at(self.at.link()));
-            self.walk(host, own, (&mut out, &mut told), cx, kept)
+            let mut out = Evaluation::with(out, cx.now(), after);
+            self.walk(host, own, (&mut out, &mut told), cx)
         };
         if V::PARTS {
             cx.record_parts(&told.parts);
@@ -362,8 +361,11 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 },
             ),
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx, ()),
-            Job::Keep(frame, cx, kept) => return self.run(frame, readers, cx, kept),
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
+            }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {

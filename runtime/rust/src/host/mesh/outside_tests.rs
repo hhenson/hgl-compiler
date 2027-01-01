@@ -124,7 +124,7 @@ fn a_graph_without_a_mesh_does_no_work_for_one() {
     let y = w.replay(vec![(0, 4_i64), (2, 5)]);
     let parts = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
     w.result(parts.value[0]);
-    let mut values = Vec::new();
+    let mut values: Vec<i64> = Vec::new();
     let see = |_, part: In<'_, i64>| values.extend(part.value().filter(|_| part.modified()));
     drive(w, |_| {}, see).unwrap();
     assert_eq!(values, [1, 2, 3]);

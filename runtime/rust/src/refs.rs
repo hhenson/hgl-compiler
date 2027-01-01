@@ -683,11 +683,11 @@ impl<T: Selected> Resolver<T> {
         crate::trial::count(|counts| counts.resolved += 1);
         let now = cx.now();
         let Node { out: cell, own } = &mut node.own;
-        let after = kept.and_then(|kept| kept.at(self.at.second()));
-        let mut name = Out::with(cell, now, after);
+        let after = kept.and_then(|kept| kept.after(self.at.second()));
+        let mut name = Out::with(cell, now, after.as_ref());
         let want = &mut own.own;
-        let after = kept.and_then(|kept| kept.at(self.at.link()));
-        let mut value = Out::with(&mut node.out, now, after);
+        let after = kept.and_then(|kept| kept.after(self.at.link()));
+        let mut value = Out::with(&mut node.out, now, after.as_ref());
         let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let Selection {

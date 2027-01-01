@@ -823,60 +823,140 @@ fn moving_reader_accepts_opaque_fixed_outputs() {
     let _host = moving_reader::<InPlace<Row<Leaf<Opaque>, 2>>>(|_, _| 0);
 }
 
-// CTRL-13. Member 1, as `wire` makes it, goes from 3 to 30 in the turn in which
-// the reader moves to member 2, and to 31 in the next one.
-fn check_move_from(wire: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>) {
+/// CTRL-13. `member` gives `old` and then `left`, a stamp and a value, in the turn in
+/// which the reader moves to a member that holds 5. It is not kept after that.
+fn moves_from(
+    old: i64,
+    member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+    left: (i64, Option<i64>),
+) {
     let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
-    host.wire(wire, error);
+    host.wire(member, error);
     host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
     host.cycle(1).unwrap();
     assert_eq!(host.cycle(2).unwrap().retained, 1);
-    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
-    assert_eq!(host.read::<i64>(id(), &1), Some((2, Some(&30))));
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&(5 - old)))));
+    let (stamp, value) = host.read::<i64>(id(), &1).unwrap();
+    assert_eq!((stamp, value.copied()), left);
     assert_eq!(host.cycle(3).unwrap().retained, 0);
     host.end().unwrap();
 }
 
 #[test]
 fn moving_from_a_resolver_uses_the_old_entry() {
-    check_move_from(|w, key| {
-        let d = crate::common::keys::play(
-            w,
-            vec![
-                (0, vec![(1_i64, Some(3))]),
-                (1, vec![(1, Some(30))]),
-                (2, vec![(1, Some(31))]),
-            ],
-        );
-        w.select(d, key)
-    });
+    moves_from(
+        3,
+        |w, key| {
+            let d = crate::common::keys::play(
+                w,
+                vec![
+                    (0, vec![(1_i64, Some(3))]),
+                    (1, vec![(1, Some(30))]),
+                    (2, vec![(1, Some(31))]),
+                ],
+            );
+            w.select(d, key)
+        },
+        (2, Some(30)),
+    );
+}
+
+// CTRL-13, TYPE-5. The result is one part of a node's output, which the node edits
+// by part, writes whole or takes away.
+#[test]
+fn moving_from_a_part_of_an_output_uses_its_old_value() {
+    use crate::common::composites::{Losing, Nested, PartialQuote, Split};
+
+    let play = |w: &mut Wiring, [a, b, c]: [i64; 3]| w.replay(vec![(0, a), (1, b), (2, c)]);
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [3, 30, 31]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 30, 32]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (2, Some(31)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [4, 31, 32]);
+            let quote = w.node::<Split>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 29, 30]);
+            let deep = w.node::<Nested>((), (x,));
+            w.parts(deep).first[1]
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, -1, -1]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (-2, None),
+    );
+    moves_from(
+        2,
+        |w, _| {
+            let x = play(w, [2, 3, 4]);
+            let quote = w.node::<Losing>((), (x,));
+            w.parts(quote).first
+        },
+        (-2, None),
+    );
 }
 
 // CTRL-13, ERR-7. The result is one part of a captured value, which the host
 // writes in place.
 #[test]
 fn moving_from_a_part_of_a_capture_uses_the_old_part() {
-    check_move_from(|w, _| {
-        let x = w.replay(vec![(0, 1_i64), (1, 10)]);
-        let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
-        let c = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
-        c.value[1]
-    });
+    moves_from(
+        3,
+        |w, _| {
+            let x = w.replay(vec![(0, 1_i64), (1, 10)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
 }
 
 // CTRL-13, ERR-8.5. The same as the captured part has ended, and the host goes on
 // with what its result observed outside.
 #[test]
 fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
-    check_move_from(|w, _| {
-        let zero = w.replay(vec![(0, 0_i64)]);
-        let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
-        let c = w.capture_with_restart(MAP, false, |part| {
-            let zero = part.outer(zero);
-            [part.node::<Div>((), (zero,)), part.outer(y)]
-        });
-        c.value[1]
-    });
+    moves_from(
+        3,
+        |w, _| {
+            let zero = w.replay(vec![(0, 0_i64)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture_with_restart(MAP, false, |part| {
+                let zero = part.outer(zero);
+                [part.node::<Div>((), (zero,)), part.outer(y)]
+            });
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
     said();
 }
 

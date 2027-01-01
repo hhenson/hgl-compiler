@@ -18,20 +18,59 @@ pub(crate) type Value = dyn Any + Send + Sync;
 /// Copies the state of a value that is edited in place, as it was published at
 /// that time.
 pub(crate) type Snapshot = fn(&Value, Time) -> Box<Value>;
+/// TYPE-5. Where an output lies, and the offset of the part of it that is wanted.
+/// `None` where that is the whole output.
+type Part<T> = Option<(Link<T>, u32)>;
 
-/// See the module. It and [`Keep`] are `pub` only because [`Keeps`] names them.
-pub enum After<T> {
+/// See the module.
+pub(crate) enum After<'k, T> {
     /// What ends the evaluation of a collection, once this one has begun to
     /// edit it.
     Finish(fn(&mut T)),
     /// Who wants the value from before the first change.
-    Keep(Keep<T>),
+    Keep(Keep<'k, T>),
 }
 
-/// The place for one value that goes.
-pub struct Keep<T> {
-    boxed: fn(T) -> Box<Value>,
-    erased: fn(&T) -> &Value,
+/// What an output does for a [`Kept`]. The type of its value is known here alone.
+pub(crate) struct Keep<'k, T> {
+    kept: &'k Kept,
+    part: Part<T>,
+    save: fn(&Kept, Part<T>, T),
+    edit: fn(&Kept, &T, Time),
+}
+
+impl<T> Keep<'_, T> {
+    /// Takes the value that another one replaces.
+    pub(crate) fn save(&self, old: T) {
+        (self.save)(self.kept, self.part, old);
+    }
+
+    /// Copies a value that is about to change in place. One with parts is edited
+    /// through [`before_parts`](Self::before_parts).
+    pub(crate) fn before_edit(&self, value: &T, stamp: Time) {
+        if self.part.is_none() {
+            (self.edit)(self.kept, value, stamp);
+        }
+    }
+
+    /// The same for a value with parts, by what copies all of it or one part.
+    pub(crate) fn before_parts(
+        &self,
+        value: &T,
+        whole: impl FnOnce(&T) -> T,
+        part: impl FnOnce(&T, Link<T>, u32) -> Option<Box<Value>>,
+    ) {
+        match self.part {
+            None => self.save(whole(value)),
+            Some((at, offset)) => self.kept.set(part(value, at, offset)),
+        }
+    }
+}
+
+/// The place for one value that goes in a walk.
+pub(crate) struct Kept {
+    /// The offset of the result whose value it wants: an output, or a part of one.
+    at: u32,
     /// `None` for a value that is replaced whole: it moves here.
     snapshot: Option<Snapshot>,
     /// One thread sets it, once in a walk. A `Cell` would do, but would keep an
@@ -39,101 +78,52 @@ pub struct Keep<T> {
     kept: OnceLock<Box<Value>>,
 }
 
-impl<T> Keep<T> {
-    /// Takes the value that another one replaces.
-    pub(crate) fn save(&self, old: T) {
-        self.set((self.boxed)(old));
-    }
-
-    /// Copies a value that is about to change in place.
-    pub(crate) fn before_edit(&self, value: &T, stamp: Time) {
-        if let Some(snapshot) = self.snapshot {
-            self.set(snapshot((self.erased)(value), stamp));
-        }
-    }
-
-    /// The first one counts: it is from before the walk.
-    fn set(&self, old: Box<Value>) {
-        let _ = self.kept.set(old);
-    }
-}
-
-fn boxed<T: Stored>(value: T) -> Box<Value> {
-    Box::new(value)
-}
-
-fn erased<T: Stored>(value: &T) -> &Value {
-    value
-}
-
-fn taken<T: Stored>(after: &mut dyn Any) -> Option<Box<Value>> {
-    match after.downcast_mut::<After<T>>() {
-        Some(After::Keep(keep)) => keep.kept.take(),
-        _ => None,
-    }
-}
-
-/// The [`Keep`] of one walk, for code that does not know the type of its value.
-pub(crate) struct Kept {
-    /// The offset of the output whose value it wants.
-    at: u32,
-    /// An [`After`] of that type.
-    after: Box<dyn Any>,
-    taken: fn(&mut dyn Any) -> Option<Box<Value>>,
-}
-
 impl Kept {
-    /// For the output at `link`, which has a value.
-    pub(crate) fn new<T: Stored>(link: Link<T>, snapshot: Option<Snapshot>) -> Self {
+    /// For the result at the offset `at`, which has a value.
+    pub(crate) fn new(at: u32, snapshot: Option<Snapshot>) -> Self {
         #[cfg(test)]
         crate::trial::count(|counts| counts.mesh += 1);
         Kept {
-            at: link.offset(),
-            after: Box::new(After::<T>::Keep(Keep {
-                boxed: boxed::<T>,
-                erased: erased::<T>,
-                snapshot,
-                kept: OnceLock::new(),
-            })),
-            taken: taken::<T>,
+            at,
+            snapshot,
+            kept: OnceLock::new(),
         }
     }
 
     /// What the output at `link` has to do. Of a node with two outputs only one
-    /// is the result.
-    pub(crate) fn at<T: Stored>(&self, link: Link<T>) -> Option<&After<T>> {
-        (self.at == link.offset()).then(|| {
-            let after = self.after.downcast_ref();
-            after.expect("an output has one type")
-        })
+    /// is the result, or has it as a part.
+    pub(crate) fn after<T: Stored>(&self, link: Link<T>) -> Option<After<'_, T>> {
+        let part = if self.at == link.offset() {
+            None
+        } else if link.inside().holds(self.at) {
+            Some((link, self.at))
+        } else {
+            return None;
+        };
+        Some(After::Keep(Keep {
+            kept: self,
+            part,
+            save: |kept, part, old| {
+                kept.set(match part {
+                    None => Some(Box::new(old)),
+                    Some((at, offset)) => old.into_part(at, offset),
+                });
+            },
+            edit: |kept, value, stamp| {
+                kept.set(kept.snapshot.map(|snapshot| snapshot(value, stamp)));
+            },
+        }))
+    }
+
+    /// The first one counts: it is from before the walk.
+    fn set(&self, old: Option<Box<Value>>) {
+        if let Some(old) = old {
+            let _ = self.kept.set(old);
+        }
     }
 
     /// The value that went, if the walk changed it.
-    pub(crate) fn into_value(mut self) -> Option<Box<Value>> {
-        (self.taken)(&mut *self.after)
-    }
-}
-
-/// Who keeps a value that goes, in the walk of a host that copies a result. `()` is
-/// nobody: it has no size, and the code for it asks nothing. So only
-/// [`Job::Keep`](crate::flow::Job) does any work for a mesh. It is `pub` only because
-/// `BranchResult` names it.
-pub trait Keeps: Copy {
-    /// What the output or the leaf at `link` has to do.
-    fn at<T: Stored>(&self, link: Link<T>) -> Option<&After<T>>;
-}
-
-impl Keeps for () {
-    #[inline]
-    fn at<T: Stored>(&self, _: Link<T>) -> Option<&After<T>> {
-        None
-    }
-}
-
-impl Keeps for &Kept {
-    fn at<T: Stored>(&self, link: Link<T>) -> Option<&After<T>> {
-        #[cfg(test)]
-        crate::trial::count(|counts| counts.mesh += 1);
-        Kept::at(self, link)
+    pub(crate) fn into_value(self) -> Option<Box<Value>> {
+        self.kept.into_inner()
     }
 }

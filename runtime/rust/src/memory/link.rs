@@ -140,7 +140,22 @@ impl<W> Spot<Rolled<W>> {
     }
 }
 
+/// The side of a [`Both`] in which an offset of the frame lies.
+pub(crate) enum Side<A, B> {
+    First(Spot<A>),
+    Rest(Spot<B>),
+}
+
 impl<A, B> Spot<Both<A, B>> {
+    /// The side in which that offset lies, for a caller who knows that one has it.
+    pub(crate) fn side(self, at: u32) -> Side<A, B> {
+        if self.first().holds(at) {
+            Side::First(self.first())
+        } else {
+            Side::Rest(self.rest())
+        }
+    }
+
     pub(crate) fn first(self) -> Spot<A> {
         self.field(offset_of!(Both<A, B>, first))
     }
@@ -156,11 +171,11 @@ impl<T, const N: usize> Spot<Row<T, N>> {
         self.field(offset_of!(Row<T, N>, 0) + nth * size_of::<T>())
     }
 
-    /// The element in which that offset of the frame lies.
-    pub(crate) fn element(self, at: u32) -> Option<usize> {
+    /// The element in which that offset of the frame lies: its number and its place.
+    pub(crate) fn element(self, at: u32) -> Option<(usize, Spot<T>)> {
         let inside = at.checked_sub(self.0.at + offset_of!(Row<T, N>, 0) as u32)?;
         let nth = (inside as usize).checked_div(size_of::<T>())?;
-        (nth < N).then_some(nth)
+        (nth < N).then(|| (nth, self.nth(nth)))
     }
 }
 

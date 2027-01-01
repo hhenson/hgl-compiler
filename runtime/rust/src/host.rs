@@ -28,7 +28,6 @@ use crate::branch::{Nested, Saved};
 use crate::due::Due;
 use crate::failure::{Failure, Phase, Step, caught};
 use crate::flow::{Flow, Job};
-use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::keep::After;
@@ -41,7 +40,7 @@ use crate::outer::{
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
-use crate::sched::InstanceId;
+use crate::sched::{InstanceId, RunState, Shared};
 use crate::stored::registered;
 use crate::table::Table;
 use crate::table::endpoint::{Dict, Key};
@@ -262,12 +261,12 @@ impl<K: Key> State<K> {
     fn fail(
         &mut self,
         failure: Box<Failure>,
-        given: &Given,
+        state: &RunState,
         before: usize,
     ) -> Result<(), Box<Failure>> {
         if failure.code == Failure::PANIC {
             if failure.phase == Phase::Stop {
-                given.stop_leads(before);
+                state.stop_leads(before);
             }
             return Err(failure);
         }
@@ -443,8 +442,8 @@ struct Turn<'t, K> {
     keys: &'t mut Table<K>,
     slab: &'t mut Slab,
     own: &'t mut State<K>,
-    /// What the run is given, for the members.
-    given: &'t Given,
+    /// What all bodies of the run reach, for the members.
+    shared: &'t Shared,
 }
 
 impl<'t, K: Key> Turn<'t, K> {
@@ -822,10 +821,11 @@ impl<K: Key> Template<K> {
                 turn.own.changed = true;
                 // Only removals need to keep values until the next turn.
                 turn.own.ended.push(slot);
-                let failed_stops = turn.given.failed_stops();
+                let failed_stops = turn.shared.state.failed_stops();
                 let stopped = self.stop_member(turn, slot);
                 turn.keys.leave(slot);
-                stopped.or_else(|failure| turn.own.fail(failure, turn.given, failed_stops))?;
+                stopped
+                    .or_else(|failure| turn.own.fail(failure, &turn.shared.state, failed_stops))?;
             }
         }
         for nth in 0..turn.own.look.len() {
@@ -833,11 +833,11 @@ impl<K: Key> Template<K> {
             let member = &turn.own.members[slot as usize];
             if !member.live() && self.wanted(turn.own, slot) {
                 turn.own.changed = true;
-                let failed_stops = turn.given.failed_stops();
+                let failed_stops = turn.shared.state.failed_stops();
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
                     Ok(slot) => turn.keys.join(slot),
-                    Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
+                    Err(failure) => turn.own.fail(failure, &turn.shared.state, failed_stops)?,
                 }
             } else if !member.live() && member.sources() == 0 {
                 // Its member stopped, or it waited here for the other dictionary.
@@ -951,11 +951,13 @@ impl<K: Key> Template<K> {
         let number = number(slot, turn.keys.generation(slot));
         #[cfg(test)]
         crate::trial::starts(number);
-        let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
+        let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.shared);
         cx.walk = turn.walk;
-        let failed_stops = turn.given.failed_stops();
+        let failed_stops = turn.shared.state.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
-            turn.given.stops_inside(failed_stops, || self.step(key));
+            turn.shared
+                .state
+                .stops_inside(failed_stops, || self.step(key));
             own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -1001,17 +1003,19 @@ impl<K: Key> Template<K> {
             stops: true,
         };
         let mut frame = frame.inside(&up);
-        let failed_stops = turn.given.failed_stops();
+        let failed_stops = turn.shared.state.failed_stops();
         let ended = graph::end(
             &self.plan,
             &mut frame,
             turn.now,
             turn.walk,
             u32::MAX,
-            turn.given,
+            turn.shared,
         );
         let key = turn.keys.key(slot);
-        turn.given.stops_inside(failed_stops, || self.step(key));
+        turn.shared
+            .state
+            .stops_inside(failed_stops, || self.step(key));
         ended.map_err(|failure| self.of_member(failure, key))
     }
 
@@ -1048,13 +1052,13 @@ impl<K: Key> Template<K> {
         let mut frame = frame.inside(&up);
         let number = number(slot, turn.keys.generation(slot));
         let mut cx = Cx::new(turn.now, number, &mut own.hints, true)
-            .of(&self.plan, turn.given)
+            .of(&self.plan, turn.shared)
             .wanting(slot, &mut own.wants);
         cx.walk = turn.walk;
         if parent.is_some() {
             cx.publications = own.publications.as_deref_mut();
         }
-        let failed_stops = turn.given.failed_stops();
+        let failed_stops = turn.shared.state.failed_stops();
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             waiting.push(slot);
@@ -1071,7 +1075,9 @@ impl<K: Key> Template<K> {
             own.changed = true;
         }
         let key = turn.keys.key(slot);
-        turn.given.stops_inside(failed_stops, || self.step(key));
+        turn.shared
+            .state
+            .stops_inside(failed_stops, || self.step(key));
         Some(walked.map_err(|failure| self.of_member(*failure, key)))
     }
 
@@ -1109,7 +1115,7 @@ impl<K: Key> Template<K> {
         // with no waiting member allocates nothing.
         let mut waiting = Vec::new();
         loop {
-            let failed_stops = turn.given.failed_stops();
+            let failed_stops = turn.shared.state.failed_stops();
             let Some(walked) = self.walk_next(turn, parent, &mut waiting) else {
                 break;
             };
@@ -1122,7 +1128,7 @@ impl<K: Key> Template<K> {
                         break;
                     }
                 }
-                Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
+                Err(failure) => turn.own.fail(failure, &turn.shared.state, failed_stops)?,
             }
         }
         if !waiting.is_empty() {
@@ -1201,7 +1207,7 @@ impl<K: Key> Template<K> {
                         // of all. A second one would hide the `stop` of a member.
                         if !std::mem::replace(&mut lookup_failed, true) {
                             let failure = Failure::panicked(said, self.desc, Phase::Stop);
-                            turn.given.stop_failed(&failure);
+                            turn.shared.state.stop_failed(&failure);
                             if first.is_ok() {
                                 first = Err(Box::new(failure));
                             }
@@ -1364,7 +1370,7 @@ impl<K: Key, V: Stored> Host<K, V> {
             keys,
             slab,
             own,
-            given: cx.given(),
+            shared: cx.shared(),
         }
     }
 
@@ -1374,7 +1380,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         frame: FrameMut<'_>,
         readers: &'p [u32],
         cx: &mut Cx<'_>,
-        after: Option<&After<Dict<K, V>>>,
+        after: Option<&After<'_, Dict<K, V>>>,
     ) -> Flow<'p> {
         let now = cx.now();
         let (host, Node { out, own }) = frame.split(self.at);
@@ -1431,7 +1437,8 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
             Job::Keep(frame, cx, kept) => {
-                return self.run(frame, readers, cx, kept.at(self.at.link()));
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
             }
             Job::Stop(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);

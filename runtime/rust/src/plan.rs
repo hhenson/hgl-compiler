@@ -357,8 +357,8 @@ impl<P: Piece> Record<P> {
                 Ok(())
             }
             Job::Keep(frame, cx, kept) => {
-                let then = kept.at(at.link());
-                return self.run(readers, (frame, cx), resolution, then);
+                let then = kept.after(at.link());
+                return self.run(readers, (frame, cx), resolution, then.as_ref());
             }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Beyond(frame, _, into) => {
@@ -383,7 +383,7 @@ impl<P: Piece> Record<P> {
         readers: &'p [u32],
         (frame, cx): (FrameMut<'_>, &mut Cx<'_>),
         resolution: Option<(Link<()>, Link<()>)>,
-        then: Option<&After<P::Out>>,
+        then: Option<&After<'_, P::Out>>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
         // END-6, TIME-10. The resolver runs later. Read its previous
