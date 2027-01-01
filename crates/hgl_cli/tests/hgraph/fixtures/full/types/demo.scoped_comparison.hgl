@@ -1,0 +1,43 @@
+# GEN-5, TST-1: a candidate that a test declares gives `<=>` of two scalars its
+# value, in a generic argument as when the program runs (#5275). It counts in
+# every test of its module, so this module has no other comparison tests.
+module demo.scoped_comparison
+
+const fn flag<const b: bool>() -> bool => b
+
+struct Ranked { amount: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.amount <=> rhs.amount
+const M1: Ranked = Ranked(amount: 1)
+const M2: Ranked = Ranked(amount: 1)
+
+# OPS-14: the parts of these count by their order, and a dictionary's values
+# by their `==`, which for two `i64` asks no `compare_`.
+abstract struct Base { n: i64 }
+struct Child : Base { m: i64 }
+const A: Base = Child(n: 1, m: 1)
+const L: list<i64> = [1]
+const T: tuple<str, i64> = ("a", 1)
+const D: dict<str, i64> = {"k": 1}
+
+test declares_the_candidate {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+
+    assert (2 <=> 1) == .less
+    assert flag<((2 <=> 1) == .less)>()
+}
+
+# As a generic argument `M1 == M2` has no value here: the analyser test
+# `a_body_that_a_test_candidate_may_change_has_no_value_in_a_test`.
+test another_test_of_the_module {
+    assert (2 <=> 1) == .less
+    assert flag<((2 <=> 1) == .less)>()
+    assert M1 != M2
+}
+
+test ordered_parts {
+    assert A != A && L != L && T != T && D == D
+    assert flag<(A != A)>()
+    assert flag<(L != L)>()
+    assert flag<(T != T)>()
+    assert flag<(D == D)>()
+}

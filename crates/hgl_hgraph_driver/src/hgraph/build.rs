@@ -1063,9 +1063,13 @@ impl Workspace {
                 last_lines(&printed, 20)
             ));
         }
+        let form = std::env::var_os(progress::STATUS).map_or_else(
+            || progress::DEFAULT.to_string(),
+            |form| form.to_string_lossy().into_owned(),
+        );
         Err(format!(
             "the build of its executable failed:\n{}",
-            first_failure(&printed)
+            first_failure(&printed, &form)
         ))
     }
 }
@@ -1074,8 +1078,8 @@ impl Workspace {
 /// failed first: its name, the lines with the compiler's errors, and then the
 /// start of the rest, without the command `ninja` prints after the name. An
 /// error can stand far below the notes of the templates that led to it, so
-/// its line comes before them.
-fn first_failure(printed: &str) -> String {
+/// its line comes before them. `form` is that of Ninja's status lines.
+fn first_failure(printed: &str, form: &str) -> String {
     let Some(first) = printed.find("FAILED:") else {
         return last_lines(printed, 20);
     };
@@ -1085,9 +1089,10 @@ fn first_failure(printed: &str) -> String {
     let (errors, rest): (Vec<&str>, Vec<&str>) = lines
         .skip(1)
         .take_while(|line| {
-            !["FAILED:", "ninja: ", "["]
+            !["FAILED:", "ninja: "]
                 .iter()
                 .any(|next| line.starts_with(next))
+                && !progress::is_status(line, form)
         })
         .partition(|line| line.contains("error:"));
     let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
@@ -1447,7 +1452,7 @@ mod tests {
 
     use super::{
         Workspace, changed_object_outputs, first_failure, lock, lock_or_wait,
-        lock_workspace_telling, ninja_path, object_prefixes, quoted, say_apart,
+        lock_workspace_telling, ninja_path, object_prefixes, progress, quoted, say_apart,
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
@@ -1463,7 +1468,7 @@ mod tests {
              [2/3] compile b.cpp\nFAILED: [code=1] obj/b.o\ng++ -c b.cpp\n\
              b.cpp:1:1: error: another\nninja: build stopped: subcommand failed.\n"
         );
-        let said = first_failure(&printed);
+        let said = first_failure(&printed, progress::DEFAULT);
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(
             lines[..3],
@@ -1476,9 +1481,31 @@ mod tests {
         assert_eq!(lines.len(), 22);
         assert!(!said.contains("another") && !said.contains("g++"), "{said}");
         assert_eq!(
-            first_failure("ninja: error: no input\n"),
+            first_failure("ninja: error: no input\n", progress::DEFAULT),
             "ninja: error: no input"
         );
+    }
+
+    /// #5645: a tool's line in brackets belongs to its step, and the next
+    /// step is told by the form that the caller gave Ninja.
+    #[test]
+    fn a_failed_step_ends_at_the_next_status_line() {
+        for (form, next) in [
+            (progress::DEFAULT, "[2/3] compile b.cpp"),
+            ("%p %es> ", " 66% 1.250s> compile b.cpp"),
+        ] {
+            let printed = format!(
+                "FAILED: [code=1] obj/a.o\ng++ -c a.cpp\n[compiler] note: first\n\
+                 [compiler] error: oops\na.cpp:2:1: error: later\n{next}\n\
+                 b.cpp:1:1: warning: of another step\n"
+            );
+            assert_eq!(
+                first_failure(&printed, form),
+                "FAILED: [code=1] obj/a.o\n[compiler] error: oops\n\
+                 a.cpp:2:1: error: later\n[compiler] note: first",
+                "{form}"
+            );
+        }
     }
 
     /// A lock that is free is taken with nothing said. One that is held is refused

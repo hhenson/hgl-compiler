@@ -34,6 +34,38 @@ pub(super) const STATUS: &str = "NINJA_STATUS";
 /// The status line's form: finished, total and running steps.
 pub(super) const FORMAT: &str = "[hgl %f/%t %r] ";
 
+/// The form Ninja has where the variable is not set, in which [`Steps::line`]
+/// gives a line back.
+pub(super) const DEFAULT: &str = "[%f/%t] ";
+
+/// Whether `line` is Ninja's status line of a step, in the form `form` of
+/// its variable: the form's text, with a value at each `%` letter, and then a
+/// description as `build.ninja` writes them. A tool can print a line that
+/// begins as the form does, so the whole form and the description count.
+pub(super) fn is_status(line: &str, form: &str) -> bool {
+    let mut signs = form.chars();
+    let Some(sign) = signs.next() else {
+        return ["compile ", "precompile ", "link "]
+            .iter()
+            .any(|step| line.starts_with(step));
+    };
+    if sign == '%' {
+        let letter = signs.next();
+        if letter != Some('%') {
+            // A count, a rate, a share or a time, which is a few signs long.
+            // `%p` pads its share with spaces.
+            let widest = line
+                .bytes()
+                .take(16)
+                .take_while(|sign| sign.is_ascii_digit() || b" .:%?".contains(sign))
+                .count();
+            return (1..=widest).any(|end| is_status(&line[end..], signs.as_str()));
+        }
+    }
+    line.strip_prefix(sign)
+        .is_some_and(|rest| is_status(rest, signs.as_str()))
+}
+
 /// The kind of a build step, from its description in `build.ninja`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -286,6 +318,28 @@ mod tests {
         assert_eq!(Line::read("[3/7] compile modules/mod-demo.cpp"), None);
         assert_eq!(Line::read("modules/mod-demo.cpp:3:1: error: oops"), None);
         assert_eq!(Line::read("[hgl 3/x 2] link bin/demo"), None);
+    }
+
+    #[test]
+    fn a_status_line_is_told_by_its_whole_form() {
+        for (line, form) in [
+            ("[3/7] compile modules/a.cpp", DEFAULT),
+            ("[3/7] precompile modules/core.h", DEFAULT),
+            (" 42% 1.250s> link bin/demo", "%p %es> "),
+            ("100%: link bin/demo", "%f%%: "),
+            ("compile modules/a.cpp", ""),
+        ] {
+            assert!(is_status(line, form), "{line}");
+        }
+        for (line, form) in [
+            ("[compiler] error: oops", DEFAULT),
+            ("[3/7] error: oops", DEFAULT),
+            ("[x/7] compile modules/a.cpp", DEFAULT),
+            ("[3/7] compile modules/a.cpp", "%p %es> "),
+            ("", DEFAULT),
+        ] {
+            assert!(!is_status(line, form), "{line}");
+        }
     }
 
     #[test]

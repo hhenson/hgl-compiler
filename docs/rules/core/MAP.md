@@ -221,6 +221,9 @@ hgraph: partial
 
 ## MAP-12
 
-hgraph: planned
+hgraph: partial
 
-- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open. No test of this stage cites it yet.
+- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open.
+- A member that fails under a `capture` ends the part (ERR-8). The case `members_in_the_part` of the golden `captures`, which `records::captures_on_the_sdk` runs, gives no other member an input in that cycle, so it holds whether or not the others run.
+- Members that print in one cycle each give whole lines, in either order (`child_sinks`).
+- Left: no test has two members that fail in one cycle.
