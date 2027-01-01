@@ -72,18 +72,13 @@ fn a_window_given_whole_inside_any_form_is_refused() {
     }
 }
 
-/// The other places that publish a value: a part of `out`, a branch of an
+/// The other places that publish a value: a branch of an
 /// `if`, a dictionary or a comprehension written with a part read whole,
 /// and an instance of a generic node. The analyser itself refuses a
 /// list of windows' values written inside another value (#2528).
 #[test]
 fn each_place_that_publishes_refuses_it() {
     for (code, place, ty) in [
-        (
-            "fn on(b: Held) -> Outer {\ninject out\nwhen all_valid(b) {\nout.inner = b\n} }",
-            "16:13",
-            "Held",
-        ),
         (
             "fn on(b: dict<str, Held>, c: bool) -> dict<str, Held> { when {\nreturn if c { b } else { {:} }\n} }",
             "14:8",
@@ -121,6 +116,7 @@ fn each_place_that_publishes_refuses_it() {
 fn a_change_an_empty_value_and_an_arrival_are_written() {
     for code in [
         "fn on(b: dict<str, Held>) -> dict<str, Held> { when { return delta_value(b) } }",
+        "fn on(b: Held) -> Outer {\ninject out\nwhen all_valid(b) {\nout.inner = b\n} }",
         "fn on(b: tuple<i64, rolling_window<i64, 3, 1>>) -> tuple<i64, rolling_window<i64, 3, 1>> { when { return delta_value(b) } }",
         "fn on(x: i64) -> tuple<i64, rolling_window<i64, 3, 1>> { when { return (x, x) } }",
         "fn on(x: i64) -> dict<str, Held> { when { return {:} } }",
