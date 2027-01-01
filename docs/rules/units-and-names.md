@@ -221,9 +221,9 @@ parser: partial
 - `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps generic calls, assignments, `let` and `if` in an application for the analyser to reject, including after a malformed item.
 - Left to handle with `application.statement` are expressions such as `1 + 2` and `put(store, "a", 1) + 2`. They still report `syntax.expected_token`.
 
-analyser: partial
+analyser: done
 
-- Left: Check the order of injection and `run_config` reads in applications (#5075).
+- An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
 - Between its declarations and its run statement it injects `run_config`, giving its run's configuration defaults, and sets the run's store: `inject global_state`, and then calls of core's `put` on it, read together as the statements of one block are; a value given to `put` may read `run_config` (RUN-6)

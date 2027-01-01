@@ -835,6 +835,192 @@ fn a_constructed_member_and_a_sized_list_are_held_to_their_types() {
     );
 }
 
+/// NUM-1, NUM-2: a typed i64 keeps its low bits through mixed arithmetic.
+#[test]
+fn mixed_arithmetic_rounds_only_the_result() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const N: i64 = 9007199254740993\n",
+            "const fn diff(n: i64) -> f64 => n - 9007199254740992.0\n",
+            "const RAW: f64 = 9007199254740993 - 9007199254740992.0\n",
+            "const fn raw(x: FBox<RAW>) -> FBox<1.0> => x\n",
+            "const fn a(x: FBox<diff(N)>) -> FBox<1.0> => x\n",
+            "const fn b(x: FBox<9007199254740992.0 - N>) -> FBox<-1.0> => x\n",
+            "const fn c(x: FBox<N + 1.0>) -> FBox<9007199254740994.0> => x\n",
+            "const fn d(x: FBox<1.0 + N>) -> FBox<9007199254740994.0> => x\n",
+            "const fn e(x: FBox<N * 3.0>) -> FBox<27021597764222980.0> => x\n",
+            "const fn f(x: FBox<3.0 * N>) -> FBox<27021597764222980.0> => x\n",
+            "const fn g(x: FBox<N / 3.0>) -> FBox<3002399751580331.0> => x\n",
+            "const fn h(x: FBox<9007199254740992.0 / N>) -> FBox<0.9999999999999999> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// NUM-2, EXPR-1, GEN-5h, CTRL-10: grouping and an if with integer
+/// arms preserve the mixed candidate. A floating arm requires f64.
+#[test]
+fn mixed_arithmetic_keeps_grouped_and_conditional_integers() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const X: f64 = (-9007199254740993) + 9007199254740992.0\n",
+            "const fn grouped(x: FBox<X>) -> FBox<-1.0> => x\n",
+            "const fn d(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0 }) - 9007199254740992.0\n",
+            "const fn chosen(x: FBox<d(true)>) -> FBox<1.0> => x\n",
+            "const fn reverse(b: bool) -> f64 => ",
+            "9007199254740992.0 + (if b { 0 } else { (-(9007199254740993)) })\n",
+            "const fn other(x: FBox<reverse(false)>) -> FBox<-1.0> => x\n",
+            "const fn widened(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0.0 }) - 9007199254740992.0\n",
+            "const fn floating(x: FBox<widened(true)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, GEN-5h, NUM-2: a typed arm settles the literal's type even
+/// when the guard selects the literal. Check both choices and both types.
+#[test]
+fn mixed_conditionals_use_the_declared_arm_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n }) - 9007199254740992.0\n",
+            "const fn literal(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn named(x: FBox<d(false, 9007199254740995)>) -> FBox<3.0> => x\n",
+            "const fn r(b: bool, n: f64) -> f64 => ",
+            "9007199254740992.0 - (if b { n } else { 9007199254740993 })\n",
+            "const fn real(x: FBox<r(true, 9007199254740994.0)>) -> FBox<-2.0> => x\n",
+            "const fn rounded(x: FBox<r(false, 0.0)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, EXPR-3, NUM-2: compound expressions and block locals give
+/// the other arm its type even when their branch does not run.
+#[test]
+fn mixed_arithmetic_uses_compound_and_local_arm_types() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n + n }) - 9007199254740992.0\n",
+            "const fn a(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn c(x: FBox<d(false, 4503599627370497)>) -> FBox<2.0> => x\n",
+            "const fn local(b: bool, n: i64) -> f64 => 9007199254740992.0 - (if b {\n",
+            "    let first: i64 = n\n",
+            "    let next = first + first\n",
+            "    next\n",
+            "} else { 9007199254740993 })\n",
+            "const fn e(x: FBox<local(false, 0)>) -> FBox<-1.0> => x\n",
+            "const fn g(x: FBox<local(true, 4503599627370497)>) -> FBox<-2.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-5h, GEN-7, NUM-2: both literal arms take the floating context
+/// before substitution, while the Boolean guard stays symbolic.
+#[test]
+fn mixed_arithmetic_specializes_a_deferred_choice() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn f(b: bool, n: i64) -> f64 => (if b { 1 } else { 2 }) + (n + n)\n",
+            "const fn make<const B: bool>() -> FBox<f(B, 1)> => FBox<f(B, 1)>(v: 0)\n",
+            "const fn yes() -> FBox<3.0> => make<true>()\n",
+            "const fn no() -> FBox<4.0> => make<false>()\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, NUM-1, NUM-2: a floating arm fixes the numerator's type.
+/// With two integer arms the quotient alone is rounded.
+#[test]
+fn division_respects_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn real(b: bool) -> f64 => (if b { 9007199254740993 } else { 0.0 }) / 3.0\n",
+            "const fn whole(b: bool) -> f64 => (if b { 9007199254740993 } else { 0 }) / 3.0\n",
+            "const fn a(x: FBox<real(true)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn c(x: FBox<whole(true)>) -> FBox<3002399751580331.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, OPS-1, NUM-2: duration floor division fixes an integer
+/// arm, while true division fixes a floating arm. Check both selections
+/// and the type retained by an inferred duration local.
+#[test]
+fn duration_quotients_set_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn counts(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a // c }) - 9007199254740992.0\n",
+            "const fn ratios(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a / c }) / 3.0\n",
+            "const fn local(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else {\n",
+            "    let span = a + 1s\n",
+            "    span // c\n",
+            "}) - 9007199254740992.0\n",
+            "const fn first(x: FBox<counts(true, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn second(x: FBox<counts(false, 6s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+            "const fn third(x: FBox<ratios(true, 6s, 2s)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn fourth(x: FBox<ratios(false, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn fifth(x: FBox<local(true, 5s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn sixth(x: FBox<local(false, 5s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, UNIT-13, NUM-2: replaying each guard would turn 13 calls
+/// into 8191 and exhaust the reader's budget for one required constant.
+#[test]
+fn mixed_conditionals_evaluate_each_guard_once() {
+    use std::fmt::Write;
+    let mut source = String::from("const fn f0() -> f64 => 0.0\n");
+    for level in 1..=12 {
+        writeln!(
+            source,
+            "const fn f{level}() -> f64 => (if f{}() == 0.0 {{ 1 }} else {{ 0 }}) + 0.0",
+            level - 1
+        )
+        .unwrap();
+    }
+    source.push_str(concat!(
+        "struct FBox<const X: f64> { v: i64 }\n",
+        "const fn result_of_calls(x: FBox<f12()>) -> FBox<0.0> => x\n",
+    ));
+    expect(&source, &[]);
+}
+
+/// NUM-2, GEN-5h, GEN-7: specialize the exact mixed expression in a
+/// result type once the floating parameter has a value.
+#[test]
+fn mixed_arithmetic_preserves_the_literal_until_specialization() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn diff<const X: f64>() -> FBox<9007199254740993 - X> => ",
+            "FBox<9007199254740993 - X>(v: 1)\n",
+            "const fn one() -> FBox<1.0> => diff<9007199254740992.0>()\n",
+            "const fn minus_one() -> FBox<-1.0> => diff<9007199254740994.0>()\n",
+        ),
+        &[],
+    );
+}
+
 /// NUM-1, NUM-3: `/` of two `i64` is an `f64` already, so where an
 /// `f64` is expected its literals are not widened (GEN-5), and the
 /// quotient is rounded once. NUM-2: "Mixed numeric comparison must not

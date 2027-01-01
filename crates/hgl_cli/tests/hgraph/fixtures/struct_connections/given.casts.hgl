@@ -9,8 +9,8 @@ fn as_round(shape: Shape) -> Round? => shape as Round
 
 fn told(round: Round?) -> str {
     when {
-        if round != null { return round.name }
-        return "none"
+        if round == null { return "none" }
+        if valid(round.name) { return round.name }
     }
 }
 
@@ -41,6 +41,9 @@ test the_cast_as_a_connection {
     assert eval by_node_other(b: [_, b]) == ["none", _]
     assert eval lifted(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
     assert eval lifted_other(b: [b]) == [-1.0]
+    # TYPE-9: valid with some of its fields alone
+    assert eval returned(a: [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]) == [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]
+    assert eval by_node(a: [delta<Round>(name: "a")]) == ["a"]
     assert raises("struct.unknown") { eval given_on(shape: [a]) }
 }
 
@@ -89,4 +92,4 @@ test a_target_that_is_no_struct {
     assert eval as_itself(a: [a]) == [a]
 }
 
-# eval-run: compiler, 3 tests: hgraph's node that publishes a struct's fields whole at the one endpoint of its nullable, chosen as the graph is built #4055
+# eval-run: compiler, 3 tests: a cast wired as the struct's own fields beside a null mark, or as a null, chosen as the graph is built #4055
