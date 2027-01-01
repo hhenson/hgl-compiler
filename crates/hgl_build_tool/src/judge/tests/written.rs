@@ -479,12 +479,12 @@ fn a_link_that_changes_during_the_run_is_refused() -> crate::Result<()> {
                 fs::remove_file(pack.at("demo.txt"))?;
             }
             let target = outside.path().join(target);
+            // Made here, so that no path is quoted for the shell. The old link
+            // goes first: `mv` would move into the directory that it leads to.
+            symlink(&target, pack.at("next"))?;
             pack.write(
                 "during",
-                &format!(
-                    "rm \"$here/{link}\"\nln -s '{}' \"$here/{link}\"\n",
-                    target.display()
-                ),
+                &format!("rm \"$here/{link}\"\nmv \"$here/next\" \"$here/{link}\"\n"),
             )?;
             assert_eq!(pack.unreadable(arguments), leads_outside(&pack, link));
             // The run did change it, and a refused run writes nothing.

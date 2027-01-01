@@ -374,6 +374,7 @@ if(BUILD_TESTING)
         tests/keyed_evaluation_tests.cpp
         tests/keyed_replay_tests.cpp
         tests/keyed_tests.cpp
+        tests/lent_outputs_tests.cpp
         tests/list_endpoints_tests.cpp
         tests/list_positions_tests.cpp
         tests/list_replay_tests.cpp

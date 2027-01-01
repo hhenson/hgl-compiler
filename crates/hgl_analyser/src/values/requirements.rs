@@ -73,7 +73,7 @@ pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
-use pack_keys::StatedPack;
+use pack_keys::{OutsideIndex, StatedPack};
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
@@ -138,7 +138,7 @@ pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
-use crate::constant::requirement_connective;
+use crate::constant::{OutsideTuple, requirement_connective};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
@@ -940,7 +940,7 @@ impl<'a> Typer<'a> {
         given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
-        let (slots, _) = arguments_by_slot(program, callee, given);
+        let (slots, packs) = arguments_by_slot(program, callee, given);
         let parameters = holds::condition_parameters(program, callee)
             .filter(|parameters| parameters.len() == slots.len())?;
         let given: Vec<_> = slots
@@ -949,31 +949,39 @@ impl<'a> Typer<'a> {
                 (!matches!(slot, Argument::Type(Type::Unknown | Type::Hole))).then(|| slot.clone())
             })
             .collect();
-        self.outside_written_tuple(at, callee, parameters, &given)
+        self.outside_written_tuple(at, callee, parameters, (&given, &packs))
     }
 
     /// EXPR-7: whether an index in the `requires` of `callee` is outside the
     /// tuple written before it, with what the call or application at `at` has
-    /// `found`. It holds the rejection, or `None` where the index names no
-    /// parameter and is rejected where it is written (ERR-9).
+    /// `found` and the types it gives each pack. It holds the rejection, or
+    /// `None` where the index names no parameter and is rejected where it is
+    /// written (ERR-9). The rejection is GEN-13's where a limit leaves it
+    /// untold whether the index is read.
     pub(super) fn outside_written_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
         generics: &[GenericParameter],
-        found: &[Option<Argument>],
+        (found, packs): (&[Option<Argument>], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
         let condition =
             program.modules[callee.0].declarations[callee.1].written_condition(program)?;
-        let outside = |given: &[(Location, &Argument)]| {
-            requirement_tuple_index(&condition, generics, given, (program, &self.constants))
-        };
+        let constants = (program, &self.constants);
         let arguments = solving::trial_arguments(generics, found);
         let own = generics.iter().map(|generic| generic.at);
         let given: Vec<_> = own.zip(&arguments).collect();
-        let found = outside(&given)?;
-        Some(outside(&[]).is_none().then(|| {
+        let found =
+            match pack_keys::outside_tuple_index(&condition, generics, (&given, packs), constants)?
+            {
+                OutsideIndex::Visited(found) => found,
+                OutsideIndex::PastLimit(found) => {
+                    return Some(Some(past_field_types(at, &found)));
+                }
+            };
+        let as_written = requirement_tuple_index(&condition, generics, &[], constants);
+        Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
                 found.at,
@@ -1949,6 +1957,30 @@ enum AnswersFound {
 /// GEN-7c.2: no proof when the search cannot cover the admitted choices.
 pub(super) const TRIAL_LIMIT: &str =
     "the analyser's limit on combinations of stated requirements was reached";
+
+/// GEN-13: the rejection of a call or an application at `at` that puts an
+/// index outside its tuple, `found`, where whether the quantifiers around it
+/// make a pass is past a limit.
+fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::INSTANCE_LIMIT,
+        at,
+        format!(
+            "finding the struct fields that the quantifiers of this `requires` visit takes more \
+             than {} instances of one struct, or one past the compiler's type-size bound",
+            crate::INSTANCES
+        ),
+        "GEN-13",
+    )
+    .with_related(
+        found.at,
+        format!(
+            "the index is {}, outside its tuple, with the arguments given here",
+            found.index
+        ),
+    )
+}
 
 /// The rejection of a call of a function, or an application of a
 /// struct, at `at`, whose `requires`, `condition`, does not hold
