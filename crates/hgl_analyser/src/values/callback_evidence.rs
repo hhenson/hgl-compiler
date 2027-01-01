@@ -34,8 +34,8 @@ use super::selection::{Specific, alternative_specificity};
 use super::shared_packs::open_callback_places;
 use super::unification::{infer, infer_equations, same_argument, tuple_pack_bindings, type_pack};
 use crate::declared::{
-    names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
-    types_may_meet, weight,
+    MemberTypes, names_parameter, same_type, substitute_with_members, substitute_with_packs,
+    substitute_within, types_may_meet, weight,
 };
 use std::borrow::Cow;
 

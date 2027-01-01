@@ -790,10 +790,10 @@ fn inputs(checked: &Checked, caller: &str) -> Vec<String> {
 /// what is not. A written type keeps its choice, and a result is not needed.
 #[test]
 fn map_gives_an_anonymous_function_its_input_types() {
-    for (call, expected) in [
+    let cases: [(&str, &[&str]); 10] = [
         (
             "fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + 1, a)",
-            &["i64"][..],
+            &["i64"],
         ),
         (
             "const fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + 1, a)",
@@ -831,7 +831,8 @@ fn map_gives_an_anonymous_function_its_input_types() {
             "fn g(a: list<i64, 2>, n: i64) -> list<i64, 2> => map(fn(x) => x + n, a)",
             &["i64"],
         ),
-    ] {
+    ];
+    for (call, expected) in cases {
         let checked = module(&format!("{call}\n"));
         assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
         assert_eq!(inputs(&checked, "g"), expected, "{call}");
