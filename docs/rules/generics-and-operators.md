@@ -1042,7 +1042,7 @@ analyser: partial
 
 analyser: partial
 
-- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. The pinned `examples.no_order` covers recursion through a tree.
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. A positive repeat through plain Core ordering requirements is counted before ordinary requirement-cycle candidate exclusion. The pinned `examples.no_order` covers recursion through a tree.
 
 ## GEN-48
 
