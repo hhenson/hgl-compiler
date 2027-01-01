@@ -30,6 +30,8 @@ alongside the accepted orders.
   a payloadless acknowledgement as `tuple<>?` ([TYPE-14][types]).
 - Core's filters `ok_value`, `err_value` and `not_null`, which keep one side
   of a stream and drop the other ([FILT-1][filters], [FILT-2][filters]).
+- A line of text from a whole dictionary, with `format` in a graph
+  ([FMT-5][formatting], [FMT-6][formatting]).
 - Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
   ([ERR-3][errors]), and nullable refinement on `error.code`
   ([ERR-4][errors], [ERR-12][errors]).
@@ -241,6 +243,15 @@ const fn describe(order: Order, outcome: result<i64, error>) -> str {
     return format("{}: refused: {}", order.id, outcome.error.message)
 }
 ```
+
+`format` takes a whole collection too, and writes it as a program does, a
+`str` in it in quotes ([FMT-5][formatting]). The desk logs what it holds:
+
+```hgl
+export fn position_line(lots_held: dict<str, i64>) -> str => format("lots held: {}", lots_held)
+```
+
+Holding three lots of `AAPL` gives `lots held: {"AAPL": 3}`.
 
 Reading `.value` or `.error` without a dominating `is_ok` or `is_err` guard
 is a source error (`type/result.required_variant`, [ERR-3][errors]). The
@@ -591,4 +602,5 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
+[formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
 [filters]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md

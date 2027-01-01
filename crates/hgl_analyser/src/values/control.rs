@@ -322,6 +322,7 @@ impl<'a> Typer<'a> {
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {
+                self.note_tail_facts(&last);
                 let (value, outcome, _) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {

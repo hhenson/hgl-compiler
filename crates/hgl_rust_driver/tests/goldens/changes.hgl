@@ -1,0 +1,155 @@
+module demo.collection_changes
+
+# TYPE-16c, END-3: the properties of a change, read whole, asked and read at a key.
+fn risen(book: dict<str, i64>) -> i64 {
+    when {
+        var sum = 0
+        for id, size in delta_value(book).updated { sum += size }
+        return sum
+    }
+}
+fn gone(book: dict<str, i64>, id: str) -> bool {
+    when modified(book) { return has(delta_value(book).removed, id) }
+}
+fn moved_to(book: dict<str, i64>, id: str) -> i64 {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, id) { return change.updated[id] }
+    }
+}
+fn joined(ids: set<str>) -> set<str> { when { return delta_value(ids).added } }
+fn left(ids: set<str>) -> i64 { when { return len(delta_value(ids).removed) } }
+test properties_of_a_change {
+    assert eval risen([{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"b": 5})]) == [3, 5]
+    assert eval gone([{"a": 1}, delta<dict<str, i64>>(removed: {"a",})], ["a"]) == [false, true]
+    assert eval moved_to([{"a": 1}, {"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"b": 3})], ["a"]) == [1, 1, _]
+    assert eval joined([{"a", "b"}, delta<set<str>>(added: {"c",}, removed: {"a",})]) == [{"a", "b"}, {"c",}]
+    assert eval left([{"a", "b"}, delta<set<str>>(removed: {"a",})]) == [0, 1]
+}
+
+# FN-6, FN-11, COLL-5: a value function and core's questions, lifted over a collection.
+const fn summed(book: dict<str, i64>) -> i64 {
+    var sum = 0
+    for id, size in book { sum += size }
+    return sum
+}
+const fn above(book: dict<str, i64>, least: i64) -> dict<str, i64> {
+    var kept: dict<str, i64> = {:}
+    for id, size in book { if size >= least { kept[id] = size } }
+    return kept
+}
+const fn with_one(ids: set<str>, id: str) -> set<str> => ids + id
+fn total(book: dict<str, i64>) -> i64 => summed(book)
+fn large(book: dict<str, i64>, least: i64) -> dict<str, i64> => above(book, least)
+fn all_of(ids: set<str>, id: str) -> set<str> => with_one(ids, id)
+fn size_of(ids: set<str>) -> i64 => len(ids)
+fn entries_of(book: dict<str, i64>) -> i64 => len(book)
+fn known(book: dict<str, i64>, id: str) -> bool => has(book, id)
+test lifted_over_a_collection {
+    assert eval total([{"a": 1, "b": 2}, _, delta<dict<str, i64>>(removed: {"a",})]) == [3, _, 2]
+    assert eval large([{"a": 1, "b": 5}, _], [2, 1]) == [{"b": 5}, {"a": 1, "b": 5}]
+    assert eval all_of([{"a",}, _], ["b", "a"]) == [{"a", "b"}, {"a",}]
+    assert eval size_of([{"a", "b"}, delta<set<str>>(removed: {"a",})]) == [2, 1]
+    assert eval entries_of([{"a": 1}, {"a": 2}]) == [1, 1]
+    assert eval known([{"a": 1}, _], ["a", "b"]) == [true, false]
+}
+
+# FN-11: an entry that is there in part holds the call back.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+const fn widths(book: dict<str, Quote>) -> i64 {
+    var sum = 0
+    for id, quote in book { sum += quote.ask - quote.bid }
+    return sum
+}
+fn width(book: dict<str, Quote>) -> i64 => widths(book)
+fn quoted(book: dict<str, Quote>) -> i64 => len(book)
+test a_part_holds_the_call_back {
+    assert eval width([
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)}),
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 4)}),
+    ]) == [_, 3]
+    assert eval quoted([
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)}),
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 4)}),
+    ]) == [_, 1]
+}
+
+# LIST-1, LIST-2, COLL-4, SET-1, FN-15: a local changed in place leaves an earlier copy as it was.
+const fn rows(n: i64) -> list<i64> {
+    var xs: list<i64> = []
+    for i in 0..<n { append(xs, i) }
+    extend(xs, xs)
+    return xs
+}
+fn cut(ids: set<str>, id: str) -> set<str> {
+    when {
+        var rest: set<str> = ids
+        remove(rest, id)
+        return rest
+    }
+}
+test changed_in_place {
+    assert rows(2) == [0, 1, 0, 1]
+    var xs = [1, 2]
+    let before = xs
+    append(xs, len(xs))
+    assert xs == [1, 2, 2]
+    assert before == [1, 2]
+    var book: dict<str, i64> = {"a": 1, "b": 2}
+    remove(book, "a")
+    remove(book, "c")
+    assert book == {"b": 2}
+    let wanted: set<str> = {"b",}
+    assert keys(book) == wanted
+    assert eval cut([{"a", "b"}], ["a", "b"]) == [{"b",}, {"a",}]
+}
+
+# EXPR-3, EXPR-18, ERR-6: a field, a position and what several steps lead to.
+test a_part_of_a_local {
+    var quote = Quote(bid: 1, ask: 3)
+    quote.bid = 2
+    quote.ask += quote.bid
+    assert quote == Quote(bid: 2, ask: 5)
+    var book: dict<str, Quote> = {"a": quote}
+    book["a"].bid = 4
+    book["a"].ask *= 2
+    assert book == {"a": Quote(bid: 4, ask: 10)}
+    assert quote.bid == 2
+    assert raises("value.missing_key") { book["b"].bid = 1 }
+    var groups: dict<str, list<i64>> = {"g": [1, 2]}
+    groups["g"][-1] = 7
+    groups["h"] = []
+    assert groups == {"g": [1, 7], "h": []}
+    assert raises("value.index_out_of_range") { groups["h"][0] = 1 }
+    var pair = (1, [1, 2])
+    pair[1][0] += pair[0]
+    assert pair == (1, [2, 2])
+}
+
+# COLL-7, COLL-11, TYPE-1: a key is one by all its parts, and keeps its first value.
+enum Side { buy, sell }
+struct Listing {
+    venue: str
+    line: i64
+}
+const fn listings(first: str, second: str) -> i64 {
+    let listed: set<Listing> = {Listing(venue: first, line: 1), Listing(line: 1, venue: second)}
+    return len(listed)
+}
+test keys_with_parts {
+    var held: dict<tuple<str, i64>, i64> = {("a", 1): 10, ("a", 2): 20}
+    held[("a", 1)] = 11
+    assert len(held) == 2
+    assert held[("a", 1)] == 11
+    assert has(held, ("a", 2))
+    assert !has(held, ("b", 2))
+    let sides: dict<Side, i64> = {Side.buy: 1, Side.sell: 2}
+    assert sides[Side.sell] == 2
+    assert listings("x", "x") == 1
+    assert listings("x", "y") == 2
+}
+
+# eval-run: compiler, 6 tests: changes of sets, dictionaries and lists, and calls lifted over them, by one record for both targets

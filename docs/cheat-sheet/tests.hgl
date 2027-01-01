@@ -40,6 +40,17 @@ test worked_out {
     let double = if total > 5 { total * 2 } else { 0 }
     assert double == 14
     assert eval doubled(value: [total]) == [double]
+    var order = Order(item: "tea", size: 1)
+    order.size = 3
+    order.size += 1
+    assert order == Order(item: "tea", size: 4)
+    var bounds = (1, 2)
+    bounds[1] = total
+    assert bounds == (1, 7)
+}
+struct Order {
+    item: str
+    size: i64
 }
 
 const fn whole_lot(items: i64) -> bool {

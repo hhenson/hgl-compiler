@@ -6,7 +6,9 @@ use hgl_analyser::hir::EndpointOperation;
 use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
-use crate::code::{Change, Changes, Collection, Effect, StatementKind, Step, Value, ValueKind};
+use crate::code::{
+    Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
+};
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
 use super::{LIMITS, PASSES, body, declaration, program, signature};
@@ -105,7 +107,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         match &handlers[0].body.code.statements[0].kind {
             StatementKind::Publish {
                 change: Change::Whole(value),
@@ -208,7 +212,9 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         let StatementKind::Publish {
             change: Change::Whole(value),
             ..
@@ -232,6 +238,73 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let places: Vec<_> = make.parts.iter().map(|(place, _)| *place).collect();
     assert_eq!(places, [1, 0]);
     assert!(returned("short").make.is_none());
+}
+
+/// What the first handler of the node `name` of the module `m` does.
+fn hook_statements<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l [Statement] {
+    let module = lowered.program.module_index("m").unwrap();
+    let id = (module, declaration(&lowered.program.modules[module], name));
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
+    &handlers[0].body.code.statements
+}
+
+/// The C++ writer reads each of `statements` as it is typed, beside its plan.
+fn stay_typed(statements: &[&Statement]) {
+    for statement in statements {
+        assert!(matches!(statement.kind, StatementKind::Typed(_)));
+    }
+}
+
+/// EXPR-3, CTRL-6, TIME-6: a `switch` of a hook, and an assignment to a part of a
+/// cell or a `var`, have a plan too. That of a part of `out` stays a publication.
+#[test]
+fn a_switch_and_a_part_of_a_cell_have_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+enum Side { buy, sell }
+fn signed(side: Side, x: i64) -> i64 {
+    state seen: list<i64> = [0, 0]
+    when {
+        seen[0] = x
+        seen[1] += x
+        switch side {
+            case .buy: { return seen[0] }
+            case .sell: { return seen[1] }
+        }
+    }
+}
+fn kept(k: str, x: i64) -> dict<str, i64> {
+    inject out
+    when { out[k] = x }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let [set, update, switch] = statements("signed") else {
+        panic!("three statements");
+    };
+    stay_typed(&[set, update, switch]);
+    let part = |statement: &Statement| match statement.plan.as_deref() {
+        Some(StatementKind::SetPart { updates, .. }) => updates.is_some(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((part(set), part(update)), (false, true));
+    let Some(StatementKind::Switch { cases, .. }) = switch.plan.as_deref() else {
+        panic!("{switch:?}");
+    };
+    assert_eq!(cases.len(), 2);
+    for (_, arm) in cases {
+        let last = &arm.statements.last().unwrap().kind;
+        assert!(matches!(last, StatementKind::Leave));
+    }
+    assert!(matches!(
+        statements("kept")[0].plan.as_deref(),
+        Some(StatementKind::Publish { .. })
+    ));
 }
 
 /// EXPR-3, CTRL-12: a `var` of a hook, what assigns it and a loop have a plan beside
@@ -261,17 +334,11 @@ fn summed(x: i64) -> i64 {
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
-    let statements = |name: &str| {
-        let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
-        &handlers[0].body.code.statements
-    };
-    let [first, each, ..] = statements("total").as_slice() else {
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let [first, each, ..] = statements("total") else {
         panic!("a variable and a loop");
     };
-    for statement in [first, each] {
-        assert!(matches!(statement.kind, StatementKind::Typed(_)));
-    }
+    stay_typed(&[first, each]);
     assert!(matches!(
         first.plan.as_deref(),
         Some(StatementKind::Var { value: Some(_), .. })
@@ -335,7 +402,9 @@ fn total(book: dict<str, Row>) -> i64 {
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let Some(StatementKind::Publish {
@@ -416,7 +485,9 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let published = |name: &str| match &statements(name)[0].kind {
@@ -563,7 +634,9 @@ fn render_input(x: i64) -> str {
         module,
         declaration(&program.modules[module], "render_input"),
     );
-    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
     let StatementKind::Publish {
         change: Change::Whole(value),
         ..
@@ -604,7 +677,9 @@ fn edit(i: i64, j: i64) -> list<f64, 4> {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
     let id = (module, declaration(&program.modules[module], "edit"));
-    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
     let statements = &handlers[0].body.code.statements;
     let Some(StatementKind::Publish { to, .. }) = statements[0].plan.as_deref() else {
         panic!("a planned write")
