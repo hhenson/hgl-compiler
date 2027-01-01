@@ -705,6 +705,30 @@ fn wired_values_are_compared_once_the_keys_settle() {
     }
 }
 
+/// EXPR-9, GEN-7, FN-12: brackets that a parameter reads as a dictionary wait
+/// for their keys as braces do. They have their own warning until #4064.
+#[test]
+fn a_bracketed_dictionary_waits_for_its_keys() {
+    for (given, column) in [("5", "list<i64>"), ("\"a\"", "rolling_window<i64, 2>")] {
+        let source = format!(
+            "{CANDIDATES}const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted([chosen(x): w])\nfn caller(w: rolling_window<i64, 2>) -> i64 => late({given}, w)\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let judged = checked.judged();
+        assert!(
+            judged.len() == 1 && judged[0].contains("warning/sequence.braces_expected"),
+            "{source}\n{}",
+            checked.report
+        );
+        let made = types_in_instances(&checked, "late");
+        let dictionary = format!("dict<i64, {column}>");
+        assert!(
+            made.len() == 1 && made[0].last() == Some(&dictionary),
+            "{source}\n{made:?}"
+        );
+    }
+}
+
 /// EXPR-33, GEN-7: an instance says whether an entry is a connection, and
 /// which candidate its types select. Core's leaves the literal.
 #[test]

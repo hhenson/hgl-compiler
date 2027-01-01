@@ -1501,11 +1501,10 @@ impl<'a> Typer<'a> {
         });
         // EXPR-5: reading them again doubles the work at each open level.
         let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
-        // EXPR-33: a dictionary that is or may be a call reads its entries as
-        // lifting passes them.
+        // So it does where a key is a connection (EXPR-33): an open column asks
+        // nothing of an entry that lifting passes either.
         let kept = (!unexpected
             && fit == ExpressionFit::Value
-            && called == ValueCategory::Value
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.entries_stand(&items, &read, [key.as_ref(), value.as_ref()], waits))
         .then_some(read);
@@ -1838,6 +1837,11 @@ impl<'a> Typer<'a> {
         (unplaced, kept): (bool, Option<[Vec<Expr>; 2]>),
         waiting: [bool; 2],
     ) -> (ExprKind, Type) {
+        // EXPR-33: what the keys are together, where they are read already.
+        let known = kept.as_ref().map(|[keys, _]| {
+            (keys.iter().map(|key| self.entry_category(key)))
+                .fold(ValueCategory::Value, join_categories)
+        });
         let mut kept = kept.map(|[keys, values]| keys.into_iter().zip(values));
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
@@ -1858,7 +1862,7 @@ impl<'a> Typer<'a> {
         // unsettled (GEN-7) such a value is kept, and the instance, which
         // knows the keys, fits it (`GraphDestinations`).
         let key_fit = self.entry_fit(fit);
-        let mut called = ValueCategory::Value;
+        let mut called = known.unwrap_or(ValueCategory::Value);
         let mut asked = key_fit == fit;
         let entries: Vec<(Expr, Expr)> = items
             .iter()
@@ -1915,9 +1919,8 @@ impl<'a> Typer<'a> {
                 };
                 key_null |= branch_is_null(&key);
                 value_null |= branch_is_null(&value);
-                // Only entries whose keys are all ordinary are kept.
-                let (key, value, ordinary) = match kept.as_mut().and_then(Iterator::next) {
-                    Some((key, value)) => (key, value, true),
+                let (key, value) = match kept.as_mut().and_then(Iterator::next) {
+                    Some(read) => read,
                     None => {
                         let key = read(self, (&key, key_fit), key_type, waiting[0]);
                         called = join_categories(called, self.entry_category(&key));
@@ -1926,12 +1929,15 @@ impl<'a> Typer<'a> {
                             called = join_categories(called, later);
                         }
                         asked = true;
-                        let ordinary = called == ValueCategory::Value;
-                        let value_fit = if ordinary { fit } else { key_fit };
+                        let value_fit = match called {
+                            ValueCategory::Value => fit,
+                            _ => key_fit,
+                        };
                         let value = read(self, (&value, value_fit), value_type, waiting[1]);
-                        (key, value, ordinary)
+                        (key, value)
                     }
                 };
+                let ordinary = called == ValueCategory::Value;
                 Some(if sides.is_some() {
                     // GEN-7s: a written key type does not make its entries
                     // an instance check when only the entry's type changes.
@@ -2138,7 +2144,9 @@ impl<'a> Typer<'a> {
         if matches!(place, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(place, Some(Type::Set(_)))
         {
-            return self.pairs(&items, place, fit, (false, None), [false; 2]);
+            let read = self.pairs(&items, place, fit, (false, None), [false; 2]);
+            self.keep_lifted_dictionary(node, &read.0, fit);
+            return read;
         }
         let items: Vec<ListEntry> = (items.into_iter())
             .map(|item| ListEntry {
