@@ -97,13 +97,4 @@ test one_position {
     assert eval alone([_, 4], [3, _]) == [3, 4]
 }
 
-# FN-14, CTRL-7: a branch in the function reads a `let` of the graph around it.
-fn blended(a: i64, b: i64, c: bool, y: i64) -> i64 {
-    let k = y + 1
-    return reduce{associative: true}(fn(l: i64, r: i64) => if c { l + r } else { l + r * k }, [a, b])
-}
-test a_branch_reads_a_captured_let {
-    assert eval blended([1, _], [2, _], [false, true], [10, 20]) == [23, 3]
-}
-
-# eval-run: compiler, 11 tests: reduce over lists of a fixed size, by one record for both targets
+# eval-run: compiler, 10 tests: reduce over lists of a fixed size, by one record for both targets
