@@ -4,7 +4,9 @@
 //! the one core declares for a list, a tuple or a struct. Core's `==` with a
 //! tolerance goes part by part through the second kind alone, and a
 //! requirement `compare_(T, T)` holds for both. So core declares a private
-//! operator of the name [`SELECTS_CORE_COMPARE`], which no program can name:
+//! operator of the name [`SELECTS_CORE_COMPARE`], which no program can name.
+//! OPS-18 is not in the pinned core yet, so `docs/rules/core/OPS.md` has this
+//! under OPS-14:
 //!
 //! ```text
 //! operator selects_core_compare<T>(value: T) -> bool
