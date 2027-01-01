@@ -10,6 +10,7 @@ use crate::code::{
     Block, Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
 };
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
+use crate::references::follow::Path;
 
 use super::{LIMITS, PASSES, body, declaration, program, signature};
 
@@ -1017,4 +1018,69 @@ fn edit(i: i64, j: i64) -> list<f64, 4> {
     assert_eq!(Some(part.root), to.root);
     assert_eq!(part.asks, Some(EndpointOperation::Invalidate));
     assert!(matches!(&part.path[..], [Step::Position(j)] if j.local() == Some(1)));
+}
+
+/// FN-16, TIME-10. What designates has a plan beside its typed statement: the input and the
+/// path, with the key that this statement evaluates. A `return` leaves, and `out =` does not.
+/// The node lists each path once.
+#[test]
+fn a_designation_has_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pick(k: str, ref low: i64, high: i64, book: dict<str, i64>) -> ref i64 {
+    inject out
+    when {
+        out = high
+        out = book[k]
+        let other = low
+        out = high
+        return other
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "pick"));
+    let node = &lowered.nodes.declared(id, None)[0];
+    let paths: Vec<_> = node
+        .designates
+        .iter()
+        .map(|made| (made.local, &made.path))
+        .collect();
+    assert_eq!(
+        paths,
+        [(2, &Path::Whole), (3, &Path::Key(())), (1, &Path::Sample)]
+    );
+    let statements = hook_statements(&lowered, "pick");
+    let plans: Vec<_> = statements
+        .iter()
+        .map(|statement| {
+            assert!(matches!(statement.kind, StatementKind::Typed(_)));
+            match statement.plan.as_deref() {
+                Some(StatementKind::Designate {
+                    local,
+                    path,
+                    leaves,
+                }) => {
+                    let key = match path {
+                        Path::Key(key) => key.local(),
+                        _ => None,
+                    };
+                    (*local, key, *leaves)
+                }
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        plans,
+        [
+            (2, None, false),
+            (3, Some(0), false),
+            (2, None, false),
+            (1, None, true),
+        ]
+    );
 }
