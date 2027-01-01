@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
-    Place, Plan, Run, RunConfig, Said, Settings, Stored, Time, Wiring,
+    Place, Plan, Run, RunConfig, Said, Settings, StackStart, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -354,6 +354,8 @@ pub struct Running<'h> {
     /// The statement under way, 0 before the first.
     statement: usize,
     recording: bool,
+    /// Taken as the thread's work began. The stack of graph calls is counted from it (FN-3).
+    stack: StackStart,
 }
 
 /// The results file.
@@ -387,6 +389,8 @@ pub fn main(tests: &[Test]) -> ExitCode {
 
 /// Runs the tests that `arguments` name, those after the executable's own.
 fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<(), String> {
+    // FN-3, RUN-4. Before a test's body takes any of the stack.
+    let stack = StackStart::here();
     let mut path = arguments.next();
     let recording = path.as_ref().is_some_and(|first| first == "--record");
     if recording {
@@ -410,6 +414,7 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
             number,
             statement: 0,
             recording,
+            stack,
         };
         // The engine reports a panic of a node as a failure. This is for one
         // in the test's own code or its wiring: the tests after it still run.
@@ -538,8 +543,9 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
-            // FN-3, RUN-4. `main` gives its thread the stack that these say.
-            let mut wiring = Wiring::with(Settings::default());
+            // FN-3, RUN-4. `main` gives its thread the stack that these say, and the
+            // test's body may already use some of it.
+            let mut wiring = Wiring::on_stack(Settings::default(), self.stack);
             wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {

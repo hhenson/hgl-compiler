@@ -54,6 +54,7 @@ mod loops;
 mod map_forms;
 mod maps;
 mod ordinary;
+mod reads;
 mod reductions;
 mod results;
 mod structs;
@@ -773,7 +774,7 @@ impl<'a> Writer<'a> {
             Some(Output::Returned(_)) if ends => format!("{indent}{made}\n"),
             Some(Output::Returned(_)) => format!("{indent}return {made};\n"),
             // The call of a target with no result has no type (TST-8).
-            Some(Output::Value { ty, .. }) if *ty == Type::Unknown => {
+            Some(Output::Value { ty, .. }) if ty.is_untold() => {
                 format!("{indent}{made};\n")
             }
             Some(Output::Value { name, .. }) => {
@@ -804,6 +805,12 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
             Wired::Capture { .. } => {
                 self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
                 return String::new();
@@ -1066,7 +1073,8 @@ impl<'a> Writer<'a> {
                 return made;
             }
             if selected.is_some_and(|id| {
-                id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
+                id.get().form == OperationForm::Candidate
+                    || matches!(id.get().name, "cmp_outcome_number" | "time_after_midnight")
             }) || natives::native_boolean_equality(
                 self.lowered,
                 self.names.core == Some(module),
@@ -1176,7 +1184,7 @@ impl<'a> Writer<'a> {
                     connections.push((
                         slot,
                         natives::Given {
-                            name: &parameter.name,
+                            name: native.operand(slot, &parameter.name),
                             ty,
                             from,
                         },
@@ -1185,7 +1193,7 @@ impl<'a> Writer<'a> {
                 // One operand at least is a connection, and no entry has a third.
                 Some(None) if node.constant.is_none() => {
                     node.constant = Some(natives::Given {
-                        name: &parameter.name,
+                        name: native.operand(slot, &parameter.name),
                         ty,
                         from,
                     });

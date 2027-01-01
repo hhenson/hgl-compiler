@@ -172,7 +172,7 @@ impl Writer<'_> {
             .chars()
             .zip(&types)
             .filter(|&(port, ty)| port == 'c' || super::scalar_type(ty).is_none())
-            .map(|(_, ty)| super::texts::named(ty))
+            .map(|(_, ty)| super::texts::named(self.lowered.program, ty))
             .collect();
         let key = format!(
             "format:{:?}:{}:{}:{}",
@@ -271,7 +271,7 @@ impl Writer<'_> {
             return Some(String::new());
         };
         // FN-3. The name of the enum says what the places and the numbers mean.
-        let (of, to) = (super::texts::named(ty), row.result?);
+        let (of, to) = (super::texts::named(program, ty), row.result?);
         let key = format!("convert:{of}:{to}:{}", ports.shape);
         Some(self.adapt(ports, row.name, &key, lifted.at, Some(&given), &made))
     }

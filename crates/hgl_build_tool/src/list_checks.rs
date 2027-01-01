@@ -57,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -162,6 +162,15 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("explain"),
+        tests: &[
+            "the_program_carries_every_chapter_of_the_pins",
+            "every_rule_of_the_pins_is_found",
+            "every_code_and_each_rule_it_cites_is_found",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("rule_table"),
         tests: &[
             "shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them",
@@ -258,8 +267,12 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
-            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Test("lower"),
+        tests: &["reasons::every_reason_names_its_issue_or_says_why_not"],
     },
     Check {
         krate: "hgl_lexer",

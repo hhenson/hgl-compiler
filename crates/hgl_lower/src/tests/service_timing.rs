@@ -7,7 +7,7 @@ use hgl_analyser::{Detail, InterfaceKind};
 use hgl_diagnostics::Diagnostics;
 
 use super::PASSES;
-use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
+use super::support::services::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
 use crate::work::{Work, counted};
 

@@ -42,7 +42,7 @@ use super::test_body::{TraceUse, timed};
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, listed, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_keyed, nullable_scalar,
+    self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_keyed, nullable_scalar,
     nullable_shape, or_null, together, wire_type,
 };
 use crate::names::ProgramNames;
@@ -351,11 +351,14 @@ impl Writer<'_> {
             Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
+            // TYPE-12: that it ticks, and no more.
+            Wired::View { of, ty, .. } if is_signal(ty) => {
+                return Ok(format!("wiring.signal(&{})", self.taken(of, at)));
+            }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Unsized { .. } => {
                 return Err("a fixed-size list given to an unsized `list<T>` input");
             }
-            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
             Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload { .. }) => {
@@ -629,30 +632,63 @@ impl Writer<'_> {
             lost,
             key,
         } = made;
+        let body = format!(
+            "            match whole.value() {{
+                Some(whole) => out.write({value}),
+                None => {lost},
+            }}"
+        );
+        self.stateless(name, &[("whole", from, of)], (to, &body), key, at)
+    }
+
+    /// A node at `at` with no state, which runs `body` at each tick and each loss of its
+    /// `inputs` and gives a `to`. Each of these has the name by which the body reads it, the
+    /// Rust type of what it carries, and the connection. Two nodes of one `key` over the
+    /// same connections are one (FN-3).
+    pub(super) fn stateless(
+        &mut self,
+        name: &str,
+        inputs: &[(&str, &str, &str)],
+        (to, body): (&str, &str),
+        key: &str,
+        at: Location,
+    ) -> String {
         self.piece.engine.extend(natives::ENGINE);
         let at = place_of(self, at);
         let n = self.node_count;
         self.node_count += 1;
         let said = name.to_lowercase();
+        let tuple = |part: &dyn Fn(&(&str, &str, &str)) -> String| {
+            let parts: Vec<_> = inputs.iter().map(part).collect();
+            format!("({},)", parts.join(", "))
+        };
+        let names = tuple(&|(name, ..)| (*name).to_owned());
+        let types = tuple(&|(_, ty, _)| (*ty).to_owned());
+        let views = tuple(&|(_, ty, _)| format!("In<'_, {ty}>"));
+        let wires = tuple(&|(.., wire)| (*wire).to_owned());
+        let nodes: Vec<_> = inputs
+            .iter()
+            .map(|(.., wire)| format!("{wire}.node()"))
+            .collect();
         let _ = writeln!(
             self.nodes,
             "    stored! {{ struct {name}{n} {{}} }}
     impl Piece for {name}{n} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {said:?}, at: {at} }};
         type Consts = ();
-        type In = ({from},);
+        type In = {types};
         type Out = {to};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-            match whole.value() {{
-                Some(whole) => out.write({value}),
-                None => {lost},
-            }}
+        fn run(&mut self, _: &Self::Consts, {names}: {views}, out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+{body}
             Ok(())
         }}
     }}"
         );
-        format!("wiring.value_call::<{name}{n}, _, _>({key:?}, (), ({of},), [{of}.node()], ())")
+        format!(
+            "wiring.value_call::<{name}{n}, _, _>({key:?}, (), {wires}, [{}], ())",
+            nodes.join(", ")
+        )
     }
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
@@ -690,7 +726,7 @@ impl Writer<'_> {
     }
 
     /// An operand, or nothing where lowering refused it.
-    fn taken(
+    pub(super) fn taken(
         &mut self,
         operand: &Result<Operand, hgl_lower::wire::Unwritten>,
         at: Location,

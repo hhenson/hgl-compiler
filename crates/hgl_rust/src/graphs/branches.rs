@@ -31,7 +31,7 @@ use super::structs::{holds_window, silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::{Entries, Keyed};
 use crate::composites::{
-    PATH, Shape, nullable_keyed, nullable_scalar, nullable_shape, port_type, together,
+    PATH, Shape, is_signal, nullable_keyed, nullable_scalar, nullable_shape, port_type, together,
 };
 use crate::program::place;
 use crate::windows::Window;
@@ -174,6 +174,7 @@ impl Writer<'_> {
         let whole = |ty: &Type| {
             single_type(ty).is_some()
                 || nullable_scalar(ty).is_some()
+                || is_signal(ty)
                 || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
         };
         // A window has no value to hold where a branch starts (CTRL-2), by itself or as a part.

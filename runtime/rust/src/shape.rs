@@ -18,7 +18,7 @@ pub use hgl_value_rules::structs::UnknownStruct;
 use crate::composite::Both;
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
-use crate::wiring::{Bring, Connection, NodeId, Wire, Wiring};
+use crate::wiring::{Bring, Connection, NodeId, Reads, Wire, Wiring};
 use crate::{Failure, Phase};
 
 /// A struct type as graph construction asks of it (TYPE-3). Two are the same
@@ -41,15 +41,19 @@ impl PartialEq for StructType {
 
 impl Eq for StructType {}
 
-/// Brings the wire of a field into a branch, by the type that its node gives.
+/// What is done with the wire of a field, by the type that its node gives.
 #[derive(Clone, Copy)]
-pub struct Within(fn(Bring, &mut Wiring, NodeId) -> NodeId);
+pub struct Within {
+    /// Brings it into a branch.
+    bring: fn(Bring, &mut Wiring, NodeId) -> NodeId,
+    reads: Reads,
+}
 
 /// What is done with the wires of a field that is a tuple or a list, by their type.
 #[derive(Clone, Copy)]
 pub struct Apart {
     bring: fn(Bring, &mut Wiring, &dyn Any) -> Rc<dyn Any>,
-    nodes: fn(&dyn Any, &mut dyn FnMut(NodeId)),
+    nodes: fn(&dyn Any, &mut dyn FnMut(NodeId, Reads)),
 }
 
 /// One field of a [`StructWire`].
@@ -91,7 +95,11 @@ impl<A: Connection + 'static, B: Connection + 'static> From<Both<A, B>> for Stru
 
 impl<T: Stored> From<Wire<T>> for StructPart {
     fn from(wire: Wire<T>) -> Self {
-        Self::Wire(wire.node(), TypeId::of::<T>(), Within(Bring::wire::<T>))
+        let within = Within {
+            bring: Bring::wire::<T>,
+            reads: Reads::of::<T>(),
+        };
+        Self::Wire(wire.node(), TypeId::of::<T>(), within)
     }
 }
 
@@ -312,7 +320,7 @@ impl StructWire {
     pub(crate) fn brought(&self, wiring: &mut Wiring, how: Bring) -> Self {
         let mut bring = |part: &StructPart| match part {
             StructPart::Wire(node, ty, within) => {
-                StructPart::Wire((within.0)(how, wiring, *node), *ty, *within)
+                StructPart::Wire((within.bring)(how, wiring, *node), *ty, *within)
             }
             StructPart::Struct(part) => StructPart::Struct(part.brought(wiring, how)),
             StructPart::Parts(wires, apart) => {
@@ -329,13 +337,13 @@ impl StructWire {
     }
 
     /// Shows the node of each field, at any depth.
-    pub(crate) fn each_node(&self, each: &mut dyn FnMut(NodeId)) {
+    pub(crate) fn each_node(&self, each: &mut dyn FnMut(NodeId, Reads)) {
         if let Some(null) = self.null {
-            each(null.node());
+            each(null.node(), Reads::of::<bool>());
         }
         for (_, part) in self.held.iter().flat_map(|held| held.parts.iter()) {
             match part {
-                StructPart::Wire(node, ..) => each(*node),
+                StructPart::Wire(node, _, within) => each(*node, within.reads),
                 StructPart::Struct(part) => part.each_node(each),
                 StructPart::Parts(wires, apart) => (apart.nodes)(&**wires, each),
             }
@@ -533,7 +541,7 @@ mod tests {
         let best: Both<Wire<i64>, Both<Wire<i64>, ()>> = book.parts("best", || unreachable!());
         assert!(best.rest.first.node() == two.node());
         let mut nodes = Vec::new();
-        book.each_node(&mut |node| nodes.push(node));
+        book.each_node(&mut |node, _| nodes.push(node));
         assert!(nodes == [one, two, one, two].map(Wire::node));
         let changed = book.with(&["levels"], [three, two]);
         assert!(levels(&changed) == [three.node(), two.node()]);

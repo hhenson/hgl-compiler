@@ -246,6 +246,13 @@ impl Emitter<'_> {
                     format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
                 })
             }
+            // TYPE-3: a value of the abstract struct, which holds the child.
+            K::Convert(of) if matches!(value.ty, Type::Named { .. }) => {
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return "0".to_string();
+                };
+                format!("{ty}({})", self.code_value(scope, of))
+            }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)
@@ -369,7 +376,7 @@ impl Emitter<'_> {
                 }
                 let tested = match &of.kind {
                     ValueKind::If(_, flow) | ValueKind::Do(_, _, flow)
-                        if test == Tested::Null && of.ty == Type::Unknown =>
+                        if test == Tested::Null && of.ty.is_untold() =>
                     {
                         // A comparison needs only presence, so any optional
                         // payload type fits a compound value that only gives null.
@@ -1117,7 +1124,7 @@ impl Emitter<'_> {
         let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
         if boxed(expected) && (is_null || hgl_lower::types::is_nullable(value_ty))
             || (*value_ty == any || hgl_lower::types::is_nullable_any(value_ty))
-                && *expected != Type::Unknown
+                && !expected.is_untold()
                 && !boxed(expected)
                 && !optional
         {

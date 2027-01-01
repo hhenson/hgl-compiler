@@ -287,7 +287,7 @@ impl Writer<'_> {
 /// What `value` does, where that is a change written out by its positions or with what it
 /// takes away.
 pub(super) fn moves_of(value: &Value) -> Option<&[Move]> {
-    match (&value.make, value.collection.as_deref()) {
+    match (value.make(), value.collection()) {
         (None, Some(Collection::Moves(moves))) => Some(moves),
         _ => None,
     }

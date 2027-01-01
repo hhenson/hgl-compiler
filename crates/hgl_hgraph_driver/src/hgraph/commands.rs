@@ -526,12 +526,7 @@ impl<'a> BuildRequest<'a> {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let lowered = hgl_lower::lower(
-            program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(program, &self.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(sources, &diagnostics);
         let entries = if let Some(path) = application {
             hgl_hgraph::Entries::Application(path)
@@ -932,10 +927,11 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
+    /// The arguments of `hgl test` with no root and no nesting allowed.
+    pub(in crate::hgraph) fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
         TestArgs {
             roots: vec![],
             debug_build: None,

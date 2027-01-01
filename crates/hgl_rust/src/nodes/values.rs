@@ -656,7 +656,8 @@ impl<'a> Writer<'a> {
                 let _ = write!(before, "let {temporary}: {rust_ty} = {operand}; ");
                 operand = temporary;
             }
-            parameters[index] = format!("{}: {rust_ty}", parameter.name);
+            let name = native.operand(argument.parameter, &parameter.name);
+            parameters[index] = format!("{name}: {rust_ty}");
             values[index] = operand;
         }
         let ordered = |parts: &[String]| {
