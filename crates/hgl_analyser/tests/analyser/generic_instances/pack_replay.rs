@@ -1056,6 +1056,8 @@ fn partial_pack_reports_where_it_is_declared() {
         (list, "f([(chosen, 1)])", &[]),
         (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
         (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+        // GEN-7: an instance can make the first position nullable.
+        (list, "f([(null, 1), (chosen, 1)])", &[]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -2337,6 +2339,11 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
+    );
+    // TYPE-14: a nullable one gives the same null its place.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true",
+        &[("maybe()", "f([(null, 1), (chosen, 1)])", &[])],
     );
 }
 
