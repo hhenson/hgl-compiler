@@ -4,7 +4,9 @@
 use std::any::Any;
 
 use crate::failure::Failure;
+use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
+use crate::mesh::Way;
 use crate::piece::{Cx, NodeDesc};
 use crate::views::Time;
 use crate::wakes::Found;
@@ -17,12 +19,16 @@ pub(crate) enum Job<'a, 'r> {
     Start(FrameMut<'a>, &'a mut Cx<'r>),
     /// Evaluate it.
     Run(FrameMut<'a>, &'a mut Cx<'r>),
+    /// The same for the one node that gives a member's result, where a reader in
+    /// its mesh wants the value that goes (CTRL-13). Only a mesh's host asks it.
+    Keep(FrameMut<'a>, &'a mut Cx<'r>, &'a Kept),
     /// Call its `stop`.
     Stop(FrameMut<'a>, &'a mut Cx<'r>),
     /// Compare its wake with a hint for that time.
     Find(FrameMut<'a>, Time, &'a mut Found),
-    /// Follow the remaining steps to a nested mesh selection (MESH-5).
-    Mesh(FrameMut<'a>, &'a [(u32, u32)]),
+    /// Follow the remaining steps to a nested mesh selection (MESH-5). Only a
+    /// mesh's host asks it.
+    Mesh(FrameMut<'a>, &'a mut Way),
     /// Say what its output at that offset of the frame observes, or the leaf of it there: a
     /// [`Beyond`](crate::beyond::Beyond) of the type that lies there (ERR-8.5). A node
     /// whose output is its own says nothing.
