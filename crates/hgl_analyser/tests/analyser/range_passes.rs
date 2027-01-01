@@ -569,3 +569,43 @@ fn a_list_the_name_sizes_has_the_size_of_its_pass() {
     assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
     assert!(wrong.report.contains(message), "{}", wrong.report);
 }
+
+/// CTRL-16, TYPE-10, TYPE-11, ERR-9 (#3961): a size that reads the name is held
+/// to the kinds of a size in its pass, and a wrong one is reported once. A
+/// window's size that reads a connection too is accepted, as it is outside a loop.
+#[test]
+fn a_size_the_name_gives_has_the_kind_of_a_size() {
+    let sized = |parameter: &str, ty: &str| {
+        module(&format!(
+            "fn rows({parameter}) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n"
+        ))
+    };
+    for (parameter, ty, code, message) in [
+        (
+            "a: f64",
+            "list<f64, (i > 0)>",
+            "type/list.size",
+            "a list's size is a count, and this is a bool",
+        ),
+        (
+            "width: i64",
+            "list<f64, (width + i)>",
+            "type/list.size",
+            "a list's size is a compile-time count, and this is a connection",
+        ),
+        (
+            "a: f64",
+            "rolling_window<f64, (i > 0)>",
+            "type/rolling_window.size_kind",
+            "a window's size is a tick count or a duration, and this is a bool",
+        ),
+    ] {
+        let wrong = sized(parameter, ty);
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.message.as_str()))
+            .collect();
+        assert_eq!(found, [(code, message)], "{ty}: {}", wrong.report);
+    }
+    let live = sized("width: i64", "rolling_window<f64, (width + i)>");
+    assert!(live.findings.is_empty(), "{}", live.report);
+}

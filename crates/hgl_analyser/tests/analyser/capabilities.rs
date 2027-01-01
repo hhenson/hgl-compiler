@@ -282,8 +282,9 @@ fn endpoint_is_the_type_of_a_native_value_functions_parameter() {
         concat!(
             "module m\n",
             "native const fn peek<T>(input: endpoint<T>) -> bool\n",
-            "operator probe<T>(input: T) -> bool\n",
-            "native impl const fn probe(input: endpoint<i64>) -> bool\n",
+            // GEN-6c.5: a candidate takes one for a `var` parameter alone.
+            "operator probe<T>(var input: T) -> bool\n",
+            "native impl const fn probe(var input: endpoint<i64>) -> bool\n",
             // Not the whole type, a result, and with `?`.
             "native const fn many<T>(inputs: list<endpoint<T>>) -> bool\n",
             "native const fn gives<T>(input: endpoint<T>) -> endpoint<T>\n",

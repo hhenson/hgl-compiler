@@ -14,11 +14,12 @@ nightly = []
 [dependencies]
 hgl_diagnostics.workspace = true
 hgl_analyser.workspace = true
+hgl_hgraph_plan.workspace = true
 hgl_lexer.workspace = true
 hgl_lower.workspace = true
 
 [dev-dependencies]
-hgl_lower = { workspace = true, features = ["test_hooks"] }
+hgl_hgraph_plan = { workspace = true, features = ["test_hooks"] }
 hgl_test_paths.workspace = true
 hgl_runner.workspace = true
 proc-macro2.workspace = true

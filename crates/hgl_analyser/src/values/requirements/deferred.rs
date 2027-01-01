@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::constant::{Fault, Refused};
+use crate::values::sizes::PassSize;
 use crate::values::type_queries::{InstanceQueries, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
@@ -106,14 +107,18 @@ impl<'a> Typer<'a> {
         if !deferred_size(size) {
             return size.clone();
         }
-        let value = if let Some(report) = self.loop_name_fault(&size.value, expected, place) {
-            // A pass can have the fault of another one (ERR-9).
-            if !self.results.diagnostics.as_slice().contains(&report) {
-                self.results.diagnostics.emit(report);
+        let value = match self.open_size(&size.value, expected, place) {
+            PassSize::Constant => {
+                self.resolve_deferred_value(at, &size.value, expected, Some(place))
             }
-            ConstantValue::Unknown
-        } else {
-            self.resolve_deferred_value(at, &size.value, expected, Some(place))
+            PassSize::Live => ConstantValue::Unevaluated,
+            PassSize::Refused(report) => {
+                // A pass can have the fault of another one (ERR-9).
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(*report);
+                }
+                ConstantValue::Unknown
+            }
         };
         Constant {
             text: size.text.clone(),
@@ -121,31 +126,53 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// CTRL-16, TYPE-10, TYPE-11: why `size`, which reads a range's name, is
-    /// no size here: the loop has no constant passes, or evaluating it fails
-    /// in this one. `None` for one that is a constant, and for a `type(e)`.
-    fn loop_name_fault(
-        &self,
+    /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
+    /// here. It is refused where it is of a wrong kind, where the loop has no
+    /// constant passes, and where evaluating it fails in this one. A `type(e)`
+    /// is left to its own reader.
+    fn open_size(
+        &mut self,
         size: &ConstantValue,
         expected: Option<&Type>,
         place: &str,
-    ) -> Option<Diagnostic> {
+    ) -> PassSize {
         let ConstantValue::DeferredTypeQuery(at) = *size else {
-            return None;
+            return PassSize::Constant;
         };
-        let (_, _, node) = self.env.program.declared_query(at)?;
+        let Some((_, _, node)) = self.env.program.declared_query(at) else {
+            return PassSize::Constant;
+        };
         let mut queries = Vec::new();
         outermost_type_queries(&node, &mut queries);
         if !queries.is_empty() {
-            return None;
+            return PassSize::Constant;
         }
+        match self.pass_size(node.view(), expected.is_some()) {
+            PassSize::Constant => self
+                .no_constant_size(at, &node, expected, place)
+                .map_or(PassSize::Constant, |report| {
+                    PassSize::Refused(Box::new(report))
+                }),
+            other => other,
+        }
+    }
+
+    /// Why the size `node`, written at `at`, is no constant here, or none that
+    /// evaluates. `None` where it is one.
+    fn no_constant_size(
+        &self,
+        at: Location,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> Option<Diagnostic> {
         let (code, kind, rule) = if expected.is_some() {
             (codes::LIST_SIZE, "count", "TYPE-10")
         } else {
             let kind = "tick count or duration";
             (codes::ROLLING_WINDOW_SIZE_KIND, kind, "TYPE-11")
         };
-        let read = self.source_constant(&node, expected);
+        let read = self.source_constant(node, expected);
         let (code, message) = match self.not_constant(&read, node.view(), expected)? {
             Refused::NoConstant(_) if matches!(read, Err(Fault::NotConstant)) => {
                 let why = "this is known only when the program runs";

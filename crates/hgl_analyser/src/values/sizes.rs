@@ -496,6 +496,50 @@ impl<'a> Typer<'a> {
         Some(ResolvedSize::Evaluated(expr.ty))
     }
 
+    /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
+    /// in this pass: the size of a list where `listed`, else of a window.
+    /// What reading it reports is left to the check of the written type and
+    /// to the constant reader.
+    pub(super) fn pass_size(&mut self, size: Written<'_>, listed: bool) -> PassSize {
+        let count = Type::Scalar(Scalar::I64);
+        let mark = self.mark();
+        let resolved = self.resolve_size_expression(size, listed.then_some(&count), false);
+        self.take_back(mark, false);
+        let Some(resolved) = resolved else {
+            return PassSize::Constant;
+        };
+        let live = matches!(resolved, ResolvedSize::Connection(_));
+        if listed {
+            let message = if live {
+                Some(LIVE_LIST_SIZE.to_string())
+            } else {
+                resolved_size_mismatch(resolved.ty(), &[Scalar::I64])
+                    .map(|wrong| format!("a list's size is a count, and this is {wrong}"))
+            };
+            return message.map_or(PassSize::Constant, |message| {
+                let report = error(
+                    Category::Type,
+                    codes::LIST_SIZE,
+                    size.at(),
+                    message,
+                    "TYPE-10",
+                );
+                PassSize::Refused(Box::new(report))
+            });
+        }
+        match resolved_size_mismatch(resolved.ty(), &[Scalar::I64, Scalar::Duration]) {
+            Some(wrong) => PassSize::Refused(Box::new(error(
+                Category::Type,
+                codes::ROLLING_WINDOW_SIZE_KIND,
+                size.at(),
+                format!("a window's size is a tick count or a duration, and this is {wrong}"),
+                "TYPE-11",
+            ))),
+            None if live => PassSize::Live,
+            None => PassSize::Constant,
+        }
+    }
+
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
     /// connection as its fixed list size. The type pass cannot classify
     /// the expression until the body has assigned categories to locals.
@@ -542,13 +586,18 @@ impl<'a> Typer<'a> {
                 self.results.defer_list_size();
             }
             if category == ValueCategory::Connection {
-                self.results.diagnostics.emit(error(
+                let report = error(
                     Category::Type,
                     codes::LIST_SIZE,
                     size.at(),
-                    "a list's size is a compile-time count, and this is a connection".to_string(),
+                    LIVE_LIST_SIZE.to_string(),
                     "TYPE-10",
-                ));
+                );
+                // ERR-9: a size that reads a range's name has it already
+                // ([`Typer::pass_size`]).
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
                 return true;
             }
         }
@@ -1399,6 +1448,19 @@ fn window_problem(
         }
         _ => None,
     }
+}
+
+/// Why a list's size is no connection (TYPE-10).
+const LIVE_LIST_SIZE: &str = "a list's size is a compile-time count, and this is a connection";
+
+/// What a size that reads a range's name is in one pass (CTRL-16).
+pub(super) enum PassSize {
+    /// To be read as a constant, which can still find that it is none.
+    Constant,
+    /// A window's size that stays a live connection of a right kind (TYPE-11).
+    Live,
+    /// No size of a list or a window, for this reason.
+    Refused(Box<Diagnostic>),
 }
 
 /// The type resolved for a `list` or `rolling_window` size expression.
