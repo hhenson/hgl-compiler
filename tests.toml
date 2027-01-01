@@ -83,7 +83,8 @@ time = "10m"
 parser = "lines"
 needs = ["tool:tar"]
 
-# Check only the changed Rust test sources before they join the landing stack.
+# Run the tests of the changed Rust files before they join the landing stack. An edit of
+# source in `crates/*/src` adds that crate's unit tests; one under `runtime/` adds none (#5545).
 # `run-changed-fixtures` runs changed SDK fixtures. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
