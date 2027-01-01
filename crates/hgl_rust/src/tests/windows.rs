@@ -107,7 +107,7 @@ fn checked_changes_reach_the_value_function() {
         "w.removed_value(",
         ".is_ok()",
         "wiring.outer(",
-        "::std::result::Result<i64, ::hgl_engine::Fault>",
+        "::hgl_engine::Outcome<i64>",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }

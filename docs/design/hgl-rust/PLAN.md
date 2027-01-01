@@ -167,6 +167,14 @@ crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
 result, a lifted call over such a value, and a connection of a nullable composite or of a list that grows.
 
+Of 2c.3, generated nodes have `scheduler`, `alarm`, `clock`, `logger` and the store, in every hook, in a value
+function that is lent one, in a branch and in a member of a `map`, and they switch their inputs. Lowering says what
+woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
+that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
+integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
+key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, a capability
+of a source, and `scheduled()` in the first value of a cell.
+
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
 struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
@@ -193,10 +201,16 @@ Of 4b, generated code has `map` over dictionaries, sets and lists of scalars tha
 wiring, a pass for each position. An entry, a result and a connection that all members share can be a scalar, a struct,
 a tuple, a fixed list, or a set or a dictionary of scalars, and a function can give nothing. A `map` can stand in a
 branch or in a member of another, over a dictionary made there. A cycle evaluates only the members with something new.
-A probe puts a generated `map` in a `capture`, which is written by hand until 4d: a failure in one member ends them all,
-and the next input starts them fresh. The pricing example uses `map` on both targets. Reported with their place: a list
-that grows of anything but scalars or in a node, more than four splits, a join that only wiring knows, and a trace of a
-dictionary of collections. 4b is not complete: the many-member workload, its checksum and its times are left (#5211).
+The pricing example uses `map` on both targets. Reported with their place: a list that grows of anything but scalars or
+in a node, more than four splits, a join that only wiring knows, and a trace of a dictionary of collections. 4b is not
+complete: the many-member workload, its checksum and its times are left (#5211).
+
+Of 4d, generated code has `capture` of a graph, a node, a lifted call and a `map` (#5191): with a scalar, an `error`, a
+`result`, a struct, a tuple, a fixed list, a set or a dictionary of scalars, or no result, with `restart`, in a branch, in
+a member and in another. `.value` and `.error` can go to a node, to a branch and out of the graph, and a node and a value
+function make, test, take apart and raise an `error` and a `result` of a scalar. Reported with their place: a window taken
+or given, a dictionary of structs or an `atomic` as the result, an input given to a `ref` parameter, a `capture` read in a
+function written in place, and the equality of two errors or results.
 
 Of 4c, generated code has `reduce` over the values of a dictionary of scalars, also one that a `map` made, and the
 tree and ordered forms over a list of a fixed size (#5193). The function is a value function, a node or a graph, with

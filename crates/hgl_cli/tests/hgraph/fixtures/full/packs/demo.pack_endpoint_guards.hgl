@@ -42,14 +42,15 @@ fn body_graph(tick: bool, first: i64, other: i64) -> i64 =>
 test pack_guards {
     assert eval positional_graph(first: [_, 5], other: [_, _]) == [_, 5]
     assert eval named_graph(first: [5, _, 7, _], other: [_, 42, _, 43]) == [5, _, 7, _]
+    # TIME-7: what arrived before the guard held is not passed on later.
     assert eval fixed_graph(input: [
         delta<list<i64, 2>>(updated: {1: 7}),
         delta<list<i64, 2>>(updated: {0: 9}),
-    ]) == [_, [9, 7]]
+    ]) == [_, delta<list<i64, 2>>(updated: {0: 9})]
     assert eval ordinary_fixed_list(input: [
         delta<list<i64, 2>>(updated: {1: 7}),
         delta<list<i64, 2>>(updated: {0: 9}),
-    ]) == [_, [9, 7]]
+    ]) == [_, delta<list<i64, 2>>(updated: {0: 9})]
     assert eval mixed_graph(probe: [7, 8, 9], first: [_, 5, _], other: [_, _, _]) == [_, 13, 14]
     assert eval either_graph(probe: [_, _, 8], first: [_, 5, _], other: [9, _, _]) == [_, 1, 1]
     assert eval body_graph(tick: [true, true, true], first: [_, 5, _], other: [7, 8, 9]) == [_, 5, 5]
