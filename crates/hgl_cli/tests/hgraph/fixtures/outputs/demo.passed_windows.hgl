@@ -1,0 +1,63 @@
+module demo.passed_windows
+
+# TIME-7, TYPE-11: a window by itself, passed on, gives what arrived in it. Both targets
+# run this file (`generated::windows` of hgl_rust_driver), so no struct is in it.
+
+# ---- By a tick count -------------------------------------------------------------------
+
+# An eval of a window gives each arrival. Another wake adds none.
+fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+fn by_let(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
+    when {
+        let same = w
+        return same
+    }
+}
+fn by_out(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
+    inject out
+    when { out = w }
+}
+# The count of the values held, and the oldest of them.
+fn held(w: rolling_window<i64, 3, 1>) -> i64 { when all_valid(w) { return 100 * len(w) + w[0] } }
+fn let_arrivals(poke: i64, price: i64) -> rolling_window<i64, 3, 1> => by_let(poke, collect(price))
+fn out_arrivals(poke: i64, price: i64) -> rolling_window<i64, 3, 1> => by_out(poke, collect(price))
+fn let_held(poke: i64, price: i64) -> i64 => held(by_let(poke, collect(price)))
+test a_window {
+    assert eval let_arrivals(poke: [1, 2, _], price: [4, _, 5]) == [4, _, 5]
+    assert eval out_arrivals(poke: [1, 2, _], price: [4, _, 5]) == [4, _, 5]
+    assert eval let_held(poke: [1, 2, _], price: [4, _, 5]) == [104, _, 204]
+}
+
+# ---- By a duration ---------------------------------------------------------------------
+
+# A value that leaves the window wakes the node, and nothing arrives.
+fn collect_recent(price: i64) -> rolling_window<i64, 2us, 0us> { when { return price } }
+fn of_recent(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> { when { return w } }
+fn out_recent(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { out = w }
+}
+fn held_recent(w: rolling_window<i64, 2us, 0us>) -> i64 { when all_valid(w) { return len(w) } }
+fn recent_arrivals(price: i64) -> rolling_window<i64, 2us, 0us> => of_recent(collect_recent(price))
+fn recent_by_out(price: i64) -> rolling_window<i64, 2us, 0us> => out_recent(collect_recent(price))
+fn recent_held(price: i64) -> i64 => held_recent(of_recent(collect_recent(price)))
+test a_window_of_a_duration {
+    assert eval recent_arrivals([4, _, _, _, 5]) == [4, _, _, _, 5]
+    assert eval recent_by_out([4, _, _, _, 5]) == [4, _, _, _, 5]
+    assert eval recent_held([2, 4, _, 7]) == [1, 2, _, 2, 1]
+}
+
+# ---- Of a nullable value ---------------------------------------------------------------
+
+fn collect_maybe(price: i64?) -> rolling_window<i64?, 3, 1> { when { return price } }
+fn of_maybe(w: rolling_window<i64?, 3, 1>) -> rolling_window<i64?, 3, 1> { when { return w } }
+fn maybe_arrivals(price: i64?) -> rolling_window<i64?, 3, 1> => of_maybe(collect_maybe(price))
+fn maybe_recent(price: i64?) -> rolling_window<i64?, 2us, 0us> { when { return price } }
+fn of_maybe_recent(w: rolling_window<i64?, 2us, 0us>) -> rolling_window<i64?, 2us, 0us> { when { return w } }
+fn maybe_recent_arrivals(price: i64?) -> rolling_window<i64?, 2us, 0us> => of_maybe_recent(maybe_recent(price))
+test a_null_that_arrived {
+    assert eval maybe_arrivals([4, null, 5]) == [4, null, 5]
+    assert eval maybe_recent_arrivals([4, null, _, _, 5]) == [4, null, _, _, 5]
+}
+
+# eval-run: compiler, 3 tests: both targets on one program of a window passed on (#5233, #5252)

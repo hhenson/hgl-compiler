@@ -1061,12 +1061,12 @@ test close {
     let options = "(|| -> ::std::result::Result<(f64, f64), ::hgl_engine::Fault> {";
     for within in [
         format!(
-            "within: Some(::hgl_test_host::Within {{ given: {options} let temp0: f64 = 0.5; \
-             let temp1: f64 = 0.25; Ok((temp1, temp0)) }})(), at: crate::at(4) }})"
+            "within: Some(::hgl_test_host::Within {{ given: {options} let temp0: f64 = 0.5_f64; \
+             let temp1: f64 = 0.25_f64; Ok((temp1, temp0)) }})(), at: crate::at(4) }})"
         ),
         format!(
             "within: Some(::hgl_test_host::Within {{ given: Ok({options} \
-             let temp0: f64 = 0.25; Ok((temp0, 0.0)) }})()?), at: crate::at(5) }})"
+             let temp0: f64 = 0.25_f64; Ok((temp0, 0.0)) }})()?), at: crate::at(5) }})"
         ),
         "left: false, within: None })".to_owned(),
     ] {

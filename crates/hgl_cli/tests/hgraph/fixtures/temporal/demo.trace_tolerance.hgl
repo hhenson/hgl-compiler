@@ -15,8 +15,9 @@ test numbers {
     assert seen !={abs: 0.001} [0.33, _, 0.67]
     assert seen !={rel: 1.0} [0.33, 0.0, 0.67]
     assert seen !={rel: 1.0} [0.33]
-    assert seen =={rel: 0.05} [0us: 0.33, 2us: 0.67]
-    assert seen !={rel: 0.05} [0us: 0.33, 3us: 0.67]
+    let timed = eval third(value: [0us: 1.0, 2us: 2.0])
+    assert timed =={rel: 0.05} [0us: 0.33, 2us: 0.67]
+    assert timed !={rel: 0.05} [0us: 0.33, 3us: 0.67]
     assert [0.33, _, 0.67, _] =={rel: 0.0, abs: 0.01} eval third(value: [1.0, _, 2.0])
     assert eval count([100]) =={abs: 1} [101]
     assert eval maybe([1.0, null]) =={abs: 0.5} [1.5, null]
@@ -44,10 +45,17 @@ test values_of_comparisons {
     assert (if close { seen } else { other }) =={abs: 0.5} [1.5]
 }
 
-struct Level { price: f64, size: i64 }
+struct Level {
+    price: f64
+    size: i64
+}
 abstract struct Shape { name: str }
 struct Disc : Shape { area: f64 }
-struct Quote { venue: str, best: Level, depth: list<f64> }
+struct Quote {
+    venue: str
+    best: Level
+    depth: list<f64>
+}
 fn quoted(q: Quote) -> Quote => q
 fn levelled(l: atomic<Level>) -> atomic<Level> => l
 fn pair(x: f64, y: f64) -> tuple<f64, f64> => (x, y)
