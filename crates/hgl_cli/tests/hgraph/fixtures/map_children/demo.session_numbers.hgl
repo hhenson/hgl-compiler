@@ -1,6 +1,10 @@
-# eval-run: compiler, 3 tests: temporary, two examples (#5370)
-module demo.positions_probe
+# eval-run: compiler, 3 tests: numbers taken in a map child's start, and one field of a nested struct passed on (#5370)
+module demo.session_numbers
 
+# The positions and pricing examples run on the SDK only in the full set. These are
+# their cases that FN-9 and TYPE-16b changed.
+
+# FN-9, FN-3, MAP-7: `start` runs in each new child, and a store call in a graph once.
 /** Give each uninterrupted price feed a number shared across the book. */
 fn quote_session(price: f64) -> i64 {
     state number: i64 = 0
@@ -62,7 +66,8 @@ fn listed_quote(quotes: VenueQuotes) -> Quote {
     when valid(quotes.listed) { return quotes.listed }
 }
 
-# TIME-7: a field of an input passes on the change that it received.
+# TYPE-16b, TIME-7: a field's change is written as its delta. A field of an
+# input passes on the change that it received.
 test the_listed_quote_is_quiet_while_the_other_venue_moves {
     assert eval listed_quote([
         delta<VenueQuotes>(listed: delta<Quote>(bid: 99.0)),
