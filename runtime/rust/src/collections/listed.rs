@@ -86,8 +86,7 @@ impl<V: Stored + Clone> ListRecord<V> {
     /// The record of what `input` published in this cycle, if it did.
     pub(crate) fn observe(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
         let delta = input.delta()?;
-        let (mut updated, mut removed) = (delta.updated, delta.removed);
-        updated.sort_unstable_by_key(|(position, _)| *position);
+        let (updated, mut removed) = (delta.updated, delta.removed);
         removed.sort_unstable();
         let (before, size) = input.sizes();
         // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
@@ -145,13 +144,17 @@ impl<V: Value> ListEdit<V> {
 
 impl<V: Value> ListDelta<V> {
     fn to_text(&self) -> String {
-        // By position, not by text: a list has an order.
-        let updated: Vec<_> = self
-            .updated
-            .iter()
+        // TST-4. By position, not by text: a list has an order. A trace written out can
+        // name its positions in another.
+        let mut updated: Vec<_> = self.updated.iter().collect();
+        updated.sort_by_key(|(position, _)| *position);
+        let updated: Vec<_> = updated
+            .into_iter()
             .map(|(position, value)| format!("{position}: {}", value.literal()))
             .collect();
-        let removed: Vec<_> = self.removed.iter().map(ToString::to_string).collect();
+        let mut removed = self.removed.clone();
+        removed.sort_unstable();
+        let removed: Vec<_> = removed.iter().map(ToString::to_string).collect();
         let updated = (!updated.is_empty()).then(|| dict_literal(&updated));
         let removed = (!removed.is_empty()).then(|| set_literal(&removed));
         let mut text = changed([("updated", updated), ("removed", removed)]);
@@ -179,6 +182,21 @@ mod tests {
         edit.publish(&mut Evaluation::new(list, now), AT).unwrap();
         let record = ListRecord::observe(In::new(list, now), true);
         record.map_or_else(String::new, |record| record.to_text())
+    }
+
+    /// TST-4: a change names its positions in the order of their numbers, in whichever it
+    /// was written. By text, 10 would come before 9.
+    #[test]
+    fn a_written_change_names_its_positions_in_order() {
+        let delta = ListDelta {
+            updated: vec![(10, 1), (9, 2), (0, 3)],
+            removed: vec![12, 11, 2],
+            size_modified: None,
+        };
+        assert_eq!(
+            ListEdit::Delta(delta).to_text(),
+            "delta<list<i64>>(updated: {0: 3, 9: 2, 10: 1}, removed: {2, 11, 12})"
+        );
     }
 
     /// TYPE-16e, item 6: a shrink names each position that it drops, once, whether that

@@ -30,7 +30,9 @@ use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::selection::{Form, Key};
 use hgl_lower::simple::{self, Leaf, Simple, Written};
-use hgl_lower::types::{applied_ancestors, field_of, fields_of, fixed_list_size, recursive_struct};
+use hgl_lower::types::{
+    applied_ancestors, field_of, fields_of, fixed_list_size, parts_of, recursive_struct,
+};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
@@ -53,8 +55,9 @@ const ORDINARY: &str = "an ordinary value as a connection";
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
 
-/// The Rust of each leaf that a cell gives, with the way that leads to it.
-type Leaves = Vec<(Vec<String>, String)>;
+/// The Rust of each leaf that a cell gives, with the way that leads to it. `None` stands for
+/// one that it takes away (TYPE-16i).
+type Leaves = Vec<(Vec<String>, Option<String>)>;
 
 /// A composite trace cell with its publication form and the Rust of its time.
 struct PartCell {
@@ -1011,9 +1014,24 @@ impl Writer<'_> {
             self.decline(at, "an empty nested delta in a trace expectation");
             return None;
         }
+        // TYPE-16i. A loss inside a part is that of the part where nothing else of it has a
+        // value, which the cell alone does not say.
+        let inside =
+            |(path, leaf): &(Vec<String>, Leaf<'_>)| matches!(leaf, Leaf::Lost) && path.len() > 1;
+        if matches!(usage, TraceUse::Expected) && leaves.paths.iter().any(inside) {
+            self.decline(
+                value_at,
+                "a loss inside a part that has parts itself in a trace expectation",
+            );
+            return None;
+        }
         let mut written = Leaves::new();
         for (mut path, leaf) in leaves.paths {
             let text = match leaf {
+                Leaf::Lost => {
+                    written.push((path, None));
+                    continue;
+                }
                 Leaf::Simple(value) => self.value(Some(value), value_at),
                 Leaf::Text(text) => format!("{text:?}.into()"),
                 Leaf::Written(value) => self.held_literal(&value),
@@ -1031,7 +1049,7 @@ impl Writer<'_> {
                     name
                 }
             };
-            written.push((path, text));
+            written.push((path, Some(text)));
         }
         Some(written)
     }
@@ -1064,7 +1082,7 @@ impl Writer<'_> {
         found: &mut Leaves,
     ) -> Option<()> {
         if leaf_type(ty).is_some() {
-            found.push((path.clone(), format!("{way}.clone()")));
+            found.push((path.clone(), Some(format!("{way}.clone()"))));
             return Some(());
         }
         let parts = match ty {
@@ -1277,13 +1295,13 @@ impl Writer<'_> {
         &self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &HashMap<Vec<String>, String>,
+        leaves: &HashMap<Vec<String>, Option<String>>,
     ) -> Option<String> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
             let part = if leaf_type(&ty).is_some() {
-                leaves.get(path)?.clone()
+                leaves.get(path)?.clone()?
             } else {
                 self.plain(&ty, path, leaves)?
             };
@@ -1379,7 +1397,7 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &HashMap<Vec<String>, String>,
+        leaves: &HashMap<Vec<String>, Option<String>>,
     ) -> String {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
@@ -1387,7 +1405,7 @@ impl Writer<'_> {
             let part = if leaf_type(&ty).is_none() {
                 self.moved(&ty, path, leaves)
             } else if let Some(leaf) = leaves.get(path) {
-                format!("{PATH}::Moved::Given({leaf})")
+                moved_leaf(leaf.as_deref())
             } else {
                 format!("{PATH}::Moved::Kept")
             };
@@ -1532,31 +1550,14 @@ impl Writer<'_> {
         }
     }
 
-    /// The parts of a composite, each with its step in a path of [`Leaves`].
+    /// The parts of a composite, each with its step in a path of [`Leaves`]. A list that has
+    /// no [`Shape`], which holds it to a size, has none.
     fn parts_of(&self, ty: &Type) -> Vec<(String, Type)> {
-        match ty {
-            Type::Tuple(positions) => {
-                let positions = positions.iter().enumerate();
-                positions
-                    .map(|(place, ty)| (place.to_string(), ty.clone()))
-                    .collect()
-            }
-            Type::List { element, .. } => {
-                let Some(Shape::List(_, length)) = Shape::of(self.lowered.program, ty) else {
-                    return Vec::new();
-                };
-                (0..length)
-                    .map(|place| (place.to_string(), (**element).clone()))
-                    .collect()
-            }
-            _ => {
-                let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
-                fields
-                    .into_iter()
-                    .map(|(field, ty)| (field.name.clone(), ty))
-                    .collect()
-            }
+        let program = self.lowered.program;
+        if matches!(ty, Type::List { .. }) && Shape::of(program, ty).is_none() {
+            return Vec::new();
         }
+        parts_of(program, ty).unwrap_or_default()
     }
 
     /// The type of the field or the position at `place` of `ty`.
@@ -1605,13 +1606,16 @@ impl Writer<'_> {
         for (name, ty) in self.parts_of(ty) {
             path.push(name.clone());
             let from = if let Some(leaf) = leaf_type(&ty) {
-                let mut cells = Vec::new();
-                if let Some(column) = published.get(path) {
-                    for (time, leaf) in column {
-                        cells.push(format!("({time}, {leaf})"));
-                    }
-                }
-                format!("wiring.replay::<{leaf}>(vec![{}])", cells.join(", "))
+                let column = published.get(path).map_or(&[][..], Vec::as_slice);
+                // TYPE-16i. Only a trace that takes the leaf away says so of each cell.
+                let loses = column.iter().any(|(_, given)| given.is_none());
+                let cells = column.iter().map(|(time, given)| match given {
+                    Some(given) if !loses => format!("({time}, {given})"),
+                    given => format!("({time}, {})", moved_leaf(given.as_deref())),
+                });
+                let cells = cells.collect::<Vec<_>>().join(", ");
+                let method = if loses { "replay_moves" } else { "replay" };
+                format!("wiring.{method}::<{leaf}>(vec![{cells}])")
             } else {
                 self.replayed((&ty, at), path, published, !structure)
             };
@@ -1726,5 +1730,13 @@ fn identity(program: &Program, ty: &Type) -> String {
     }
 }
 
-/// TST-7. Each scalar path and the cells that publish it, in trace order.
-type Columns = BTreeMap<Vec<String>, Vec<(String, String)>>;
+/// What a change does to a leaf that it names: it gives the Rust `given`, or takes it away.
+fn moved_leaf(given: Option<&str>) -> String {
+    match given {
+        Some(given) => format!("{PATH}::Moved::Given({given})"),
+        None => format!("{PATH}::Moved::Lost"),
+    }
+}
+
+/// TST-7. Each scalar path and the cells that publish it or take it away, in trace order.
+type Columns = BTreeMap<Vec<String>, Vec<(String, Option<String>)>>;
