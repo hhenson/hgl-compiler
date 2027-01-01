@@ -162,6 +162,15 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("explain"),
+        tests: &[
+            "the_program_carries_every_chapter_of_the_pins",
+            "every_rule_of_the_pins_is_found",
+            "every_code_and_each_rule_it_cites_is_found",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("rule_table"),
         tests: &[
             "shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them",

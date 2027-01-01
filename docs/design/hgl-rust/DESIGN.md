@@ -128,6 +128,7 @@ pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` 
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
 pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
 pub struct Settings { slab_first_slots: u32 /* 4 */, slab_block_slots: u32 /* 64 */, host_stack_bytes: usize /* 16 MiB; graph calls may use half */ }  // the tuning figures, for Wiring::with
+pub struct StackStart { address: usize }               // a mark that the host takes as its thread begins, for Wiring::on_stack
 pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, status: Status /* idle, queued by entry number or delivered */, earliest: Time }  // in the struct of a source; Piece::timer gives it
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
@@ -159,7 +160,7 @@ Three memories. **Plan**, per template per call site, fixed after start: one `Re
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
 dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
-address across a call, with one exception: a holder keeps a slot and a generation, a path, or an offset.
+address in a frame across a call, with one exception: a holder keeps a slot and a generation, a path, or an offset.
 
 The exception is the way from a member of a `mesh` to a selection in it (`host/mesh/path.rs`, #5542). The selection's edge in the
 mesh has the address of each frame on that way, as a number that is only compared: nothing is read through it. It is taken as the
