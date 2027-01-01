@@ -51,6 +51,8 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Module, "application.export"),
     (Category::Module, "application.run_count"),
     (Category::Phase, "application.statement"),
+    (Category::Operator, "application.implementation"),
+    (Category::Operator, "application.operator"),
     (Category::Phase, "cache.input_read"),
     (Category::Phase, "run.position"),
     (Category::Phase, "assert.position"),

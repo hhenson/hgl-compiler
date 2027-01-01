@@ -11,13 +11,16 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
-use hgl_analyser::{Detail, ParsedFile, Program, analyse};
+use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_inputs::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits};
 use hgl_source::{SourceMap, Span};
+
+/// Core resolved once for every program of a test target (UNIT-11).
+pub static KEPT: Kept = Kept::new();
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
 pub fn parse_file(
@@ -430,7 +433,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
     let front_end_findings = format_findings(front_end.as_slice(), false);
 
     let mut main_diagnostics = front_end.clone();
-    let program = analyse(&without(None, true), &mut main_diagnostics);
+    let program = analyse_with(&without(None, true), &KEPT, &mut main_diagnostics);
     let mut findings = format_findings(&main_diagnostics.as_slice()[front_end_errors..], true);
 
     let mut report = if main_diagnostics.is_empty() {
@@ -454,7 +457,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                 )
         };
         let mut isolated_diagnostics = Diagnostics::new();
-        analyse(&without(Some(idx), false), &mut isolated_diagnostics);
+        analyse_with(&without(Some(idx), false), &KEPT, &mut isolated_diagnostics);
         rejected |= isolated_diagnostics.has_errors();
         let owned: Vec<_> = isolated_diagnostics
             .as_slice()
@@ -538,9 +541,9 @@ fn check_configured(
     let front_end_errors = diagnostics.len();
 
     let program = if production {
-        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+        analyse_production(&parsed, &KEPT, &mut diagnostics)
     } else {
-        analyse(&parsed, &mut diagnostics)
+        analyse_with(&parsed, &KEPT, &mut diagnostics)
     };
     let to_findings = |slice: &[hgl_diagnostics::Diagnostic], require_rule: bool| -> Vec<Finding> {
         let mut items = slice.to_vec();

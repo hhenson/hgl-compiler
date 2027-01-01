@@ -17,6 +17,8 @@ use hgl_diagnostics::Diagnostics;
 use hgl_driver::source::{CoreBase, Parsed, ProgramSources, parse_sources_with_core};
 use hgl_parser::Limits;
 
+use common::KEPT;
+
 type Files = Vec<(String, Vec<u8>)>;
 
 /// UNIT-1, GEN-4, GEN-5, TST-1, UNIT-14, TYPE-3. These programs must
@@ -200,8 +202,8 @@ fn compare(files: &[(String, Vec<u8>)], rejection: Option<(&str, usize)>) {
     }
     let mut left = fresh.diagnostics.clone();
     let mut right = shared.diagnostics.clone();
-    let (a, calls) = analyse_with_selections(&fresh.files, &mut left);
-    let (b, other) = analyse_with_selections(&shared.files, &mut right);
+    let (a, calls) = analyse_with_selections(&fresh.files, &KEPT, &mut left);
+    let (b, other) = analyse_with_selections(&shared.files, &KEPT, &mut right);
     assert_eq!(calls, other, "{name}");
     assert_eq!(left, right, "{name}");
     outputs(name, &a, &b, &left);
@@ -232,7 +234,7 @@ fn compare(files: &[(String, Vec<u8>)], rejection: Option<(&str, usize)>) {
         })
         .unwrap();
         let mut reports = parsed.diagnostics;
-        let program = analyse_production(&parsed.files, &mut reports);
+        let program = analyse_production(&parsed.files, &KEPT, &mut reports);
         (program, reports)
     };
     let (a, left) = production(false);
@@ -247,6 +249,7 @@ fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, code: &str, owne
         hgl_driver::checked::check(
             &parsed.sources,
             &parsed.files,
+            &KEPT,
             &parsed.diagnostics,
             &parsed.example_diagnostics,
             hgl_runner::Analysis::Tests,
