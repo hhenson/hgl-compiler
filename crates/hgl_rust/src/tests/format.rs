@@ -57,7 +57,8 @@ const fn moved(x: tenor) -> str => format(\"{}\", x)
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            "3: the type `tenor` in `format`",
+            // A tenor has no Rust form yet, so its function is left out before `format`.
+            "3: the parameter type `tenor` of `moved`",
         ]
     );
 }
