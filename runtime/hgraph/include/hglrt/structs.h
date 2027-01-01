@@ -1076,6 +1076,38 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
+/// `out.tags = value` of a field `V?` whose `?` says only that it may be left out
+/// (TYPE-5, TYPE-14). Its child has the form of V, so `give` gets what a `value`
+/// that is not null holds, or the delta that `value` is, and a null, which is no
+/// value of the child, runs `withdraw` instead (TIME-7).
+template <class V, class Give, class Withdraw>
+void give_or_withdraw(const V& value, Give&& give, Withdraw&& withdraw) {
+    if constexpr (std::is_same_v<V, std::nullopt_t>) {
+        withdraw();
+    } else if constexpr (detail::is_optional<V>::value || detail::is_recursive<V>::value) {
+        if (value.has_value()) {
+            give(*value);
+        } else {
+            withdraw();
+        }
+    } else {
+        give(value);
+    }
+}
+
+/// The part of `root` at `path`, a field left out by a null, loses its value as
+/// one that `invalidate` names does. `root` is `out` or an entry of a dictionary
+/// in it, which an evaluation that holds its writes reaches by `within`.
+template <class O>
+void withdraw_part(const O& root, std::initializer_list<i64> path,
+                   std::source_location where = std::source_location::current()) {
+    if constexpr (requires { root.within([](const auto&) {}); }) {
+        root.within([&](const auto& part) { invalidate_part(part, path, where); }, where);
+    } else {
+        invalidate_part(root, path, where);
+    }
+}
+
 /// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
 /// this cycle, and does nothing where it received none. No value is read. For an
 /// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is

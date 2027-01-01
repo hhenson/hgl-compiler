@@ -444,6 +444,15 @@ test a_struct_with_its_own_writer_is_lost {
 test a_mapped_row_is_lost {
     assert eval mapped_rows(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
 }
+# The other row is quiet in the cycle.
+test a_mapped_row_is_lost_alone {
+    assert eval mapped_rows(steps: [[0, 0], delta<list<i64>>(updated: {0: 1})]) == ["{,}", "{0,}"]
+}
+# A growing list made of connections.
+fn grown_rows(step: i64) -> str => all_rows_lost([feed_row(step), [99]])
+test a_row_of_a_made_list_is_lost {
+    assert eval grown_rows(step: [0, 1]) == ["{,}", "{0,}"]
+}
 test a_mapped_row_of_a_fixed_list_is_lost {
     assert eval mapped_fixed(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
 }
@@ -499,4 +508,4 @@ test a_removed_empty_list_given_back { assert eval rows_changed(step: [0, 1]) ==
 test a_removed_unit_given_back { assert eval unit_changed(step: [0, 1]) == [true, false] }
 test a_removed_fieldless_struct_given_back { assert eval empty_part_changed(step: [0, 1]) == [true, false] }
 
-# eval-run: compiler, 26 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
+# eval-run: compiler, 28 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)

@@ -536,10 +536,10 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                     }
                 }
             } else {
-                // MAP-1, END-5: a row with a writer of its own, as in a map's
-                // result, can lose its last value with no clear of the row.
-                for (const auto& [index, element] : view.modified_items()) {
-                    static_cast<void>(element);
+                // MAP-1, END-5: a row with a writer of its own can lose its last
+                // value with no clear of the row. Each is asked, as hgraph calls a
+                // list with no value unmodified.
+                for (std::size_t index = 0; index < view.size(); ++index) {
                     if (detail::lost(view, view[index], index)) {
                         change.removed.insert(static_cast<i64>(index));
                     }

@@ -609,6 +609,17 @@ void detail::revived(const hgraph::TSOutputView& part) {
     }
 }
 
+namespace {
+
+/// Whether a write of the cycle left the list `part` with no value. hgraph calls
+/// such a list unmodified, so `modified_items` of what holds it leaves it out.
+bool emptied(const hgraph::TSInputView& part) {
+    return part.schema()->kind == hgraph::TSTypeKind::TSL && !part.valid() && part.data_view().valid() &&
+           part.data_view().last_modified_time() == part.evaluation_time();
+}
+
+} // namespace
+
 void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     const auto* schema = target.schema();
     if (!can_drop(*schema)) {
@@ -654,7 +665,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         ++copy_visits().withdrawals;
 #endif
         const auto child = source.indexed_child_at(index);
-        if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+        if (moved || child.modified() || child.delta_is_sampled_rebind() || emptied(child)) {
             if (schema->kind == hgraph::TSTypeKind::TSL) {
                 // TYPE-16: the copy can take the position's last value.
                 writing_position(target, index, PositionWrite::Invalidate);
@@ -670,6 +681,15 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
             static_cast<void>(child);
             if (index < both) {
                 visit(index);
+            }
+        }
+        if (schema->element_ts()->kind == hgraph::TSTypeKind::TSL) {
+            // TIME-7, END-5: a row that lost its last value, which the reader of
+            // the copy finds in `removed` by what is recorded here.
+            for (std::size_t index = 0; index < both; ++index) {
+                if (emptied(source.indexed_child_at(index))) {
+                    visit(index);
+                }
             }
         }
         for (const std::size_t index : list.removed_positions()) {
