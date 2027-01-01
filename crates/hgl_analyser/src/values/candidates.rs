@@ -35,6 +35,7 @@ mod at_instance;
 pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
+pub(in crate::values) use binding::takes_output;
 mod declared_inputs;
 pub(super) use declared_inputs::{InputScope, compared_inputs};
 mod defaults;

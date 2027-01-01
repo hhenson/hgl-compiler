@@ -3,6 +3,8 @@
 //! depend on the other operands (TYPE-5, GEN-8, FN-17).
 
 use super::*;
+use crate::values::inference::partial_bindings;
+use crate::values::unification::incomplete;
 
 impl<'a> Typer<'a> {
     /// TYPE-5: a braced operand can receive a public schema from a written
@@ -29,6 +31,8 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let mut sources = vec![None; public.parameters.len()];
+        // GEN-2b, EXPR-5: the same with what only integer literals say left out.
+        let mut firm = sources.clone();
         if known.iter().any(Option::is_none) {
             let mark = self.mark();
             for (key, node, ready) in written {
@@ -39,30 +43,40 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let before = self.results.diagnostics.len();
-                let actual = ready
-                    .as_ref()
-                    .map(|value| value.ty.clone())
-                    .unwrap_or_else(|| self.expression_use(*node, Some(&Type::Unknown)).ty);
+                let (actual, settled) = match ready {
+                    Some(value) => (value.ty.clone(), value.ty.clone()),
+                    None => {
+                        let value = self.expression_use(*node, Some(&Type::Unknown));
+                        let settled = non_literal_type(&value);
+                        (value.ty, settled)
+                    }
+                };
                 if self.results.diagnostics.len() == before && whole(&actual) && !open(&actual) {
-                    sources[slot] = if ready.is_some() {
-                        Some(actual)
-                    } else {
-                        bracket_evidence(*node, &public.parameters[slot].ty, &actual)
+                    let evidence = |actual: Type| match ready {
+                        Some(_) => Some(actual),
+                        None => bracket_evidence(*node, &public.parameters[slot].ty, &actual),
                     };
+                    sources[slot] = evidence(actual);
+                    firm[slot] = evidence(settled);
                 }
             }
             self.take_back(mark, false);
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let mut schemas = vec![None; public.parameters.len()];
-        let mut supplied: Vec<_> = sources.iter().map(Option::as_ref).collect();
         for slot in targets {
-            let mut found = known.to_vec();
-            if found.iter().any(Option::is_none) {
-                let own_read = supplied[slot].take();
-                self.infer_operator_inputs(public, &mut found, &supplied);
-                supplied[slot] = own_read;
-            }
+            // What the other operands say of the operator's generics.
+            let inferred = |sources: &[Option<Type>]| {
+                let mut found = known.to_vec();
+                if found.iter().any(Option::is_none) {
+                    let mut supplied: Vec<_> = sources.iter().map(Option::as_ref).collect();
+                    supplied[slot] = None;
+                    self.infer_operator_inputs(public, &mut found, &supplied);
+                }
+                found
+            };
+            let found = inferred(&sources);
+            let partial = Self::open_brace_schema(public, slot, inferred(&firm), written);
             let bindings: Vec<_> = own
                 .iter()
                 .copied()
@@ -70,14 +84,41 @@ impl<'a> Typer<'a> {
                 .filter_map(|(at, arg)| Some((at, arg.as_ref()?)))
                 .collect();
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
-            if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
-                schemas[slot] = Some(self.collection_context(ty));
+            schemas[slot] = if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
+                // GEN-2b: an integer literal fixes no member beside the fields.
+                Some(partial.unwrap_or_else(|| self.collection_context(ty)))
             } else {
-                schemas[slot] =
-                    self.argument_brace_schema((operator, public), slot, written, expected);
-            }
+                self.argument_brace_schema((operator, public), slot, written, expected)
+                    .or(partial)
+            };
         }
         schemas
+    }
+
+    /// TYPE-5, GEN-2b: the type of the operand at `slot` with a hole for each
+    /// generic that `found` leaves open, which a candidate then types. Only for
+    /// one that writes `{field: value}`, where each has its whole struct.
+    fn open_brace_schema(
+        public: &Signature,
+        slot: usize,
+        found: Vec<Option<Argument>>,
+        written: &[(&Key, Written<'_>, Option<&Expr>)],
+    ) -> Option<Type> {
+        let (_, literal, _) = written
+            .iter()
+            .find(|(key, ..)| key.public_parameter(public) == Some(slot))?;
+        if !contains_field_literal(*literal) {
+            return None;
+        }
+        let settled: Vec<_> = found
+            .into_iter()
+            .map(|value| {
+                value.filter(|value| !matches!(value, Argument::Type(ty) if incomplete(ty)))
+            })
+            .collect();
+        let bindings = partial_bindings(&public.generics, &settled);
+        let ty = substitute_within(&public.parameters[slot].ty, &bindings);
+        settles_field_schemas(*literal, &ty).then_some(ty)
     }
 
     /// GEN-5d: a sibling dictionary or set may have its own type. Read
@@ -189,12 +230,88 @@ impl<'a> Typer<'a> {
         from_place(public, Some(place), &supplied, &mut request.found);
     }
 
+    /// EXPR-5, FN-17: reads once each argument that is itself a call, where the
+    /// operator takes a function. What selects the function is learned from
+    /// readings of its siblings that are taken back, and a call among them would
+    /// be read for each, several times more at each level that such calls nest.
+    /// One that has its whole type with nothing expected of it is given that
+    /// type in every trial, as an entry of a spread is. A call of a generic
+    /// function is left out, for its place can decide its arguments (GEN-2). One
+    /// whose type stays open is read again with the others, and counted.
+    fn read_called_operands(&mut self, request: &mut PublicRequest<'_, 'a>) {
+        let public = request.call.public;
+        // GEN-8: a written pack gives its entries their types. CTRL-10: a block
+        // may assign what another argument reads, so all keep their order.
+        if request.call.replay.is_some()
+            || request.pack.is_some()
+            || !(public.parameters.iter())
+                .any(|parameter| matches!(parameter.ty, Type::Function(_)))
+            || (request.operands.iter())
+                .any(|(_, node, _)| crate::values::operands::has_ordered_block(node))
+        {
+            return;
+        }
+        for (key, node, ready) in &mut request.operands {
+            if ready.is_some()
+                || public_function(public, key).is_some()
+                || !self.calls_by_own_types(node)
+            {
+                continue;
+            }
+            let mark = self.mark();
+            let given = self.give(key.clone(), node.clone());
+            let stands = !given.by_place
+                && given.alone.is_none()
+                && whole(given.ty())
+                && !open(given.ty())
+                && !matches!(given.ty(), Type::Function(_));
+            // ERR-9: one that is rejected stands with its report, for no other
+            // reading says more, and the call around it is then not judged.
+            if stands
+                || self.results.diagnostics.len() != mark.results.diagnostics
+                || self.reported_within(node)
+            {
+                *ready = Some(given.value);
+                continue;
+            }
+            // `give` has counted one that it took back (`retried`).
+            let counted = given.retried;
+            self.take_back(mark, false);
+            if !counted && !self.may_reread() {
+                // The spent allowance is reported, and nothing reads it again.
+                let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+                *ready = Some(unread);
+            }
+        }
+    }
+
+    /// Whether `node` calls, by its name, an operator or a function with no
+    /// generic parameters: its arguments say what its result is.
+    fn calls_by_own_types(&self, node: &SourceUse) -> bool {
+        let Some(callee) = node.ungrouped().callee() else {
+            return false;
+        };
+        if !callee.is_name() || self.source_local(&callee).is_some() {
+            return false;
+        }
+        self.named_declarations(&callee)
+            .is_some_and(|(module, declarations)| {
+                let module = &self.env.program.modules[module];
+                declarations.iter().all(|&index| {
+                    module.declarations[index].kind == DeclarationKind::Operator
+                        || matches!(&module.details[index], Detail::Callable(signature)
+                            if signature.generics.is_empty())
+                })
+            })
+    }
+
     /// Reads the arguments of a named call in source order, against what
     /// the operator's public signature says of them.
     pub(super) fn read_operator_operands(
         &mut self,
         request: &mut PublicRequest<'_, 'a>,
     ) -> Vec<Given> {
+        self.read_called_operands(request);
         self.settle_atomic_place(request);
         let public = request.call.public;
         let operands: Vec<_> = request
@@ -748,7 +865,8 @@ impl<'a> Typer<'a> {
                     let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
-                    if !probing_callback {
+                    // GEN-5: one with a hole leaves the rest to each candidate.
+                    if !probing_callback && !incomplete(schema) {
                         given.explicit = Some(schema.clone());
                     }
                     given

@@ -160,6 +160,7 @@ impl Lower<'_> {
         };
         let mut configuration = Vec::new();
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
             configuration = self.configuration(&config);
         }
         let after = operator

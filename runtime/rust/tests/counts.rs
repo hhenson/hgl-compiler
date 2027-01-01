@@ -651,6 +651,7 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
     };
     // Tiny maps already exceeded G2. Bound both first-fill
     // allocations and total retained bytes by the host before split history.
+    let mut over = Vec::new();
     for (sizes, allocations, retained) in [
         (1..=3, 13, 1716),
         (4..=4, 14, 1784),
@@ -661,10 +662,12 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
     ] {
         for keys in sizes {
             let (made, bytes, _) = measure(keys, 1, 1);
-            assert!(made <= allocations, "{made} allocations for {keys} keys");
-            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+            if made > allocations || bytes > retained {
+                over.push(format!("{keys} keys: {made} allocations, {bytes} bytes"));
+            }
         }
     }
+    assert!(over.is_empty(), "over the budget: {over:#?}");
     for &(keys, splits, children) in cases {
         let (made, bytes, host) = measure(keys, splits, children);
         assert!(host <= 96.0, "{host} bytes for a member of {keys}");
