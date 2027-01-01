@@ -127,11 +127,14 @@ where it runs no test, as with no target it runs none. A rejection case
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
 - A pull request runs first the tests that it adds or edits in the sources of
-  an example or of the cheat sheet. Changes of a page, a comment beside a test
-  or a helper select none of these. Then it runs the whole test of each document
-  of which it changes a file that the test reads (#5379). Both come after the
-  changed SDK fixtures, in the ten minutes that all share, and the log names a
-  document that did not fit, which runs before the change lands.
+  the cheat sheet, and each example in whose sources it adds or edits a test.
+  The example runs whole, so the commands of its README run all its tests, which
+  `the_commands_of_an_example_run_all_its_tests` checks. Changes of a page, a
+  comment beside a test or a helper select none of these. Then it runs the cheat
+  sheet's other tests and the whole test of each other document of which it
+  changes a file that the test reads (#5379). Both come after the changed SDK
+  fixtures, in the ten minutes that all share, and the log names a document that
+  did not fit, which runs before the change lands.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run

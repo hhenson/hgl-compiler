@@ -21,8 +21,8 @@ mod rules;
 use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, pages, part_links, run_commands, shown_code, shown_places,
-    sources_accepted, table_code, unmet_tests, unregistered,
+    examples_index, index, links, other_tests, pages, part_links, run_commands, shown_code,
+    shown_places, sources_accepted, table_code, tests_not_run, unmet_tests, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use markdown::read_text;
@@ -113,6 +113,35 @@ fn every_example_has_its_sections() {
     assert_none(problems);
 }
 
+/// #5379: a change of an example's test runs the commands of its README, and not
+/// the test by its name too. So the commands run every test.
+#[test]
+fn the_commands_of_an_example_run_all_its_tests() {
+    let examples = example_directories();
+    let problems = |directory| tests_not_run(&Document::read(&Checked::example(directory)));
+    assert_none(examples.iter().flat_map(problems).collect());
+
+    let root = scratch("tests-not-run");
+    let source = "module m\ntest unit { assert true }\nintegration_test live { assert true }\n";
+    write(&root, "m.hgl", source);
+    let cases: [(&str, &[&str]); 5] = [
+        ("--target hgraph", &["`live`"]),
+        ("--target hgraph --integration", &[]),
+        ("--target hgraph --integration-only", &["`unit`"]),
+        ("--target hgraph --test unit", &["`unit`", "`live`"]),
+        ("", &["`unit`", "`live`"]),
+    ];
+    for (options, left) in cases {
+        let shown = format!("```console\n$ hgl test . {options}\n```\n");
+        write(&root, "README.md", &shown);
+        let found = problems(&root);
+        assert_eq!(found.len(), left.len(), "{options}: {found:?}");
+        for name in left {
+            rejects(&found, name);
+        }
+    }
+}
+
 #[test]
 fn the_index_links_every_example_once() {
     assert_none(index(&examples_index(), &example_directories()));
@@ -143,10 +172,10 @@ fn architecture_index_links_every_stage_document() {
     ));
 }
 
-/// TEN-9, #5569: value code writes the text of a tenor, so the plan of hgl-rust lists
-/// a tenor as reported on a connection alone, and not among the texts.
+/// TEN-9, #5569, #5630: value code writes the text of a tenor, so the plan of hgl-rust
+/// lists a tenor once, as reported on a connection or as a setting of a lifted call.
 #[test]
-fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
+fn the_rust_plan_reports_a_tenor_in_a_graph_alone() {
     let plan = read_text(&workspace().join("docs/design/hgl-rust/PLAN.md"));
     let plan = plan.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, reported) = plan
@@ -155,13 +184,15 @@ fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
     let (reported, _) = reported.split_once(". ").expect("the list ends");
     let tenors: Vec<_> = reported
         .split(';')
+        .map(str::trim)
         .filter(|item| item.contains("tenor"))
         .collect();
-    assert!(
-        tenors
-            .iter()
-            .all(|item| item.trim().starts_with("a tenor on a connection")),
-        "{tenors:?}"
+    assert_eq!(
+        tenors,
+        [concat!(
+            "a tenor on a connection or as a setting of a lifted call, ",
+            "as value code alone writes its text"
+        )]
     );
 }
 
@@ -471,4 +502,34 @@ not run  executable  sheet.units::smoke
     rejects(&problems(&["sheet.not_yet_run::runs_now"]), "it runs now");
     let failed = "FAILED   executable  sheet.values::holds: 1 == 2\n";
     assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
+}
+
+/// #5379: after the changed tests of the cheat sheet, the run of the others takes
+/// each that `hgl test` lists, and none of those again.
+#[test]
+fn the_other_tests_are_those_that_did_not_run() {
+    let listing = "\
+passed   rejection   sheet.values::rejected
+not run  executable  sheet.values::holds
+not run  executable  sheet.units::holds
+rejection cases: 1 passed, 0 failed
+executable cases: 2 not run: no target was given to run a test on
+";
+    assert_eq!(
+        other_tests(listing, &["sheet.values::holds", "sheet.live::gone"]),
+        ["sheet.units::holds"]
+    );
+
+    // The list of the sheet itself.
+    let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(cheat_sheet().sources)
+        .args(["test", "."])
+        .output()
+        .expect("the hgl binary runs");
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    let listing = text(&output.stdout);
+    let all = other_tests(&listing, &[]);
+    assert!(all.len() > 1, "{listing}");
+    assert!(all.iter().all(|name| name.contains("::")), "{all:?}");
+    assert_eq!(other_tests(&listing, &all[..1]), all[1..]);
 }

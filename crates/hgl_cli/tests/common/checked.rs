@@ -40,6 +40,7 @@ use std::process::{Command as Process, ExitStatus};
 
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
+use hgl_parser::ast::{AstNode, TestDecl};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -1048,9 +1049,92 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     hgraph_tests(checked, scratch, &[], unexpected_results)
 }
 
+/// Runs the tests of the sources of `checked` as [`run_sources`] does, without
+/// `ran`, each `module::name`, which ran before (#5379). `hgl test` has no option
+/// that leaves a test out, so its own list, made with no target, names the others.
+pub fn run_other_sources(checked: &Checked, scratch: &Path, ran: &[&str]) -> Vec<String> {
+    let listed = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .args(["test", "."])
+        .current_dir(&checked.sources)
+        .output()
+        .expect("the hgl binary runs");
+    let listing = String::from_utf8_lossy(&listed.stdout).replace("\r\n", "\n");
+    // With no target `hgl test` runs no test, and exits with 2 where it lists one.
+    let accepted = matches!(listed.status.code(), Some(0 | 2));
+    if !accepted || other_tests(&listing, &[]).is_empty() {
+        return vec![format!(
+            "{}: `hgl test .` did not list its tests ({})\n{listing}{}",
+            checked.name(),
+            exit_status_text(listed.status),
+            String::from_utf8_lossy(&listed.stderr)
+        )];
+    }
+    let others = other_tests(&listing, ran);
+    if others.is_empty() {
+        // A run with no name would take every test.
+        return Vec::new();
+    }
+    run_tests(checked, scratch, &[], &others)
+}
+
+/// The executable tests, each `module::name`, that `listing` has beside those of
+/// `ran`: what `hgl test` prints with no target. It leaves integration tests out,
+/// and has checked the rejection cases itself.
+pub fn other_tests<'a>(listing: &'a str, ran: &[&str]) -> Vec<&'a str> {
+    listing
+        .lines()
+        .filter_map(|line| line.strip_prefix("not run  executable  "))
+        .filter(|name| !ran.contains(name))
+        .collect()
+}
+
+/// The tests of an example that none of the commands in its README runs, each as
+/// its source and name. A change that edits one relies on the commands for it
+/// (#5379), so a target, and no name or path, has to be given.
+pub fn tests_not_run(document: &Document) -> Vec<String> {
+    let commands = match commands(document) {
+        Ok(commands) => commands,
+        Err(problems) => return problems,
+    };
+    let runs = |integration: bool| {
+        commands.iter().any(|command| {
+            let has = |option: &str| command.arguments.iter().any(|given| given == option);
+            command.arguments.first().is_some_and(|name| name == "test")
+                && has("--target")
+                && !["--test", "--test-path", "--rejections-only"]
+                    .iter()
+                    .any(|option| has(option))
+                && if integration {
+                    has("--integration") || has("--integration-only")
+                } else {
+                    !has("--integration-only")
+                }
+        })
+    };
+    let run = [runs(false), runs(true)];
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let mut problems = Vec::new();
+    for file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
+        for test in file.root.descendants().filter_map(TestDecl::cast) {
+            if let Some(name) = test.name()
+                && !run[usize::from(test.is_integration())]
+            {
+                problems.push(format!(
+                    "{}: no command of the document runs the test `{}`",
+                    parsed.sources.file(file.file).name(),
+                    name.text()
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// Runs the tests `names`, each `module::name`, in `files`, paths in the
 /// sources of `checked`, in a copy, and gives each that did not end as
-/// [`unmet_tests`] says. The commands of the document are not run.
+/// [`unmet_tests`] says. With no file they can be in any source. The commands of
+/// the document are not run.
 pub fn run_tests(
     checked: &Checked,
     scratch: &Path,

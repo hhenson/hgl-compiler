@@ -13,8 +13,8 @@ use std::path::Path;
 use std::process::Command;
 
 use super::checked::{
-    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
-    run_tests, unregistered,
+    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands,
+    run_other_sources, run_sources, run_tests, unregistered,
 };
 use super::common::{copied_files, workspace};
 use super::{scratch, sdk_named, write};
@@ -29,6 +29,9 @@ mod document_cases;
 /// tests that a change adds or edits (#5295).
 const FILES: &str = "HGL_DOCUMENT_FILES";
 const TESTS: &str = "HGL_DOCUMENT_TESTS";
+/// The identities of the cheat sheet's tests that such a run had, which the run of
+/// its other tests leaves out (#5379).
+const RAN: &str = "HGL_DOCUMENT_RAN";
 
 /// Runs the commands of the checked document named `document`, a path
 /// relative to the workspace, in a copy of its sources, and fails with
@@ -48,7 +51,10 @@ fn commands_hold(document: &str) {
         let names: Vec<_> = names.split(',').collect();
         run_tests(&checked, &copy, &files, &names)
     } else if checked.name() == cheat_sheet().name() {
-        run_sources(&checked, &copy)
+        match std::env::var(RAN) {
+            Ok(ran) => run_other_sources(&checked, &copy, &ran.split(',').collect::<Vec<_>>()),
+            Err(_) => run_sources(&checked, &copy),
+        }
     } else {
         run_commands(&Document::read(&checked), &copy)
     };

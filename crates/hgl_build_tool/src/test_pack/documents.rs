@@ -1,7 +1,7 @@
 //! Find the tests that a change adds or edits in the sources of a checked
 //! document: the cheat sheet or an example (#5295). The packer does this while
 //! Git is available, and `sdk_fixtures.rs` runs them from the pack, before the
-//! whole documents (#5379), which can take longer than a Ready run has.
+//! other documents (#5379), which can take longer than a Ready run has.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -46,6 +46,13 @@ fn document_of(source: &Path) -> Option<(PathBuf, PathBuf)> {
     let folder = Path::new("examples").join(example);
     let file = source.strip_prefix(&folder).ok()?.to_owned();
     Some((folder.join("README.md"), file))
+}
+
+/// Whether the changed tests of the document at `path` run by name, apart from its
+/// others. The cheat sheet shows no output of its many tests. An example shows that
+/// of all its tests, so its commands cannot leave one out (#5379).
+pub(super) fn runs_tests_by_name(path: &Path) -> bool {
+    path == Path::new(CHEAT_SHEET)
 }
 
 /// The identities of the tests in `file` that one of `hunks` changes: a line of

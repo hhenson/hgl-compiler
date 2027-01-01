@@ -1173,13 +1173,14 @@ runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-After the fixtures, the same step runs the tests that the change adds or
-edits in the sources of the cheat sheet or of an example
-([Checked documents](../examples.md)). The packer finds them by their lines,
-and the document's own test in `hgraph/documents.rs` runs them by name. A
-release note is not among them. Last, it runs the whole test of each checked
-document of which the change touches a file, one harness for each, so that
-these take no time from the others.
+After the fixtures, the same step runs the cheat sheet or an example
+([Checked documents](../examples.md)) that has a test which the change adds or
+edits. The packer finds these tests by their lines. The document's own test in
+`hgraph/documents.rs` runs those of the cheat sheet by name. An example runs
+whole, once: the commands of its README run all its tests. A release note is
+not among them. Last, it runs each other checked document of which the change
+touches a file, and the cheat sheet's other tests, one harness for each, so that
+these take no time from the others. No run repeats a test of an earlier one.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and the documents, with their changed tests, that those lists leave
