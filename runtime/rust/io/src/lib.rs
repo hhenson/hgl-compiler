@@ -218,6 +218,58 @@ fn refused_ordinary_enter_after_timed_success_selects_readiness() {
     }
 }
 
+/// The one file that writes unsafe code stays small enough to be read as a
+/// whole (hgl-compiler#5621).
+#[test]
+fn the_kernel_boundary_is_at_most_650_lines() {
+    let lines = include_str!("kernel.rs").lines().count();
+    assert!(lines <= 650, "{lines} lines");
+}
+
+/// Audit source as well as the crate lint, which a local attribute can
+/// override. The engine's `unsafe_stays_in_memory_and_stored` does the same.
+#[test]
+fn unsafe_stays_in_kernel() {
+    use std::path::Path;
+
+    // Miri's isolation does not allow this source audit to read the filesystem.
+    if cfg!(miri) {
+        return;
+    }
+
+    // Joined here because this file is itself audited.
+    let keyword = concat!("un", "safe");
+    // Cargo and the packed runner both start in the crate directory.
+    assert!(Path::new("src/kernel.rs").is_file(), "missing I/O sources");
+    let mut directories = vec![Path::new("src").to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in directory.read_dir().unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path == Path::new("src/kernel.rs") {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (line, text) in source.lines().enumerate() {
+                    if text.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+                    assert!(
+                        !words.any(|word| word == keyword),
+                        "{}:{} writes {keyword}",
+                        path.display(),
+                        line + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Immediate results and results of the wait share one FIFO. Even with a
 /// backlog of closes we still visit the kernel once a turn for the readers.
 trait Backend {
