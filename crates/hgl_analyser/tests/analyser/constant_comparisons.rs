@@ -421,6 +421,43 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
              requires a == (c, b)[1] && b == a",
             false,
         ),
+        // GEN-3c.3: a part or an arm that an equality passes on keeps its value.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (c, b)[0] && a == (d || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (c, b)[0] && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (if c { b } else { c }) && a == (d || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (if c { b } else { !c }) && a == (d || b) && b == a",
+            true,
+        ),
+        // A part of a part is read alone, and so is one of a tuple passed on.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == ((c, b), b)[0][0] && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: tuple<bool, bool>>(lhs: i64, rhs: i64) \
+             requires d == (c, !c) && a == (d[0] || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: tuple<bool, bool>>(lhs: i64, rhs: i64) \
+             requires d == (c, !c) && a == (d[1] || b) && b == a",
+            true,
+        ),
         // GEN-3c: an equality of tuples binds no name inside them.
         (
             "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \

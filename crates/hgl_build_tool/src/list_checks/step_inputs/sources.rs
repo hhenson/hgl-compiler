@@ -286,6 +286,24 @@ enum Named {
     Generated,
 }
 
+/// A path of the repository that an expression makes.
+#[derive(Clone)]
+struct Place {
+    path: String,
+    /// Whether that is all of it. If not, it is the folder before a part that is
+    /// known only when the program runs.
+    whole: bool,
+}
+
+impl Place {
+    fn whole(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            whole: true,
+        }
+    }
+}
+
 struct File<'a, 'walk> {
     walk: &'walk mut Walk<'a>,
     path: &'walk str,
@@ -295,7 +313,7 @@ struct File<'a, 'walk> {
     /// Inside a module that is written out in this file.
     inline: bool,
     /// The variables that hold a path of the repository.
-    places: BTreeMap<String, String>,
+    places: BTreeMap<String, Place>,
 }
 
 impl File<'_, '_> {
@@ -334,6 +352,9 @@ impl File<'_, '_> {
         let shown = tokens.to_string();
         let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
         let first = arguments.as_ref().and_then(List::first);
+        if let Some(first) = first {
+            self.messages(first);
+        }
         match first.and_then(|first| self.named(first)) {
             Some(Named::Here(file)) if kind == "include" => self.walk.file(&file, true),
             Some(Named::Here(file)) => {
@@ -346,6 +367,27 @@ impl File<'_, '_> {
                  of CARGO_MANIFEST_DIR or OUT_DIR and literals.",
                 self.path
             ),
+        }
+    }
+
+    /// Read the messages of each `env!` in the path that a macro embeds: one can
+    /// embed a file of its own.
+    fn messages(&mut self, expression: &Expr) {
+        match expression {
+            Expr::Group(group) => self.messages(&group.expr),
+            Expr::Macro(read) => {
+                let tokens = read.mac.tokens.clone();
+                let arguments = List::<Expr>::parse_terminated.parse2(tokens);
+                let arguments = arguments.iter().flatten();
+                match last_name(&read.mac.path).as_str() {
+                    "concat" => arguments.for_each(|piece| self.messages(piece)),
+                    "env" => (arguments.skip(1))
+                        .filter(|message| text_of(message).is_none())
+                        .for_each(|message| self.visit_expr(message)),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 
@@ -434,9 +476,10 @@ impl File<'_, '_> {
     }
 
     /// The path of the repository that an expression makes from the crate's
-    /// own folder. Where a part is known only when the test runs, that is the
-    /// folder before it.
-    fn place(&self, expression: &Expr) -> Option<String> {
+    /// own folder. Where the last part is known only when the test runs, that is
+    /// the folder before it. What is joined to such a path is an error, as no
+    /// folder can be told for it: the part itself may lead up, as `../..` does.
+    fn place(&self, expression: &Expr) -> Option<Place> {
         match expression {
             Expr::Group(inner) => self.place(&inner.expr),
             Expr::Paren(inner) => self.place(&inner.expr),
@@ -448,11 +491,13 @@ impl File<'_, '_> {
             }
             Expr::Macro(read) if ["env", "path"].contains(&last_name(&read.mac.path).as_str()) => {
                 let variable = first_text(read.mac.tokens.clone())?;
-                (variable == "CARGO_MANIFEST_DIR").then(|| self.walk.krate.to_owned())
+                (variable == "CARGO_MANIFEST_DIR").then(|| Place::whole(self.walk.krate))
             }
             Expr::Lit(_) if self.walk.reads_from.is_some() => {
                 let text = text_of(expression)?;
-                (!text.contains(char::is_whitespace)).then(|| resolve("", &text))?
+                (!text.contains(char::is_whitespace))
+                    .then(|| resolve("", &text))?
+                    .map(Place::whole)
             }
             // `Path::new(…)` and `PathBuf::from(…)`.
             Expr::Call(call) => {
@@ -461,7 +506,7 @@ impl File<'_, '_> {
                 };
                 match last_name(&function.path).as_str() {
                     "workspace" if call.args.is_empty() && self.walk.reads_from.is_some() => {
-                        Some(String::new())
+                        Some(Place::whole(""))
                     }
                     "from" | "new" if call.args.len() == 1 => self.place(call.args.first()?),
                     _ => None,
@@ -471,15 +516,24 @@ impl File<'_, '_> {
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
+                        Some(name) if !place.whole => panic!(
+                            "{}: cannot tell which path join({name:?}) makes: a part before it, \
+                             below `{}`, is known only when the program runs. Write that part \
+                             as a literal, or join the two parts in one.",
+                            self.path, place.path
+                        ),
                         Some(name)
                             if name == "../.."
-                                && place == self.walk.krate
+                                && place.path == self.walk.krate
                                 && self.walk.reads_from.is_some() =>
                         {
-                            Some(String::new())
+                            Some(Place::whole(""))
                         }
-                        Some(name) => resolve(&place, &name),
-                        None => Some(place),
+                        Some(name) => resolve(&place.path, &name).map(Place::whole),
+                        None => Some(Place {
+                            whole: false,
+                            ..place
+                        }),
                     },
                     method => KEEPS.contains(&method).then_some(place),
                 }
@@ -722,7 +776,7 @@ impl File<'_, '_> {
                         self.embed(&name, given);
                         i += 2;
                     } else if let Some(place) = self.places.get(&name).cloned() {
-                        self.open(&place);
+                        self.open(&place.path);
                     }
                 }
                 TokenTree::Group(group) => self.tokens(group.stream()),
@@ -850,8 +904,9 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && let Some(operand) = Self::probe_operand(expression)
             && let Some(place) = self.place(operand)
         {
-            if self.walk.tree.exists(&place) && !self.walk.tree.is_folder(&place) {
-                self.open(&place);
+            let place = &place.path;
+            if self.walk.tree.exists(place) && !self.walk.tree.is_folder(place) {
+                self.open(place);
             }
             self.visit_path_parts(operand);
             return;
@@ -860,7 +915,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && !matches!(expression, Expr::Lit(_))
             && let Some(place) = self.place(expression)
         {
-            self.open(&place);
+            self.open(&place.path);
             self.visit_path_parts(expression);
             return;
         }
