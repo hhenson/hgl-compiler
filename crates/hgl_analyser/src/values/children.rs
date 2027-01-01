@@ -751,6 +751,40 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TIME-7, TYPE-11: whether `value`, read in a hook as the list a window
+    /// holds, names an input, or a child of one, that is declared as `window`.
+    /// It is then passed on to a place of that type. `out` is no input. The read
+    /// of a `ref` input has reported itself (FN-16), and needs no second report.
+    pub(super) fn names_window(&self, value: &Expr, window: &Type) -> bool {
+        if !self.reads_children() {
+            return false;
+        }
+        let endpoint = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        let declared = match &endpoint.kind {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self
+                .is_temporal_input(*local)
+                .then(|| self.flow.locals()[*local].ty.clone()),
+            ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
+                self.packed_read_type(endpoint).cloned()
+            }
+            ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::BoundChild(_) => self
+                .input_of(endpoint)
+                .and_then(|_| self.child_type(endpoint)),
+            _ => None,
+        };
+        declared.is_some_and(|declared| {
+            let declared = declared.omission_removed();
+            matches!(declared, Type::RollingWindow { .. }) && agree(window, declared)
+        })
+    }
+
     /// True when `local` is a temporal input of the node, or its `out`.
     fn input_or_out(&self, local: LocalId) -> bool {
         self.is_temporal_input(local) || Some(local) == self.flow.out()
@@ -2934,43 +2968,6 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// ERR-14, TIME-1: a read of the whole pack entry whose endpoint the
-    /// inferred `let` `local` holds, written at `node`. It is judged as a read
-    /// of the entry itself. A part of it, `held.bid`, is a child's read, and a
-    /// further `let` or an endpoint operation reads nothing.
-    pub(super) fn held_entry_read(&mut self, local: LocalId, node: super::Written<'_>) {
-        let at = node.at();
-        let Some(origin) = self.flow.bound_children().get(&local) else {
-            return;
-        };
-        let (pack, Some(key), Some([])) =
-            (origin.input, origin.entry.clone(), origin.steps.as_deref())
-        else {
-            return;
-        };
-        let ty = self.flow.locals()[local].ty.clone();
-        if self.is_reference(pack)
-            || self.modes.naming() == Some(at)
-            || self.modes.binding_child() == Some(at)
-            || self.reads_children()
-                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty))
-        {
-            return;
-        }
-        let whole = self.requires_whole_admission(&ty)
-            && !self.modes.relays(at, &ty)
-            && !self.tested_for_null(node);
-        // The report names the entry, as the guard it asks for does.
-        let name = &self.flow.locals()[pack].name;
-        let written = match &key {
-            EntryKey::Key(hir::PackKey::Position(position)) => format!("{name}[{position}]"),
-            EntryKey::Key(hir::PackKey::Name(entry)) => format!("{name}[\"{entry}\"]"),
-            EntryKey::FromEnd(position) => format!("{name}[-{position}]"),
-            EntryKey::Parameter(_) | EntryKey::Sliced => node.text().to_string(),
-        };
-        self.admitted_payload_read(pack, at, whole, Some((Some(key), written)));
-    }
-
     /// Shared input lifecycle and admission checks. Only a whole
     /// payload read needs all_valid of a struct, tuple or fixed list.
     pub(super) fn input_read(&mut self, local: LocalId, at: Location, needs_all_valid: bool) {
@@ -2992,7 +2989,7 @@ impl<'a> Typer<'a> {
 
     /// [`Typer::input_payload_read`] of an entry that can still be named from
     /// the pack's end (FN-19).
-    fn admitted_payload_read(
+    pub(super) fn admitted_payload_read(
         &mut self,
         local: LocalId,
         at: Location,

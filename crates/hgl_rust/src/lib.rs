@@ -17,10 +17,11 @@
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
 //!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
 //!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
-//!   `capture` in `graphs::captures`.
+//!   `capture` in `graphs::captures`. What a graph does with the run's
+//!   store is in `graphs::store`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
-//!   `nodes::cells`. A call of `format` is
+//!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in

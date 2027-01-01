@@ -20,10 +20,21 @@ use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
+use super::capabilities::Capability;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
-impl Writer<'_> {
+/// Why [`Writer::selected`] gives no call.
+pub(super) enum Uncalled {
+    /// The function is not lowered. The caller declines.
+    Unlowered,
+    /// It does not take what the call gives it. The caller declines.
+    Unfit,
+    /// `may_call` has declined the call already.
+    Declined,
+}
+
+impl<'a> Writer<'a> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -111,6 +122,13 @@ impl Writer<'_> {
                         let _ = write!(text, " else {{\n{other}{tab}}}");
                     }
                     text.push('\n');
+                }
+                // TIME-7, TYPE-11. Only an input passed on has the type of a window.
+                StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } if matches!(value.ty, Type::RollingWindow { .. }) => {
+                    self.decline(statement.at, "a window that is passed on");
                 }
                 StatementKind::Publish {
                     to,
@@ -437,6 +455,7 @@ impl Writer<'_> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            _ if let Some(made) = self.of_run(value, depth) => made,
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
@@ -797,6 +816,38 @@ impl Writer<'_> {
         true
     }
 
+    /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
+    /// call of it at `at`: its path, and the function as lowered. `instance` is its position in the instances, and
+    /// `fits` says whether the function takes what the call gives it. The use is noted
+    /// only where there is a call.
+    pub(super) fn selected(
+        &mut self,
+        id: (usize, usize),
+        instance: Option<usize>,
+        at: Location,
+        fits: impl FnOnce(&Self, &Function) -> bool,
+    ) -> Result<(String, &'a Function), Uncalled> {
+        let lowered = self.lowered;
+        let instance = instance.and_then(|made| lowered.instances.at(made));
+        let suffix = instance.map(|made| made.suffix.as_str());
+        let Some(function) = lowered.functions.get(id, suffix) else {
+            return Err(Uncalled::Unlowered);
+        };
+        if !self.may_call(id.0, at) {
+            return Err(Uncalled::Declined);
+        }
+        if !fits(self, function) {
+            return Err(Uncalled::Unfit);
+        }
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
+        let path = self.names.path(self.module, id, instance);
+        Ok((path, function))
+    }
+
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
     fn invoke(&mut self, call: &Call, id: (usize, usize), depth: usize) -> String {
         use hgl_lower::code::Instance;
@@ -830,10 +881,21 @@ impl Writer<'_> {
             return self.missing(call.site, "an incomplete value call");
         }
         let mut before = String::new();
+        let mut lent = Vec::new();
+        let mut lends_timer = false;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
             };
+            // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
+            if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
+                // A node has one timer, and Rust lends it once at a time.
+                if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
+                    return self.missing(argument.value.at, "a timer given twice in one call");
+                }
+                lent.push((index, self.lent(kind, &argument.value)));
+                continue;
+            }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
@@ -844,7 +906,10 @@ impl Writer<'_> {
         let args = call
             .order
             .iter()
-            .map(|index| format!("temp{}", index + 3))
+            .map(|index| {
+                let lent = lent.iter().find(|(place, _)| place == index);
+                lent.map_or_else(|| format!("temp{}", index + 3), |(_, text)| text.clone())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         if natives::boolean_equality(

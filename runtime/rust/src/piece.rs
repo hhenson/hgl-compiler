@@ -319,6 +319,20 @@ impl<'r> Cx<'r> {
         &self.given().store
     }
 
+    /// The same run for the same node, for what only asks it: its times, its log and a
+    /// wake. A body that edits an output in parts lends its own `Cx` to that, and has this
+    /// one beside it.
+    pub fn aside(&self) -> Cx<'r> {
+        Cx {
+            node: self.node,
+            says: self.says,
+            in_cycle: self.in_cycle,
+            walk: self.walk,
+            of: self.of,
+            ..Cx::ending(self.now)
+        }
+    }
+
     /// The node asks for a wake with `at`, which can be dropped.
     pub(crate) fn may_drop(&self) {
         assert!(
