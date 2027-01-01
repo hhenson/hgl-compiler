@@ -19,6 +19,8 @@ const CHANGES: &str = "Written in value code for a local (`nodes::changes`)";
 #[cfg(test)]
 const KEYS: &str = "Written in value code (`nodes::changes`)";
 #[cfg(test)]
+const KEY_SET: &str = "A node of the engine, wired where it is called (`graphs`)";
+#[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`) and lifted (`graphs::lifted`)";
 #[cfg(test)]
 const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
@@ -121,7 +123,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     const ticked: str = "*",
 }(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, LIVE_FORMAT),
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
-    ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
+    ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEY_SET),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
     ("native const fn slice_str(text: str, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> str", SLICES),
     ("native const fn slice_bytes(data: bytes, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> bytes", SLICES),

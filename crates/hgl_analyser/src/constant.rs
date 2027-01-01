@@ -163,6 +163,11 @@ pub(crate) struct Constants {
     pub(crate) folded_structs: Rc<RefCell<HashSet<Location>>>,
     /// Set where a call of a value function is followed ([`computed`]).
     followed: Option<computed::Calls>,
+    /// Set while the operands of a read are judged for a failure
+    /// ([`computed::or_failed`]), which goes down to each by itself. A read
+    /// inside one then judges no more, so that nesting is not read over and
+    /// over, but where it is in the body of a function that one calls.
+    judging: Option<computed::Judging>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends
@@ -1580,11 +1585,11 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             name(at, scope).map(|read| present_payload(read, expected, scope))
         }
         WrittenForm::ImpliedMember => implied_member(at, expected, scope),
-        WrittenForm::Member => qualified_member(at, scope),
+        WrittenForm::Member => computed::or_failed(at, scope, qualified_member(at, scope)),
         // FN-1: "an entry at a constant index of, a constant".
-        WrittenForm::Index => parts::part(at, scope),
+        WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
         WrittenForm::Call => match constructed_member(at, scope) {
-            Err(Fault::NotConstant) => computed::call(at, scope),
+            Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
             read => read,
         },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
@@ -1613,18 +1618,19 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
-        // GEN-8: `count<i64>(3)`, a call with written generic arguments.
-        _ if matches!(
-            at.term(),
+        _ => match at.term() {
+            // GEN-8: `count<i64>(3)`, a call with written generic arguments.
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            }
-        ) =>
-        {
-            computed::call(at, scope)
-        }
-        _ => Err(Fault::NotConstant),
+            } => computed::or_failed(at, scope, computed::call(at, scope)),
+            // ERR-9: a slice is not worked out here, and what it reads can fail.
+            Term::Apply {
+                head: Head::Identity(CoreName::Slice),
+                ..
+            } => computed::or_failed(at, scope, Err(Fault::NotConstant)),
+            _ => Err(Fault::NotConstant),
+        },
     }
 }
 
@@ -3529,36 +3535,59 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
     expected.filter(|expected| is_float(expected))
 }
 
-/// `left op right`, and a chain of them, `a + b + c`, which is
-/// `(a + b) + c`.
-///
-/// A chain is read in a loop, from its innermost left operand out, and
-/// not by reading calls nested as deep as it is long: the parser nests
-/// a chain's links in the tree, though not in the source, and a chain
-/// may be as long as the tree is deep (`hgl_parser::Limits`). An
-/// operand that is itself nested, `(a + b)`, is read by a call, as deep
-/// as the source nests.
-fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    // Each link, outermost first, with the hints for its operands.
-    let mut links = Vec::new();
-    let mut link = at;
-    let mut expected = expected.cloned();
-    let innermost = loop {
-        let (left, right, operator) = operands(link)?;
-        let hints = operand_hints(operator, expected.as_ref(), left, right, scope);
-        links.push((link, hints));
-        let hint = hints[0].expected();
-        if left.form() != WrittenForm::Binary {
-            break value(left, hint.as_ref(), scope)?;
-        }
-        link = left.own();
-        expected = hint;
-    };
-    let mut read = innermost;
-    for (link, hints) in links.into_iter().rev() {
-        read = joined(link, read, hints, scope)?;
+/// One operation of a chain, `a + b + c`, with the hints for its operands.
+struct Link<'b> {
+    at: At<'b>,
+    left: At<'b>,
+    right: At<'b>,
+    operator: BinaryOperator,
+    hints: [NumericHint; 2],
+}
+
+/// The links of the chain `at`, a value of `expected`, outermost first. The
+/// left operand of the last is the innermost. `next` gives the link that a
+/// left operand is, if any. It is a loop, and not calls nested as deep as the
+/// tree, which a chain may fill (`hgl_parser::Limits`).
+fn links<'b>(
+    at: At<'b>,
+    expected: Option<&Type>,
+    scope: &Scope,
+    next: impl Fn(At<'b>) -> Option<At<'b>>,
+) -> Result<Vec<Link<'b>>, Fault> {
+    let mut links: Vec<Link> = Vec::new();
+    let mut following = Some(at);
+    while let Some(at) = following {
+        let (left, right, operator) = operands(at)?;
+        let outer = links.last().map(|link| link.hints[0].expected());
+        let expected = outer.as_ref().map_or(expected, Option::as_ref);
+        links.push(Link {
+            hints: operand_hints(operator, expected, left, right, scope),
+            at,
+            left,
+            right,
+            operator,
+        });
+        following = next(left);
     }
-    Ok(read)
+    Ok(links)
+}
+
+/// `left op right`, and a chain of them, which is `(a + b) + c`, read from its
+/// innermost left operand out. An operand that is itself nested, `(a + b)`, is
+/// read by a call, as deep as the source nests.
+fn binary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let links = links(at, expected, scope, |left| {
+        (left.form() == WrittenForm::Binary).then(|| left.own())
+    })?;
+    let mut read = None;
+    for link in links.into_iter().rev() {
+        let left = match read {
+            Some(left) => left,
+            None => value(link.left, link.hints[0].expected().as_ref(), scope)?,
+        };
+        read = Some(joined(link.at, left, link.hints, scope)?);
+    }
+    read.ok_or(Fault::Reported)
 }
 
 /// The left and the right operand of the binary operation `at`, and
@@ -3728,7 +3757,8 @@ impl NumericHint {
 /// GEN-5h, NUM-2: choose the hints before reading either operand.
 /// R3 keeps a literal integer beside a float, including a symbolic one.
 /// R7 widens both literals when two integers would give the wrong result
-/// type. True division already gives f64 for two integers.
+/// type. True division already gives f64 for two integers. Core has the mixed
+/// candidates of `//` and `%` too, so they are read as `+` is.
 fn operand_hints(
     operator: BinaryOperator,
     expected: Option<&Type>,
@@ -3737,17 +3767,24 @@ fn operand_hints(
     scope: &Scope,
 ) -> [NumericHint; 2] {
     use BinaryOperator as Op;
-    use NumericHint::{Float, Plain};
+    use NumericHint::Plain;
     if !expected.is_some_and(is_float) {
         return [Plain; 2];
     }
     match operator {
-        Op::Add | Op::Subtract | Op::Multiply => {
-            let a = operand_type(left, scope);
-            let b = operand_type(right, scope);
-            [a.hint(&b), b.hint(&a)]
+        Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo => {
+            let (a, b) = (arm_expression(left, scope), arm_expression(right, scope));
+            // GEN-5: an operation inside another is an operand, and is asked
+            // for no type: `(1 - 2) * 0.5` is an `i64` beside an `f64`.
+            let hint = |at: At, own: &OperandType, peer: &OperandType| {
+                if operands(numeric_base(at)).is_ok() {
+                    Plain
+                } else {
+                    own.hint(peer)
+                }
+            };
+            [hint(left, &a, &b), hint(right, &b, &a)]
         }
-        Op::FloorDivide | Op::Modulo => [Float; 2],
         _ => [Plain; 2],
     }
 }

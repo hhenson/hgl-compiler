@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Output;
 
 use super::common::workspace;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 fn record_on_sdk(source: &str, record: &Path) -> Output {
@@ -505,7 +506,25 @@ fn captures_on_the_sdk() {
 fn sources_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("sources", "", 0);
+        source_log_on_the_sdk();
     }
+}
+
+/// CAP-2, TIME-5. The messages of the generated Rust runner's
+/// `a_source_logs_from_each_hook`, in their order.
+fn source_log_on_the_sdk() {
+    let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
+    let source = fs::read_to_string(golden).unwrap();
+    let run = printed_cases("records_source_log", "demo.source_log", &source, 1);
+    // hgraph's log is on the standard output of a test program. Each line begins with a time.
+    let said = run("told");
+    let noted: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once("noted: "))
+        .map(|(_, message)| message.trim_end())
+        .collect();
+    let expected = ["starts", "before the value", "after the value", "stops"];
+    assert_eq!(noted, expected, "{said}");
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's

@@ -2256,3 +2256,26 @@ fn an_operand_in_a_settled_place_is_judged_as_in_a_direct_reading() {
         ],
     );
 }
+
+/// GEN-2, EXPR-5, EXPR-9 (#5298): in a dictionary inside another, the type of the
+/// column reaches the calls inside an entry, also where the entry has that type
+/// alone.
+#[test]
+fn a_nested_column_decides_the_calls_inside_its_entries() {
+    for (chosen, ty) in [("1.5", "f64"), ("1", "i64")] {
+        let statement = "let d = {1: {1: mk(chosen), 2: mk(id(1))}}";
+        let [direct, graph] = both_readings(&[(chosen, statement)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{chosen}\n{}", checked.report);
+        }
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+            assert_dictionary(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
+            let mut calls = super::called(checked, read);
+            calls.retain(|call| call.starts_with("mk(") || call.starts_with("id("));
+            calls.sort();
+            let [id, mk] = ["id", "mk"].map(|name| format!("{name}(V) <{ty}>"));
+            assert_eq!(calls, [id, mk.clone(), mk], "{chosen}");
+        }
+    }
+}
