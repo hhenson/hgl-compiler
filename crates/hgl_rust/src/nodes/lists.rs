@@ -178,9 +178,10 @@ impl Writer<'_> {
     pub(super) fn list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
         match value.kind {
             ValueKind::Read(local)
-                if !changes && matches!(self.bindings[local].role, Role::Plain | Role::Setting) =>
+                if !changes
+                    && (self.plain(local) || self.bindings[local].role == Role::Setting) =>
             {
-                self.locals[local].clone()
+                self.name(local)
             }
             _ if !changes && let Some(place) = self.property_place(value) => place,
             _ => self.value(value, depth),

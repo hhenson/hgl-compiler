@@ -37,10 +37,13 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{self, PATH, Shape, together};
+use crate::composites::{self, PATH, Shape, nullable_scalar, together};
 use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
+
+/// What is said of a connection made of an ordinary value that is not written out.
+const ORDINARY: &str = "an ordinary value as a connection";
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
@@ -241,14 +244,9 @@ impl Writer<'_> {
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
-            // TYPE-14: a scalar that is never null.
-            Wired::View {
-                of,
-                ty: Type::Nullable(payload),
-                ..
-            } if scalar_type(payload).is_some() => {
-                let of = self.taken(of, at);
-                return Ok(format!("wiring.nullable({of})"));
+            // TYPE-14: the publications of a T as those of a `T?`, which are never null.
+            Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
+                return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Read { .. } => return Err("a read of a connection"),
@@ -319,7 +317,7 @@ impl Writer<'_> {
                 ty,
                 silent_null: true,
                 ..
-            } if value.fitted_literal().or_else(|| value.simple()) == Some(Simple::Null) => {
+            } if is_null(value) => {
                 return Ok(self.silent(ty, at));
             }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
@@ -550,7 +548,6 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
     ) -> Result<String, &'static str> {
-        const ORDINARY: &str = "an ordinary value as a connection";
         // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
         // connection is one of the `V`.
         if !matches!(ty, Type::Nullable(_))
@@ -577,9 +574,10 @@ impl Writer<'_> {
         let given = value.fitted_literal().or_else(|| value.simple());
         // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
         if let Type::Nullable(payload) = ty
-            && let Some(scalar) = scalar_type(payload)
+            && nullable_scalar(ty).is_some()
+            && let Some(scalar) = super::single_type(payload)
         {
-            if given == Some(Simple::Null) {
+            if is_null(value) {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
@@ -1173,6 +1171,15 @@ impl Writer<'_> {
                 format!("{WIRE}::new({struct_type}, [{fields}])")
             }
         }
+    }
+}
+
+/// Whether `value` is a null that is written out, also as the value of a block (TYPE-14).
+fn is_null(value: &Operand) -> bool {
+    match value {
+        Operand::Value { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        Operand::Default { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        _ => false,
     }
 }
 

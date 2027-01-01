@@ -16,10 +16,11 @@ use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
 use crate::composites::Shape;
+use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
-use super::repr::{MEMBER, Repr};
+use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
 impl Writer<'_> {
@@ -196,6 +197,18 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // SOURCE-4. One that outlives a stage of a source is a field already.
+                    if self.is_field(*local) {
+                        // CTRL-11. In a loop it has what the pass before left. A nullable
+                        // starts each pass as null, and no other is read before it is given.
+                        let from = match value {
+                            Some(value) => self.fitted(value, repr.as_ref(), depth),
+                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
+                            None => continue,
+                        };
+                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                        continue;
+                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);
@@ -373,9 +386,10 @@ impl Writer<'_> {
                     for (label, arm) in cases {
                         let label = self.value(label, depth);
                         let arm = self.statements(arm, depth + 2, appended);
+                        // `temp0` is the output of a node, which an arm can write.
                         let _ = writeln!(
                             text,
-                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
+                            "{tab}    temp1 if temp1 == {label} => {{\n{arm}{tab}    }}"
                         );
                     }
                     let other = match otherwise {
@@ -446,7 +460,10 @@ impl Writer<'_> {
             {
                 crate::graphs::comparison_member(*index)
             }
-            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let of = (*module, *declaration);
+                crate::graphs::enum_member(self.lowered.program, of, *member)
+            }
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
                     None => self.constant((*module, *declaration), at, false),

@@ -33,6 +33,26 @@ fn the_scalar_example_runs_whole() {
     assert_eq!(made, expected);
 }
 
+/// CTRL-11, SOURCE-4: a nullable `var` of a loop that lives across a `yield` is null again
+/// in each pass.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_nullable_of_a_loop_starts_each_pass_as_null() {
+    let source = "module m
+fn passes() -> bool {
+    for i in 0..<2 {
+        var last: i64?
+        if i == 0 { last = 7 }
+        yield 1us: false
+        yield 1us: last == null
+    }
+}
+test apart { assert eval passes() == [_, false, false, false, true] }
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
 /// ERR-17, SOURCE-2, SOURCE-3: what fails inside a source is named at its own line, and
 /// a time that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
 /// `hgl_cli` holds hgraph to the same file and lines.
