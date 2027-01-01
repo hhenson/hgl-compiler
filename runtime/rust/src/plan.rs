@@ -86,7 +86,8 @@ impl PartReaders {
 /// In the record keep a separate list for each leaf that has readers.
 /// A seq is below 2^28 (Edge), so UNUSED unambiguously marks these lists.
 /// Each group is its one-based leaf number (zero for the whole), length,
-/// then the readers.
+/// then the readers. That of the whole is the last one, so a capture can leave it out
+/// or name its readers alone (ERR-8).
 fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
     let mut groups = PartReaders::default();
     if graph.parts.is_empty() {
@@ -116,11 +117,11 @@ fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
         let list = &mut groups.lists;
         let start = list.len();
         list.push(UNUSED);
-        append(list, giver, 0);
         for &part in parts {
             let nth = graph.nodes[part as usize].part.expect("a leaf");
             append(list, part, nth.get());
         }
+        append(list, giver, 0);
         groups.ranges.insert(giver, start..list.len());
     }
     groups
@@ -488,6 +489,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         let mut heard = readers.hear(node, &seqs, &mut woken);
         if let Some(lists) = parts.of(node) {
             heard.all = lists;
+            heard.grouped = true;
         } else if heard.splitters > 0 {
             splitters.push((seqs[node as usize], heard.splitters));
         }
@@ -694,7 +696,9 @@ impl Readers {
         }
         let [splitters, names, values] = ends;
         Heard {
+            only_names: woken.len() - values,
             all: woken,
+            grouped: false,
             splitters,
             values,
             names,
