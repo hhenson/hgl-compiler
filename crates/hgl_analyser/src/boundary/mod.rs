@@ -101,8 +101,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    ("values/written.rs", 2),
     // GEN-16g: the modifier written before a requirement's argument.
-    ("values/written.rs", 3),
+    ("written_use.rs", 1),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -135,7 +136,8 @@ const TOKEN_READS: &[(&str, usize)] = &[
     // GEN-16g: the `var` or `const` before a requirement's argument.
     ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
-    ("src/values/written.rs", 5),
+    ("src/values/written.rs", 1),
+    ("src/written_use.rs", 4),
 ];
 
 /// Collect the predicate names from the implementation so adding a
