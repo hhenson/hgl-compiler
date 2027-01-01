@@ -40,11 +40,18 @@ test an_open_option_that_nothing_types {
     assert eval plain(x: [1]) == [1]
 }
 
-feed sized<T>() -> i64
-adaptor steady<T>{level: i64} serves sized<T> { sized = level }
-fn sum() -> i64 => sized<i64>() + sized<str>()
+subscribe marked<T>(key: T) -> i64
+fn marks<T>(keys: set<T>, const level: i64) -> dict<T, i64> {
+    when {
+        var entries: dict<T, i64> = {:}
+        for key in keys { entries[key] = level }
+        return entries
+    }
+}
+adaptor steady<T>{level: i64} serves marked<T> { marked = marks(marked.keys, level) }
+fn both(a: i64, b: str) -> bool => marked(a) == 3 && marked(b) == 3
 
 test one_binding_for_two_types {
     bind steady{level: 3}
-    assert eval sum() == [6]
+    assert eval both(a: [1], b: ["x"]) == [_, true]
 }
