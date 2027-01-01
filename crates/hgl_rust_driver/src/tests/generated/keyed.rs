@@ -45,6 +45,44 @@ test held_before {
     );
 }
 
+/// TYPE-16c, TYPE-16i: the change of an entry names the field that it lost, and a part of
+/// a change that a node makes is as it was written.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_change_of_an_entry_names_what_it_lost() {
+    passes(
+        "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn store(p: Pair) -> dict<i64, Pair> {
+    inject out
+    when { out[0] = p }
+}
+fn lost(book: dict<i64, Pair>) -> i64 {
+    when modified(book) {
+        var count = 0
+        for id, change in delta_value(book).updated {
+            if has(change.removed, \"b\") { count += len(change.removed) }
+        }
+        return count
+    }
+}
+fn watch(a: i64, d: dict<i64, i64>) -> i64 => lost(store(Pair(a: a, b: d[0])))
+const fn bid(x: i64) -> delta<Pair> => delta<Pair>(a: x)
+test a_lost_field {
+    assert eval watch([7, _], [{0: 8}, delta<dict<i64, i64>>(removed: {0,})]) == [0, 1]
+}
+test a_change_as_a_value {
+    assert bid(3).a == 3
+    assert bid(3).b == null
+    assert bid(3) == bid(3) && bid(3) != bid(4)
+}
+",
+    );
+}
+
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
 /// whole (END-4, END-11), and a failure between two writes (ERR-5). The hgraph target

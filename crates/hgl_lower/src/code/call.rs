@@ -786,6 +786,9 @@ impl Values<'_> {
             };
             // ERR-14: a capture passes the selector and reads no payload.
             value.fails &= !captured;
+            if matches!(pass, Pass::Place { .. }) && self.reads.plans_parts() {
+                value.part = self.place_inside(expr).map(Box::new);
+            }
             call.arguments.push(Argument {
                 parameter: slot,
                 value,

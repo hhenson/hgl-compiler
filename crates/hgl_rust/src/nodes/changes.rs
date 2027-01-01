@@ -1,5 +1,5 @@
 //! Rust for what value code changes in place: the collection that a native takes as a `var`
-//! (LIST-1, LIST-2, COLL-4, COLL-8), and a part of a local that is assigned
+//! (LIST-1, LIST-2, COLL-4, COLL-8), which is a local or a place inside one, and a part of a local that is assigned
 //! (EXPR-3, EXPR-18). Beside them, what it reads of a change
 //! (TYPE-16c) and the keys of a dictionary (SET-1).
 //!
@@ -12,6 +12,7 @@
 //!                         let temp3 = entry_mut(temp3, &temp10)..?;
 //!                         let temp3 = &mut temp3.first;
 //!                         *temp3 = temp4;
+//! append(rows[0], x)      the same way to temp3, and then temp3.push(temp4)
 //! ```
 
 use std::fmt::Write as _;
@@ -32,8 +33,18 @@ use crate::natives::Mutation;
 /// statement itself.
 const STEPS: usize = 10;
 
+/// The way to a part of a local.
+struct Way {
+    /// The statements that evaluate each index and key, in order.
+    steps: Vec<String>,
+    /// The steps, by what those bind.
+    by: Vec<By>,
+    /// The form of the part.
+    held: Repr,
+}
+
 /// One step to a part, whose index or key is in a temporary of this number.
-enum Way {
+enum By {
     Member(usize),
     Position(usize),
     Key(usize),
@@ -45,8 +56,9 @@ impl Writer<'_> {
         matches!(self.bindings[local].role, Role::Plain | Role::Cell)
     }
 
-    /// FN-15, LIST-1, LIST-2, COLL-4, COLL-8. A call of a native that changes the local in
-    /// its first argument. What it is given is evaluated before the place is looked up.
+    /// FN-15, LIST-1, LIST-2, COLL-4, COLL-8. A call of a native that changes the place in
+    /// its first argument, a local or what is inside one. What both arguments name is
+    /// evaluated in the order written (EXPR-2), and then the place is looked up.
     pub(super) fn change_place(
         &mut self,
         call: &Call,
@@ -54,25 +66,40 @@ impl Writer<'_> {
         name: &str,
         depth: usize,
     ) -> String {
-        let [place, given] = call.order.as_slice() else {
+        let [first, second] = *call.order.as_slice() else {
             return self.missing(call.site, format_args!("this call of `{name}`"));
         };
-        let (place, given) = (&call.arguments[*place], &call.arguments[*given]);
-        // FN-15. Lowering keeps a mutable argument as a typed place.
-        let local = place.value.expression().and_then(|expr| expr.named_local());
-        let held = self.repr(&place.value.ty);
-        let local = local
-            .filter(|&local| self.changeable(local) && self.repr(&self.bindings[local].ty) == held);
-        let (Some(local), Pass::Place { .. }, Some(held)) = (local, place.pass, held) else {
+        let (place, given) = (&call.arguments[first], &call.arguments[second]);
+        // FN-15. Lowering keeps a mutable argument as a typed place, with the way to it
+        // where it is inside a local.
+        let (local, path): (_, &[Step]) = match place.value.part.as_deref() {
+            Some(inside) => (Some(inside.root), &inside.path),
+            None => {
+                let whole = place.value.expression().and_then(|expr| expr.named_local());
+                (whole, &[])
+            }
+        };
+        let way = local
+            .filter(|_| matches!(place.pass, Pass::Place { .. }))
+            .and_then(|local| Some((local, self.way(local, path, depth)?)))
+            // A nullable that a test proved present is read as another type.
+            .filter(|(_, way)| self.repr(&place.value.ty).as_ref() == Some(&way.held));
+        let Some((local, Way { steps, by, held })) = way else {
             return self.missing(call.site, format_args!("this place in a call of `{name}`"));
         };
         let whole = held.clone();
         let (ty, change) = match (mutation, held) {
-            (Mutation::Append, Repr::Elements(ty)) => (*ty, "push(temp3)"),
-            (Mutation::Extend, Repr::Elements(_)) => (whole, "extend(temp3)"),
-            (Mutation::Remove, Repr::Elements(ty)) => (*ty, "retain(|temp5| *temp5 != temp3)"),
-            (Mutation::Remove, Repr::Entries(ty, _)) => (*ty, "retain(|temp5| temp5.0 != temp3)"),
-            (Mutation::Insert, Repr::Elements(ty)) => (*ty, ""),
+            (Mutation::Append, Repr::Elements(ty)) => (*ty, "temp3.push(temp4)".to_owned()),
+            (Mutation::Extend, Repr::Elements(_)) => (whole, "temp3.extend(temp4)".to_owned()),
+            (Mutation::Remove, Repr::Elements(ty)) => {
+                (*ty, "temp3.retain(|temp5| *temp5 != temp4)".to_owned())
+            }
+            (Mutation::Remove, Repr::Entries(ty, _)) => {
+                (*ty, "temp3.retain(|temp5| temp5.0 != temp4)".to_owned())
+            }
+            (Mutation::Insert, Repr::Elements(ty)) => {
+                (*ty, format!("{PATH}::insert_set_member(temp3, temp4)"))
+            }
             _ => return self.missing(call.site, format_args!("this call of `{name}`")),
         };
         // TYPE-10. In a local a fixed list has the form of any other.
@@ -86,13 +113,11 @@ impl Writer<'_> {
             return self.missing(call.site, format_args!("this argument of `{name}`"));
         }
         let given = self.argument(given, &ty, depth);
-        let (ty, place) = (ty.text(), self.name(local));
-        let change = if mutation == Mutation::Insert {
-            format!("{PATH}::insert_set_member(&mut {place}, temp3)")
-        } else {
-            format!("{place}.{change}")
-        };
-        format!("{{ let temp3: {ty} = {given}; {change} }}")
+        let given = format!("let temp4: {} = {given};", ty.text());
+        let mut lines = steps;
+        lines.insert(if first < second { lines.len() } else { 0 }, given);
+        lines.extend(self.way_to(local, &by, true, place.value.at));
+        format!("{{ {} {change} }}", lines.join(" "))
     }
 
     /// SET-1. The keys of a dictionary as a set. Those of an endpoint are read in place.
@@ -129,12 +154,16 @@ impl Writer<'_> {
         if let Some(local) = self.change_in_local(of) {
             return format!("{local}.{name}.clone()");
         }
-        // An entry with parts has a change of its own form, and only the keys that left
-        // are those of any dictionary.
+        let repr = self.repr(&of.ty);
+        if let Some(Repr::Moved(shape)) = &repr {
+            return self.moved_property(of, (shape, property), at, depth);
+        }
+        // The change of an entry can have no form of its own. The keys that left are
+        // those of any dictionary.
         let keys = property == Changes::Removed
             && matches!(of.collection.as_deref(), Some(Collection::Received(input))
                 if self.entries_of(*input).is_some());
-        if !keys && !matches!(self.repr(&of.ty), Some(Repr::Delta(_))) {
+        if !keys && !matches!(repr, Some(Repr::Delta(_) | Repr::Moves(_))) {
             let what = format!("the property `{name}` of a change of the type `{}`", of.ty);
             return self.missing(at, what);
         }
@@ -157,8 +186,8 @@ impl Writer<'_> {
             return None;
         };
         let held = &self.bindings[local];
-        (held.role == Role::Plain && matches!(self.repr(&held.ty), Some(Repr::Delta(_))))
-            .then_some(self.locals[local].as_str())
+        let change = matches!(self.repr(&held.ty), Some(Repr::Delta(_) | Repr::Moves(_)));
+        (held.role == Role::Plain && change).then_some(self.locals[local].as_str())
     }
 
     /// EXPR-3, EXPR-18, GEN-20a. An assignment to a part of a local, which one step or
@@ -173,38 +202,19 @@ impl Writer<'_> {
         at: Location,
         depth: usize,
     ) -> String {
-        let whole = &self.bindings[local].ty;
-        let what = format!("an assignment to this part of a local of the type `{whole}`");
-        let Some(mut held) = self.repr(whole).filter(|_| self.changeable(local)) else {
+        let Some(Way { steps, by, held }) = self.way(local, path, depth + 1) else {
+            let whole = &self.bindings[local].ty;
+            let what = format!("an assignment to this part of a local of the type `{whole}`");
             return self.missing(at, what);
         };
         let (outer, tab) = (indent(depth), indent(depth + 1));
         let mut text = format!("{outer}{{\n");
-        let mut ways = Vec::with_capacity(path.len());
-        for (number, step) in (STEPS..).zip(path) {
-            let (from, ty, next) = match (step, held) {
-                (Step::Member(place), Repr::Parts(mut parts)) if *place < parts.len() => {
-                    ways.push(Way::Member(*place));
-                    held = parts.swap_remove(*place);
-                    continue;
-                }
-                (Step::Position(index), Repr::Elements(element)) => {
-                    ways.push(Way::Position(number));
-                    (index, Repr::Scalar("i64"), *element)
-                }
-                (Step::Key(key), Repr::Entries(key_ty, value_ty)) => {
-                    ways.push(Way::Key(number));
-                    (key, *key_ty, *value_ty)
-                }
-                _ => return self.missing(at, what),
-            };
-            held = next;
-            let from = self.fitted(from, Some(&ty), depth + 1);
-            let _ = writeln!(text, "{tab}let temp{number}: {} = {from};", ty.text());
+        for step in steps {
+            let _ = writeln!(text, "{tab}{step}");
         }
         // EXPR-18. The value of a compound assignment reads the part that it updates.
         let updated = updates.map(|read_at| {
-            let way = self.way_to(local, &ways, false, read_at).join(" ");
+            let way = self.way_to(local, &by, false, read_at).join(" ");
             Updated {
                 at: read_at,
                 read: format!("{{ {way} temp3.clone() }}"),
@@ -217,13 +227,13 @@ impl Writer<'_> {
             return self.missing(at, "a compound assignment that does not read its place");
         }
         let _ = writeln!(text, "{tab}let temp4: {} = {value};", held.text());
-        let (ways, write) = match ways.as_slice() {
-            [before @ .., Way::Key(number)] => {
+        let (by, write) = match by.as_slice() {
+            [before @ .., By::Key(number)] => {
                 (before, format!("{PATH}::put(temp3, temp{number}, temp4);"))
             }
-            ways => (ways, "*temp3 = temp4;".to_owned()),
+            by => (by, "*temp3 = temp4;".to_owned()),
         };
-        for line in self.way_to(local, ways, true, at) {
+        for line in self.way_to(local, by, true, at) {
             let _ = writeln!(text, "{tab}{line}");
         }
         let _ = write!(text, "{tab}{write}\n{outer}}}\n");
@@ -236,18 +246,49 @@ impl Writer<'_> {
         updated.expect("the caller found the part").read
     }
 
-    /// The statements that borrow the part of `local` that `ways` lead to as `temp3`.
-    fn way_to(&self, local: LocalId, ways: &[Way], write: bool, at: Location) -> Vec<String> {
+    /// The way that `path` names in `local`. `None` where that is no value that a statement
+    /// can change, or has no such part.
+    fn way(&mut self, local: LocalId, path: &[Step], depth: usize) -> Option<Way> {
+        let whole = self.repr(&self.bindings[local].ty);
+        let mut held = whole.filter(|_| self.changeable(local))?;
+        let mut steps = Vec::new();
+        let mut by = Vec::with_capacity(path.len());
+        for (number, step) in (STEPS..).zip(path) {
+            let (from, ty, next) = match (step, held) {
+                (Step::Member(place), Repr::Parts(mut parts)) if *place < parts.len() => {
+                    by.push(By::Member(*place));
+                    held = parts.swap_remove(*place);
+                    continue;
+                }
+                (Step::Position(index), Repr::Elements(element)) => {
+                    by.push(By::Position(number));
+                    (index, Repr::Scalar("i64"), *element)
+                }
+                (Step::Key(key), Repr::Entries(key_ty, value_ty)) => {
+                    by.push(By::Key(number));
+                    (key, *key_ty, *value_ty)
+                }
+                _ => return None,
+            };
+            held = next;
+            let from = self.fitted(from, Some(&ty), depth);
+            steps.push(format!("let temp{number}: {} = {from};", ty.text()));
+        }
+        Some(Way { steps, by, held })
+    }
+
+    /// The statements that borrow the part of `local` that `by` leads to as `temp3`.
+    fn way_to(&self, local: LocalId, by: &[By], write: bool, at: Location) -> Vec<String> {
         let (borrow, suffix) = if write { ("&mut ", "_mut") } else { ("&", "") };
         let mut lines = vec![format!("let temp3 = {borrow}{};", self.name(local))];
-        lines.extend(ways.iter().map(|way| {
-            let found = match way {
-                Way::Member(place) => format!("{borrow}temp3{}", member(*place)),
-                Way::Position(number) => {
+        lines.extend(by.iter().map(|step| {
+            let found = match step {
+                By::Member(place) => format!("{borrow}temp3{}", member(*place)),
+                By::Position(number) => {
                     let found = format!("{PATH}::element{suffix}(temp3, temp{number})");
                     self.take(found, "value.index_out_of_range", at)
                 }
-                Way::Key(number) => {
+                By::Key(number) => {
                     let found = format!("{PATH}::entry{suffix}(temp3, &temp{number})");
                     self.take(found, "value.missing_key", at)
                 }

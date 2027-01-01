@@ -386,8 +386,8 @@ test t {
 }
 
 /// TYPE-10, TYPE-16c, TYPE-25, FN-15. What has no form yet is named where it stands: a
-/// dictionary of growing lists, a key of a connection that has parts, the entries of a
-/// change that are changes themselves, and a place inside a local in a call.
+/// dictionary of growing lists, a key of a connection that has parts, the change of an
+/// entry that has a struct in it, and a place in a call that a nullable leads to.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
@@ -400,11 +400,13 @@ fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
     when valid(rows[id][0]) { return rows[id][0] }
 }
 fn counted(ids: set<tuple<str, i64>>) -> i64 { when { return len(ids) } }
-fn changed(book: dict<str, Quote>) -> i64 { when { return len(delta_value(book).updated) } }
-const fn grown() -> i64 {
-    var rows: list<list<i64>> = [[]]
-    append(rows[0], 1)
-    return len(rows[0])
+struct Line { main: Quote }
+fn changed(book: dict<str, Line>) -> i64 { when { return len(delta_value(book).updated) } }
+struct Desk { sizes: list<i64> }
+const fn grown(x: i64) -> i64 {
+    var desk: Desk? = Desk(sizes: [])
+    if desk != null { append(desk.sizes, x) }
+    return x
 }
 ",
     );
@@ -413,8 +415,8 @@ const fn grown() -> i64 {
         [
             "6: the type `dict<str, list<f64>>` of the input `rows`",
             "9: the type `set<tuple<str, i64>>` of the input `ids`",
-            "10: the argument type `dict<str, delta<Quote>>` of `len`",
-            "13: this place in a call of `append`",
+            "11: the argument type `dict<str, delta<Line>>` of `len`",
+            "15: this place in a call of `append`",
         ]
     );
 }
@@ -529,12 +531,114 @@ fn named(book: dict<str, i64>) -> i64 { when { return len(keys(book)) } }
     holds(
         &text,
         &[
-            "rest.retain(|temp5| *temp5 != temp3) };",
-            "xs.push(temp3) };",
-            "xs.extend(temp3) };",
-            "rest.retain(|temp5| temp5.0 != temp3) };",
+            "let temp3 = &mut rest; temp3.retain(|temp5| *temp5 != temp4) };",
+            "let temp3 = &mut xs; temp3.push(temp4) };",
+            "let temp3 = &mut xs; temp3.extend(temp4) };",
+            "let temp3 = &mut rest; temp3.retain(|temp5| temp5.0 != temp4) };",
             "(rest).iter().map(|temp5| temp5.0.clone()).collect::<",
             "?.valid_keys().collect::<",
+        ],
+    );
+}
+
+/// FN-15, EXPR-2, LIST-1, COLL-4: a place inside a local is looked up after its key or
+/// index and what the call is given, which are evaluated in the order written.
+#[test]
+fn a_native_changes_a_place_inside_a_local() {
+    let (text, said) = module(
+        "module m
+struct Desk {
+    name: str
+    sizes: list<i64>
+}
+const fn grown(x: i64) -> list<list<i64>> {
+    var rows: list<list<i64>> = [[]]
+    append(rows[x], 7)
+    append(item: 8, values: rows[x])
+    return rows
+}
+const fn sized(x: i64) -> Desk {
+    var desk = Desk(name: \"a\", sizes: [])
+    append(desk.sizes, x)
+    return desk
+}
+const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<str>> {
+    var rest = books
+    remove(rest[desk], id)
+    return rest
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "{ let temp10: i64 = x; let temp4: i64 = 7_i64; let temp3 = &mut rows; \
+             let temp3 = (::hgl_engine::collections::element_mut(temp3, temp10)).ok_or_else(",
+            "{ let temp4: i64 = 8_i64; let temp10: i64 = x; let temp3 = &mut rows; ",
+            "\"value.index_out_of_range\"",
+            "let temp3 = &mut desk; let temp3 = &mut temp3.rest.first; temp3.push(temp4) };",
+            "(::hgl_engine::collections::entry_mut(temp3, &temp10)).ok_or_else(",
+            "\"value.missing_key\"",
+            "temp3.retain(|temp5| *temp5 != temp4) };",
+        ],
+    );
+}
+
+/// TYPE-16c, TYPE-16i: the change of each entry that has parts is a value of its own. A
+/// field of it is null where it was not given, and it names what lost its value.
+#[test]
+fn a_node_reads_the_change_of_an_entry_with_parts() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn bids(book: dict<str, Quote>) -> f64 {
+    when modified(book) {
+        var sum = 0.0
+        for id, change in delta_value(book).updated {
+            let bid = change.bid
+            if bid != null { sum += bid }
+        }
+        return sum
+    }
+}
+fn lost(book: dict<str, Quote>, id: str) -> bool {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, id) { return has(change.updated[id].removed, \"ask\") }
+    }
+}
+fn second(pairs: dict<str, tuple<i64, bool>>, id: str) -> bool {
+    when modified(pairs) {
+        let change = delta_value(pairs)
+        if has(change.updated, id) { return change.updated[id].updated[1] == true }
+    }
+}
+fn steps(rows: dict<str, list<i64, 2>>, id: str) -> i64 {
+    when modified(rows) {
+        let change = delta_value(rows)
+        if has(change.updated, id) { return len(change.updated[id].updated) }
+    }
+}
+const fn given(x: f64) -> delta<Quote> => delta<Quote>(bid: x)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "(book.changes()).ok_or_else(",
+            "let bid: ::std::option::Option<f64> = change.first.update();",
+            "let change: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
+            "let temp3 = &change.updated; ",
+            "::hgl_engine::composite::lost::<",
+            "::hgl_engine::types::Str::from([\"bid\", \"ask\"][temp5])",
+            "temp3.first.update()",
+            "Some((temp5 as i64, temp6.update()?))",
+            "fn given(",
         ],
     );
 }
@@ -659,7 +763,7 @@ test insertion {
         "{core}"
     );
     assert_eq!(
-        core.matches("::hgl_engine::collections::insert_set_member(&mut values, temp3)")
+        core.matches("::hgl_engine::collections::insert_set_member(temp3, temp4)")
             .count(),
         3,
         "{}",

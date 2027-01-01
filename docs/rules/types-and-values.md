@@ -990,8 +990,10 @@ hgl-rust: partial
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
   their parts (`composite::entries`, #4608).
   A node reads `added`, `removed` and `updated` of such a change, and `updated` at a key.
-  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199).
-  Left: `updated` of the latter, a change that names what a struct lost, and a change of
+  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199), and where
+  each part is a scalar `updated`, whose entries have the properties of their own change
+  (#5212).
+  Left: `updated` of one with a part that has parts itself, `size_modified`, a change that names what a struct lost, and a change of
   a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
