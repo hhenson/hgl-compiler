@@ -189,6 +189,44 @@ fn changed_runtime_tests_are_those_added_or_edited() {
     }
 }
 
+/// #5426: the archive of a landing group holds one CTest entry and no test
+/// program. Its build needs no SDK, which that of a single change does.
+#[test]
+fn a_landing_group_packs_no_runtime_test() {
+    let root = repository::repository().unwrap();
+    let root = root.path();
+    let build = root.join("build");
+    let run = |subject: &str| {
+        repository::git(root, &["commit", "-q", "--allow-empty", "-m", subject]);
+        shell()
+            .arg(workspace().join("scripts/pack/build-changed-runtime"))
+            .arg("cpp-changed")
+            .current_dir(root)
+            .env("HGL_AI_BUILD_DIR", &build)
+            .env_remove("HGL_SDK_HGRAPH_SDKS")
+            .output()
+            .unwrap()
+    };
+    let output = run("Runtime: a change");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!build.exists());
+
+    // What an interrupted build of a single change left is not packed.
+    let left = build.join("cpp-changed.pack/runtime");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("hglrt_tests"), "left").unwrap();
+    let output = run("Batch: merge #1");
+    assert!(output.status.success(), "{output:?}");
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(build.join("cpp-changed.tar.gz"))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert_eq!(listed, "runtime/\nruntime/CTestTestfile.cmake\n");
+}
+
 /// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
 /// none where the pack has none, as on macOS. The log of a Linux step names
 /// the linker of the host and the version of the packed one. A pack whose
