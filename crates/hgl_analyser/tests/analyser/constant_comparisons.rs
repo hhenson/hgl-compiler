@@ -524,6 +524,48 @@ test scoped {{
     }
 }
 
+/// OPS-12, GEN-5, GEN-8c: an `eq_` that a program declares can require a
+/// `compare_` and answer otherwise. What it requires is not what it gives, so
+/// `==`, `!=` and a part that it decides have no value. Where core's `eq_` is
+/// selected, its one requirement is the answer.
+#[test]
+fn an_eq_that_requires_a_compare_is_not_read_from_it() {
+    let declarations = r#"
+struct Box<T> { value: T }
+struct Holder { held: Box<i64> }
+const A: Box<i64> = Box<i64>(value: 1)
+const B: Box<i64> = Box<i64>(value: 2)
+const LA: list<Box<i64>> = [A]
+const LB: list<Box<i64>> = [B]
+const HA: Holder = Holder(held: A)
+const HB: Holder = Holder(held: B)
+"#;
+    let equal = ["A == B", "LA == LB", "(A, 1) == (B, 1)", "HA == HB"];
+    let unequal = ["A != B", "LA != LB", "(A, 1) != (B, 1)", "HA != HB"];
+    compare(declarations, &unequal, &equal);
+    let decides = "compare_(lhs: Box<i64>, rhs: Box<i64>) -> CmpResult => .equivalent";
+    let scoped = format!("{declarations}impl const fn {decides}\n");
+    compare(&scoped, &equal, &unequal);
+    // Each body gives true for `A` and `B`.
+    for (required, body) in [
+        (
+            "compare_(T, T) -> CmpResult",
+            "compare_(lhs.value, rhs.value) != CmpResult.greater",
+        ),
+        ("eq_(T, T) -> bool", "lhs.value == rhs.value || true"),
+    ] {
+        for comparison in ["A == B", "A != B", "LA == LB", "LA != LB", "HA == HB"] {
+            let text = format!(
+                "{SHARED}{declarations}\
+                 impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool\n    \
+                 requires {required} => {body}\n\
+                 const fn bad() -> i64 => flag<({comparison})>().value\n"
+            );
+            assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+        }
+    }
+}
+
 /// TYPE-3, OPS-14: a constant is compared as the type it is declared with, also
 /// where it, a part of it or a field names a constant of another. Two values of an abstract struct
 /// compare by their fields, whatever `compare_` the struct they hold has.

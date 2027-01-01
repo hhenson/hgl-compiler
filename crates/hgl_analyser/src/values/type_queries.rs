@@ -359,7 +359,7 @@ thread_local! {
 }
 
 /// Resolves declaration-level `ConstantValue::DeferredTypeQuery` entries left
-/// by `read::read` once all modules' signatures and initial struct members are
+/// by `read::complete` once all modules' signatures and initial struct members are
 /// populated (TYPE-18, GEN-13).
 ///
 /// Body-level, test-level, and default/constant-initializer deferred queries

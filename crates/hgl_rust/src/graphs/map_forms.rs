@@ -24,13 +24,11 @@ use super::structs::struct_of;
 use super::{CMP, scalar_type};
 use crate::collections::{Keyed, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
+use crate::roles::MOST_SPLITS;
 
 /// What is said of a `map` whose join is no literal (MAP-5). It is evaluated once as the graph
 /// is built, even where it changes nothing (EXPR-2), and that is not written.
 pub(super) const UNKNOWN_JOIN: &str = "a `map` whose join is not known in the source";
-
-/// The most connections that the engine splits in one `map`, its `keys` among them.
-const MOST_SPLITS: usize = 4;
 
 /// How a connection passes between a `map` and its members.
 pub(super) enum Passed {

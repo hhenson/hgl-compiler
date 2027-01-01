@@ -1,0 +1,111 @@
+module demo.composite_deltas
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# END-3, ERR-14, TYPE-16g: what a scalar published is its value, a null too, and a place that
+# takes a null or a result has no value in a cycle in which it published nothing.
+fn seen(x: i64) -> i64 { when { return delta_value(x) } }
+fn noted(x: i64?) -> i64? { when { return delta_value(x).value } }
+fn whether(x: i64, tick: i64) -> i64 {
+    when modified(tick) && valid(x) {
+        let got: i64? = delta_value(x)
+        if got == null { return -1 }
+        return got
+    }
+}
+fn checked(x: i64, tick: i64) -> bool {
+    when modified(tick) && valid(x) {
+        let got: result<i64, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+test a_scalar_published {
+    assert eval seen([7, _, 7]) == [7, _, 7]
+    assert eval noted([2, null, _, 0]) == [2, null, _, 0]
+    assert eval whether([5, _], [1, 2]) == [5, -1]
+    assert eval checked([5, _], [1, 2]) == [true, false]
+}
+
+# TYPE-16c, TYPE-16i: what each composite published and lost, given on and read.
+fn quoted(q: Quote) -> Quote { when { return delta_value(q) } }
+fn paired(p: tuple<i64, i64>) -> tuple<i64, i64> { when { return delta_value(p) } }
+fn listed(xs: list<i64, 2>) -> list<i64, 2> { when { return delta_value(xs) } }
+fn gone(q: Quote) -> bool { when modified(q) { return has(delta_value(q).removed, "ask") } }
+fn first_gone(xs: list<i64, 2>) -> bool { when modified(xs) { return delta_value(xs).removed == {0,} } }
+test a_composite_published {
+    assert eval quoted([Quote(bid: 1, ask: 2), delta<Quote>(ask: 3), delta<Quote>(removed: {"bid",})]) == [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3), delta<Quote>(removed: {"bid",})]
+    assert eval paired([(1, 2), (null, 3), delta<tuple<i64, i64>>(updated: (4, null), removed: {1,})]) == [(1, 2), (1, 3), delta<tuple<i64, i64>>(updated: (4, null), removed: {1,})]
+    assert eval listed([[1, 2], delta<list<i64, 2>>(updated: {1: 3}), delta<list<i64, 2>>(updated: {1: 4}, removed: {0,})]) == [[1, 2], [1, 3], delta<list<i64, 2>>(updated: {1: 4}, removed: {0,})]
+    assert eval gone([Quote(bid: 1, ask: 2), delta<Quote>(removed: {"ask",}), delta<Quote>(bid: 5)]) == [false, true, false]
+    assert eval first_gone([[1, 2], delta<list<i64, 2>>(removed: {0,})]) == [false, true]
+}
+
+# TYPE-16h, TYPE-16i: a trace that loses one part, all of them, and one that it did not have.
+fn same(q: Quote) -> Quote => q
+test a_trace_loses_parts {
+    assert eval same([Quote(bid: 1, ask: 2), delta<Quote>(removed: {"ask",}), delta<Quote>(removed: {"ask",}), delta<Quote>(removed: {"bid",}), delta<Quote>(bid: 4)]) == [Quote(bid: 1, ask: 2), delta<Quote>(removed: {"ask",}), _, _, delta<Quote>(bid: 4)]
+}
+
+# TYPE-16d, TYPE-16f: a change with a computed position or name, applied as one tick.
+fn placed(slot: i64, x: i64) -> list<i64, 2> { when { return delta<list<i64, 2>>(updated: {slot: x}) } }
+fn dropped(slot: i64) -> list<i64, 2> {
+    when {
+        if slot == 9 { return [1, 2] }
+        return delta<list<i64, 2>>(removed: {slot,})
+    }
+}
+fn cut(name: str) -> Quote {
+    when {
+        if name == "all" { return Quote(bid: 1, ask: 2) }
+        return delta<Quote>(removed: {name,})
+    }
+}
+fn swapped(x: i64) -> tuple<i64, i64> {
+    when {
+        if x == 0 { return (1, 2) }
+        return delta<tuple<i64, i64>>(updated: (x, null), removed: {1,})
+    }
+}
+test a_written_change {
+    assert eval placed([0, 1, 0], [3, 8, 4]) == [delta<list<i64, 2>>(updated: {0: 3}), [3, 8], [4, 8]]
+    assert eval dropped([9, 1, 1]) == [[1, 2], delta<list<i64, 2>>(removed: {1,}), _]
+    assert eval cut(["all", "bid"]) == [Quote(bid: 1, ask: 2), delta<Quote>(removed: {"bid",})]
+    assert eval swapped([0, 5]) == [(1, 2), delta<tuple<i64, i64>>(updated: (5, null), removed: {1,})]
+}
+
+# ERR-14, TYPE-16a, TYPE-16g: a checked read tells a published null from silence, and a `result`
+# publishes itself, a failure too.
+fn heard(tick: i64, x: i64?) -> bool {
+    when modified(tick) && valid(x) {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+fn outcome(x: i64) -> result<i64, error> {
+    when {
+        if x < 0 { return err(error(message: "below")) }
+        return ok(x)
+    }
+}
+fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_value(r) } }
+fn failed(r: result<i64, error>) -> bool { when { return is_err(r) } }
+fn relayed(x: i64) -> bool => failed(passed(outcome(x)))
+test a_checked_delta {
+    assert eval heard([1, 2, 3], [2, null, _]) == [true, true, false]
+    assert eval relayed([1, -1, -1]) == [false, true, true]
+    assert eval reopened([1, -1, 2]) == [1, null, 2]
+}
+
+# ERR-15: where a `T?` is expected, the result that was published gives its value, or null.
+fn opened(r: result<i64, error>) -> i64? {
+    when modified(r) {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
+fn reopened(x: i64) -> i64? => opened(outcome(x))
+
+# eval-run: compiler, 5 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

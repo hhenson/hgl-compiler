@@ -284,13 +284,17 @@ fn select_comparison(
         {
             return Some(ComparisonSelection::Structural);
         }
-        let Answer::Candidate { requirements, .. } = &answer else {
-            return None;
-        };
-        let [compare] = requirements.as_slice() else {
-            return None;
-        };
-        compare
+        // OPS-12: only core's own `eq_` is the outcome of the `compare_` it
+        // requires. One that a program declares can require a `compare_` and
+        // answer otherwise, so it has no value here (GEN-8c).
+        match &answer {
+            Answer::Candidate {
+                module,
+                requirements,
+                ..
+            } if Some(*module) == program.core() && requirements.len() == 1 => &requirements[0],
+            _ => return None,
+        }
     } else {
         &answer
     };

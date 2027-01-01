@@ -67,25 +67,49 @@ pub(crate) use scan::{
     call_entries, entry_location, generic_entries, generic_location, written_type_range,
 };
 
-/// Reads the types of every module, filling in [`Module::details`] and
-/// [`Module::written`].
-pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<OrdinaryInput> {
-    let mut ordinary_inputs = Vec::new();
+/// What [`complete`] needs to know of every declaration before it reads the
+/// types of any: made by [`index`], and not changed after.
+///
+/// The names, and the operator each candidate is for, are in the program
+/// already: the import pass and resolution bound them.
+pub(crate) struct Index {
+    /// The kind of each generic parameter of every struct and callable, as
+    /// far as the signatures settle it (GEN-13).
+    kinds: Kinds,
+}
+
+/// Indexes the declarations of every module: numbers the enums' members,
+/// and settles the kinds of generic parameters. Of [`Module::details`] only
+/// the enums' are filled in, and no written type is recorded.
+pub(crate) fn index(program: &mut Program, diagnostics: &mut Diagnostics) -> Index {
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
+    // A generic argument is read for the parameter it is given to, so
+    // declared struct and callable kinds are settled first (GEN-13/14).
+    let kinds = declaration_kinds(program, &program.body_tree);
+    Index { kinds }
+}
+
+/// Reads the types of every module, filling in [`Module::details`] and
+/// [`Module::written`]. Every declaration is in `indexed` by then, so a type
+/// may name one of a later module.
+pub(crate) fn complete(
+    program: &mut Program,
+    indexed: &Index,
+    diagnostics: &mut Diagnostics,
+) -> Vec<OrdinaryInput> {
+    let mut ordinary_inputs = Vec::new();
     // Clone the Arc to keep the store while the program changes.
     let tree = program.body_tree.clone();
     let store = &tree;
-    // A generic argument is read for the parameter it is given to, so
-    // declared struct and callable kinds are settled first (GEN-13/14).
-    let kinds = declaration_kinds(program, store);
     for index in 0..program.modules.len() {
         let module = &program.modules[index];
         // The reader reads the whole program and so cannot change it.
         // What it finds is taken out when it is done, and written back.
         // A module is made from at least one file.
-        let Some(mut reader) = Reader::new(program, store, module, &kinds, diagnostics) else {
+        let Some(mut reader) = Reader::new(program, store, module, &indexed.kinds, diagnostics)
+        else {
             continue;
         };
         let mut details = Vec::with_capacity(module.declarations.len());
