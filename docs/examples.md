@@ -125,6 +125,8 @@ where it runs no test, as with no target it runs none. A rejection case
   the program lists as ignored.
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
+- A pull request runs item 1 for each example of which it changes a file,
+  and the run of item 7 where it changes the cheat sheet.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
