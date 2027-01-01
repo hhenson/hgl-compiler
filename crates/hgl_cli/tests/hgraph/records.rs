@@ -420,6 +420,18 @@ fn capabilities_on_the_sdk() {
     }
 }
 
+/// CTRL-4, CTRL-13, TIME-6, TYPE-7, TYPE-14. Same record as the generated Rust runner's
+/// `results_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn results_on_the_sdk() {
+    if sdk_named() {
+        // ERR-17. What fails is named where it stands.
+        let said = golden_on_the_sdk("results", "\ntest uncaught { eval beyond([2]) }\n", 1);
+        assert!(said.contains("results.hgl:263\n"), "{said}");
+    }
+}
+
 /// MAP-2, MAP-5, MAP-7, MAP-8, MAP-10. Same record as the generated Rust runner's
 /// `maps_have_one_record_on_both_targets`.
 #[test]

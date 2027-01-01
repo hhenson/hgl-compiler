@@ -15,12 +15,14 @@
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
-//!   an `if` or a `switch` over a connection in `graphs::branches`, and a `map` over
+//!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
+//!   results in `graphs::results`, and a `map` over
 //!   dictionaries in `graphs::maps`. What a graph does with the run's store is in
 //!   `graphs::store`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
-//!   written in `nodes::format`, what it has of its run in `nodes::capabilities`, a read of a list or a window in `nodes::lists`, and
+//! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
+//!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
+//!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
 //!   place in `nodes::changes`. `nodes::repr` has the

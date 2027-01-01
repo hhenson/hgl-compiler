@@ -24,9 +24,10 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Node, Role, Timer};
 use hgl_lower::store::Keys;
 
+use super::cells::Cells;
 use super::repr::{MEMBER, Repr};
 use super::values::evaluation;
-use super::{Cells, Cycle, Writer};
+use super::{Cycle, Writer};
 use crate::composites::PATH;
 use crate::graphs::scalar_type;
 use crate::program::place;

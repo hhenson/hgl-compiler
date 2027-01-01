@@ -47,6 +47,7 @@ mod branches;
 mod lifted;
 mod maps;
 mod reductions;
+mod results;
 mod store;
 mod structs;
 mod test_body;
@@ -169,12 +170,30 @@ pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     }
 }
 
-/// The Rust type of a member of an enum of a program, where a connection carries one
-/// (TYPE-7). A written node has no form for one yet.
-const MEMBER: &str = "::hgl_engine::types::Member";
+/// The Rust type of a member of an enum of a program (TYPE-7), on a connection and as an
+/// ordinary value alike. No type is generated for an enum, so any crate can name one.
+pub(crate) const MEMBER: &str = "::hgl_engine::types::Member";
+
+/// The Rust of the member at `index` of the enum at `declaration`, named as a program
+/// writes it: `Side.buy`.
+pub(crate) fn enum_member(
+    program: &hgl_analyser::Program,
+    (module, declaration): (usize, usize),
+    index: usize,
+) -> String {
+    let unit = &program.modules[module];
+    let Detail::Enum(read) = &unit.details[declaration] else {
+        unreachable!("a member is of an enum");
+    };
+    let (of, member) = (
+        &unit.declarations[declaration].name,
+        &read.members[index].name,
+    );
+    format!("{MEMBER}::new({index}, {:?})", format!("{of}.{member}"))
+}
 
 /// The Rust type of what a connection of `ty` carries that is a scalar or an enum.
-fn single_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn single_type(ty: &Type) -> Option<&'static str> {
     let member = matches!(
         ty,
         Type::Named {
@@ -453,11 +472,7 @@ impl<'a> Writer<'a> {
         else {
             unreachable!("a member is of an enum");
         };
-        let Detail::Enum(read) = &self.lowered.program.modules[*module].details[*declaration]
-        else {
-            unreachable!("a member is of an enum");
-        };
-        format!("{MEMBER}::new({index}, {:?})", read.members[index].name)
+        enum_member(self.lowered.program, (*module, *declaration), index)
     }
 
     /// The member of an enum that `value` names, if it does.
@@ -536,7 +551,12 @@ impl<'a> Writer<'a> {
                 block.gives.as_ref(),
             ),
             // Maps and temporal selections can also read outer operands.
-            Step::Selection(selection) => (self.borrowed_temps.clone(), selection.gives.first()),
+            // CTRL-4. At most one of its results is the value of the expression.
+            Step::Selection(selection) => {
+                let mut gives = selection.gives.iter();
+                let value = gives.find(|output| matches!(output, Output::Value { .. }));
+                (self.borrowed_temps.clone(), value)
+            }
             _ => (self.borrowed_temps.clone(), None),
         };
         let text = self.nested_step(step, at, depth, ends);

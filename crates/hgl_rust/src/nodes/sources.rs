@@ -32,8 +32,9 @@ use hgl_lower::code::{Block, Over, StatementKind, Value};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
-use super::repr::{BYTES, MEMBER, Repr};
-use super::{Cells, KEYED_SETTINGS, Writer, indent};
+use super::cells::Cells;
+use super::repr::{BYTES, Repr};
+use super::{KEYED_SETTINGS, Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
@@ -714,7 +715,7 @@ impl Writer<'_> {
     }
 
     /// Whether [`keep`](Self::keep) made a field of `local`.
-    fn is_field(&self, local: LocalId) -> bool {
+    pub(super) fn is_field(&self, local: LocalId) -> bool {
         let name = &self.locals[local];
         name.starts_with("self.") || name.starts_with("(*self.")
     }
@@ -756,7 +757,7 @@ fn loop_fields(nth: usize) -> [String; 2] {
 /// `Vec` there but behind a pointer.
 fn in_frame(repr: Option<&Repr>) -> bool {
     match repr {
-        Some(Repr::Scalar(ty)) => !matches!(*ty, BYTES | MEMBER),
+        Some(Repr::Scalar(ty)) => *ty != BYTES,
         Some(Repr::Optional(of)) => matches!(**of, Repr::Scalar(_)) && in_frame(Some(of)),
         Some(Repr::Composite) => true,
         _ => false,
