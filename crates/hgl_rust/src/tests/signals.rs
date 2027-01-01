@@ -2,10 +2,8 @@
 //! (`graphs::reads`, `graphs::structs`). The driver's `generated::signals` compiles and
 //! runs a program of them.
 
-use hgl_diagnostics::Diagnostics;
-
-use crate::tests::{lowered, module};
-use crate::transpile;
+use crate::tests::hooks::blocked;
+use crate::tests::module;
 
 /// Two nodes with a `signal`, and `source` after them.
 fn written(source: &str) -> (String, Vec<String>) {
@@ -227,19 +225,12 @@ fn cores_cases_are_written() {
         "signal_forms",
         "signal_traces",
     ];
-    let output = lowered(&files, |lowered| {
-        transpile(lowered, &mut Diagnostics::new())
-    });
-    let case = |name: &str| {
-        let name = format!("conformance.runtime::{name}");
-        let mut tests = output.tests.iter();
-        tests.find(|test| test.identity() == name).unwrap()
-    };
+    let found = blocked(&files);
     let refused: Vec<_> = CASES
         .iter()
         .filter_map(|name| {
-            let report = case(name).blocked.as_ref()?;
-            Some(format!("{name}: {}", report.message))
+            let (_, refusal) = found.iter().find(|(found, _)| found == name).unwrap();
+            Some(format!("{name}: {}", refusal.as_ref()?))
         })
         .collect();
     assert!(refused.is_empty(), "{}", refused.join("\n"));
