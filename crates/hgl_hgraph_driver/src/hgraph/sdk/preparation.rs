@@ -31,7 +31,8 @@ fn runtime_ready(directory: &Path) -> bool {
     let path = directory.join(RUNTIME_DIGEST);
     local_regular_file(&path)
         && fs::read_to_string(path).is_ok_and(|expected| {
-            library::tree_digest(&directory.join("runtime")).is_ok_and(|actual| actual == expected)
+            hgl_driver::digest::tree_digest(&directory.join("runtime"))
+                .is_ok_and(|actual| actual == expected)
         })
 }
 
@@ -156,7 +157,7 @@ impl Toolchain {
         }
         write_text(
             &directory.join(RUNTIME_DIGEST),
-            &library::tree_digest(&runtime)?,
+            &hgl_driver::digest::tree_digest(&runtime)?,
         )?;
         description.save(&described)?;
         Ok(description)
