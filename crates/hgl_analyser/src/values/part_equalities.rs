@@ -273,13 +273,11 @@ fn select_comparison(
 }
 
 /// OPS-12, OPS-14: whether `compare`, selected for `==` of two values of `ty`,
-/// is core's `==` over core's own `compare_` of a composite: two are then
-/// equal where their parts are, each by what its own type selects. That needs
-/// no body of core, which is not typed yet where a constant is first read. A
-/// set finds its members by key (COLL-11), and is none.
+/// is core's own `compare_` of a composite: two are then equal where their
+/// parts are, each by what its own type selects. That needs no body of core,
+/// which is not typed yet where a constant is first read. A set finds its
+/// members by key (COLL-11), and is none.
 fn compares_parts(program: &Program, compare: &Answer, ty: &Type) -> bool {
-    let core = program.core();
-    let in_core = |answer: &Answer| matches!(answer, Answer::Candidate { module, .. } if Some(*module) == core);
     let composite = matches!(
         crate::constant::non_null(ty),
         Type::List { .. }
@@ -291,9 +289,9 @@ fn compares_parts(program: &Program, compare: &Answer, ty: &Type) -> bool {
             }
     );
     composite
-        && in_core(compare)
-        && matches!(compare, Answer::Candidate { requirements, .. }
-            if requirements.iter().all(in_core))
+        && matches!(compare, Answer::Candidate { operator, module, .. }
+            if Some(*module) == program.core()
+                && program.modules[operator.0].declarations[operator.1].name == "compare_")
 }
 
 /// Evaluate a pair with a previously selected comparison candidate.

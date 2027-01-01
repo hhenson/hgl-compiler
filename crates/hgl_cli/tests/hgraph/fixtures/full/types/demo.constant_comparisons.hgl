@@ -1,5 +1,6 @@
 # OPS-2, OPS-14, UNIT-13, GEN-8: a comparison of constants has one answer, as
-# a generic argument and as the program runs (#5275).
+# a generic argument and as the program runs (#5275). The analyser's
+# `constant_comparisons` has the cases that the target does not write.
 module demo.constant_comparisons
 
 const fn flag<const b: bool>() -> bool => b
@@ -26,14 +27,12 @@ struct Hold {
 }
 const HA: Hold = Hold(s: Round(area: 1.0, radius: 2.0), n: 2)
 const LA: list<Shape> = [Round(area: 1.0, radius: 2.0)]
-const fn area<const s: Shape>() -> f64 => s.area
 
 test children_of_an_abstract_struct {
     assert HA.n == 2 && LA[0].area == 1.0
     assert flag<(HA.n == 2)>()
     assert flag<(LA[0].area == 1.0)>()
     assert !flag<(LA[0].area == 2.0)>()
-    assert area<Round(area: 1.0, radius: 2.0)>() == 1.0
 }
 
 # OPS-2: a nullable part has its payload's own comparison.
@@ -79,21 +78,4 @@ test full_comparisons {
     assert flag<(M1 == M2)>()
     assert flag<(M1 < M3)>()
     assert !flag<(M1 == M3)>()
-}
-
-# UNIT-13: a struct constant gives one type, in a written type and at a call.
-struct Pair {
-    a: i64
-    b: f64
-}
-struct Kept<const s: Pair> { q: i64 }
-const C: Pair = Pair(a: 1, b: 2.0)
-const fn make<const s: Pair>() -> Kept<s> => Kept<s>(q: s.a)
-const fn take<const s: Pair>(x: Kept<s>) -> i64 => x.q + s.a
-const fn made() -> Kept<C> => make<C>()
-
-test named_arguments {
-    let held: Kept<C> = make<C>()
-    assert take<C>(held) == 2
-    assert take(made()) == 2
 }
