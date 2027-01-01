@@ -1323,6 +1323,12 @@ pub(super) fn plain_forwarding(
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
                 return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
             };
+            // GEN-7c.2: a type linked to another keeps its identity. A
+            // marked slot takes it only where the mark is that one too.
+            if names_parameter(actual) {
+                return *mark == Type::Unknown
+                    || same_type(&program.specialize_type(mark, &given), actual) == Some(true);
+            }
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
             if *mark == Type::Unknown

@@ -630,7 +630,7 @@ impl Typer<'_> {
             named: takes_names(signature, pack),
             keys: Vec::new(),
         };
-        let Some(own) = self.env.declaration.written_condition(program) else {
+        let Some(own) = self.env.declaration.stated_condition(program) else {
             return stated;
         };
         let mut conjuncts = Vec::new();

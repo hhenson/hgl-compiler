@@ -2670,14 +2670,43 @@ impl<'a> Typer<'a> {
                 .and_then(|given| given.source().parent())
                 .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
-            let settled = self.select_per_instance(
+            let asked = (&wanted, None, &operator_generics[..]);
+            let sets = (&result_sets[..], &[][..]);
+            let places = (symbol.form, written, symbol.at);
+            let mut settled = self.select_per_instance(
                 operator,
                 &given,
-                (&wanted, None, &operator_generics),
-                (&result_sets, &[]),
-                (symbol.form, written, symbol.at),
+                asked,
+                sets,
+                places,
                 (untold, provisional),
             );
+            // GEN-7b, condition 2: each side of an `||` can prove the use.
+            if self.needs_sides(&settled, selected.len() == 1 && !untold)
+                && let Some(ty) =
+                    self.select_by_sides((operator, &given), asked, sets, places, &mut |typer| {
+                        let read = typer.with_call_requirements(
+                            operator,
+                            &given,
+                            &wanted,
+                            symbol.at,
+                            |typer, frame| {
+                                typer.admitted_with_function_errors(
+                                    operator,
+                                    &candidates,
+                                    &given,
+                                    &wanted,
+                                    None,
+                                    frame,
+                                )
+                            },
+                        );
+                        let ((((selected, untold), _), _), _) = read;
+                        (selected, untold)
+                    })
+            {
+                settled = Settled::Deferred(ty);
+            }
             match settled {
                 Settled::Deferred(ty) => {
                     let ty = if matches!(ty, Type::Unknown) {

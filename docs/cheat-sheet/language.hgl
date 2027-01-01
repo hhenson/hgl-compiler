@@ -278,6 +278,8 @@ instantiate without_candidate<any>
 const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
+# GEN-7b. Each side of the condition makes the comparison known.
+const fn before<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool => a < b
 
 # GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
 # UNIT-5. This dispatch has its own name, separate from the combine operator.
@@ -541,6 +543,7 @@ test integer_literal_selection {
 
 test operators_and_packs {
     assert smaller(1, 2)
+    assert before(1, 2) && before(1.5, 2.5)
     assert negative<-1>()
     assert !negative<1.5>()
     assert held<type(1)>() == 1

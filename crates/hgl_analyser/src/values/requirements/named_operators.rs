@@ -64,7 +64,7 @@ impl Typer<'_> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     pub(super) fn requirements(&self) -> Vec<Requirement> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
         let mut calls = Vec::new();
@@ -114,7 +114,7 @@ impl Typer<'_> {
     /// whether that states a given call.
     pub(in crate::values) fn may_state_call(&self, operator: OperatorRef) -> bool {
         let program = self.env.program;
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return false;
         };
         let mut calls = Vec::new();
@@ -157,18 +157,23 @@ impl Typer<'_> {
         }
         let members = members.into_inner();
         let Some(condition) = (!members.is_empty())
-            .then(|| self.env.declaration.written_condition(program))
+            .then(|| self.env.declaration.stated_condition(program))
             .flatten()
         else {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for predicate in self.pack_predicates(&condition) {
+        // GEN-7b, condition 2: a side of an `||` is assumed of its own entry.
+        let of_all = self.pack_predicates(&condition).into_iter();
+        let of_one = self.entry_predicates().into_iter();
+        let stated = (of_all.map(|each| (None, each)))
+            .chain(of_one.map(|(entry, each)| (Some(entry), each)));
+        for (entry, predicate) in stated {
             for member in &members {
                 let Type::PackMember { pack, key, .. } = member else {
                     continue;
                 };
-                if *pack != predicate.pack {
+                if *pack != predicate.pack || entry.as_ref().is_some_and(|entry| entry != member) {
                     continue;
                 }
                 let binding = [(predicate.bound, predicate.argument(member, key))];
@@ -198,7 +203,7 @@ impl Typer<'_> {
         operands: &[(SourceUse, Type)],
         result: Option<&Type>,
     ) -> bool {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return false;
         };
         let mut calls = Vec::new();

@@ -275,7 +275,7 @@ impl Typer<'_> {
             return None;
         };
         let program = self.env.program;
-        let condition = self.env.declaration.written_condition(program)?;
+        let condition = self.env.declaration.stated_condition(program)?;
         let mut facts = Vec::new();
         for fact in self.field_conditions(&condition, *subject) {
             let subject = CategorySubject::Parameter(fact.at());

@@ -362,14 +362,38 @@ impl<'a> Typer<'a> {
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
-        match self.select_per_instance(
-            operator,
-            &given,
-            (&wanted, requested, &output.generics),
-            (&output.result_sets, &output.type_packs),
-            (Form::Named, list.at(), at),
-            (untold, provisional),
-        ) {
+        let asked = (&wanted, requested, &output.generics[..]);
+        let sets = (&output.result_sets[..], &output.type_packs[..]);
+        let places = (Form::Named, list.at(), at);
+        let mut settled =
+            self.select_per_instance(operator, &given, asked, sets, places, (untold, provisional));
+        // GEN-7b, condition 2: each side of an `||` can prove the call.
+        if self.needs_sides(&settled, selected.len() == 1 && !untold)
+            && let Some(ty) =
+                self.select_by_sides((operator, &given), asked, sets, places, &mut |typer| {
+                    let read = typer.with_call_requirements(
+                        operator,
+                        &given,
+                        &wanted,
+                        at,
+                        |typer, frame| {
+                            typer.admitted_with_function_errors(
+                                operator,
+                                &candidates,
+                                &given,
+                                &wanted,
+                                output.pending_default.as_ref(),
+                                frame,
+                            )
+                        },
+                    );
+                    let ((((selected, untold), _), _), _) = read;
+                    (selected, untold)
+                })
+        {
+            settled = Settled::Deferred(ty);
+        }
+        match settled {
             Settled::Deferred(ty) => {
                 self.note_selected((operator, public), &given, &selected, &ty);
                 return (self.unselected(given, Form::Named), ty);

@@ -105,6 +105,17 @@ pub(in crate::values) fn required(
     required_at(program, owner, Slot::Requires)
 }
 
+/// [`required`] as the body of `owner` is judged by it, which can be by one
+/// side of an `||` at a time (GEN-7b, GEN-7c).
+pub(super) fn required_of_body(
+    program: &Program,
+    owner: (usize, usize),
+) -> Option<(&[GenericParameter], SourceUse)> {
+    let parameters = condition_parameters(program, owner)?;
+    let declared = &program.modules[owner.0].declarations[owner.1];
+    Some((parameters, declared.stated_condition(program)?))
+}
+
 /// The generic parameters that a condition of a function or a struct can name.
 fn condition_parameters(
     program: &Program,
@@ -495,9 +506,10 @@ pub(super) fn requires_holds(
     let named = |name: &SourceUse| named_subject(program, name);
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
+        // One that names a parameter of the caller is read there.
         let written = |operand: &SourceUse| {
             let ty = placed(keyed_type(operand, keys)?, &own);
-            (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            whole(&ty).then_some(ty)
         };
         let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry.clone()).collect();
         (place.quantified)(call, &written, &entries)
@@ -1115,9 +1127,12 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
+                // GEN-13b: a value's type can be one that the caller names.
+                let value_type =
+                    |operand: &SourceUse| (scope.value_type)(operand).filter(identity::symbolic);
                 identity::one_type(
                     node,
-                    |operand| (scope.symbolic)(operand, keys),
+                    |operand| (scope.symbolic)(operand, keys).or_else(|| value_type(operand)),
                     |left, right| same_type(left, right) == Some(true),
                 )
             }) {

@@ -42,7 +42,6 @@ pending_modules = [
     "hgl_spec/spec/language/errors-and-diagnostics.md | examples.result_connections | ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     "hgl_spec/spec/language/errors-and-diagnostics.md | examples.result_whole_payload | ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     "hgl_spec/spec/language/expressions-and-bindings.md | examples.atomic_fields | EXPR-7: field types read from an atomic struct (#3865)",
-    "hgl_spec/spec/language/generics-and-operators.md | examples.generic_operator_or | GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.options | EXPR-7: `map` over a field read from an atomic struct (#3865)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.order_test | OPS-14: Core does not yet declare the fieldwise comparison required for Ring<i64> (hgl_core#957)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.pack_any_binds | GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",

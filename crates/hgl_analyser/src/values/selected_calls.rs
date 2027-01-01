@@ -1185,6 +1185,96 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// GEN-7b, condition 2: what a use comes to that the whole `requires` leaves
+    /// without a candidate, where each side of an `||` in it makes one known to
+    /// take the use, each in its own way. Each instance then selects its own
+    /// (GEN-7e). `admit` reads the candidates again, under one side at a time,
+    /// and says whether any is not told. The type is unknown where the sides
+    /// give more than one. `None` where a side does not prove the use.
+    pub(super) fn select_by_sides(
+        &mut self,
+        (operator, given): (OperatorRef, &[Given]),
+        (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
+        (form, at, name): (Form, Location, Location),
+        admit: &mut dyn FnMut(&mut Self) -> (Vec<Chosen<'a>>, bool),
+    ) -> Option<Type> {
+        if wanted.named_spread.is_some() {
+            return None;
+        }
+        let types: Vec<_> = given.iter().map(Given::ty).chain(wanted.place).collect();
+        let mut gives: Vec<Type> = Vec::new();
+        let proved = self.each_side(&types, &mut |typer| {
+            let reported = typer.results.diagnostics.len();
+            let cycles = typer.solver.cycles();
+            let (mut selected, untold) = admit(typer);
+            if typer.solver.cycles() > cycles {
+                return false;
+            }
+            let provisional = (selected.len() == 1).then(|| &mut selected[0]);
+            let settled = typer.select_per_instance(
+                operator,
+                given,
+                (wanted, requested, operator_generics),
+                (result_sets, operator_type_packs),
+                (form, at, name),
+                (untold, provisional),
+            );
+            let ty = match (settled, selected.as_slice()) {
+                (Settled::Deferred(ty), _) => ty,
+                (Settled::Provisional, [chosen])
+                    if !chosen.ambiguous_reads && !chosen.default_fails() =>
+                {
+                    chosen.result().cloned().unwrap_or(Type::Unknown)
+                }
+                _ => return false,
+            };
+            gives.push(ty);
+            typer.results.diagnostics.len() == reported
+        });
+        if !proved {
+            return None;
+        }
+        let agreed = gives
+            .first()
+            .filter(|first| gives.iter().all(|ty| ty == *first));
+        let gives = agreed.cloned().unwrap_or(Type::Unknown);
+        self.report_per_instance(name);
+        self.report_basis(name, Basis::Listed);
+        self.results.record_selection(Selecting {
+            at,
+            name,
+            operator,
+            operator_generics: operator_generics.to_vec(),
+            operator_type_packs: operator_type_packs.to_vec(),
+            said: wanted.said.map(<[_]>::to_vec),
+            form,
+            arguments: given.to_vec(),
+            place: wanted.place.cloned(),
+            result_sets: result_sets.to_vec(),
+            explicit_result: wanted.explicit_result,
+            lifted: wanted.lifted.clone(),
+            graph: self.modes.graph(),
+            scope: None,
+            result: Some(gives.clone()),
+            result_read: None,
+            tag_test: None,
+        });
+        Some(gives)
+    }
+
+    /// Whether `settled` leaves a use without a candidate that is known to take
+    /// it, `known` being whether the candidates read without the `requires`
+    /// have one: [`Self::select_by_sides`] may find one then.
+    pub(super) fn needs_sides(&self, settled: &Settled, known: bool) -> bool {
+        let open = match settled {
+            Settled::Rejected(_) => true,
+            Settled::Elsewhere => !known,
+            Settled::Deferred(_) | Settled::Provisional => false,
+        };
+        open && self.has_sides()
+    }
+
     /// GEN-7b, GEN-17: the request and the decision of `record` for one
     /// combination of the types its body admits, with the reflected members
     /// it was `selected` with, where [`crate::open_calls`] asks.

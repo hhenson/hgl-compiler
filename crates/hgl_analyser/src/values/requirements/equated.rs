@@ -479,6 +479,23 @@ impl Typer<'_> {
     /// `requires` says of them, before its body is.
     pub(in crate::values) fn bind_required(&mut self) {
         let bound = self.bindings();
+        self.state_bound(bound);
+    }
+
+    /// The same for the side of the `requires` that is being tried
+    /// ([`super::sides`]), within the loop passes that are being read.
+    pub(super) fn bind_side(&mut self) {
+        let mut bound = self.bindings();
+        for (at, given) in self.flow.bound() {
+            if !bound.iter().any(|(known, _)| known == at) {
+                bound.push((*at, given.clone()));
+            }
+        }
+        self.state_bound(bound);
+    }
+
+    /// States what follows where the parameters are `bound`.
+    fn state_bound(&mut self, bound: Vec<(Location, Argument)>) {
         let equated = self.equated(&bound);
         self.bind_generics(bound, equated);
         // Judged with what is bound in place.
@@ -563,7 +580,7 @@ impl Typer<'_> {
         for (at, argument) in bound {
             state(*at, argument);
         }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return equalities.follow();
         };
         // A membership binds nothing (GEN-3), and one that leaves a single
@@ -603,7 +620,7 @@ impl Typer<'_> {
     /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
     /// parameter on one side or both: `N == M`, `N == 2`.
     fn equal_values(&self) -> Vec<(Argument, Argument)> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
         let mut equalities = Equalities::new();

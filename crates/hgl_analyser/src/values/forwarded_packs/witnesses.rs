@@ -464,7 +464,7 @@ impl Typer<'_> {
             .filter_map(|at| own.iter().find(|own| own.at == *at))
             .map(|source| (source, self.given_pack(source.at)))
             .collect();
-        let condition = self.env.declaration.written_condition(program);
+        let condition = self.env.declaration.stated_condition(program);
         let nodes: Vec<_> = (condition.iter())
             .flat_map(|condition| condition.operations())
             .collect();

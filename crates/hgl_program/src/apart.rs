@@ -152,6 +152,8 @@ impl Program {
             witness_paths: _,
             // Emptied where the operator's use has been read.
             given_entries: _,
+            // Put back where the side has been judged.
+            requirement_side: _,
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
