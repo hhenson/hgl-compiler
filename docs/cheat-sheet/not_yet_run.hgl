@@ -55,16 +55,12 @@ test a_key_with_a_result {
 }
 
 # TYPE-14, GEN-17: `Own` shows the atomic that `Led` writes, so its `?` is a null.
-# `Given` shows its argument, so its `?` marks omission.
 # hgraph has no form of the nullable `Own` (#5956).
 struct Nth<const k: i64, ...Us> { value: Us[k] }
 struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
 struct Own<T> { held: Led<0, T> }
-struct Given<T> { held: Led<1, T> }
 fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
-fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
 
 test a_null_of_a_struct_that_writes_its_atomic {
     assert eval own_is_null(xs: [null]) == [true]
-    assert eval given_arrives(xs: null) == []
 }

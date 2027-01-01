@@ -1046,6 +1046,24 @@ pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argu
     placed_with(argument, map, &|ty| substitute_within(ty, map))
 }
 
+/// GEN-7, OPS-2: `value` with the types that `map` gives in place in each
+/// comparison it holds with the types of its operands: `[A] == [B]` of two `T`
+/// is one of two `list<str>` where `map` has `T = str`. The values stay as they
+/// are, for a reader that gives them itself and asks why one fails (ERR-9).
+pub(crate) fn operand_types_placed(
+    value: ConstantValue,
+    map: &[(Location, &Argument)],
+) -> ConstantValue {
+    if !crate::constant::awaits_instance(&value) {
+        return value;
+    }
+    let types = |descriptor: &ConstantValue| match descriptor {
+        ConstantValue::Type(ty) => ConstantValue::Type(Box::new(substitute_within(ty, map))),
+        other => other.clone(),
+    };
+    value.placed(&|_| None, &types, true)
+}
+
 /// GEN-8, GEN-10: use the caller's type projection for both type
 /// arguments and type descriptors passed as constants.
 pub(crate) fn placed_with(

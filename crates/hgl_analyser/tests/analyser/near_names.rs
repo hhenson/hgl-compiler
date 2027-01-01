@@ -495,16 +495,20 @@ fn a_type_fits_its_arguments() {
     );
 }
 
-/// GEN-8: `instantiate` takes a function or an operator, and no struct (#5930).
+/// GEN-8: `instantiate` takes a function or an operator, and no struct and
+/// no interface (#5930).
 #[test]
 fn an_instantiate_names_a_callable() {
     notes(
         "struct Portfolio<T> { entry: T }\n\
          const fn echoed<T>(x: T) -> T => x\n\
          instantiate Portfoloi<i64>\n\
-         instantiate ehcoed<i64>\n",
+         instantiate ehcoed<i64>\n\
+         subscribe quotes(symbol: str) -> i64\n\
+         instantiate qoutes<i64>\n",
         &[
             ("Portfoloi", None),
+            ("qoutes", None),
             (
                 "ehcoed",
                 Some("`echoed` is declared in this module, at line 3"),
@@ -514,20 +518,39 @@ fn an_instantiate_names_a_callable() {
 }
 
 /// GEN-2d: a struct whose generic parameters all have defaults may stand bare,
-/// and one with a parameter that has none may not (#5930).
+/// and one with a parameter that has none may not. GEN-2a: so may one whose only
+/// parameter is a pack that may hold none (#5930).
 #[test]
 fn a_bare_type_can_take_its_defaults() {
     notes(
         "struct Portfolio<const N: i64 = 1> { entry: i64 }\n\
          const fn first(x: Portfoloi) -> i64 => x.entry\n\
          struct Holding<const N: i64 = 1, const M: i64> { entry: i64 }\n\
-         const fn second(x: Holdnig) -> i64 => x.entry\n",
+         const fn second(x: Holdnig) -> i64 => x.entry\n\
+         struct Mixture<const N: i64 = 1, ...Ts> { entry: i64 }\n\
+         const fn third(x: Mixtrue) -> i64 => x.entry\n\
+         struct Columns<...Ts> { entry: i64 }\n\
+         const fn fourth(x: Colunms) -> i64 => x.entry\n\
+         struct Bounded<...Ts{0:2}> { entry: i64 }\n\
+         const fn fifth(x: Boudned) -> i64 => x.entry\n\
+         struct Required<...Ts{1:*}> { entry: i64 }\n\
+         const fn sixth(x: Reqiured) -> i64 => x.entry\n",
         &[
             (
                 "Portfoloi",
                 Some("`Portfolio` is declared in this module, at line 2"),
             ),
             ("Holdnig", None),
+            ("Mixtrue", None),
+            (
+                "Colunms",
+                Some("`Columns` is declared in this module, at line 8"),
+            ),
+            (
+                "Boudned",
+                Some("`Bounded` is declared in this module, at line 10"),
+            ),
+            ("Reqiured", None),
         ],
     );
 }
