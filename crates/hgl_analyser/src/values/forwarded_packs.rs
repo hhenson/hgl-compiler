@@ -916,7 +916,7 @@ impl crate::Program {
         signature: &crate::Signature,
         arguments: &[crate::hir::Argument],
     ) -> Vec<PackInput> {
-        let mut counts = vec![0; signature.parameters.len()];
+        let types = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
         let bindings: Vec<_> = signature
             .generics
             .iter()
@@ -941,18 +941,9 @@ impl crate::Program {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
-                let index = &mut counts[parameter];
-                let expected = super::unification::type_pack(declared, &signature.generics)
-                    .and_then(|generic| {
-                        callee
-                            .type_packs()
-                            .iter()
-                            .find(|pack| pack.parameter == generic)
-                    })
-                    .and_then(|pack| pack.types.get(*index))
+                let expected = types[position]
                     .cloned()
                     .unwrap_or_else(|| substitute_within(&declared.ty, &bindings));
-                *index += 1;
                 let unresolved = expected.any_part(
                     &|part| {
                         matches!(

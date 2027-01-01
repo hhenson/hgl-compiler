@@ -333,6 +333,11 @@ const fn give_on(f: const fn(i64) -> i64, x: i64) -> i64 => passed_on(apply_to, 
 operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>
 impl const fn labelled_rows(x: i64) -> list<tuple<i64, str>> => [(x, "lot")]
 
+# FN-8b. A name gives an argument to the callback's parameter of that name.
+const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
+operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
+impl const fn apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64 => f(...args)
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
@@ -559,6 +564,7 @@ test operators_and_packs {
     assert passed_on(apply_to, one_more, 2) == 3
     assert give_on(one_more, 2) == 3
     assert labelled_rows(3) == [(3, "lot")]
+    assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)

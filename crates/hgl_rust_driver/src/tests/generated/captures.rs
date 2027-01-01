@@ -165,7 +165,7 @@ fn of_list(a: i64) -> list<i64, 2> => capture(listed, a).value
 fn of_field(a: i64) -> i64 => capture(quote, a).value.y
 fn of_two(a: i64) -> Quote => capture(swapped, capture(quote, a).value).value
 fn both(q: Quote, failure: error) -> i64 {
-    when all_valid(q) {
+    when valid(q) && all_valid(q) {
         if modified(failure) { return -1 }
         return q.x * 100 + q.y
     }
