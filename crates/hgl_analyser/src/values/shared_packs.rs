@@ -17,7 +17,8 @@ use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 
@@ -2407,10 +2408,11 @@ pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,
 ) -> Vec<usize> {
+    let named = first_entries(keys.iter().map(key_name));
     let own: Vec<Option<usize>> = names
         .enumerate()
         .map(|(position, name)| match name {
-            Some(name) => keys.iter().position(|key| key_name(key) == Some(name)),
+            Some(name) => named.get(name).copied(),
             None => Some(position),
         })
         .collect();
@@ -2423,13 +2425,26 @@ pub(super) fn entries_by_name<'n>(
         .collect()
 }
 
+/// The entry of each key, the first where two are the same. It is made once for
+/// a pack, so that a wide pack is not searched again for each argument.
+fn first_entries<K: Eq + Hash>(keys: impl Iterator<Item = Option<K>>) -> HashMap<K, usize> {
+    let mut entries = HashMap::new();
+    for (entry, key) in keys.enumerate() {
+        if let Some(key) = key {
+            entries.entry(key).or_insert(entry);
+        }
+    }
+    entries
+}
+
 /// FN-8b: as [`entries_by_name`], for arguments that a call has bound, each
 /// with its key. An operator call gives them the keys of the pack's entries:
 /// where all are such keys, each key is that of its entry, a position too.
 fn entries_by_key(keys: &[PackKey], given: &[Option<&PackKey>]) -> Vec<usize> {
+    let entries = first_entries(keys.iter().map(Some));
     let exact: Option<Vec<usize>> = given
         .iter()
-        .map(|key| keys.iter().position(|entry| Some(entry) == *key))
+        .map(|key| entries.get((*key)?).copied())
         .collect();
     exact.unwrap_or_else(|| {
         let names = given.iter().map(|key| key.and_then(key_name));

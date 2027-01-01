@@ -1,6 +1,9 @@
 //! What reaches a connection: a [`Flow`], and by child a [`Shape`].
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+
+use hgl_diagnostics::Location;
 
 use super::{CallId, Id, PASSES};
 use crate::work::{Work, note_all};
@@ -14,10 +17,56 @@ pub enum Source {
     Input(Id),
     /// What a call of a service gives (SVC-22).
     Given(CallId),
-    /// The temporal child being composed, one vertex under
-    /// [`Children::Whole`](super::Children::Whole). What the child reads
-    /// takes its place once that is known, so no finished flow holds it.
+    /// The outermost temporal child being composed, which is one node
+    /// (SVC-39 item 6). What the child reads takes its place once that is
+    /// known, so no finished flow holds it.
     Child,
+}
+
+/// What makes a temporal child, as a report names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Construct {
+    /// A `return` in a branch: what follows the selection is a child too
+    /// (CTRL-5, TIME-2).
+    Return,
+    /// An `if` over a connection.
+    If,
+    /// A `switch` over a connection.
+    Switch,
+    /// A `map` of a function.
+    Map,
+    /// A `reduce` with one.
+    Reduce,
+    /// A `capture` (ERR-7).
+    Capture,
+    /// A call of a `dispatch` that selects while the graph runs (GEN-39e).
+    Dispatch,
+    /// A function given to one that HGL has no graph of.
+    Given,
+}
+
+/// A temporal child: what makes it, and where that is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Child {
+    /// What makes it.
+    pub construct: Construct,
+    /// Where that is written.
+    pub at: Location,
+}
+
+/// One order for the children that join the same two connections, so that a
+/// report names the same one each time.
+impl Ord for Child {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let key = |child: &Child| (child.construct, child.at.file, child.at.span);
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for Child {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Whether a path is there in each graph the body can build. A condition
@@ -96,6 +145,10 @@ impl Join {
                     a.and_then(|reach| reach.step),
                     b.and_then(|reach| reach.step),
                 ),
+                through: match (a, b) {
+                    (Some(a), Some(b)) => a.through_with(b, self),
+                    (a, b) => a.or(b)?.through,
+                },
             })
         }))
     }
@@ -143,9 +196,28 @@ struct Reach {
     /// With a call of a service as a step, from its argument to its
     /// result (SVC-23 item 1).
     dependence: Certainty,
-    /// A step for cycle detection (SVC-39 item 2). Neither a service
-    /// call nor a channel send wired beside a child adds one through it.
+    /// A step for cycle detection (SVC-39 item 2). A service call adds
+    /// none through it.
     step: Option<Certainty>,
+    /// The child that makes the step, where no path of connections does
+    /// without it (SVC-39 item 6).
+    through: Option<Child>,
+}
+
+impl Reach {
+    /// The child that makes the step where this and `other` become one by
+    /// `join`. `None` is before any child, as a path that needs none is told
+    /// before one that does.
+    fn through_with(self, other: Reach, join: Join) -> Option<Child> {
+        match (self.step, other.step) {
+            (Some(_), None) => self.through,
+            (None, Some(_)) => other.through,
+            // Both are there, and the step is as certain as the surer one.
+            (a, b) if join == Join::Both && a > b => self.through,
+            (a, b) if join == Join::Both && a < b => other.through,
+            _ => self.through.min(other.through),
+        }
+    }
 }
 
 /// The sources that reach a connection.
@@ -160,8 +232,24 @@ impl Flow {
             Reach {
                 dependence: Certainty::Certain,
                 step: Some(Certainty::Certain),
+                through: None,
             },
         )]))
+    }
+
+    /// What reaches all that `child` gives and sends, until what it reads is
+    /// known ([`Flow::close`]).
+    pub(super) fn inside(child: Child) -> Flow {
+        let mut flow = Flow::of(Source::Child);
+        flow.name_child(child);
+        flow
+    }
+
+    /// Names the open child `child`, where it reaches this.
+    pub(super) fn name_child(&mut self, child: Child) {
+        if let Some(reach) = self.0.get_mut(&Source::Child) {
+            reach.through = Some(child);
+        }
     }
 
     /// Whether the connection depends on `source` (SVC-23 item 1): a call
@@ -177,6 +265,12 @@ impl Flow {
     /// what it gives is a source.
     pub fn step(&self, source: Source) -> Option<Certainty> {
         self.0.get(&source).and_then(|reach| reach.step)
+    }
+
+    /// The temporal child that makes [`Flow::step`] of `source`, where no
+    /// path does without it (SVC-39 item 6).
+    pub fn through(&self, source: Source) -> Option<Child> {
+        self.0.get(&source).and_then(|reach| reach.through)
     }
 
     /// The sources, in one order.
@@ -195,6 +289,7 @@ impl Flow {
         note_all(Work::AddedSource, other.0.len());
         for (&source, &reach) in &other.0 {
             let known = self.0.entry(source).or_insert(reach);
+            known.through = known.through_with(reach, Join::Both);
             known.dependence = known.dependence.max(reach.dependence);
             known.step = known.step.max(reach.step);
         }
@@ -210,11 +305,11 @@ impl Flow {
         Join::Choice.flow(self, Flow::default())
     }
 
-    /// A timing dependence without a step for cycle detection (SVC-23,
-    /// SVC-40 item 6).
+    /// A timing dependence without a step for cycle detection (SVC-23).
     pub(super) fn dependence_only(mut self) -> Flow {
         for reach in self.0.values_mut() {
             reach.step = None;
+            reach.through = None;
         }
         self
     }
@@ -233,7 +328,12 @@ impl Flow {
         let read = read.map(|(source, reach)| {
             let step = child.step.zip(reach.step).map(|(a, b)| a.min(b));
             let dependence = child.dependence.min(reach.dependence);
-            (source, Reach { dependence, step })
+            let reach = Reach {
+                dependence,
+                step,
+                through: step.and(child.through),
+            };
+            (source, reach)
         });
         let read = Flow(read.collect());
         self.with(&read)
