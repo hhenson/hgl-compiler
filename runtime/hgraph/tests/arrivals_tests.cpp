@@ -339,7 +339,7 @@ TEST_CASE("CSVC-11, TYPE-9: a partial offer to an absent nullable is valid, and 
         update.updated.emplace(1, partial);
         D removal;
         removal.removed.insert(1);
-        // The update also grows the list, which the removal leaves as it is (TYPE-16h).
+        // The update also grows the list, which the removal leaves as it is (TYPE-16e).
         const auto changes = conflated<Row>({update, removal});
         CHECK(changes == std::vector<D>{update, removal});
         check_batch<Row>(initial, {update, removal}, changes, "[(5 6) (_ _)]");
