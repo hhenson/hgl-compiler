@@ -680,8 +680,9 @@ impl Monomorphised {
         for (from, report) in comparisons {
             match from {
                 Some(index) => rejected.push((index, vec![report])),
-                None if diagnostics.as_slice().contains(&report) => {}
-                None => diagnostics.emit(report),
+                None => {
+                    diagnostics.emit(report);
+                }
             }
         }
         if rejected.is_empty() {
@@ -715,9 +716,7 @@ impl Monomorphised {
                             here.with_related(at, message)
                         };
                     }
-                    if !diagnostics.as_slice().contains(&here) {
-                        diagnostics.emit(here);
-                    }
+                    diagnostics.emit(here);
                 }
             }
         }

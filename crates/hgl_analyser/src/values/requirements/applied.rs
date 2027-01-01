@@ -172,6 +172,7 @@ pub(super) fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>)
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => {}
+        | Type::Unknown
+        | Type::Hole => {}
     }
 }

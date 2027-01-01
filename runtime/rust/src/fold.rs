@@ -700,6 +700,7 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
             }
             Job::Mesh(..) => unreachable!("a step of a `reduce` asks no mesh"),
+            Job::Beyond(..) => {}
             Job::Describe(node) => *node = Some(self.desc),
         }
         Flow::Idle

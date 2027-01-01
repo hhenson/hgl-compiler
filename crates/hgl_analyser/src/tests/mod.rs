@@ -12,8 +12,7 @@ use test_inputs::{built, parsed};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location, Severity};
-use hgl_lexer::lex;
-use hgl_parser::{Entry, HasSpan, Limits, parse};
+use hgl_parser::{Entry, HasSpan, Limits, parse_file};
 use hgl_source::{SourceMap, Span};
 
 use crate::body::origin::WrittenForm;
@@ -36,11 +35,9 @@ fn test_inputs(
     files
         .iter()
         .map(|&file| {
-            let tokens = lex(sources, file, diagnostics);
-            let tree = parse(
+            let tree = parse_file(
                 sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::default(),
                 diagnostics,
@@ -511,11 +508,70 @@ fn types_and_calls_read_only_the_published_term_bindings() {
         module.written.clear();
         module.call_arguments.clear();
     }
-    let _ = crate::read::read(&mut program, &mut diagnostics);
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let reread = program.module("z").expect("the consumer");
     assert_eq!(reread.written, written);
     assert_eq!(reread.call_arguments, calls);
+}
+
+/// GEN-13, TYPE-7: the index numbers every enum and settles every kind
+/// before the types of any declaration are read. `Outer` stands in the
+/// module read first, and only `Inner` of the later one says what `N` is.
+#[test]
+fn every_declaration_is_indexed_before_one_is_complete() {
+    use crate::types::{Detail, GenericKind};
+
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "use b as lib\n",
+                "export struct Outer<N> { inner: lib::Inner<N> }\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "b.hgl",
+            concat!(
+                "module b\n",
+                "export struct Inner<N> { items: list<f64, N> }\n",
+                "export enum Side { buy, sell }\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for module in &mut program.modules {
+        module.details.clear();
+        module.written.clear();
+    }
+
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    for module in &program.modules {
+        assert!(module.written.is_empty(), "{:?}", module.written);
+    }
+    let details = |path: &str| &program.module(path).expect("a module").details[..];
+    assert!(matches!(details("a"), [Detail::Plain]));
+    let [Detail::Plain, Detail::Enum(side)] = details("b") else {
+        panic!("only the enum has its detail: {:?}", details("b"));
+    };
+    let numbers: Vec<_> = side.members.iter().map(|member| member.value).collect();
+    assert_eq!(numbers, [Some(0), Some(1)]);
+
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let outer = program.module("a").expect("the first module");
+    assert!(!outer.written.is_empty());
+    let [Detail::Struct(read)] = &outer.details[..] else {
+        panic!("a struct: {:?}", outer.details);
+    };
+    assert!(matches!(read.generics[0].kind, GenericKind::Value(_)));
 }
 
 /// Builds and analyses an operator whose callable parameter is
@@ -992,6 +1048,8 @@ fn readings_do_not_multiply_with_nesting() {
     for (text, level, innermost, rejected) in [
         (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
         (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        // EXPR-33: a key that is a connection makes each level a call.
+        (nesting::LATE_VALUE, "{k: HELD}", "late", None),
         (mapped, map, "d", None),
         (closed, "wrap([HELD])", "1", None),
         // A name that is not defined, and a value that `map` cannot split (MAP-3).
@@ -1252,7 +1310,7 @@ fn cold_sizes_in_compound_place_checked_once() {
 // EXPR-7: cross-file and discarded lambda fixtures need the parser.
 mod dependent_indices {
     use hgl_diagnostics::Diagnostics;
-    use hgl_parser::{Entry, HasSpan, Limits, parse};
+    use hgl_parser::{Entry, HasSpan, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use crate::values::has_dependent_index;
@@ -1266,11 +1324,9 @@ mod dependent_indices {
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
         let file = sources.add("m.hgl", source).unwrap();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,
@@ -1486,11 +1542,9 @@ mod dependent_indices {
             .into_iter()
             .map(|(name, text)| {
                 let file = sources.add(name, text).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
+                let tree = parse_file(
                     &sources,
                     file,
-                    &tokens,
                     Entry::SourceFile,
                     Limits::default(),
                     &mut diagnostics,
@@ -1559,11 +1613,9 @@ pub(crate) fn check_with_phase_count(body: &str) -> (Diagnostics, usize, usize) 
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let file = sources.add("m.hgl", &source).unwrap();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
@@ -1629,15 +1681,7 @@ fn read_files_with_core<R: Send + 'static>(
             let given = files.iter().map(|(name, text)| (&**name, &**text));
             for (name, text) in crate::CORE_FILES.into_iter().chain(given) {
                 let file = sources.add(name, text).unwrap();
-                let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-                let tree = parse(
-                    &sources,
-                    file,
-                    &tokens,
-                    Entry::SourceFile,
-                    limits,
-                    &mut diagnostics,
-                );
+                let tree = parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
                 trees.push((file, tree));
             }
             let parsed: Vec<_> = trees
@@ -1662,11 +1706,9 @@ pub(crate) fn analyse_callback(source: &str) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let file = sources.add("callback.hgl", source).unwrap();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
