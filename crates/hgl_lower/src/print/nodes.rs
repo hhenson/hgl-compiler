@@ -1,19 +1,21 @@
 //! Stable text of written nodes and value functions and their code, after
 //! the graph dump (#3002, #3296, #3782).
 
+use std::cell::RefCell;
 use std::fmt::Write;
 
 use hgl_diagnostics::Location;
 
-use super::{Printer, Typed, at};
+use super::{Forms, Printer, Typed, UNPLANNED, at};
 use crate::Lowered;
 use crate::code::{
-    Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source,
+    Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source, Statement,
     StatementKind, Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
 
-/// Print each node, optionally restricted to one module. Only non-default
+/// Print each node, optionally restricted to one module, after a count of the
+/// typed statements and values in them, and of those with a plan. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
     super::by_view(lowered, only, |view, module| {
@@ -40,19 +42,102 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
         .iter()
         .filter(|node| only.is_none_or(|module| module == node.of.declaration.0))
         .collect();
-    let mut out = format!("=== nodes {}\n", nodes.len());
-    let printer = Printer::new(lowered.program).with_instances(&lowered.instances);
-    for node in nodes {
+    let typed = Typed::default();
+    let printer = || Printer::new(lowered.program).with_instances(&lowered.instances);
+    let counting = printer().counting(&typed);
+    let mut body = String::new();
+    for node in &nodes {
         let instance = node.of.instance.as_deref();
         let place = (node.of.declaration, node.at);
-        out.push_str(&owner(lowered, "node", place, instance, node.of.reads));
-        printer.node(&mut out, node, code, values);
+        body.push_str(&owner(lowered, "node", place, instance, node.of.reads));
+        if code && values {
+            counting.node(&mut body, node, true, true);
+        } else {
+            // A projection leaves code out. The heading counts all of it.
+            printer().node(&mut body, node, code, values);
+            counting.node(&mut String::new(), node, true, true);
+        }
     }
-    out
+    format!("=== nodes {} {}\n{body}", nodes.len(), typed.heading())
+}
+
+/// The typed statements and values in the nodes and value functions of a module, a line
+/// for each plan that stands beside some (#5559).
+#[cfg(test)]
+pub(crate) fn typed_forms(lowered: &Lowered, module: usize) -> Vec<(String, usize)> {
+    let typed = Typed::default();
+    let printer = Printer::new(lowered.program).counting(&typed);
+    let printer = printer.with_instances(&lowered.instances);
+    let mut text = String::new();
+    for node in lowered.nodes.iter() {
+        if node.of.declaration.0 == module {
+            printer.node(&mut text, node, true, true);
+        }
+    }
+    for function in lowered.functions.iter() {
+        if function.of.declaration.0 == module {
+            printer.function(&mut text, function);
+        }
+    }
+    let of = |what: &str, forms: &RefCell<Forms>| -> Vec<_> {
+        let forms = forms.borrow();
+        let each = forms.iter();
+        each.map(|(name, count)| (format!("{what} {name}"), *count))
+            .collect()
+    };
+    let mut found = of("statement", &typed.statements);
+    found.extend(of("value", &typed.values));
+    found
+}
+
+/// Counts one more of the form `name`.
+fn count(forms: &RefCell<Forms>, name: String) {
+    *forms.borrow_mut().entry(name).or_default() += 1;
+}
+
+/// The name of the plan beside a typed statement.
+fn statement_form(statement: &Statement) -> &'static str {
+    match statement.action() {
+        StatementKind::Let { .. } => "let",
+        StatementKind::Var { .. } => "var",
+        StatementKind::Set { .. } => "set",
+        StatementKind::SetPart { .. } => "set part",
+        StatementKind::Do { .. } => "do",
+        StatementKind::Append { .. } => "append",
+        StatementKind::While { .. } => "while",
+        StatementKind::For { .. } => "for",
+        StatementKind::Switch { .. } => "switch",
+        StatementKind::If(_) => "if",
+        StatementKind::Publish { .. } => "publish",
+        StatementKind::Leave => "leave",
+        StatementKind::Give(_) => "give",
+        StatementKind::Typed(_) => UNPLANNED,
+    }
+}
+
+/// The names of the plans beside a typed value.
+fn value_form(value: &Value) -> String {
+    let plans = [
+        ("wake", value.waking().is_some()),
+        ("outcome", value.result_op().is_some()),
+        ("compare", value.compare().is_some()),
+        ("make", value.make().is_some()),
+        ("collection", value.collection().is_some()),
+        ("member", value.member().is_some()),
+        ("part", value.part().is_some()),
+    ];
+    let held = plans.iter().filter(|(_, held)| *held);
+    let names: Vec<_> = held.map(|(name, _)| *name).collect();
+    if names.is_empty() {
+        UNPLANNED.to_owned()
+    } else {
+        names.join(" and ")
+    }
 }
 
 /// Print each value function, optionally restricted to one module, after a
-/// count of the typed statements and values that remain in them (#3782).
+/// count of the typed statements and values that remain in them, and of those with a
+/// plan (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
     super::by_view(lowered, only, function_dump)
 }
@@ -75,10 +160,9 @@ fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
         printer.function(&mut body, function);
     }
     format!(
-        "=== functions {} typed statements {} values {}\n{body}",
+        "=== functions {} {}\n{body}",
         functions.len(),
-        typed.statements.get(),
-        typed.values.get()
+        typed.heading()
     )
 }
 
@@ -361,7 +445,7 @@ impl Printer<'_> {
             match &statement.kind {
                 StatementKind::Typed(_) => {
                     if let Some(typed) = self.typed {
-                        typed.statements.update(|count| count + 1);
+                        count(&typed.statements, statement_form(statement).to_owned());
                     }
                     out.push_str("typed\n");
                 }
@@ -563,7 +647,7 @@ impl Printer<'_> {
             }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
-                    typed.values.update(|count| count + 1);
+                    count(&typed.values, value_form(value));
                 }
                 out.push_str("typed\n");
             }

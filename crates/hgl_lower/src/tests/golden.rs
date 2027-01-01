@@ -7,20 +7,21 @@
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
 //! The code fixture adds the guards and executable blocks (#3296), and those of
 //! values and calls the lowered values (#3556, #3713). The function fixture
-//! adds the value functions, with a count of what they keep typed (#3782). Lowering's
-//! checker runs on each of them ([`crate::check`]).
+//! adds the value functions. Nodes and functions are headed by a count of what they keep
+//! typed (#3782), and `typed_forms` holds the sums by plan (#5559). Lowering's
+//! checker runs on each fixture ([`crate::check`]).
 //!
 //! Renew them with
 //!
 //! ```text
-//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements the_plan_of_
+//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements golden_of_typed_forms the_plan_of_
 //! ```
 //!
 //! and read the diff: each changed line is a change to what lowering
 //! gives a target. Core declaration references in debug payloads use names
 //! and callable heads so a new core declaration does not renumber them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified};
@@ -168,6 +169,33 @@ fn golden_of_each_fixture() {
         "first difference in each changed golden:\n{}",
         differ.join("\n")
     );
+}
+
+/// How many statements and values the nodes and value functions of all the fixtures keep
+/// typed, by the plan beside each (#5559). A form that gets a kind of its own leaves the
+/// table, and a count that grows is a new second reading of the program.
+#[test]
+fn golden_of_typed_forms() {
+    let mut forms = BTreeMap::<String, usize>::new();
+    for (path, text, _) in FIXTURES {
+        let program = program(&[(path, text)]);
+        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let module = program.module_index("m").expect("a fixture of module m");
+        for (form, count) in print::typed_forms(&lowered, module) {
+            *forms.entry(form).or_default() += count;
+        }
+    }
+    let mut printed = String::new();
+    for (form, count) in &forms {
+        writeln!(printed, "{form}: {count}").expect("writing to a String");
+    }
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/tests/goldens");
+    let file = goldens.join("typed_forms.lowered");
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        std::fs::write(&file, &printed).expect("a golden written");
+    }
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(kept == printed, "expected:\n{kept}\nactual:\n{printed}");
 }
 
 /// Printing a fixture twice gives the same text: nothing printed is an

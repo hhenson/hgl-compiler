@@ -49,8 +49,8 @@
 //!
 //! Nothing printed is an address or the order of a hash table.
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
@@ -80,7 +80,7 @@ mod tests;
 
 pub use nodes::{functions, nodes};
 #[cfg(test)]
-pub(crate) use nodes::{node_actions, node_headers};
+pub(crate) use nodes::{node_actions, node_headers, typed_forms};
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -282,12 +282,37 @@ fn graph_dump(lowered: &Lowered, only: Option<usize>) -> String {
     out
 }
 
-/// How many statements and values of value code were printed as `typed`:
-/// lowering has not moved them (#3782).
+/// The statements and values of value code that were printed as `typed`: lowering
+/// has not moved them (#3782). Each is counted by the plan beside it, and a value with
+/// two plans by both names. One inside a typed one is not printed, and not counted.
 #[derive(Default)]
 struct Typed {
-    statements: Cell<usize>,
-    values: Cell<usize>,
+    statements: RefCell<Forms>,
+    values: RefCell<Forms>,
+}
+
+/// How many there are with each plan, by the name of that. [`UNPLANNED`] has none.
+type Forms = BTreeMap<String, usize>;
+
+/// The name for what only the typed tree says.
+const UNPLANNED: &str = "none";
+
+impl Typed {
+    /// The end of a heading: all of them, and then those of two readings, the typed
+    /// tree and a plan (#5559).
+    fn heading(&self) -> String {
+        let all = |forms: &RefCell<Forms>| forms.borrow().values().sum::<usize>();
+        let planned = |forms: &RefCell<Forms>| {
+            all(forms) - forms.borrow().get(UNPLANNED).copied().unwrap_or(0)
+        };
+        format!(
+            "typed statements {} values {} planned statements {} values {}",
+            all(&self.statements),
+            all(&self.values),
+            planned(&self.statements),
+            planned(&self.values)
+        )
+    }
 }
 
 /// Prints lowering's per-place values: runs, steps, graphs and their

@@ -13,10 +13,11 @@ use hgl_lower::code::{
     ValueKind,
 };
 use hgl_lower::nodes::Role;
+use hgl_lower::reasons::Reason;
 
 use crate::collections::PATH;
 use crate::composites::{ERROR, OUTCOME, failure_type, together};
-use crate::graphs::{MEMBER, STR};
+use crate::graphs::{MEMBER, STR, refused};
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -26,6 +27,15 @@ use super::{Writer, indent};
 
 /// The result type of a native that gives two numbers, which Rust has as a pair.
 const PAIR: &str = "tuple<i64, i64>";
+
+/// A value that lowering gives as the typed tree alone.
+const TYPED_VALUE: Reason = Reason {
+    name: "TYPED_VALUE",
+    text: "a `Typed` expression",
+    rule: None,
+    issue: None,
+    untracked: Some("it stands for every value that lowering has not moved"),
+};
 
 /// Why [`Writer::selected`] gives no call.
 pub(super) enum Uncalled {
@@ -121,7 +131,26 @@ impl<'a> Writer<'a> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            // What a value does is asked first, whatever its kind: lowering can then
+            // move it from beside the typed tree to a kind of its own.
             _ if let Some(made) = self.of_run(value, depth) => made,
+            _ if let Some(op) = value.result_op() => self.result_op(op, value, depth),
+            _ if self.updates(value) => self.updated_part(),
+            _ if let Some(of) = value.part()
+                && (value.member().is_none() || self.through_engine(of)) =>
+            {
+                self.part(of, value, composite, depth)
+            }
+            _ if let Some(of) = value.collection() => self.collection(of, value, depth),
+            _ if let Some(of) = value.member() => self.member(of, value, depth),
+            _ if let Some(of) = value.compare() => self.compare(of, value, depth),
+            _ if let Some(make) = value.make() => {
+                if composite {
+                    self.make(make, value, depth)
+                } else {
+                    self.make_value(make, value, depth)
+                }
+            }
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
@@ -233,9 +262,6 @@ impl<'a> Writer<'a> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Format(Ok(plan)) => self.format(plan, at, depth),
-            K::Typed(_) if let Some(op) = value.result_op.as_ref() => {
-                self.result_op(op, value, depth)
-            }
             K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 self.take_result(*taken, of, at, depth)
             }
@@ -247,31 +273,13 @@ impl<'a> Writer<'a> {
                 };
                 format!("({}).or_null(){flat}", self.value(of, depth))
             }
-            K::Typed(_) | K::Element(_)
-                if self.updated.as_ref().is_some_and(|part| part.at == at) =>
-            {
-                self.updated_part()
-            }
             K::Element(of) => self.element(of, value, depth),
-            K::Typed(_)
-                if let Some(of) = &value.part
-                    && (value.member.is_none() || self.through_engine(of)) =>
-            {
-                self.part(of, value, composite, depth)
-            }
-            K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.member => self.member(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.compare => self.compare(of, value, depth),
-            K::Typed(_) if let Some(make) = &value.make => {
-                if composite {
-                    self.make(make, value, depth)
-                } else {
-                    self.make_value(make, value, depth)
-                }
-            }
             K::Format(Err(_)) => self.missing(at, "a formatter with `Call.text`"),
-            K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
+            _ => {
+                self.keep_report(refused(at, &TYPED_VALUE, None));
+                String::new()
+            }
         };
         let (Some(expected), Some(given)) = (expected, intrinsic) else {
             return rust;

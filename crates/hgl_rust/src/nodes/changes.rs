@@ -68,7 +68,7 @@ impl Writer<'_> {
         let (place, given) = (&call.arguments[first], &call.arguments[second]);
         // FN-15. Lowering keeps a mutable argument as a typed place, with the way to it
         // where it is inside a local.
-        let (local, path): (_, &[Step]) = match place.value.part.as_deref() {
+        let (local, path): (_, &[Step]) = match place.value.part() {
             Some(inside) => (Some(inside.root), &inside.path),
             None => {
                 let whole = place.value.expression().and_then(|expr| expr.named_local());
@@ -158,7 +158,7 @@ impl Writer<'_> {
         // The change of an entry can have no form of its own. The keys that left are
         // those of any dictionary.
         let keys = property == Changes::Removed
-            && matches!(of.collection.as_deref(), Some(Collection::Received(input))
+            && matches!(of.collection(), Some(Collection::Received(input))
                 if self.entries_of(*input).is_some());
         if !keys && !matches!(repr, Some(Repr::Delta(_) | Repr::Moves(_))) {
             let what = format!("the property `{name}` of a change of the type `{}`", of.ty);
@@ -170,7 +170,7 @@ impl Writer<'_> {
     /// The Rust place of `value`, where that is a property of a change in a local. Whoever
     /// only looks at it copies nothing.
     pub(super) fn property_place(&self, value: &Value) -> Option<String> {
-        let of = value.member.as_deref()?;
+        let of = value.member()?;
         let Step::Property(property) = of.step else {
             return None;
         };
@@ -235,6 +235,16 @@ impl Writer<'_> {
         }
         let _ = write!(text, "{tab}{write}\n{outer}}}\n");
         text
+    }
+
+    /// EXPR-18. Whether `value` is the read of the part that a compound assignment
+    /// updates. A conversion of that read can have its place, and is not it.
+    pub(super) fn updates(&self, value: &Value) -> bool {
+        let here = |part: &Updated| part.at == value.at;
+        self.updated.as_ref().is_some_and(here)
+            && (value.part().is_some()
+                || value.member().is_some()
+                || matches!(value.kind, ValueKind::Typed(_) | ValueKind::Element(_)))
     }
 
     /// EXPR-18. The read of the part that a compound assignment updates.

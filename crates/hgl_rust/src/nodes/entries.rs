@@ -215,7 +215,7 @@ impl Writer<'_> {
             if self.shape(of).as_ref() != Some(shape) {
                 return self.unheld_entry(value);
             }
-            return match &value.make {
+            return match value.make() {
                 Some(make) => self.make_change(make, shape, depth),
                 // The change of an entry that a local holds.
                 None if self.repr(&value.ty) == Some(Repr::Moved(shape.clone())) => {
@@ -382,7 +382,7 @@ impl Writer<'_> {
         for (property, from) in properties {
             let (nth, name, ty, from) = match property {
                 Changes::Given => {
-                    let Some(Collection::Dict(updated)) = from.collection.as_deref() else {
+                    let Some(Collection::Dict(updated)) = from.collection() else {
                         return self.unheld_entry(from);
                     };
                     let updated = updated.iter().map(|(key, change)| {
