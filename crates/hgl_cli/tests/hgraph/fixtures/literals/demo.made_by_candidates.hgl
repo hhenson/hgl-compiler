@@ -55,7 +55,7 @@ test a_pair_of_cores_candidate_is_widened {
 operator pick<T>(x: T) -> i64
 impl fn pick(const x: i64) -> i64 { yield 0s: x }
 impl const fn pick(x: str) -> i64 => 3
-fn picked<T>(const x: T) -> set<i64> requires pick(x) -> i64 => {pick(x), 2}
+fn picked<T>(const x: T) -> set<i64> requires pick(T) -> i64 => {pick(x), 2}
 fn picked_source() -> set<i64> => picked(5)
 fn picked_value() -> set<i64> => picked("a")
 

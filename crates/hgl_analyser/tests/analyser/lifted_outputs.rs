@@ -473,11 +473,12 @@ fn an_instance_takes_the_value_of_its_candidates_connection() {
 /// written later makes the dictionary a call too.
 #[test]
 fn a_connected_literal_takes_what_lifting_passes() {
+    let mut rejected = Vec::new();
     for caller in [
         "fn members(p: atomic<Order>) -> set<Order> => {p,}",
         "fn mixed(p: atomic<Order>, q: Order) -> set<Order> { let s = {p, q}\n    return s }",
-        "fn keys(p: atomic<Order>, v: f64) -> dict<Order, f64> => {p: v}",
-        "fn values(k: str, p: atomic<Order>) -> dict<str, Order> { let d = {k: p}\n    return d }",
+        "fn by_order(p: atomic<Order>, v: f64) -> dict<Order, f64> => {p: v}",
+        "fn by_name(k: str, p: atomic<Order>) -> dict<str, Order> { let d = {k: p}\n    return d }",
         "fn window(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {k: w}",
         "fn called(k: str, p: f64) -> dict<str, list<f64>> => {k: recent(p)}",
         "fn later(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {\"a\": w, k: [1]}",
@@ -485,8 +486,11 @@ fn a_connected_literal_takes_what_lifting_passes() {
         "fn generic<T>(p: atomic<T>, q: atomic<T>) -> set<T> => {p, q}\nfn use_it(p: atomic<Order>) -> set<Order> => generic(p, p)",
     ] {
         let checked = module(caller);
-        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+        if !checked.summary().is_empty() {
+            rejected.push(format!("{caller}\n{}", checked.report));
+        }
     }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
     // EXPR-9: with constant keys each value is wired as the connection it is.
     let wired = module("fn wired(p: atomic<Order>) -> dict<str, Order> => {\"a\": p}");
     assert!(
@@ -505,7 +509,7 @@ fn a_connected_literal_takes_what_lifting_passes() {
 fn a_lifted_key_holds_its_float() {
     for literal in ["{q,}", "{w,}", "{q: 1}", "{w: 1}"] {
         let checked = module(&format!(
-            "struct Quote {{ bid: f64 }}\nfn unstable(q: atomic<Quote>, w: rolling_window<f64, 2>) -> i64 {{\n    let held = {literal}\n    return 1\n}}"
+            "struct Quote {{ bid: f64 }}\nfn unstable(q: atomic<Quote>, w: rolling_window<f64, 2>) -> i64 {{\n    let taken = {literal}\n    return 1\n}}"
         ));
         let judged = checked.judged();
         assert!(
@@ -554,7 +558,7 @@ fn an_instance_selects_the_candidate_of_its_literal() {
         &format!(
             "{CANDIDATES}{}",
             concat!(
-                "fn source<T>(const x: T) -> set<i64> requires chosen(x) -> i64 => {chosen(x), 2}\n",
+                "fn source<T>(const x: T) -> set<i64> requires chosen(T) -> i64 => {chosen(x), 2}\n",
                 "fn keyed<K, V>(key: K, const held: V) -> dict<K, V> => {key: held}\n",
                 "fn connected() -> set<i64> => source(5)\n",
                 "fn numbers(key: i64) -> dict<i64, i64> => keyed(key, 4)\n",
@@ -577,7 +581,7 @@ fn an_instance_selects_the_candidate_of_its_literal() {
     let value = check(&[(
         "m.hgl",
         &format!(
-            "{CANDIDATES}fn source<T>(const x: T) -> set<i64> requires chosen(x) -> i64 => {{chosen(x), 2}}\nfn ordinary() -> set<i64> => source(\"a\")\n"
+            "{CANDIDATES}fn source<T>(const x: T) -> set<i64> requires chosen(T) -> i64 => {{chosen(x), 2}}\nfn ordinary() -> set<i64> => source(\"a\")\n"
         ),
     )]);
     assert!(value.summary().is_empty(), "{}", value.report);
