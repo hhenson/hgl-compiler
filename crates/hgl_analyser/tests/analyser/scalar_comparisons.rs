@@ -297,6 +297,60 @@ fn a_comparison_on_the_left_skips_a_failing_operand() {
     }
 }
 
+/// EXPR-6, GEN-7l: where an instance supplies an operand of the comparison, the
+/// instance decides whether the operand that fails is evaluated.
+#[test]
+fn an_instance_decides_whether_a_failing_operand_is_skipped() {
+    let both = "(N < 2) && (1 // 0 == 0)";
+    let either = "(N < 2) || (1 // 0 == 0)";
+    let body = |written: &str| {
+        format!(
+            "const fn told<const B: bool>() -> bool => B
+const fn body<const N: i64>() -> bool => told<({written})>()
+const fn calls() -> bool => body<1>()
+"
+        )
+    };
+    // `1 < 2` holds by core's order, and does not by the declared candidate.
+    for (declared, skipped, value, reached) in
+        [("", either, true, both), (GREATER, both, false, either)]
+    {
+        let typed = format!(
+            "const fn typed<const N: i64>(x: Truth<({skipped})>) -> i64 => 1
+const fn calls(x: Truth<{value}>) -> i64 => typed<1>(x)
+"
+        );
+        for text in [typed, body(skipped)] {
+            let checked = case(&format!("{declared}{text}"));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{declared}{text}{}",
+                checked.report
+            );
+        }
+        let checked = case(&format!("{declared}{}", body(reached)));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/constant.failure"],
+            "{declared}{reached}{}",
+            checked.report
+        );
+    }
+    // A written type whose operand fails is the type of no argument.
+    for value in [true, false] {
+        let checked = case(&format!(
+            "{GREATER}const fn typed<const N: i64>(x: Truth<({either})>) -> i64 => 1
+const fn calls(x: Truth<{value}>) -> i64 => typed<1>(x)
+"
+        ));
+        assert!(!checked.findings.is_empty(), "{value}: {}", checked.report);
+    }
+}
+
 /// CTRL-10: an `if` of two Boolean literals takes its value from the outcome.
 #[test]
 fn a_conditional_of_literals_follows_the_declared_candidate() {

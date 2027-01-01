@@ -3957,6 +3957,17 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
             ..Typed::of(value, Some(boolean))
         });
     }
+    // EXPR-6, GEN-7l: an instance decides whether this operand is evaluated, so
+    // its failure is held until then.
+    if skip.is_some()
+        && right.failed
+        && !mistyped
+        && right.ty.as_ref() == Some(&boolean)
+        && crate::type_facts::symbolic(&left.value)
+    {
+        right.value = computed::failing();
+        right.failed = false;
+    }
     if waits_for_selection(operator, (&left, &right), scope) {
         // No candidate is read yet: the declarations are read first, and the
         // whole expression once more after them, as one with a `type(e)` is.
