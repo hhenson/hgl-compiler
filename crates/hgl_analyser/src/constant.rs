@@ -60,7 +60,7 @@
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -197,6 +197,9 @@ pub(crate) struct Constants {
     settled: Rc<RefCell<HashMap<(usize, usize), Typed>>>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
     left_out: RefCell<Followed>,
+    /// What works out the constants of modules for a reader in another view
+    /// ([`Constants::released`]), shared by the readings made from this one.
+    released: Rc<OnceCell<Constants>>,
     /// Where asked for, the brackets read for the place of a set or a
     /// dictionary, each with its owner and that type ([`bracket_warnings`]).
     brackets: Option<RefCell<Vec<(OwnerId, Use, Type)>>>,
@@ -235,6 +238,27 @@ impl Constants {
         };
         apart.see(view);
         Some(apart)
+    }
+
+    /// UNIT-13, TST-1: what works out the constant `key` of a module for a
+    /// reader in the view of a test or of an application: "no candidate that a
+    /// test declares changes it". `None` where this reader does so itself. A
+    /// constant of a test or of an application is named in its own view alone.
+    pub(crate) fn released(
+        &self,
+        program: &Program,
+        (module, declaration): (usize, usize),
+    ) -> Option<&Self> {
+        self.left_out.borrow().view()?;
+        let unit = &program.modules[module];
+        if unit.application || unit.declarations[declaration].test_only {
+            return None;
+        }
+        Some(self.released.get_or_init(|| Self {
+            defer_type_queries: self.defer_type_queries,
+            folded_structs: self.folded_structs.clone(),
+            ..Self::default()
+        }))
     }
 
     /// Reads on as a call that sees the candidates of `view` does (TST-1,
@@ -2134,7 +2158,18 @@ fn names_constant_of(at: At, scope: &Scope) -> Option<(usize, usize)> {
 /// before them, so that reading each finds what it names known: a chain
 /// of constants however long is followed on no call stack, and each is
 /// read once.
+///
+/// It has the value of the module as released, whichever view reads it (TST-1).
 fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
+    if let Some(constants) = scope.constants.released(scope.program, key) {
+        return module_constant(
+            &Scope {
+                constants,
+                ..*scope
+            },
+            key,
+        );
+    }
     let constants = scope.constants;
     if let Some(known) = constants.known.borrow().get(&key) {
         return known.clone();

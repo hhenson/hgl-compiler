@@ -183,8 +183,8 @@ where its item is, or changes:
 - an interface, an adaptor, a part of a native declaration, a run statement,
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
-- a store key that the surviving source uses with another type in the same
-  application (TIME-12, UNIT-14): this case is read twice
+- a store key that the surviving source uses with another type (TIME-12):
+  this case is read twice
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared

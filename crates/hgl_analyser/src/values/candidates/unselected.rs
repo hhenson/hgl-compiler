@@ -552,7 +552,6 @@ impl<'a> Typer<'a> {
     ) -> Vec<Candidate<'a>> {
         self.selection.candidates(
             self.env.program,
-            self.env.declaration,
             operator,
             temporal,
             self.env.test_candidates,

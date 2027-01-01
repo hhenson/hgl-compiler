@@ -275,18 +275,26 @@ test sequenced {
 #[test]
 fn held_application_configuration_checks_the_default() {
     let emitted = emit_with(
-        &[(
-            "m.hgl",
-            r#"application m
-struct Grade { rank: i64 }
+        &[
+            (
+                "lib.hgl",
+                r#"module lib
+export struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+"#,
+            ),
+            (
+                "m.hgl",
+                r#"application m
+use lib::{Grade}
 fn counted(const n: i64, const p: any = Grade(rank: 1 + 1)) -> i64 {
     return n
 }
 const divisor: i64 = 2
 eval counted(n: 6 // divisor)
 "#,
-        )],
+            ),
+        ],
         &hgl_hgraph::runtime::provides,
     );
     assert!(
@@ -387,53 +395,6 @@ test scoped {
         "{:?}",
         emitted.reported
     );
-}
-
-/// UNIT-13, UNIT-14, TYPE-8: constants have no specialized body. Each
-/// application must still check their boxes against its own candidates.
-#[test]
-fn only_the_application_with_custom_equality_refuses_shared_constants() {
-    let lib = r#"module lib
-export struct Grade { rank: i64 }
-export const low: any = Grade(rank: 1)
-export const high: any = Grade(rank: 2)
-"#;
-    for custom in ["p", "q"] {
-        let app = |name: &str| {
-            let declarations = if custom == name {
-                "use lib::{Grade, low, high}\nimpl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true"
-            } else {
-                "use lib::{low, high}"
-            };
-            format!(
-                "application {name}\n{declarations}\nconst fn same() -> bool => low == high\nfn compared() -> bool => same()\neval compared()\n"
-            )
-        };
-        let emitted = emit_with(
-            &[("lib.hgl", lib), ("p.hgl", &app("p")), ("q.hgl", &app("q"))],
-            &hgl_hgraph::runtime::provides,
-        );
-        for path in ["p", "q"] {
-            let blocked = emitted
-                .output
-                .applications
-                .iter()
-                .find(|app| app.path == path)
-                .unwrap()
-                .blocked
-                .as_ref();
-            if path == custom {
-                assert!(
-                    blocked
-                        .is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
-                    "{:?}",
-                    emitted.reported
-                );
-            } else {
-                assert!(blocked.is_none(), "{:?}", emitted.reported);
-            }
-        }
-    }
 }
 
 /// TYPE-3, TYPE-6, TYPE-8: substitution alone produces the two parent
@@ -1578,54 +1539,6 @@ fn a_test_equality_reaches_boxes_compared_in_an_argument() {
             emitted.reported
         );
         assert_eq!(emitted.blocked("plain"), None);
-    }
-}
-
-/// UNIT-14, TYPE-8 (#4510): the first or the second application's private
-/// equality blocks that application alone, not the shared instance.
-#[test]
-fn only_the_application_with_custom_equality_refuses_compared_boxes() {
-    let library = format!(
-        "module lib\n{ARGUMENT_BOXES}\
-         export const fn same() -> bool => flag<(LEFT == RIGHT)>()\n"
-    );
-    for (custom, ty) in [("p", "any"), ("p", "any?"), ("q", "any"), ("q", "any?")] {
-        let application = |name: &str| {
-            let equality = if custom == name {
-                format!("impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n")
-            } else {
-                String::new()
-            };
-            format!(
-                "application {name}\nuse lib::{{same}}\n{equality}\
-                 fn compared() -> bool => same()\neval compared()\n"
-            )
-        };
-        let emitted = emit_with(
-            &[
-                ("lib.hgl", &library),
-                ("p.hgl", &application("p")),
-                ("q.hgl", &application("q")),
-            ],
-            &hgl_hgraph::runtime::provides,
-        );
-        for path in ["p", "q"] {
-            let application = emitted
-                .output
-                .applications
-                .iter()
-                .find(|application| application.path == path)
-                .unwrap();
-            assert_eq!(
-                application.blocked.as_ref().is_some_and(|report| report
-                    .message
-                    .contains("a comparison of boxes in a compile-time argument")),
-                path == custom,
-                "{custom} {ty} {path}: {:?}",
-                emitted.reported
-            );
-            assert_eq!(application.blocked.is_some(), path == custom);
-        }
     }
 }
 

@@ -14,7 +14,7 @@ use petgraph::{
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory, dictionary_entries};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
@@ -177,12 +177,10 @@ impl<'a, P> Selector<'a, P> {
         *found
     }
 
-    /// Collect the operator's candidates visible at this call (GEN-5, TST-1),
-    /// which `caller` makes.
+    /// Collect the operator's candidates visible at this call (GEN-5, TST-1).
     pub(super) fn candidates(
         &mut self,
         program: &'a Program,
-        caller: &Declaration,
         operator: OperatorRef,
         all: bool,
         test_candidates: Option<crate::TestCandidateScope>,
@@ -202,10 +200,6 @@ impl<'a, P> Selector<'a, P> {
             let declared = &program.modules[module];
             // TST-1: a test-declared candidate is visible to every test
             // of its module and to the bodies those tests call.
-            // UNIT-14: an application's is visible to it alone.
-            if declared.application || candidate.test_owner.is_some() {
-                program.record_private_operator_use(caller);
-            }
             if !crate::TestCandidateScope::sees(program, test_candidates, module, candidate) {
                 continue;
             }

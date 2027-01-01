@@ -71,8 +71,6 @@ pub(crate) use requirements::{
 mod anonymous;
 pub(crate) use anonymous::{remap_locals, used_function_parameters};
 // The modules' declarations as each application sees them (UNIT-14).
-mod application_views;
-pub(crate) use application_views::{declared_in_view, told, unlike_released};
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).

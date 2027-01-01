@@ -179,26 +179,6 @@ pub fn stack_size(limits: hgl_parser::Limits) -> usize {
 }
 
 impl body::BodyStore {
-    /// Leaves `owner` out of the program, as `ParsedFile::omit` does for a
-    /// declaration or a test. Its position stays.
-    pub fn omit(&mut self, owner: body::OwnerId) {
-        // Arc::make_mut copies only this body, sharing all others.
-        let body = Arc::make_mut(&mut self.owners[owner.index()]);
-        body.declaration.omitted = true;
-    }
-
-    /// UNIT-14: takes every application out of the program but the one whose
-    /// header is at `kept`. File and owner positions stay as they are,
-    /// including those of omission lists: assembly skips a file without a
-    /// header (UNIT-1).
-    pub fn keep_application(&mut self, kept: Option<usize>) {
-        for (index, file) in self.files.iter_mut().enumerate() {
-            if Some(index) != kept && file.module.as_ref().is_some_and(|line| line.application) {
-                file.module = None;
-            }
-        }
-    }
-
     /// The position of `file` among the store's file headers.
     pub fn file_index(&self, file: FileId) -> Option<usize> {
         self.files.iter().position(|header| header.file == file)

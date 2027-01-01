@@ -1138,20 +1138,9 @@ impl DumpArgs {
 /// diagnostics to standard error, and exits as `check` does.
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     arguments.with_program(|program, diagnostics| {
-        // UNIT-14: a concrete instance uses the module indices of the
-        // typed program that produced it, including in the dump.
-        let dump = |view: &Program| {
-            out!("{}", hgl_analyser::dump_typed_bodies(view));
-            if !diagnostics.has_errors() {
-                out!("{}", concrete_instances(view));
-            }
-        };
-        if program.application_views.is_empty() {
-            dump(program);
-        } else {
-            for view in &program.application_views {
-                dump(view);
-            }
+        out!("{}", hgl_analyser::dump_typed_bodies(program));
+        if !diagnostics.has_errors() {
+            out!("{}", concrete_instances(program));
         }
     })
 }

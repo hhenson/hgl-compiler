@@ -12,7 +12,7 @@ Design for step 2 of #132, for the architect's sign-off. No code follows before 
 | `FileId` and `OwnerId` are positions in one program's inputs. So are `ModuleFile::header` and `SourceOwner::file`, which index `BodyStore::files` in input order | `Location`, `Site`, `TermKey`, the body tree | The same. `LocalId`, `TermId` and `OriginId` are local to a body or an owner and can be written |
 | An instance is typed again from the body tree, after analysis too: a target asks for instances that no check made | `Program::make_instance`, `monomorphise` | A generic "as written" (R6) is its owner's body tree, its name bindings and the facts typing left for instances. Its typed body alone is not enough |
 | `InstanceKey` holds text with positions in it, such as `TypeKey::Open` | `instance_set.rs` | An instance cannot be carried to another program by its key |
-| Some answers belong to the whole program: dispatch choices (GEN-39), the type of a store key (TIME-12), what a program's own candidates change (GEN-5) | `dispatch::check`, `store_keys`, `application_views` | No module's artifact can hold them. Linking works them out |
+| Some answers belong to the whole program: dispatch choices (GEN-39), the type of a store key (TIME-12) | `dispatch::check`, `store_keys` | No module's artifact can hold them. Linking works them out |
 | Some tables say what the program met first, and not which module asked: `enter_equality` keeps one record for a type and a scope, `has_dependent_type_queries` is one flag for all | `apart.rs`, `values/type_queries.rs` | Copied into an artifact, they make one module's bytes depend on another. Each module's own part has to be recorded |
 | Most tables are a `HashMap` or `HashSet` | `Program`, `Module` | Written as iterated, two runs give different bytes |
 | Lowering reads the source text in one place, to find the symbol of an infix call. The targets read file names, lines and columns | `binary_symbol` in `wire/lifting.rs` | An artifact without its Source section cannot yet be transpiled to the same output |
@@ -63,10 +63,10 @@ The writer destructures `Program` and `Module` with no `..`, as `read_apart` doe
 | The module | `modules`: all of each `Module` but its `warning_reads` | Written |
 | Facts of one owner that an instance's reading asks for | `deferred_uses`, `deferred_type_fits`, `deferred_list_sizes`, `deferred_keys`, `declared_tests`, `judged_branches`, `skipped_branches`, `callback_phase_bodies`, `graph_sources`, `query_sources`, `generic_field_loops`, `inferred_key_exprs`, `pack_branch_reports`, `requirement_uses`, `reported_parts` | Written with the module of the owner, as the reading of the declaration left them. What the reading of an instance adds depends on who asked for it, and is left out |
 | The store | `body_tree`, `sources` | Written by owner and by file |
-| One module's part of a fact of the program | `has_dependent_type_queries`, `equalities`, `private_operator_uses`, `rejected_instances` | See below |
+| One module's part of a fact of the program | `has_dependent_type_queries`, `equalities`, `rejected_instances` | See below |
 | Indexes | `module_by_header`, `instance_sites`, `runtime_store_key_owners`, `type_value_storage`, `float_key_storage`, `key_orders`, `layout_queries`, `comparisons`, `struct_constants` | Made again. `comparisons` holds a function pointer, which reading sets as analysis does |
 | The whole program | `instance_set`, `dispatch_tables`, `const_demands`, `selected_const_demands`, `selected_store_routes`, `changing_store_slots`, `runtime_store_keys`, `generic_store_bodies`, `generic_payload_bodies` | Made again by the link |
-| Working state, and what only an error fills | `rejected_recursive_fields`, `journal`, `witness_paths`, `given_entries`, `store_input_contexts`, `unplanned_module_patterns`, `instance_call_fits`, `cold_pool_reads`, `left_out`, `application_views` | Empty |
+| Working state, and what only an error fills | `rejected_recursive_fields`, `journal`, `witness_paths`, `given_entries`, `store_input_contexts`, `unplanned_module_patterns`, `instance_call_fits`, `cold_pool_reads`, `left_out` | Empty |
 
 The group of facts of the program needs a record that analysis does not keep today:
 
@@ -74,7 +74,6 @@ The group of facts of the program needs a record that analysis does not keep tod
 | --- | --- | --- |
 | `has_dependent_type_queries` | Whether a query of this module depends on an instance | True if any is |
 | `equalities` | Each type and scope that its declarations compare, also where another module asked first. No answer | Answers each once, as `==` is selected from the whole program's candidates (GEN-5) |
-| `private_operator_uses` | For each owner, the operators it looks up, each with whether the lookup takes every candidate or value candidates only | Asks `operator_candidates` with the same operator and mode, and keeps the owners for which it gives a candidate of an application or a test |
 | `rejected_instances` | Those written in its files | Joins them |
 
 This sorting is from reading the code. The comparison below decides it: a table in the wrong group shows as a difference, and its row is corrected in that pull request.
@@ -87,7 +86,7 @@ Diagnostics in these tables hold codes as `&'static str`. Reading finds each in 
 
 - **Instances are made, not read.** The link starts with an empty instance table, closed at zero (`close_instances`). Left open, the table would count every instance as checked, and one that rejects would go unreported.
 - **Only a program without errors is written**, so an artifact never holds a body that typing gave up on. Warnings are reported when a module is compiled. The link drops a warning that it meets again.
-- **Applications.** Where applications make a module's values differ, analysis keeps one typed program for each (`application_views`, UNIT-14). Step 2 declines to write such a program and says so. Step 4's check of R1 handles it, by typing again what an application's candidate reaches.
+- **Applications.** An application declares no candidate (UNIT-14), so no application changes what a module's artifact holds.
 - **Tests (R2, TST-2).** Production and tests are split by the writer, below.
 
 ### Production and tests
@@ -142,14 +141,13 @@ Step 2 depends on neither answer. It writes the interface hash and decides no st
 
   | Program | Checked |
   | --- | --- |
-  | Analyses with no error and has no separate application views | A round trip: emitted files and `dump-lowered` are equal from memory and from artifacts |
+  | Analyses with no error | A round trip: emitted files and `dump-lowered` are equal from memory and from artifacts |
   | Has an error | Nothing is written, and the diagnostics are those of today |
-  | Has separate application views | The writer declines and names the reason. The test lists these programs, so that the list can only change on purpose |
 
   In 2d memory's side is analysed with each `test` in `ParsedFile::omit`, as supplied core is. In 2e it is the whole program, as `hgl emit` reads it.
 - **Same diagnostics.** Analysis runs before the writer, so its diagnostics are the same on both sides and are not compared. The link may report only what analysis reported already, and that is dropped: anything else fails the test. What lowering and the target report after it is compared exactly, in order, with files by name.
 - **Tests stay out.** A module with a plain named test, one with a test context and a helper, and one with a documentation example: each is in the analysed program and in the tests artifact, and the production artifact has no declaration, owner, body or name of it in any section but Source. This check analyses with `Analysis::Tests`. `hgl emit` takes documentation examples out before analysis, so its programs cannot show that the writer splits them.
-- **A test's candidate reaches an ordinary helper.** A helper with no generic parameter calls an operator, and a test declares a candidate that the call then selects (TST-1). From artifacts, that test and production each select as they do from memory. A value-only lookup of an operator whose one test candidate is temporal does not mark its owner in `private_operator_uses`.
+- **A test's candidate reaches an ordinary helper.** A helper with no generic parameter calls an operator, and a test declares a candidate that the call then selects (TST-1). From artifacts, that test and production each select as they do from memory.
 - **No position leaks.** One module is written from two programs. The second has a module that sorts before it, gives the files in another order, has a type query that depends on an instance, compares a type that the first module compares too and asks for it first, and instantiates a generic of it. The bytes are equal. The artifact is then linked into the second program, and into one without that other module.
 - **No path leaks.** The same sources under two root directories give the same bytes.
 - **New instances.** A module read back is asked for an instance of its generic that its own analysis never made, and one that rejects. Output and report equal a fresh analysis.

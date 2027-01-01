@@ -311,6 +311,7 @@ fn apart(scope: &Scope) -> Constants {
             scope.constants.left_out.borrow().view(),
         )),
         settled: scope.constants.settled.clone(),
+        released: scope.constants.released.clone(),
         ..Constants::default()
     }
 }
@@ -1261,8 +1262,8 @@ impl<'b> Function<'b> {
         let declared = &scope.program.modules[module].declarations[index];
         let target = match declared.kind {
             DeclarationKind::Function(FunctionRole::Value) => call.id,
-            // GEN-5, UNIT-13, UNIT-14: before signatures are complete a
-            // size can already need this application's implementation.
+            // GEN-5, UNIT-13: before signatures are complete a size can
+            // already need an operator's implementation.
             // Follow only an unambiguous value body. The typing pass still
             // checks admission and the operator's public contract.
             DeclarationKind::Operator => {

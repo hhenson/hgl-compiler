@@ -120,14 +120,6 @@ impl KeyUses {
 /// written as (TIME-12).
 pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
 
-/// The uses of the store keys in one program.
-pub(crate) struct ReadKeys {
-    /// The types of each key.
-    pub(crate) types: KeyTypes,
-    /// Each use, in the order written.
-    seen: Vec<SeenUse>,
-}
-
 /// A use of a key, told without the program it was read in.
 struct SeenUse {
     key: String,
@@ -135,8 +127,6 @@ struct SeenUse {
     ty: String,
     shown: String,
     at: Location,
-    /// The calls that make its instance, from the outermost in.
-    made_by: Vec<Location>,
     /// The calls out to the one rejected ([`rejected_path`]).
     path: Vec<MakingCall>,
 }
@@ -149,14 +139,8 @@ impl SeenUse {
             ty: crate::canonical::canonical(program, &used.ty).unwrap_or_else(|| shown.clone()),
             shown,
             at: used.at,
-            made_by: used.made_by.iter().rev().map(MakingCall::at).collect(),
             path: rejected_path(program, used).to_vec(),
         }
-    }
-
-    /// The call outside every instance that leads to the use, or else the use.
-    fn outermost(&self) -> Location {
-        self.made_by.first().copied().unwrap_or(self.at)
     }
 
     /// The place that a report of the use is at.
@@ -217,67 +201,9 @@ fn written_order(
     (position(at), made_by.map(position).collect())
 }
 
-impl ReadKeys {
-    /// TIME-12, UNIT-14: reports each use of a key that has another type on
-    /// the other side before it, where the modules' tests are one side and
-    /// this reading, which is without them, the other. The tests' uses are
-    /// those that `tests` has where `is_test` says, in themselves or by the
-    /// call outside every instance that leads to them. Each side has the types
-    /// of its own reading: a constant can have another value in each.
-    ///
-    /// `program` has the files of both. What `diagnostics` has of a use and its
-    /// key is not told again. The types of the tests' uses are added to those
-    /// of this reading.
-    pub(crate) fn check_tests(
-        &mut self,
-        tests: &Self,
-        is_test: &dyn Fn(Location) -> bool,
-        program: &Program,
-        diagnostics: &mut Diagnostics,
-    ) {
-        let of_tests: Vec<_> = (tests.seen.iter())
-            .filter(|used| is_test(used.outermost()))
-            .collect();
-        let mut uses: Vec<_> = (of_tests.iter().map(|&used| (used, true)))
-            .chain(self.seen.iter().map(|used| (used, false)))
-            .collect();
-        let position = positions(program);
-        uses.sort_by_cached_key(|(used, _)| {
-            written_order(&position, used.at, used.made_by.iter().copied())
-        });
-        // The first use of each key on each side, and the first one of another
-        // type: where an earlier use differs from one, so does one of the two.
-        let mut first: HashMap<(&str, bool), Vec<&SeenUse>> = HashMap::new();
-        for (found, in_test) in uses {
-            let key = found.key.as_str();
-            let others = first.get(&(key, !in_test)).into_iter().flatten();
-            let earlier = others.copied().find(|other| other.ty != found.ty);
-            let own = first.entry((key, in_test)).or_default();
-            if own.len() < 2 && own.iter().all(|known| known.ty != found.ty) {
-                own.push(found);
-            }
-            let at = found.rejected_at();
-            let told = |report: &Diagnostic| {
-                report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
-                    && report.primary == at
-                    && report.message.starts_with(&named(key))
-            };
-            if let Some(earlier) = earlier
-                && !diagnostics.as_slice().iter().any(told)
-            {
-                found.reject(earlier, diagnostics);
-            }
-        }
-        for used in of_tests {
-            let known = self.types.entry(used.key.clone()).or_default();
-            known.insert(used.ty.clone());
-        }
-    }
-}
-
 /// Compare the known keys and exact types of native get and put calls (TIME-12).
 /// Uses in the original bodies and concrete instances are compared together.
-/// Gives the uses, and the types of each key.
+/// Gives the types of each key.
 pub(crate) fn key_types(
     program: &Program,
     KeyUses {
@@ -285,7 +211,7 @@ pub(crate) fn key_types(
         ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
-) -> ReadKeys {
+) -> KeyTypes {
     let mut key_uses = Vec::new();
     for module in &program.modules {
         let bodies = module
@@ -373,7 +299,7 @@ pub(crate) fn key_types(
             seen[index].reject(&seen[earlier], diagnostics);
         }
     }
-    ReadKeys { types, seen }
+    types
 }
 
 /// GEN-7p: the calls from the instance of `found` out to the first one

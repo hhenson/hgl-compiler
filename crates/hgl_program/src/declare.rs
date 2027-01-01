@@ -520,6 +520,39 @@ struct WalkedRun {
 }
 
 impl Walk<'_> {
+    /// UNIT-14, UNIT-16, UNIT-17: an application's file declares no candidate,
+    /// and no operator, dispatch or mesh, in a test there too. Reports one
+    /// declared at `at`.
+    ///
+    /// Gives whether the declaration is left out of the program. A candidate
+    /// is: no call selects it, and its report "goes before every other fault
+    /// of the candidate" and is the one reported. What a call names stays.
+    fn refused_in_application(&mut self, at: Location, name: &str, kind: DeclarationKind) -> bool {
+        if !self.application {
+            return false;
+        }
+        let (code, message, rule, note) = match kind {
+            DeclarationKind::Implementation(..)
+            | DeclarationKind::NativeCandidate(..)
+            | DeclarationKind::NativeCandidateImplementation(_) => (
+                codes::APPLICATION_IMPLEMENTATION,
+                format!("an application declares an implementation of `{name}`"),
+                "UNIT-16",
+                "move it into a module, or pass the difference as a setting of the entry",
+            ),
+            DeclarationKind::Operator | DeclarationKind::Dispatch | DeclarationKind::Mesh => (
+                codes::APPLICATION_OPERATOR,
+                format!("`{name}` is declared in an application, where nothing can implement it"),
+                "UNIT-17",
+                "move it into a module",
+            ),
+            _ => return false,
+        };
+        self.diagnostics
+            .emit(error(Category::Operator, code, at, message, rule).with_note(note));
+        code == codes::APPLICATION_IMPLEMENTATION
+    }
+
     /// TST-1, SVC-2 item 7: declarations in both kinds of test are private.
     fn check_test_export(&mut self, file: FileId, name: &TokenSite, export: Option<&TokenSite>) {
         if let Some(export) = export {
@@ -561,10 +594,14 @@ impl Walk<'_> {
             let Some((name, kind, export)) = declaration(body) else {
                 continue;
             };
+            let at = Location::new(test.at.file, name.span);
+            if self.refused_in_application(at, &name.text, kind) {
+                continue;
+            }
             self.check_test_export(test.at.file, name, export);
             self.test_declarations.push(Declaration {
                 name: name.text.to_string(),
-                at: Location::new(test.at.file, name.span),
+                at,
                 kind,
                 exported: false,
                 test_only: true,
@@ -769,6 +806,9 @@ impl Walk<'_> {
             }
         };
         let at = Location::new(file, name.span);
+        if self.refused_in_application(at, &name.text, kind) {
+            return;
+        }
 
         if in_test {
             // TST-1: a context contributes private helpers and

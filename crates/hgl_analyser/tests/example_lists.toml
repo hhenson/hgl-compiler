@@ -11,10 +11,14 @@
 # value code in a test ... In `t`, outside an `eval`, `pass(1)` is a call of a graph
 # in value code, and rejects ... Proposed: both reject with `call.role`."
 #
+# `examples.charges.retail` is UNIT-14: "The application rejects where it is
+# compiled ... at the `charge` of its `impl`."
+#
 # The `requires` codes are warnings, which the text says beside each (GEN-16i).
 # `examples.whole_keys` is TYPE-1: "Each `set<Instrument>` here is warned of".
 # `examples.return_labels` is CTRL-6: "The `return` in `chosen` is warned of".
 stated_in_prose = [
+    "examples.charges.retail | 5 | operator/application.implementation",
     "examples.eval_placement | 12 | phase/run.position",
     "examples.eval_placement | 6 | phase/run.position",
     "examples.field_types | 29 | warning/requires.unused",

@@ -89,12 +89,8 @@ mod tests {
     }
 
     fn analysed(text: String) -> (Program, Diagnostics) {
-        analysed_files(vec![("m.hgl".to_string(), text.into_bytes())])
-    }
-
-    fn analysed_files(files: Vec<(String, Vec<u8>)>) -> (Program, Diagnostics) {
         let inputs = ProgramSources {
-            files,
+            files: vec![("m.hgl".to_string(), text.into_bytes())],
             trees: Default::default(),
         };
         let parsed =
@@ -150,38 +146,6 @@ mod tests {
             assert_eq!((plain, none), (hooks.len(), 0), "{}", hooks[0]);
             assert_eq!(warnings, warned, "{}", hooks[0]);
             assert_eq!(bodies, plain + count, "{}", hooks[0]);
-        }
-    }
-
-    /// CTRL-6, UNIT-14: a module's test reads the other reading with the
-    /// candidates of the modules alone. `case - LIMIT` is 4 there, and another
-    /// value with the application's candidate.
-    #[test]
-    fn a_return_is_judged_by_what_a_modules_test_calls_too() {
-        for (label, warned) in [(4, 0), (5, 1)] {
-            let module = format!(
-                "module z\n\
-                 export operator o<T>(x: T) -> i64\n\
-                 impl const fn o(x: i64?) -> i64 => 3\n\
-                 const case: i64 = 7\n\
-                 const LIMIT: i64 = o(3)\n\
-                 fn node(x: i64) -> i64 {{\n    when {{ switch x {{ case {label}: return 2 \
-                 case 1: return case case -LIMIT: return 5 default: return 0 }} }}\n}}\n\
-                 test calls {{ assert eval node([1]) == [7] }}\n"
-            );
-            let application = "application p\n\
-                 use z::{o}\n\
-                 impl const fn o(x: i64) -> i64 => x * 10\n\
-                 fn g() -> i64 => 1\n\
-                 eval g()\n";
-            let (_, diagnostics) = analysed_files(vec![
-                ("z.hgl".to_string(), module.into_bytes()),
-                ("p.hgl".to_string(), application.into()),
-            ]);
-            let code = hgl_diagnostics::Code::Catalogued(codes::SWITCH_RETURN_VALUE);
-            let found = diagnostics.as_slice().iter();
-            let found = found.filter(|report| report.code == code).count();
-            assert_eq!(found, warned, "case {label}: {diagnostics:?}");
         }
     }
 

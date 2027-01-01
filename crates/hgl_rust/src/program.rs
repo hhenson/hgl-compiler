@@ -105,22 +105,7 @@ pub(crate) struct TestPiece {
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let mut output = Output::default();
     let mut runs = Vec::new();
-    write_view(lowered, 0, diagnostics, &mut output, &mut runs);
-    for (index, view) in lowered.other_applications.iter().enumerate() {
-        let mut local = Diagnostics::new();
-        write_view(view, index + 1, &mut local, &mut output, &mut runs);
-        for report in local.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
-    }
-    if !lowered.other_applications.is_empty() {
-        // UNIT-14, TST-15: stable module order in both the inventory
-        // and the host's list of qualified test names.
-        output.tests.sort_by(|a, b| a.module.cmp(&b.module));
-        runs.sort_by(|a, b| a.0.split("::").next().cmp(&b.0.split("::").next()));
-    }
+    write_program(lowered, diagnostics, &mut output, &mut runs);
     if !runs.is_empty() {
         let (file, made) = main(&runs);
         output.files.push(file);
@@ -129,33 +114,19 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     output
 }
 
-/// UNIT-14, TST-1: each application's tests use its own crates. Register
-/// the modules' tests only once in the common test host.
-fn write_view(
+/// Writes the crates of the program, its tests and the runs of its entries.
+fn write_program(
     lowered: &Lowered,
-    view: usize,
     diagnostics: &mut Diagnostics,
     output: &mut Output,
     runs: &mut Vec<(String, String, String)>,
 ) {
     let program = lowered.program;
-    let mut names = ProgramNames::of(lowered);
-    if view != 0 || !lowered.other_applications.is_empty() {
-        for name in &mut names.crates {
-            *name = format!("view{view}_{name}");
-        }
-    }
+    let names = ProgramNames::of(lowered);
     let core = names.core;
     let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
-    if view != 0 {
-        for (unit, pieces) in program.modules.iter().zip(&mut written) {
-            if !unit.application {
-                pieces.tests.clear();
-            }
-        }
-    }
     decline_cycles(&mut written);
     decline_core_calls(&mut written);
     let function = |(module, declaration, suffix): &Used| {

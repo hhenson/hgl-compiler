@@ -258,7 +258,6 @@ results_writers = 1
 # 13 Typing: driver
 "values" = 13
 "values/instantiations" = 13
-"values/application_views" = 13
 "values/defaults" = 13
 "values/candidate_contracts" = 13
 # 14 Instances

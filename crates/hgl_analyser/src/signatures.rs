@@ -1105,10 +1105,8 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
                         if declaration.test_owner.is_some() && !tests {
                             return None;
                         }
-                        // UNIT-14: an application's candidate is private
-                        // to it, as a test's is to its module's tests.
-                        let private = declaration.test_owner.is_some() || module.application;
-                        let scope = private.then_some(index);
+                        // TST-1: a test's candidate is its module's tests'.
+                        let scope = declaration.test_owner.is_some().then_some(index);
                         match module.details.get(position) {
                             Some(Detail::Callable(signature)) => {
                                 Some(((operator.module, operator.declaration), scope, signature))
@@ -1120,13 +1118,12 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
     };
     struct OptionDeclaration {
         /// The module whose tests see this candidate, when private to
-        /// testing, or the application that declares it.
+        /// testing.
         scope: Option<usize>,
         at: Location,
     }
     // For each operator: the options declared as generic value parameters
-    // and the scopes where their candidates are visible (GEN-6, TST-1,
-    // UNIT-14).
+    // and the scopes where their candidates are visible (GEN-6, TST-1).
     let mut selecting: HashMap<(usize, usize), HashMap<&str, Vec<OptionDeclaration>>> =
         HashMap::new();
     for (operator, scope, signature) in candidates() {

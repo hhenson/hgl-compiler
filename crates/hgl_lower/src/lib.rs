@@ -150,13 +150,6 @@ use crate::wire::readers::{Collector, Readers};
 pub struct Lowered<'a> {
     /// What [`Lowered::limits`] gives.
     limits: Limits,
-    /// UNIT-14: the caller's inventory, before selecting the first view.
-    inventory: &'a Program,
-    /// UNIT-14: the remaining applications when module values differ.
-    /// The first view uses the ordinary fields of this record: the first
-    /// application's, or the modules' own where their tests need one
-    /// (`Program::application_views`).
-    pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
     /// The instances of generic declarations the program asks for (GEN-2).
@@ -208,11 +201,6 @@ impl<'a> Lowered<'a> {
     /// [`Instances::callable_limit`] which limit declined it where a call
     /// finds none, and reports it in its own terms.
     pub fn of(program: &'a Program, limits: &Limits, diagnostics: &mut Diagnostics) -> Self {
-        let inventory = program;
-        let (program, others) = program
-            .application_views
-            .split_first()
-            .unwrap_or((program, &[]));
         let GraphPlans {
             instances,
             services,
@@ -229,11 +217,6 @@ impl<'a> Lowered<'a> {
         graphs.mark_runs(program, &instances, &mut runs);
         Self {
             limits: *limits,
-            inventory,
-            other_applications: others
-                .iter()
-                .map(|view| in_view(diagnostics, |local| Self::of(view, limits, local)))
-                .collect(),
             program,
             instances,
             readers,
@@ -275,19 +258,6 @@ pub fn lower<'a>(
         returning_passes: passes,
     };
     Lowered::of(program, &limits, diagnostics)
-}
-
-/// UNIT-14, ERR-9: keep a shared module's report once when planning
-/// the same declaration for more than one application.
-fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
-    let mut local = Diagnostics::new();
-    let result = plan(&mut local);
-    for report in local.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
-    result
 }
 
 /// [`limits::check`] with the two limits apart, for the callers that do not
@@ -342,12 +312,6 @@ fn graph_plans(program: &Program, limits: &Limits, diagnostics: &mut Diagnostics
 /// Admits each run of `program` whose checks found no error (RUN-2, SVC-11),
 /// and warns of a mesh that an application calls for nothing (MESH-10).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
-    if !program.application_views.is_empty() {
-        for view in &program.application_views {
-            in_view(diagnostics, |local| admit(view, limits, local));
-        }
-        return;
-    }
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);

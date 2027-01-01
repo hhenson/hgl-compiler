@@ -165,21 +165,17 @@ fn a_production_dump_skips_the_documentation_examples() {
     }
 }
 
-/// UNIT-14, GEN-2: each instance is labelled with the module in its view.
+/// UNIT-14, GEN-2: each instance is labelled with its own application.
 #[test]
 fn concrete_instances_in_the_second_application() {
     let root = scratch("dump-applications");
-    write(
-        &root,
-        "z.hgl",
-        "module z\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n",
-    );
-    for (name, by) in [("p", 1), ("q", 7)] {
+    write(&root, "z.hgl", "module z\nexport const base: i64 = 3\n");
+    for name in ["p", "q"] {
         write(
             &root,
             &format!("{name}.hgl"),
             &format!(
-                "application {name}\nuse z::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
+                "application {name}\nuse z::{{base}}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
             ),
         );
     }
