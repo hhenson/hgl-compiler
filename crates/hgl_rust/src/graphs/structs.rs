@@ -298,6 +298,9 @@ impl Writer<'_> {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
             Wired::View { .. } => return Err(TAKEN),
+            Wired::Unsized { .. } => {
+                return Err("a fixed-size list given to an unsized `list<T>` input");
+            }
             Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
