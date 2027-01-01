@@ -979,9 +979,17 @@ fn deny_debug_print_on_the_documents_sources() {
         .position(|line| line.contains("`hgl check --deny debug-print` rejects this call"))
         .expect("the source says what the check does") as u64
         + 1;
+    // So are those with no connection, each on a line of its own (DBG-2).
+    let calls = source.lines().zip(0_u64..);
+    let calls: Vec<_> = calls
+        .filter(|(text, _)| text.starts_with("    debug_print"))
+        .map(|(_, line)| (line, 4))
+        .collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], (line, 4));
     let (status, report) = json_check(&[&argument(&options), "--deny", "debug-print"]);
     assert_eq!(status, Some(1), "{report}");
-    assert_eq!(denied_at(&report), [(line, 4)], "{report}");
+    assert_eq!(denied_at(&report), calls, "{report}");
 
     let example = argument(&root.join("examples/backtest-and-live"));
     let (status, report) = json_check(&[&example, "--deny", "debug-print"]);

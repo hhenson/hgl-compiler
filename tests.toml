@@ -102,7 +102,7 @@ paths = [
     "crates/*/tests/**", "crates/*/src/**",
     # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
     "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
-    "docs/cheat-sheet/return_labels.hgl",
+    "docs/cheat-sheet/return_labels.hgl", "docs/cheat-sheet/unmatched_switch.hgl",
     "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
     "examples/pricing/pricing.hgl", "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
@@ -880,7 +880,7 @@ paths = [
     "crates/*/tests/**", "crates/*/src/**",
     # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
     "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
-    "docs/cheat-sheet/return_labels.hgl",
+    "docs/cheat-sheet/return_labels.hgl", "docs/cheat-sheet/unmatched_switch.hgl",
     "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
     "examples/pricing/pricing.hgl", "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.

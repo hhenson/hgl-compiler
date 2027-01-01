@@ -1,0 +1,17 @@
+module sheet.unmatched_switch
+
+# ERR-8, CTRL-6: a switch that matches no case fails, before the last `return`,
+# which FN-7 asks for.
+export fn case_price(key: i64, price: i64) -> i64 {
+    switch key { case 1: return price }
+    return 0
+}
+fn last_case(key: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(case_price, key, price)
+    return seen.value
+}
+
+# ERR-8.5 has a later price go on. hgraph stays at the one it held (#5887), so the
+# test of that is `the_cheat_sheets_unmatched_switch_keeps_the_outside_price` of the
+# `hgl-rust` target, which adds it to this file.
+test the_last_price_is_kept { assert eval last_case(key: [1, 2], price: [7, _]) == [7, _] }
