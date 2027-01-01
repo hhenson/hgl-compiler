@@ -4,7 +4,9 @@
 use super::{argument, hgl_in, scratch, text, write};
 
 #[cfg(feature = "nightly")]
-const PROGRAM: &str = include_str!("fixtures/full/validity/demo.window_children.hgl");
+const PROGRAM: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/validity/demo.window_children.hgl"
+);
 
 /// TYPE-11, TYPE-12 and TYPE-16: all five parent shapes and their deltas emit.
 #[cfg(feature = "nightly")]

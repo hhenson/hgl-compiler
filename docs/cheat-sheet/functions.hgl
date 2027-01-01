@@ -153,7 +153,7 @@ test an_operator_takes_a_place {
 # LEX-9, GEN-16: before settings and a call, `const` is a name and no modifier.
 operator const<T>{by: i64}(value: T) -> T
 # expect-error(constraint, "requirement.operand")
-const fn raise_by_call<T>(var value: T, by: T) requires raise_by(const{by: 1}(1), T) { raise_by(value, by) }
+const fn raise_by_call<T>(by: T) -> i64 requires raise_by(const{by: 1}(1), T) => 1
 
 # EXPR-2, FN-15. The next operand reads the updated local.
 test a_call_in_an_expression {
