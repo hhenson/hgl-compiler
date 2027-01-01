@@ -196,6 +196,20 @@ fn a_value_outside_its_range_is_none() {
     }
 }
 
+/// TYPE-2: a duration from midnight is a time of that day, up to its last microsecond.
+#[test]
+fn a_time_is_made_from_the_duration_since_midnight() {
+    let day = 86_400_000_000;
+    for micros in [0, 1, 34_200_000_000, day - 1] {
+        let time = Duration::from_micros(micros).after_midnight();
+        assert_eq!(time.map(Time::micros), Ok(micros));
+    }
+    for micros in [i64::MIN, -1, day, i64::MAX] {
+        let time = Duration::from_micros(micros).after_midnight();
+        assert_eq!(time, Err(Fault::OutOfRange), "{micros}");
+    }
+}
+
 /// OPS-2: dates and instants put the earlier value first on both sides of
 /// 1970. Durations compare by signed length.
 #[test]

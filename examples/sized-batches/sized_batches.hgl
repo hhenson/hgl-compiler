@@ -523,6 +523,14 @@ test corrects_each_reading_by_the_same_amount {
     assert eval corrected_batch(readings: [[4, 7]]) == [[7, 10]]
 }
 
+/** FN-17, GEN-34. The batch gives `reading` its type. */
+fn raised_batch(readings: list<i64, 2>, step: i64) -> list<i64, 2> =>
+    map(fn(reading) => reading + step, readings)
+
+test raises_each_reading_by_the_live_step {
+    assert eval raised_batch(readings: [[4, 7]], step: [3]) == [[7, 10]]
+}
+
 /** MAP-6. Compare only the readings that both batches have. */
 fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
     map(sub_, current, previous)
