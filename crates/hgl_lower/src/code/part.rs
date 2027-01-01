@@ -15,6 +15,8 @@ use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size};
 use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 /// A part of an input, of `out` or of a local, read, queried or invalidated.
 #[derive(Debug, Clone)]
@@ -35,9 +37,11 @@ pub enum Step {
     /// A field of a struct or a position of a tuple, by its place in the type.
     Member(usize),
     /// An element of a list. An index below zero counts from the end (EXPR-7).
-    Position(Box<Value>),
-    /// The entry of a dictionary that has this key (END-8).
-    Key(Box<Value>),
+    /// An [`Element`](super::Element) in the same expression shares it.
+    Position(Arc<Value>),
+    /// The entry of a dictionary that has this key (END-8). The [`Part`] and the
+    /// [`Member`] of one expression share it.
+    Key(Arc<Value>),
     /// A property of the change of a set, a dictionary, a list or a tuple, or what a
     /// struct's change says it lost (TYPE-16c). Only a [`Member`] has one. Each field that
     /// a struct's change has is a [`Step::Member`].
@@ -80,7 +84,59 @@ pub struct Make {
     pub parts: Vec<(usize, Value)>,
 }
 
+/// The indexes and keys lowered for the expression at hand.
+///
+/// An expression can have both a [`Part`] and a [`Member`], and each holds the same
+/// indexes. An index can have such an expression in it, so lowering it once for each
+/// plan would double the work at each level.
+#[derive(Debug, Default)]
+pub(super) struct Selectors {
+    /// How many expressions whose plans are being made enclose this point.
+    open: Cell<usize>,
+    /// Each index by its address. The expression whose plans are being made borrows it,
+    /// so the address stays its own until [`close`](Self::close) forgets it.
+    lowered: RefCell<Vec<(*const Expr, Arc<Value>)>>,
+}
+
+impl Selectors {
+    /// Starts the plans of one expression. Gives what [`close`](Self::close) takes.
+    pub(super) fn open(&self) -> usize {
+        self.open.set(self.open.get() + 1);
+        self.lowered.borrow().len()
+    }
+
+    /// Ends the plans of one expression, and forgets the indexes lowered for it.
+    pub(super) fn close(&self, before: usize) {
+        self.open.set(self.open.get() - 1);
+        self.lowered.borrow_mut().truncate(before);
+    }
+
+    fn find(&self, index: &Expr) -> Option<Arc<Value>> {
+        let lowered = self.lowered.borrow();
+        let known = lowered.iter().find(|(at, _)| std::ptr::eq(*at, index));
+        known.map(|(_, value)| Arc::clone(value))
+    }
+
+    fn keep(&self, index: &Expr, value: &Arc<Value>) {
+        if self.open.get() > 0 {
+            let at: *const Expr = index;
+            self.lowered.borrow_mut().push((at, Arc::clone(value)));
+        }
+    }
+}
+
 impl Values<'_> {
+    /// The value of an index or a key, lowered once for all the plans of the expression
+    /// that it is in.
+    pub(super) fn selector(&self, index: &Expr) -> Arc<Value> {
+        let selectors = &self.calls.pending.selectors;
+        selectors.find(index).unwrap_or_else(|| {
+            let value = Arc::new(self.apart(index));
+            selectors.keep(index, &value);
+            value
+        })
+    }
+
     /// The part of an input that `whole` reads or asks. `None` for any other
     /// expression, and where an index or a key is evaluated before what it
     /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
@@ -230,10 +286,10 @@ impl Values<'_> {
             endpoints::Read::Field(member) => Step::Member(member),
             endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
             endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
-                Step::Position(Box::new(self.apart(index)))
+                Step::Position(self.selector(index))
             }
             endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
-                Step::Key(Box::new(self.apart(key)))
+                Step::Key(self.selector(key))
             }
             // TIME-9: a null on the way fails the read, which no plan says.
             endpoints::Read::Position(_)
