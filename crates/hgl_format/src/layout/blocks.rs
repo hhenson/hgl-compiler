@@ -48,6 +48,7 @@ impl Layout {
                 kind: item.kind(),
                 is_short: self.is_short(first, &document),
                 in_application: is_of_application(item),
+                ends_in_comma: self.ends_in_comma(item),
             };
             let blank = above.map_or(Blank::Kept, |above| blank_between(above, this));
             all.push(self.start_of_item(first, blank));
@@ -55,6 +56,12 @@ impl Layout {
             above = Some(this);
         }
         all
+    }
+
+    /// True for an `inject` with a comma after its last name.
+    fn ends_in_comma(&self, item: &SyntaxElement) -> bool {
+        let last = self.source.last(item);
+        self.source.tokens[last].written.kind() == Comma
     }
 
     /// True for a definition of one line with no documentation comment. A
@@ -288,6 +295,7 @@ struct Neighbour {
     kind: SyntaxKind,
     is_short: bool,
     in_application: bool,
+    ends_in_comma: bool,
 }
 
 /// True for a statement that an application may have (UNIT-14): `bind`,
@@ -326,7 +334,10 @@ fn blank_between(above: Neighbour, below: Neighbour) -> Blank {
             Blank::Added
         };
     }
-    if kinds == [UseDecl; 2] || above.in_application && below.in_application {
+    // LEX-6: after a comma, an `inject` list takes a name on the next line,
+    // and `bind`, `run` and a call begin with one. The blank line ends it.
+    let in_application = above.in_application && below.in_application;
+    if kinds == [UseDecl; 2] || in_application && !above.ends_in_comma {
         return Blank::Removed;
     }
     Blank::Kept

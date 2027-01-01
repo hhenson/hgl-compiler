@@ -189,7 +189,13 @@ fn a_round_forwards_a_window_in_its_result() {
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    for test in ["simple", "parts", "held_count", "held_age"] {
+    for test in [
+        "simple",
+        "parts",
+        "held_count",
+        "held_age",
+        "held_age_in_a_tuple",
+    ] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
     let code = emitted.module_cpp("demo-dispatch_windows");
@@ -214,7 +220,6 @@ fn a_round_forwards_a_window_inside_its_result() {
         "made_in_a_round",
         "struct_by_count",
         "struct_from_parts",
-        "tuple_by_age",
         "fixed_list",
         "growing_list",
         "dictionary",
