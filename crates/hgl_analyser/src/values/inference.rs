@@ -1110,11 +1110,7 @@ impl<'a> Typer<'a> {
                 } else {
                     &readings.type_errors
                 };
-                for report in reports {
-                    if !self.results.diagnostics.as_slice().contains(report) {
-                        self.results.diagnostics.emit(report.clone());
-                    }
-                }
+                self.results.diagnostics.extend(reports.iter().cloned());
                 if value_slot {
                     *argument = Argument::Constant(Constant {
                         text: generic.name.clone(),
@@ -1176,11 +1172,7 @@ impl<'a> Typer<'a> {
                 .program
                 .contextual_type_reports_of(node.owner, node.used)
             {
-                for report in reports {
-                    if !self.results.diagnostics.as_slice().contains(report) {
-                        self.results.diagnostics.emit(report.clone());
-                    }
-                }
+                self.results.diagnostics.extend(reports.iter().cloned());
             }
             let expected = match &generic.kind {
                 GenericKind::Value(ty) => Some(substitute_within(ty, &map)),
@@ -1265,7 +1257,7 @@ impl<'a> Typer<'a> {
             }
             let mismatch = match (&generic.kind, argument) {
                 // Reported where it is written.
-                (_, Argument::Type(Type::Unknown)) => {
+                (_, Argument::Type(Type::Unknown | Type::Hole)) => {
                     faulty = true;
                     None
                 }
@@ -1374,6 +1366,15 @@ impl<'a> Typer<'a> {
                                     self.results
                                         .diagnostics
                                         .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                } else if crate::constant::unselected(&read.value) {
+                                    // GEN-8c, OPS-12: core's order would be
+                                    // a guess.
+                                    faulty = true;
+                                    let place = format!("`{}`", generic.name);
+                                    let why = crate::constant::Refused::NoConstant(
+                                        "this compiler does not work out the `compare_` it selects",
+                                    );
+                                    self.results.diagnostics.emit(why.report(*at, &place));
                                 }
                                 let value = match (sources[position], &generic.kind) {
                                     (Some(node), GenericKind::Value(expected)) => self
@@ -4484,7 +4485,11 @@ fn count_written(pattern: &Type, value: &Expr, actual: &mut Type) {
             }
         }
         // Entries that give no one type of their own still give a count.
-        (Type::List { size: Some(_), .. }, ExprKind::Sequence(entries), actual @ Type::Unknown) => {
+        (
+            Type::List { size: Some(_), .. },
+            ExprKind::Sequence(entries),
+            actual @ (Type::Unknown | Type::Hole),
+        ) => {
             *actual = Type::list(Type::Unknown, entry_count(entries.len()));
         }
         (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))

@@ -718,11 +718,7 @@ impl Apart<'_> {
             let mut local = Diagnostics::new();
             let (typed, its_keys) = (self.analyse)(single, self.asked, &mut local);
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
-            for report in local.as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(local.as_slice().iter().cloned());
             program.application_views.push(typed);
         }
         if let Some(tests) = tests {
@@ -791,9 +787,7 @@ impl Apart<'_> {
             }
             for report in local.as_slice() {
                 if report.severity != Severity::Error {
-                    if !diagnostics.as_slice().contains(report) {
-                        diagnostics.emit(report.clone());
-                    }
+                    diagnostics.emit(report.clone());
                 } else if !values::told(report, diagnostics)
                     // An import of what is left out names nothing here.
                     && (tests.holds(report, &needed)

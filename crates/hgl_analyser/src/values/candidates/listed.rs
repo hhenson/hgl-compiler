@@ -6,7 +6,7 @@ use super::*;
 use crate::values::requests::{ordinary_arguments, written_packs};
 use crate::values::requirements::trial_arguments;
 use crate::values::shared_packs::with_written_packs;
-use crate::values::unification::key_mentions;
+use crate::values::unification::{incomplete, key_mentions};
 
 impl<'a> Typer<'a> {
     /// The requested outputs to try a candidate with, in order. GEN-5c,
@@ -328,6 +328,45 @@ pub(in crate::values) fn written_bindings(
         }
     }
     found
+}
+
+/// Whether `generic` may be a type that no parameter, result or value
+/// parameter of `signature` names, so that only a call that writes it, or a
+/// `requires`, says what it is.
+pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericParameter) -> bool {
+    let values = signature.generics.iter().filter_map(|one| match &one.kind {
+        GenericKind::Value(ty) => Some(ty),
+        _ => None,
+    });
+    matches!(generic.kind, GenericKind::Type | GenericKind::Plain)
+        && (signature.parameters.iter().map(|one| &one.ty))
+            .chain(&signature.result)
+            .chain(values)
+            .all(|ty| !mentions(ty, &[generic.at]))
+}
+
+/// GEN-8.1, GEN-2: the type a call writes for a parameter of the operator
+/// that is [`named_alone`] is that of the candidate's of the same name, as a
+/// value is (GEN-8c). It stands before what the candidate's `requires` binds
+/// (GEN-3c), which the type then has to meet.
+pub(in crate::values) fn bind_written_types(
+    signature: &Signature,
+    public: &Signature,
+    said: &[Option<Argument>],
+    found: &mut [Option<Argument>],
+) {
+    for (slot, own) in found.iter_mut().zip(&signature.generics) {
+        if slot.is_some() || !named_alone(signature, own) {
+            continue;
+        }
+        let written = (public.generics.iter().zip(said))
+            .find(|(theirs, _)| theirs.name == own.name && named_alone(public, theirs));
+        if let Some((_, Some(Argument::Type(ty)))) = written
+            && !incomplete(ty)
+        {
+            *slot = Some(Argument::Type(ty.clone()));
+        }
+    }
 }
 
 /// GEN-2b.8: the parameters whose key takes no parts from an argument, before

@@ -30,14 +30,13 @@ use crate::types::{
 use crate::{codes, error};
 
 use super::Env;
-use super::candidates::{Implementation, Read, TakenDefault};
+use super::candidates::{Implementation, Read, TakenDefault, bind_written_types};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
 use super::inference::{
     Misfit, defaulted_argument, generic_value_place, known_arguments, mentions, unsaid,
 };
 use super::operands::{DeclarationOperands, generic_default};
-use super::read_results::has_error_in;
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
 use super::unification::{infer, mentions_any, mentions_open_type};
@@ -88,7 +87,7 @@ fn materialize_module(
     // paired callable consecutively at the same written request.
     for checks in module.instantiation_checks.chunk_by(|a, b| a.at == b.at) {
         let check = &checks[0];
-        if has_error_in(diagnostics, check.at) {
+        if diagnostics.rejected_within(check.at) {
             continue;
         }
         // GEN-8: a paired request keeps its original item through both trials.
@@ -492,7 +491,7 @@ fn admitted_arguments(
         // pending until a call supplies one, even with all generics given.
         // GEN-8a.3, GEN-2d: a binding from requires can close the request.
         // An omitted default can supply an instance but leaves admission open.
-        if !took_default && held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
+        if !took_default && held == Some(false) && !typer.results.diagnostics.rejected_within(at) {
             typer
                 .results
                 .diagnostics
@@ -1590,7 +1589,7 @@ fn candidate_pairs<'a>(
     Some(pairs)
 }
 
-/// GEN-6, GEN-8: start with the generic values shared with the operator.
+/// GEN-6, GEN-8: start with the generic arguments shared with the operator.
 fn shared_value_arguments(
     kind: DeclarationKind,
     cand_sig: &Signature,
@@ -1620,6 +1619,7 @@ fn shared_value_arguments(
             *slot = theirs.and_then(|(_, given)| given.clone());
         }
     }
+    bind_written_types(cand_sig, public, &request.found, &mut found);
     found
 }
 

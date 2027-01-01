@@ -601,14 +601,17 @@ fn stripped_once_read(inner: &Type, supplied: &Type, as_read: &AsRead) -> Type {
             Some(read) => read.clone(),
             None => supplied.clone(),
         },
-        Type::Parameter { .. } | Type::Unknown => match substitute_within(inner, &as_read.map()) {
-            Type::Nullable(payload) => *payload,
-            Type::Parameter { .. }
-            | Type::PackMember { .. }
-            | Type::StripNull(_)
-            | Type::Unknown => supplied.clone(),
-            read => read,
-        },
+        Type::Parameter { .. } | Type::Unknown | Type::Hole => {
+            match substitute_within(inner, &as_read.map()) {
+                Type::Nullable(payload) => *payload,
+                Type::Parameter { .. }
+                | Type::PackMember { .. }
+                | Type::StripNull(_)
+                | Type::Unknown
+                | Type::Hole => supplied.clone(),
+                read => read,
+            }
+        }
         Type::Nullable(payload) => supplied_once_read(payload, supplied, as_read),
         shaped => supplied_once_read(shaped, supplied, as_read),
     }

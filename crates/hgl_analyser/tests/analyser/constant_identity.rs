@@ -1567,6 +1567,33 @@ fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
     );
 }
 
+/// GEN-8, GEN-3 (#5642): a type that only the call gives is held to the
+/// candidate's `requires`, also in an `instantiate`, and not replaced by it.
+#[test]
+fn a_type_that_only_the_call_writes_is_the_candidates() {
+    let declared = concat!(
+        "operator only<U>(x: i64) -> i64\n",
+        "impl const fn only<U>(x: i64) -> i64 requires U == F<true> => x\n",
+    );
+    for (used, held) in [
+        ("const fn go() -> i64 => only<F<true>>(1)\n", true),
+        ("const fn go() -> i64 => only<F<(A == B)>>(1)\n", true),
+        ("const fn go() -> i64 => only<F<false>>(1)\n", false),
+        ("const fn go() -> i64 => only<F<(A == C)>>(1)\n", false),
+        ("instantiate only<F<(A == B)>>\n", true),
+        ("instantiate only<F<(A == C)>>\n", false),
+    ] {
+        let checked = module(&format!("{COMPARED}{declared}{used}"));
+        let codes = found(&checked);
+        let refused = codes.len() == 1 && codes[0].ends_with(" operator.no_candidate");
+        assert!(
+            if held { codes.is_empty() } else { refused },
+            "{used}{}",
+            checked.report
+        );
+    }
+}
+
 /// OPS-2, UNIT-13, GEN-3 (#5642): a comparison in a type argument is worked
 /// out in every place that gives one. One that holds meets the `requires`, and
 /// one that does not is refused as `F<false>` is.
