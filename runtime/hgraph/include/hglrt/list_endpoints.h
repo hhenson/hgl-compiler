@@ -526,9 +526,26 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 return;
             }
         }
+        const std::size_t size = view.size();
+        std::size_t before_size = size;
+        if constexpr (Shape::growing) {
+            before_size = view.base().data_view().as_list().previous_size(view.evaluation_time());
+            // TYPE-16e.6: a shrink names each position that it drops, one that
+            // held no value too.
+            for (std::size_t index = size; index < before_size; ++index) {
+                change.removed.insert(static_cast<i64>(index));
+            }
+        }
         for (const std::size_t index : view.removed_positions()) {
+            // TYPE-16e.1, TIME-7: a position that the list grew by in the cycle, or
+            // that had no value, lost none, whatever was written to it since.
+            if (index >= size || index >= before_size) {
+                continue;
+            }
             // A list made of separate connections is given position by position.
-            if (index >= view.size() || detail::child_before_cycle(view, index) != detail::Before::Nothing) {
+            const auto before = detail::child_before_cycle(view, index);
+            if (before == detail::Before::Held ||
+                (before == detail::Before::Unmoved && !detail::child_held_nothing(view[index]))) {
                 change.removed.insert(static_cast<i64>(index));
             }
         }
@@ -541,7 +558,10 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
-                    if (held && (index >= view.size() || !fn_valid(view[index]))) {
+                    if (index >= size) {
+                        continue;
+                    }
+                    if (held && !fn_valid(view[index])) {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
@@ -560,8 +580,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         if constexpr (Shape::growing) {
-            if (const std::optional<std::size_t> size = view.size_modified(); size.has_value()) {
-                change.size_modified = static_cast<i64>(*size);
+            if (const std::optional<std::size_t> moved = view.size_modified(); moved.has_value()) {
+                change.size_modified = static_cast<i64>(*moved);
             }
         }
     }

@@ -32,7 +32,7 @@ lowering: partial
 
 hgraph: partial
 
-- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `demo.passed_windows`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it, which takes an unsized list, a dictionary and a child checked when it runs as their delta too (#5369). No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `demo.passed_windows`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233).
@@ -111,8 +111,10 @@ hgraph: partial
   in validity checks and whole reads. Restoring it in the same evaluation
   preserves both publication times (#2586).
 - A list delta names a composite position that lost its last value through
-  a nested delta (#2813). A shrink or regrowth omits positions that held no
-  value on entry, even after a temporary write (#2757, #2816, #2907).
+  a nested delta (#2813). `removed` leaves out a position in bounds that held no
+  value on entry and ends with none, even after a temporary write, in a list of
+  scalars too (#2757, #2816, #5346). One that ends with a value is in `updated`.
+  A shrink names each position that it drops (TYPE-16e.6).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - `invalidate(out)` drops the writes held. The handlers read `out` as not valid from there, and hgraph is told

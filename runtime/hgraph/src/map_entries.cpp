@@ -22,33 +22,20 @@
 namespace hglrt::keyed_detail {
 namespace {
 
-/// Give the empty `target` the samples that `source` held before this cycle's
-/// arrival, with no tick, after the one that left in the cycle if `departed`.
-void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source, bool departed) {
-    const auto data = source.data_view();
-    const auto now = target.evaluation_time();
-    hgraph::ListBuilder values{target.as_window().data_view().layout().element_binding};
-    std::vector<hgraph::DateTime> times;
-    if (departed) {
-        values.push_back(data.removed_value(now));
-        times.push_back(*data.removed_value_times(now).begin());
-    }
-    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
-    for (std::size_t i = 0; i + arrived < source.size(); ++i) {
-        values.push_back(source.at(i));
-        times.push_back(source.time_at(i));
-    }
-    if (!times.empty()) {
-        restore_history(target, values.build(), std::move(times));
-    }
-}
-
 /// END-9: whether a value left `source` in the cycle, by displacement or by age,
 /// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
 /// and what a clear discarded is not brought back (END-4).
 bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
     const auto data = source.data_view();
     return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
+}
+
+/// Give the empty `target` what `source` held before this cycle's arrival, with
+/// no tick.
+void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
+    if (auto prior = prior_samples(source, target.evaluation_time())) {
+        restore_history(target, std::move(prior->values), std::move(prior->times));
+    }
 }
 
 /// A returning child can still hold earlier samples. Import that history
@@ -73,7 +60,7 @@ void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputV
         }
         return;
     }
-    restore_prior(target, source, false);
+    restore_prior(target, source);
     target.as_window().begin_mutation(now).push(source.delta_value());
 }
 
@@ -93,6 +80,25 @@ bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
 }
 
 } // namespace
+
+std::optional<WindowHistory> prior_samples(const hgraph::TSWInputView& source, hgraph::DateTime now) {
+    const auto data = source.data_view();
+    hgraph::ListBuilder values{data.layout().element_binding};
+    std::vector<hgraph::DateTime> times;
+    if (has_departure(source, now)) {
+        values.push_back(data.removed_value(now));
+        times.push_back(*data.removed_value_times(now).begin());
+    }
+    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
+    for (std::size_t i = 0; i + arrived < data.size(); ++i) {
+        values.push_back(data.at(i));
+        times.push_back(data.time_at(i));
+    }
+    if (times.empty()) {
+        return std::nullopt;
+    }
+    return WindowHistory{values.build(), std::move(times)};
+}
 
 bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     switch (schema.kind) {
@@ -416,7 +422,27 @@ bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool cha
     return dictionary.slot_live(slot) && !(changed && dictionary.slot_added(slot)) && dictionary.slot_published(slot);
 }
 
+detail::ListGrowth::Restart dictionary_restart(const hgraph::TSInputView& dictionary) {
+    if (dictionary.is_bindable() && !dictionary.delta_is_sampled_rebind()) {
+        const auto owner = hgraph::resolve_forwarding_source(dictionary.bound_output().borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            return detail::ListGrowth::restart(owner.data_view(), dictionary.evaluation_time());
+        }
+    }
+    return {};
+}
 } // namespace
+
+std::optional<hgraph::TSInputView> restarted_dictionary(const hgraph::TSInputView& dictionary) {
+    if (const auto terminal = dictionary_restart(dictionary).terminal) {
+        return hgraph::NodeView{*terminal}.input(dictionary.evaluation_time()).indexed_child_at(0);
+    }
+    return std::nullopt;
+}
+
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary) {
+    return dictionary_restart(dictionary).after_gap;
+}
 
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;
@@ -628,7 +654,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         if (window.modified() && has_departure(window, now)) {
             // END-9: the fresh slot has to hold what leaves, or neither the
             // arrival nor the expiry takes anything out of it.
-            restore_prior(target, window, true);
+            restore_prior(target, window);
             hgraph::forward_delta(target, source);
             return;
         }
