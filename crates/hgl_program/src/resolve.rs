@@ -4026,13 +4026,16 @@ impl<'a> Resolver<'a> {
             Some(owner) => self.store.owner(owner).declaration.generics.as_slice(),
             None => &[],
         };
-        // GEN-2: a generic struct is given all its arguments. A pack alone
-        // may be given none (GEN-10).
+        // GEN-2: a generic struct is given all its arguments, or none where
+        // each value parameter has a default (GEN-2d). A pack may be given
+        // none (GEN-10).
         let bare = || {
             let of_type = of_type();
             let pack =
                 |one: &Binder| one.policy == Policy::GenericPack && one.cardinality.is_none();
-            structure && of_type.iter().all(pack)
+            let defaulted =
+                |one: &Binder| one.policy == Policy::GenericValue && one.default.is_some();
+            structure && of_type.iter().all(|one| pack(one) || defaulted(one))
                 || matches!(kind, DeclarationKind::Enum | DeclarationKind::NativeType)
         };
         // SVC-10: an adaptor reads through the name of an interface that it
@@ -4061,8 +4064,7 @@ impl<'a> Resolver<'a> {
             Place::Receiver => constant || kind == DeclarationKind::Enum || read(),
             Place::Argument => constant || names_callable(kind),
             Place::Callee => names_callable(kind) || structure || kind == DeclarationKind::Enum,
-            Place::Function => names_callable(kind),
-            Place::Instantiation => names_callable(kind) || structure,
+            Place::Function | Place::Instantiation => names_callable(kind),
             Place::Type { .. } | Place::PackElement { .. } => bare(),
             Place::AppliedType { .. } => structure && !of_type().is_empty(),
             Place::Generic => constant || bare(),
