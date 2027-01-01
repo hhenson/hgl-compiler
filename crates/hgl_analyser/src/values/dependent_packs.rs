@@ -203,6 +203,7 @@ pub(super) fn operator_packs(
             return Err(OperatorFault {
                 callback,
                 supplied: Vec::new(),
+                without: Vec::new(),
                 fault: Fault::Missing(missing),
             });
         }
@@ -744,7 +745,7 @@ impl<'a> Typer<'a> {
             Some((callback, index))
         });
         if let Some((callback, index)) = missing {
-            self.dependent_fault(call, callback, &[], &Fault::Missing(index));
+            self.dependent_fault(call, callback, (&[], &[]), &Fault::Missing(index));
         }
         missing.is_some()
     }
