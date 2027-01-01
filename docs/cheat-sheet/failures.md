@@ -69,6 +69,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
 | `if show { code_seen(seen.error) } else { "hidden" }` | In a branch, either connection of a capture made outside it. The capture runs on while no branch reads it | `switch_` given that output | [ERR-7][err], [CTRL-2][ctrl] |
+| `reduce(larger, [seen.value, value], 0)`<br>`map(increment, [seen.value, value])` | A list written out can hold `seen.value` or `seen.error`, as it can any connection: the larger of the two, and one more than each | `reduce_` or `map_` over a `TSL` of the two outputs | [ERR-7][err], [RED-5][map], [MAP-1][map] |
 | `saved(take, seen.value)` | Where the captured call has a `ref` result, the connection it returned: `saved` keeps the bid after `best` moves to the ask | `out` keeps the value. A `REF[TS[int]]` beside it gives a `ref` reader the connection | [ERR-7][err], [FN-16][fn] |
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` no new instance starts and `seen.error` ticks once. `seen.value` keeps following an outside endpoint returned by reference. Otherwise it keeps its last value without a tick. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
@@ -90,6 +91,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [mesh]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

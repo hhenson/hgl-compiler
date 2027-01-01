@@ -1,0 +1,94 @@
+# The hooks of an ordinary node and its `expect` lines (TIME-5, FN-20, ERR-17.3).
+module demo.hooks
+
+errors { "hooks.low", "hooks.high" }
+
+# Each start counts from the members that have stopped before it, in a state of its own.
+fn counted(x: i64) -> i64 {
+    state label: str = "new"
+    state count: i64 = 0
+    inject global_state
+    start {
+        label = format("{} start", label)
+        if has(global_state, "stops") { count = get<i64>(global_state, "stops") }
+    }
+    when {
+        count += 10
+        return if label == "new start" { count } else { -1 }
+    }
+    stop {
+        var before: i64 = 0
+        if has(global_state, "stops") { before = get<i64>(global_state, "stops") }
+        put(global_state, "stops", before + 1)
+    }
+}
+
+fn members(xs: dict<str, i64>) -> dict<str, i64> => map(counted, xs)
+test a_member_starts_and_stops_with_its_key {
+    assert eval members(xs: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3})]) == [{"a": 10}, delta<dict<str, i64>>(updated: {"b": 10}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 11})]
+}
+
+fn selected(on: bool, x: i64) -> i64 => if on { counted(x) } else { x }
+test a_branch_starts_and_stops_with_its_selection {
+    assert eval selected(on: [true, false, true], x: [1, 2, 3]) == [10, 2, 11]
+}
+
+fn opened(x: i64, const by: i64) -> i64 {
+    state first: i64 = 0
+    start { first = 12 // by }
+    when { return x + first }
+}
+fn opened_by(x: i64, const n: i64) -> i64 => opened(x, n)
+test a_start_can_fail {
+    assert eval opened_by(x: [1, 2], n: 4) == [4, 5]
+    assert raises("numeric.division_by_zero") { eval opened_by(x: [1, 2], n: 0) }
+}
+
+fn closed(x: i64) -> i64 {
+    inject out
+    when { return x }
+    stop {
+        if valid(out) && valid(x) { let checked = 12 // (out + x) }
+    }
+}
+test a_stop_reads_its_input_and_its_output {
+    assert eval closed(x: []) == []
+    assert eval closed(x: [0, 2]) == [0, 2]
+    assert raises("numeric.division_by_zero") { eval closed(x: [2, 0]) }
+}
+
+fn ignores(x: i64) -> i64 {
+    let unused = opened(x, 0)
+    return x
+}
+test a_hook_keeps_no_node { assert eval ignores(x: [1, 2]) == [1, 2] }
+
+# A line that reads no input is checked as the node starts, and another at each wake.
+fn bounded(x: i64, limit: i64, const least: i64) -> i64
+    expect least > 0 raises "hooks.low"
+    expect x < limit raises "hooks.high"
+{
+    when modified(x) { return x + least }
+}
+fn bounded_by(x: i64, limit: i64, const n: i64) -> i64 => bounded(x, limit, n)
+test a_check_of_a_setting {
+    assert eval bounded_by(x: [1], limit: [5], n: 2) == [3]
+    assert raises("hooks.low") { eval bounded_by(x: [1], limit: [5], n: 0) }
+}
+test a_check_of_inputs {
+    assert eval bounded_by(x: [9, 1, _], limit: [_, 5, 0], n: 1) == [_, 2, _]
+    assert raises("hooks.high") { eval bounded_by(x: [1, _, 2], limit: [5, 0, _], n: 1) }
+}
+
+fn ticks(const n: i64) -> i64
+    expect n > 0 raises "hooks.low"
+{
+    yield 1us: n
+}
+fn ticks_by(const n: i64) -> i64 => ticks(n)
+test a_check_of_a_source {
+    assert eval ticks_by(n: 3) == [_, 3]
+    assert raises("hooks.low") { eval ticks_by(n: 0) }
+}
+
+# eval-run: compiler, 8 tests: hooks and node checks, by one record for both targets
