@@ -845,8 +845,8 @@ hgraph: partial
   null, and refine and widen in a graph with no copy (ERR-12, #2587, #2351).
 - A connection of a struct or a tuple given where its `T?` is expected is the same
   connection beside a null mark that is never valid, so each part keeps its validity
-  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct is
-  held whole, and waits for every field of the struct given (TIME-9a). Test:
+  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct
+  has the fields that S declares, and a graph keeps the struct given (TIME-9a, #5243). Test:
   `demo.nullable_widened.hgl`. A value function's `T?` takes a struct or a tuple as it
   is (FN-11), also from a fixed-size `map` (MAP-2, #1564).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
@@ -883,8 +883,7 @@ hgraph: partial
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field) are declined, also where a connection of the
-  struct or the tuple itself is given for one. The `S?` of an abstract struct does
-  not keep the validity of each part (TYPE-9, #5243). A tuple input with an atomic struct position can be
+  struct or the tuple itself is given for one. A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, and its `timezone`, `zoned_time` and `any`

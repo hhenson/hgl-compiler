@@ -441,7 +441,7 @@ struct LivePositions {
                 }
             } else if (sample || !fn_valid(target) || fn_modified(slots[slot]) ||
                        (slot >= keys.size() && fn_modified(moving[slot - keys.size()]))) {
-                publisher<C>::whole(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
+                publisher<C>::change(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
             }
         }
     }
@@ -528,34 +528,32 @@ struct NullableWhole {
     }
 };
 
-/// The same as a part of a struct, a tuple or a list that a lifted call reads
-/// whole: one that is not valid is null there (TIME-1). The guard of the whole
-/// (`structure_held_back_port`) keeps the call from one that is not whole.
-template <class N>
-struct NullablePart {
-    static constexpr auto name = "hgl.nullable_part";
-    static constexpr bool schedule_on_start = true;
-    using V = typename N::value_type;
-
-    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
-                     hgraph::In<"held", hgraph::TS<V>, hgraph::InputValidity::Unchecked> held,
-                     hgraph::Out<hgraph::TS<N>> out) {
-        if (!null.valid() && held.valid()) {
-            hglrt::publish(out, N{std::in_place, value_of(held)});
-        } else if (!fn_valid(out) || fn_modified(null) || endpoint_read<hgraph::TS<N>>::value(out).has_value()) {
-            hglrt::publish(out, N{});
-        }
-    }
-};
-
 template <class S>
 using WholeChild = std::conditional_t<holds_abstract<S>, hgraph::TS<schema_value_t<S>>, S>;
+
+/// The same of a child of what a lifted call takes. A `V?` keeps its null mark
+/// beside the whole value of its V, so one that is not valid reads as null (TIME-1)
+/// and gives its parent no value (END-7).
+template <class S>
+struct whole_part {
+    using type = WholeChild<S>;
+};
+template <class S>
+    requires holds_abstract<S>
+struct whole_part<null_or<S>> {
+    using type = null_or<WholeChild<S>>;
+};
+template <class S>
+using WholePart = typename whole_part<S>::type;
 } // namespace detail
 
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where);
+
 /// TIME-9a.2: a lifted value function needs each concrete field, including
-/// fields invisible to a reader of the declared structure. `Part` is true of a
-/// child of what the function takes.
-template <bool Part = false, class S>
+/// fields invisible to a reader of the declared structure.
+template <class S>
 hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
                                                  std::source_location where) {
     if constexpr (!detail::holds_abstract<S>) {
@@ -563,10 +561,8 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
     } else if constexpr (detail::plain_abstract<S>) {
         return whole_port(wiring, port, where);
     } else if constexpr (detail::null_or_schema<S>::value) {
-        using N = schema_value_t<S>;
-        using Node = std::conditional_t<Part, detail::NullablePart<N>, detail::NullableWhole<N>>;
-        return ::hglrt::shared_node<Node>(wiring, field_port<0>(port),
-                                          composite_port(wiring, field_port<1>(port), where));
+        return ::hglrt::shared_node<detail::NullableWhole<schema_value_t<S>>>(
+            wiring, field_port<0>(port), composite_port(wiring, field_port<1>(port), where));
     } else {
         if (port.stands_for_none()) {
             return never<detail::WholeChild<S>>(wiring);
@@ -577,23 +573,22 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
         if constexpr (detail::bundle<S>) {
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 using Parts = hgraph::UnNamedTSB<hgraph::Field<detail::position_name<I>,
-                    detail::WholeChild<typename detail::field_of<I, S>::schema>>...>;
-                auto parts = made<Parts>(wiring, composite_port<true>(wiring, field_port<I>(port), where)...);
+                    detail::WholePart<typename detail::field_of<I, S>::schema>>...>;
+                auto parts = made<Parts>(wiring, composite_part(wiring, field_port<I>(port), where)...);
                 return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
             }(std::make_index_sequence<detail::field_count<S>>{});
         } else if constexpr (detail::list_schema<S>::value) {
             using List = detail::list_schema<S>;
-            using C = detail::WholeChild<typename List::element>;
+            using C = detail::WholePart<typename List::element>;
             if constexpr (List::growing) {
                 auto parts = detail::live_positions<C>(wiring, port, [&](const auto& child) {
-                    return composite_port<true>(wiring, child, where);
+                    return composite_part(wiring, child, where);
                 });
                 return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
             } else {
                 std::vector<hgraph::WiringPortRef> children;
                 for (std::size_t i = 0; i < List::size; ++i) {
-                    children.push_back(
-                        composite_port<true>(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+                    children.push_back(composite_part(wiring, element_port(port, static_cast<i64>(i)), where).erased());
                 }
                 using Parts = hgraph::TSL<C, List::size>;
                 auto parts = detail::structural<Parts>(wiring, std::move(children));
@@ -602,6 +597,18 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
         } else {
             fail_uncoded("a whole dictionary with abstract entries is not written yet", where);
         }
+    }
+}
+
+/// `composite_port` of a child of what the function takes (`WholePart`).
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where) {
+    if constexpr (detail::null_or_schema<S>::value && detail::holds_abstract<S>) {
+        return made<detail::WholePart<S>>(wiring, field_port<0>(port),
+                                          composite_port(wiring, field_port<1>(port), where));
+    } else {
+        return composite_port(wiring, port, where);
     }
 }
 
