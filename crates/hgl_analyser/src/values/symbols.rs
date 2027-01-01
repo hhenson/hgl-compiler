@@ -2070,7 +2070,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if !self.env.instance().is_empty() {
-            return never_null(&operand.ty);
+            return never_null(&operand.ty) && !self.declared_optional_input(operand);
         }
         // GEN-7: what an operator gives is each instance's to select, and
         // one may select a candidate that gives a `T?` or a result.

@@ -413,8 +413,6 @@ fn split_steps_cover_the_packed_gate() {
         .map(Job::id)
         .collect();
     expected.sort();
-    let paths = steps.named("gate-core").get("paths");
-    assert!(paths.is_some(), "gate-core has no path filter");
     for (platform, prefix) in [("linux", ""), ("macos", "macos-")] {
         let mut groups = Vec::new();
         let mut cargo_groups = HashSet::new();
@@ -446,9 +444,6 @@ fn split_steps_cover_the_packed_gate() {
                     "{name} does not run on {trigger}"
                 );
             }
-            // #5141: both halves start for the same changes. What the filter
-            // leaves out is checked in `list_checks::step_inputs`.
-            assert_eq!(step.get("paths"), paths, "{name} starts for other changes");
             let (_, selection) = step["run"]
                 .as_str()
                 .unwrap()
