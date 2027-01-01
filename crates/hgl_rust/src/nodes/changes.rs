@@ -1,6 +1,7 @@
 //! Rust for what value code changes in place: the collection that a native takes as a `var`
 //! (LIST-1, LIST-2, COLL-4, COLL-8), which is a local or a place inside one, and a part of
-//! a local that is assigned (EXPR-3, EXPR-18). Beside them, what it reads of a change
+//! a local that is assigned (EXPR-3, EXPR-18). A value taken from the place before is a copy
+//! of its own and keeps what it held (LIST-3). Beside them, what it reads of a change
 //! (TYPE-16c) and the keys of a dictionary (SET-1).
 //!
 //! The place is looked up after all that the statement evaluates (FN-15). Each step borrows
