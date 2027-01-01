@@ -2,6 +2,8 @@
 
 parser: partial
 
+- Left: no form that the parser does not read is recorded. #5516 settles the state or names the form.
+
 analyser: partial
 
 - A struct that gives its pack to another, `struct Duo<...Us> { both: Pair<...Us> }`, is counted where it is applied, through its parents and its fields at any depth: `Duo<i64>` is `generic.argument_count` where `Pair` takes two. Left: one in a parameter's default, which UNIT-8 judges for the call that leaves it out.

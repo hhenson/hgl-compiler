@@ -1505,6 +1505,389 @@ fn a_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
 }
 
 #[test]
+fn an_operator_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
+    // GEN-7b, GEN-18b conditions 1 to 3, FN-19b (#2431): no call of `relay` is
+    // needed. Which candidate takes the entries still waits for one.
+    let source = |kind: &str, public: &str, candidates: &[&str], stated: &str| {
+        let shape =
+            format!("<R, ...Ps, ...As>(f: {kind}(...{{Ps}}) -> R, args: ...{{As for f}}) -> R");
+        let requires = |asked: &str| match asked {
+            "" => String::new(),
+            _ => format!(" requires {asked}"),
+        };
+        let candidates: String = (candidates.iter())
+            .map(|asked| format!("impl {kind} red{shape}{} => f(...args)\n", requires(asked)))
+            .collect();
+        format!(
+            "{LAWS}operator red{shape}{}\n{candidates}{kind} relay{shape}{} => red(f, ...args)\n",
+            requires(public),
+            requires(stated)
+        )
+    };
+    let (law, not) = ("associative(f)", "!associative(f)");
+    for (kind, public, candidates, stated) in [
+        ("const fn", "", &[law][..], ""),
+        ("fn", "", &[law], ""),
+        ("const fn", "", &[not], ""),
+        // Between them they take every function, and neither takes every one.
+        ("const fn", "", &[law, not], ""),
+        ("const fn", "", &[law], not),
+        ("const fn", "", &[law], "commutative(f)"),
+        // GEN-3: the operator asks it of every call.
+        ("const fn", law, &[""], ""),
+        // A candidate that names no law is refused by what the body states.
+        ("const fn", "", &[law, "R == i64"], "R == str"),
+        // No candidate takes the `f64` that the body lists.
+        (
+            "const fn",
+            "",
+            &["associative(f) || R == i64"],
+            "R in {i64, f64}",
+        ),
+    ] {
+        let source = source(kind, public, candidates, stated);
+        let line = source.lines().count();
+        let rejected = check(&[("m.hgl", &source)]);
+        assert_eq!(
+            codes(&rejected),
+            ["operator/operator.no_candidate"],
+            "{source}: {}",
+            rejected.report
+        );
+        assert!(
+            rejected.summary()[0].starts_with(&format!("m.hgl:{line}:")),
+            "{source}: {}",
+            rejected.report
+        );
+    }
+    for (kind, public, candidates, stated) in [
+        ("const fn", "", &[law][..], law),
+        ("fn", "", &[law], law),
+        ("const fn", "", &[not], not),
+        ("const fn", "", &[law, not], law),
+        ("const fn", law, &[""], law),
+        // GEN-7b condition 2: one candidate takes every function.
+        ("const fn", "", &[law, ""], ""),
+        ("const fn", "", &["associative(f) || !associative(f)"], ""),
+        ("const fn", "", &["associative(f) || R == i64"], "R == i64"),
+        // Each type that the body lists has a candidate.
+        (
+            "const fn",
+            "",
+            &["associative(f) || R == i64", "associative(f) || R == f64"],
+            "R in {i64, f64}",
+        ),
+    ] {
+        let source = source(kind, public, candidates, stated);
+        let accepted = check(&[("m.hgl", &source)]);
+        assert!(!accepted.rejected, "{source}: {}", accepted.report);
+    }
+    // GEN-7b, GEN-15: neither states that `red` takes a call.
+    // GEN-3b.5: a list that the body contradicts is no evidence for the call.
+    for stated in ["!red(R)", "red(R) || R == str", "R in {i64} && R != i64"] {
+        let rejected = check(&[("m.hgl", &source("const fn", "", &[law], stated))]);
+        assert!(
+            codes(&rejected).contains(&"operator/operator.no_candidate"),
+            "{stated}: {}",
+            rejected.report
+        );
+    }
+    // GEN-3b.5: a parameter that the call does not name can exclude a choice.
+    for (others, admitted) in [("{f64}", true), ("{f64, i64}", false)] {
+        let source = source("const fn", "", &["associative(f) || R == i64"], "").replace(
+            "relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R",
+            &format!(
+                "relay<R, U, ...Ps, ...As>(u: U, f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R \
+                 requires R in {{i64, f64}} && R != U && U in {others}"
+            ),
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        assert!(source.contains("u: U"), "{source}");
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+        assert_eq!(checked.rejected, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_reads_its_literals_as_the_candidate_does() {
+    // GEN-2b, GEN-5j, EXPR-5 (#2431): `1` is an `f64` where the candidate takes
+    // one, and the operator's guard reads that type. Else literals are `i64`.
+    let source = |generic: &str, inputs: &str, taken: &str, asked: &str, call: &str| {
+        let f = "f: const fn(i64, i64) -> i64";
+        format!(
+            "{LAWS}operator tell<T, ...Ts>({f}, {inputs}, xs: ...{{Ts}}) -> bool requires associative(f) || {asked}\n\
+             impl const fn tell<{generic}...Ts>({f}, {taken}, xs: ...{{Ts}}) -> bool => true\n\
+             const fn outer<...Ts>({f}, x: f64, s: str, xs: ...{{Ts}}) -> bool => {call}\n"
+        )
+    };
+    let (one, two, pair) = ("a: T", "a: T, b: T", "a: tuple<T, str>");
+    for (generic, inputs, taken, asked, call, admitted) in [
+        ("", one, "a: f64", "T == f64", "tell(f, 1, ...xs)", true),
+        ("", one, "a: f64", "T == str", "tell(f, 1, ...xs)", false),
+        ("", one, "a: i64", "T == f64", "tell(f, 1, ...xs)", false),
+        ("T, ", two, two, "T == str", "tell(f, 1, 2, ...xs)", false),
+        ("T, ", two, two, "T == i64", "tell(f, 1, 2, ...xs)", true),
+        ("T, ", two, two, "T == f64", "tell(f, 1, x, ...xs)", true),
+        ("T, ", two, two, "T == i64", "tell(f, 1, x, ...xs)", false),
+        (
+            "T, ",
+            pair,
+            pair,
+            "T == i64",
+            "tell(f, (1, s), ...xs)",
+            true,
+        ),
+        (
+            "T, ",
+            pair,
+            pair,
+            "T == str",
+            "tell(f, (1, s), ...xs)",
+            false,
+        ),
+    ] {
+        let source = source(generic, inputs, taken, asked, call);
+        let checked = check(&[("m.hgl", &source)]);
+        if admitted {
+            assert!(!checked.rejected, "{source}: {}", checked.report);
+        } else {
+            assert!(
+                codes(&checked).contains(&"operator/operator.no_candidate"),
+                "{source}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_is_judged_for_each_field_type() {
+    // GEN-7b, GEN-10h (#2431): the body lists the types of the field it reads.
+    for (types, stated, admitted) in [
+        ("i64, str", "", false),
+        ("i64", "", true),
+        ("i64, str", "associative(f) && ", true),
+    ] {
+        let source = format!(
+            "{LAWS}operator tell<T, ...Ts>(f: const fn(i64, i64) -> i64, a: T, xs: ...{{Ts}}) -> i64\n\
+             impl const fn tell<T, ...Ts>(f: const fn(i64, i64) -> i64, a: T, xs: ...{{Ts}}) -> i64 \
+             requires associative(f) || T == i64 => 1\n\
+             const fn outer<S, ...Ts>(row: S, f: const fn(i64, i64) -> i64, xs: ...{{Ts}}) -> i64\n\
+             requires {stated}each F in field_types(S) {{ F in {{{types}}} }} {{\n\
+                 var total = 0\n\
+                 for name, value in row {{ total += tell(f, value, ...xs) }}\n\
+                 return total\n\
+             }}\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+        assert_eq!(checked.rejected, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_reads_the_declared_type_of_a_constant() {
+    // GEN-7b, GEN-13b (#2431): `type(n)` is R, and not the type of the literal.
+    for (asked, types, admitted) in [
+        ("type(n) == i64", "{i64, f64}", false),
+        ("type(n) == i64", "{i64}", true),
+        ("type(n) == f64", "{f64}", true),
+        ("type(n) in {i64, f64}", "{i64, f64}", true),
+    ] {
+        let shape =
+            "<T, const n: T, ...Ts>(f: const fn(i64, i64) -> i64, a: T, xs: ...{Ts}) -> bool";
+        let source = format!(
+            "{LAWS}operator tell{shape}\n\
+             impl const fn tell{shape} requires associative(f) || {asked} => true\n\
+             const fn outer<R, ...Ts>(f: const fn(i64, i64) -> i64, t: R, xs: ...{{Ts}}) -> bool \
+             requires R in {types} => tell{{n: 1}}(f, t, ...xs)\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_compares_constants_of_an_open_type() {
+    // GEN-3, GEN-13b, GEN-18b (#2431): the body says nothing of R, so `type(n)`
+    // is not known. The values are, and can refuse the call without it.
+    for (asked, given, admitted) in [
+        ("(n == m && type(n) == i64)", "n: 1, m: 2", false),
+        ("(type(n) == i64 && n == m)", "n: 1, m: 2", false),
+        ("(n == m && i64 == type(n))", "n: 1, m: 2", false),
+        ("(n in {m} && type(n) in {i64, f64})", "n: 1, m: 2", false),
+        ("(n == m && i64 in {type(n)})", "n: 1, m: 2", false),
+        (
+            "(n == m && Held<type(1)> == Held<type(n)>)",
+            "n: 1, m: 2",
+            false,
+        ),
+        ("(n == m && i64 in {type(n)})", "n: 1, m: 1", true),
+        ("(n == m && f64 in {type(n)})", "n: 1, m: 1", true),
+        (
+            "(n == m && Held<type(1.5)> == Held<type(n)>)",
+            "n: 1, m: 1",
+            true,
+        ),
+        ("(n == m && type(n) == i64)", "n: 1, m: 1", true),
+        ("(n == m && i64 == type(n))", "n: 1, m: 1", true),
+        ("(n != m && type(n) != i64)", "n: 1, m: 2", true),
+        ("(n != m && type(n) in {f64})", "n: 1, m: 2", true),
+        ("(n == m || type(n) == f64)", "n: 1, m: 2", true),
+    ] {
+        let shape = "<T, const n: T, const m: T, ...Ts>\
+                     (f: const fn(i64, i64) -> i64, a: T, xs: ...{Ts}) -> bool";
+        let source = format!(
+            "{LAWS}struct Held<const K: Type> {{ v: i64 }}\n\
+             operator tell{shape}\n\
+             impl const fn tell{shape} requires associative(f) || {asked} => true\n\
+             const fn outer<R, ...Ts>(f: const fn(i64, i64) -> i64, t: R, xs: ...{{Ts}}) -> bool \
+             => tell{{{given}}}(f, t, ...xs)\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_needs_no_combination_of_a_long_chain() {
+    // GEN-3b.5, GEN-7b (#2431, #4574): the choices of `T` alone can prove the
+    // call. Where they do not, the report names the limit.
+    let mut names = vec!["V".to_string()];
+    names.extend((0..hgl_analyser::INSTANCES.ilog2()).map(|index| format!("U{index}")));
+    names.push("T".to_string());
+    let links = names
+        .windows(2)
+        .map(|pair| format!("{} in {{{}, f64}}", pair[1], pair[0]));
+    let chain = links.collect::<Vec<_>>().join(" && ");
+    for (asked, admitted) in [("X == i64", false), ("X in {i64, f64}", true)] {
+        let source = format!(
+            "{LAWS}operator tell<X, ...Ts>(f: const fn(i64, i64) -> i64, a: X, xs: ...{{Ts}}) -> bool\n\
+             impl const fn tell<X, ...Ts>(f: const fn(i64, i64) -> i64, a: X, xs: ...{{Ts}}) -> bool \
+             requires associative(f) || {asked} => true\n\
+             const fn outer<{}, ...Ts>(f: const fn(i64, i64) -> i64, t: T, xs: ...{{Ts}}) -> bool \
+             requires V in {{i64, f64}} && {chain} => tell(f, t, ...xs)\n",
+            names.join(", ")
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{asked}: {}", checked.report);
+        let limited = checked.report.contains("the analyser's limit");
+        assert_eq!(limited, !admitted, "{asked}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_keeps_the_types_it_writes() {
+    // GEN-2b, GEN-8, EXPR-5 (#2431): a written type goes before what a literal
+    // says, and reaches a candidate that names its parameters otherwise.
+    let no_candidate = ["operator/operator.no_candidate"];
+    let source = |public: &str, candidate: &str, call: &str| {
+        let f = "f: const fn(i64, i64) -> i64";
+        format!(
+            "{LAWS}operator tell<T, ...Ts>({f}, a: T, xs: ...{{Ts}}) -> bool{public}\n\
+             impl const fn tell<U, ...Us>({f}, a: U, xs: ...{{Us}}) -> bool{candidate} => true\n\
+             const fn outer<...Ts>({f}, xs: ...{{Ts}}) -> bool => {call}\n"
+        )
+    };
+    for (public, candidate) in [
+        (" requires associative(f) || T == f64", ""),
+        ("", " requires associative(f) || U == f64"),
+    ] {
+        let accepted = check(&[(
+            "m.hgl",
+            &source(public, candidate, "tell<f64>(f, 1, ...xs)"),
+        )]);
+        assert!(!accepted.rejected, "{public}: {}", accepted.report);
+        for call in ["tell<i64>(f, 1, ...xs)", "tell(f, 1, ...xs)"] {
+            let rejected = check(&[("m.hgl", &source(public, candidate, call))]);
+            assert_eq!(
+                codes(&rejected),
+                no_candidate,
+                "{call}: {}",
+                rejected.report
+            );
+        }
+    }
+    // A constant in a written type leaves the law of `f` as it is.
+    let source = |stated: &str| {
+        let shape = |own: &str, result: &str| {
+            format!(
+                "<{own}...Ps, ...As>(f: const fn(...{{Ps}}) -> {result}, args: ...{{As for f}}) -> {result}"
+            )
+        };
+        let (open, fixed) = (shape("R, ", "R"), shape("", "list<i64, 3>"));
+        format!(
+            "{LAWS}operator red{open}\n\
+             impl const fn red{open} requires associative(f) => f(...args)\n\
+             const fn relay{fixed}{stated} => red<list<i64, 3>>(f, ...args)\n"
+        )
+    };
+    let rejected = check(&[("m.hgl", &source(""))]);
+    assert_eq!(codes(&rejected), no_candidate, "{}", rejected.report);
+    let accepted = check(&[("m.hgl", &source(" requires associative(f)"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_leaves_no_law_to_its_default() {
+    // GEN-18b condition 5, GEN-18a condition 3 (#2431): also where a candidate
+    // takes every value of the parameter, and for each form of the spread.
+    let source = |asked: &str, stated: &str, call: &str| {
+        let head = "const law: bool = associative(f), ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{Ts}) -> bool";
+        format!(
+            "{LAWS}operator tell<T, {head}\n\
+             impl const fn tell<T, {head}{asked} => law\n\
+             const fn outer<T, ...Ts>(f: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> bool{stated} => {call}\n"
+        )
+    };
+    let (whole, computed) = ("...xs)", "...{for k in arg_keys(Ts): xs[k]})");
+    let (law, not) = (" requires associative(f)", " requires !associative(f)");
+    for spread in [whole, computed] {
+        let call = format!("tell(f, a, {spread}");
+        let rejected = check(&[("m.hgl", &source("", "", &call))]);
+        let no_candidate = ["operator/operator.no_candidate"];
+        assert_eq!(
+            codes(&rejected),
+            no_candidate,
+            "{call}: {}",
+            rejected.report
+        );
+        assert!(
+            rejected.report.contains("state the law or its absence"),
+            "{call}: {}",
+            rejected.report
+        );
+        // The body states the law, and the candidate asks the other answer.
+        let rejected = check(&[("m.hgl", &source(" requires law", not, &call))]);
+        assert_eq!(
+            codes(&rejected),
+            no_candidate,
+            "{call}: {}",
+            rejected.report
+        );
+        for (asked, stated, head) in [
+            ("", law, "tell("),
+            ("", not, "tell("),
+            (" requires law", law, "tell("),
+            (" requires !law", not, "tell("),
+            // The call gives the parameter itself.
+            ("", "", "tell{law: false}("),
+            (" requires law", not, "tell{law: true}("),
+            (" requires law", not, "tell<T, true>("),
+        ] {
+            let source = source(asked, stated, &format!("{head}f, a, {spread}"));
+            let accepted = check(&[("m.hgl", &source)]);
+            assert!(!accepted.rejected, "{source}: {}", accepted.report);
+        }
+    }
+}
+
+#[test]
 fn a_generic_the_call_leaves_out_does_not_hide_what_else_is_required() {
     // GEN-2d, GEN-7c, FN-18: `need` has a generic with a default beside the
     // pack, and each conjunct is judged by what it names.
