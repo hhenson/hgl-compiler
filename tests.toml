@@ -119,6 +119,7 @@ paths = [
     "runtime/rust/tests/counts/alarms.rs",
     "runtime/rust/tests/counts/branches.rs",
     "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
     "runtime/rust/tests/counts/reduce.rs",
     "runtime/rust/tests/graph/activity.rs",
     "runtime/rust/tests/graph/branch_parts.rs",
@@ -164,10 +165,10 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose `crates/*/src` changed take the time left (#5287).
+# Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
-# It budgets three minutes from relocation. Leave time to unpack
-# and stop a case at the deadline.
+# It fails without a comparison base, and where a planned test has no result
+# after three minutes (#5598). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
@@ -892,6 +893,7 @@ paths = [
     "runtime/rust/tests/counts/alarms.rs",
     "runtime/rust/tests/counts/branches.rs",
     "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
     "runtime/rust/tests/counts/reduce.rs",
     "runtime/rust/tests/graph/activity.rs",
     "runtime/rust/tests/graph/branch_parts.rs",
@@ -937,10 +939,10 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose `crates/*/src` changed take the time left (#5287).
+# Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
-# It budgets three minutes from relocation. Leave time to unpack
-# and stop a case at the deadline.
+# It fails without a comparison base, and where a planned test has no result
+# after three minutes (#5598). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]

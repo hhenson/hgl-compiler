@@ -128,8 +128,9 @@ fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
     return code_seen(seen.error)
 }
 
-# ERR-8.5, CTRL-6: so does a switch that then matches no case. It fails before
-# the last `return`, which FN-7 asks for.
+# ERR-8, CTRL-6: a switch that then matches no case fails too, before the last
+# `return`, which FN-7 asks for. The test of `last_case` ends there: ERR-8.5 has a
+# later price go on, and hgraph stays at the one it held (#5887).
 fn case_price(key: i64, price: i64) -> i64 {
     switch key { case 1: return price }
     return 0
@@ -143,8 +144,8 @@ fn case_code(key: i64, price: i64) -> str {
     return code_seen(seen.error)
 }
 
-test an_unmatched_switch_leaves_the_outside_price {
-    assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8]
+test an_unmatched_switch_is_captured {
+    assert eval last_case(key: [1, 2], price: [7, _]) == [7, _]
     assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
 }
 
@@ -361,3 +362,7 @@ fn guard_local<T>(const input: T, x: i64) -> i64? {
 }
 # expect-error(phase, "capture.phase")
 fn ordinary_local(x: i64) -> i64? => guard_local("fixed", x)
+
+# EXPR-5: what `hgl explain type.mismatch` is shown for.
+# expect-error(type, "type.mismatch")
+const fn lots_as_text() -> i64 => "ten"

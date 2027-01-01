@@ -1,0 +1,14 @@
+module late
+fn shown(x: i64) -> str {
+    inject out
+    when {
+        if x < 0 {
+            invalidate(out)
+            return
+        }
+        return format("{}{}{}{}{}{}", 1, 2, 3, 4, 5, if x == 0 { return "zero" } else { "pos" })
+    }
+}
+test a_late_argument_publishes { assert eval shown([1, 0]) == ["12345pos", "zero"] }
+
+# eval-run: compiler, 1 test: the Rust code of a late argument asks for the cleared result

@@ -64,6 +64,8 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
+- Left: a switch whose selector then matches no case keeps the value of its last branch
+  and no longer follows that branch's outside endpoint (ERR-8.5, CTRL-6, #5887).
 - Left: the place of a failure that native code held and threw again, as listed
   under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
