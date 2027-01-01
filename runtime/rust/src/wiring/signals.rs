@@ -176,6 +176,8 @@ impl Called for Host {
             }
             // It has no hook and no timer.
             Job::Start(..) | Job::Stop(..) | Job::Find(..) => {}
+            // ERR-8.5. Its output is its own, and no `capture` gives a `signal` (TYPE-12).
+            Job::Beyond(..) => {}
             Job::Mesh(..) => unreachable!("a signal has no child plan"),
             Job::Describe(node) => *node = Some(SIGNAL),
         }
