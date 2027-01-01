@@ -1662,6 +1662,60 @@ fn an_operator_call_that_gives_a_pack_on_reads_its_literals_as_the_candidate_doe
 }
 
 #[test]
+fn an_operator_call_that_gives_a_pack_on_is_judged_for_each_field_type() {
+    // GEN-7b, GEN-10h (#2431): the body lists the types of the field it reads.
+    for (types, stated, admitted) in [
+        ("i64, str", "", false),
+        ("i64", "", true),
+        ("i64, str", "associative(f) && ", true),
+    ] {
+        let source = format!(
+            "{LAWS}operator tell<T, ...Ts>(f: const fn(i64, i64) -> i64, a: T, xs: ...{{Ts}}) -> i64\n\
+             impl const fn tell<T, ...Ts>(f: const fn(i64, i64) -> i64, a: T, xs: ...{{Ts}}) -> i64 \
+             requires associative(f) || T == i64 => 1\n\
+             const fn outer<S, ...Ts>(row: S, f: const fn(i64, i64) -> i64, xs: ...{{Ts}}) -> i64\n\
+             requires {stated}each F in field_types(S) {{ F in {{{types}}} }} {{\n\
+                 var total = 0\n\
+                 for name, value in row {{ total += tell(f, value, ...xs) }}\n\
+                 return total\n\
+             }}\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{source}: {}", checked.report);
+        assert_eq!(checked.rejected, !admitted, "{source}: {}", checked.report);
+    }
+}
+
+#[test]
+fn an_operator_call_that_gives_a_pack_on_needs_no_combination_of_a_long_chain() {
+    // GEN-3b.5, GEN-7b (#2431, #4574): the choices of `T` alone can prove the
+    // call. Where they do not, the report names the limit.
+    let mut names = vec!["V".to_string()];
+    names.extend((0..hgl_analyser::INSTANCES.ilog2()).map(|index| format!("U{index}")));
+    names.push("T".to_string());
+    let links = names
+        .windows(2)
+        .map(|pair| format!("{} in {{{}, f64}}", pair[1], pair[0]));
+    let chain = links.collect::<Vec<_>>().join(" && ");
+    for (asked, admitted) in [("X == i64", false), ("X in {i64, f64}", true)] {
+        let source = format!(
+            "{LAWS}operator tell<X, ...Ts>(f: const fn(i64, i64) -> i64, a: X, xs: ...{{Ts}}) -> bool\n\
+             impl const fn tell<X, ...Ts>(f: const fn(i64, i64) -> i64, a: X, xs: ...{{Ts}}) -> bool \
+             requires associative(f) || {asked} => true\n\
+             const fn outer<{}, ...Ts>(f: const fn(i64, i64) -> i64, t: T, xs: ...{{Ts}}) -> bool \
+             requires V in {{i64, f64}} && {chain} => tell(f, t, ...xs)\n",
+            names.join(", ")
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let refused = codes(&checked).contains(&"operator/operator.no_candidate");
+        assert_eq!(refused, !admitted, "{asked}: {}", checked.report);
+        let limited = checked.report.contains("the analyser's limit");
+        assert_eq!(limited, !admitted, "{asked}: {}", checked.report);
+    }
+}
+
+#[test]
 fn an_operator_call_that_gives_a_pack_on_keeps_the_types_it_writes() {
     // GEN-2b, GEN-8, EXPR-5 (#2431): a written type goes before what a literal
     // says, and reaches a candidate that names its parameters otherwise.

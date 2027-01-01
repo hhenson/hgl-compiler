@@ -67,6 +67,14 @@ struct Reading {
 /// before the entries decides is left out.
 type Guards<'a> = Vec<(Candidate<'a>, Guard)>;
 
+/// Why no candidate is known to take the call in each instance.
+enum Unproved<'a, 'g> {
+    /// What refuses it for each candidate, for one choice that the body admits.
+    Refused(Vec<(Candidate<'a>, &'g Guard)>),
+    /// The body admits more choices than can be tried.
+    PastLimit,
+}
+
 /// One argument for each of some generic parameters of the body.
 type Choice = Vec<(Location, Argument)>;
 
@@ -127,9 +135,7 @@ impl<'a> Typer<'a> {
             guards.push(asked);
         }
         // GEN-7b: each choice that the body admits needs a candidate.
-        let refused = (self.admitted_choices(&guards).iter())
-            .find_map(|choice| self.refusing(&guards, choice));
-        let Some(refused) = refused else {
+        let Some(unproved) = self.unproved_call(&guards) else {
             return;
         };
         let mut report = error(
@@ -137,13 +143,28 @@ impl<'a> Typer<'a> {
             codes::OPERATOR_NO_CANDIDATE,
             Location::new(self.env.file, name.span),
             format!(
-                "no candidate of operator `{}` takes the function this call gives, whatever \
+                "no candidate of operator `{}` {} the function this call gives, whatever \
                  the pack beside it holds",
-                name.text
+                name.text,
+                match unproved {
+                    Unproved::Refused(_) => "takes",
+                    Unproved::PastLimit => "is known to take",
+                }
             ),
             "GEN-7, GEN-18b",
         );
         let mut notes: Vec<String> = Vec::new();
+        let refused = match unproved {
+            Unproved::Refused(refused) => refused,
+            Unproved::PastLimit => {
+                notes.push(format!(
+                    "the analyser's limit of {} combinations of stated requirements was \
+                     reached while proving this call (GEN-7)",
+                    crate::INSTANCES
+                ));
+                Vec::new()
+            }
+        };
         for ((module, declaration, _), guard) in refused {
             let note = match guard {
                 Guard::Default(note) => note.clone(),
@@ -422,28 +443,67 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-3b.5, GEN-7b: why the call is not proved by `guards`, those of each
+    /// candidate. `None` where a candidate may take it in each choice.
+    fn unproved_call<'g>(&mut self, guards: &'g [Guards<'a>]) -> Option<Unproved<'a, 'g>> {
+        // What is refused whatever the body lists needs no choice.
+        if let Some(refused) = self.refusing(guards, &Choice::new()) {
+            return Some(Unproved::Refused(refused));
+        }
+        let (choices, past_limit) = self.admitted_choices(guards);
+        if choices.len() > crate::INSTANCES {
+            let taken = guards.iter().any(|asked| {
+                asked.iter().all(|(candidate, guard)| {
+                    self.guard_verdict(*candidate, guard, &Choice::new()) == Some(true)
+                })
+            });
+            return (!taken).then_some(Unproved::PastLimit);
+        }
+        let refused = (choices.iter()).find_map(|choice| self.refusing(guards, choice))?;
+        // A choice that fails may be one that the connected parameters exclude.
+        Some(if past_limit {
+            Unproved::PastLimit
+        } else {
+            Unproved::Refused(refused)
+        })
+    }
+
     /// GEN-3b.5, GEN-7b: the combinations to judge the call for, of what the body
-    /// lists for each of its own parameters that one of `guards` turns on, and for
-    /// those that its `requires` connects to them. One empty choice where that
-    /// supplies no evidence: it lists nothing, contradicts itself, or has more
-    /// combinations than can be tried.
-    fn admitted_choices(&self, guards: &[Guards<'a>]) -> Vec<Choice> {
+    /// lists for each of its own parameters, and for the type of each field it
+    /// loops over (GEN-10h), that the condition of one of `guards` turns on, and
+    /// for those that its `requires` connects to them. True beside them where
+    /// the connected ones are left out, having too many combinations.
+    fn admitted_choices(&self, guards: &[Guards<'a>]) -> (Vec<Choice>, bool) {
+        let program = self.env.program;
         let mut arguments = Vec::new();
         let mut types = Vec::new();
-        for (_, guard) in guards.iter().flatten() {
+        for ((_, _, signature), guard) in guards.iter().flatten() {
             if let Guard::Condition {
-                generics, packs, ..
+                condition,
+                generics,
+                packs,
+                ..
             } = guard
             {
-                arguments.extend(generics);
-                types.extend(packs.iter().flat_map(|pack| &pack.types));
+                let read: Vec<_> = condition.generic_reads(program).collect();
+                let reads = |slot: usize| read.contains(&signature.generics[slot].at);
+                arguments.extend(
+                    (generics.iter().enumerate())
+                        .filter(|(slot, _)| reads(*slot))
+                        .map(|(_, argument)| argument),
+                );
+                types.extend(
+                    (packs.iter())
+                        .filter(|pack| reads(pack.parameter))
+                        .flat_map(|pack| &pack.types),
+                );
             }
         }
         types.extend(arguments.iter().filter_map(|argument| match argument {
             Argument::Type(ty) => Some(ty),
             Argument::Constant(_) | Argument::NoResult => None,
         }));
-        let own = self.env.generic_locations();
+        let own = self.stated_for();
         let values: Vec<_> = (own.iter().copied())
             .filter(|at| {
                 (arguments.iter()).any(|argument| {
@@ -458,13 +518,7 @@ impl<'a> Typer<'a> {
         let dependencies = self.stated_member_dependencies(&types, &values);
         let domains = self.finite_domains();
         let choices = self.call_trials(&domains, &relevant, &dependencies, &[]);
-        if choices.past_limit
-            || choices.trials.is_empty()
-            || choices.trials.len() > crate::INSTANCES
-        {
-            return vec![Choice::new()];
-        }
-        choices.trials
+        (choices.trials, choices.past_limit)
     }
 
     /// The declarations that refuse the call for `choice`, one for each candidate:
@@ -477,8 +531,9 @@ impl<'a> Typer<'a> {
     ) -> Option<Vec<(Candidate<'a>, &'g Guard)>> {
         let mut refused: Vec<(Candidate<'a>, &'g Guard)> = Vec::new();
         for asked in guards {
-            let (candidate, guard) = (asked.iter())
-                .find(|(candidate, guard)| self.guard_refuses(*candidate, guard, choice))?;
+            let (candidate, guard) = (asked.iter()).find(|(candidate, guard)| {
+                self.guard_verdict(*candidate, guard, choice) == Some(false)
+            })?;
             let at = (candidate.0, candidate.1);
             if !refused.iter().any(|(one, _)| (one.0, one.1) == at) {
                 refused.push((*candidate, guard));
@@ -487,15 +542,15 @@ impl<'a> Typer<'a> {
         Some(refused)
     }
 
-    /// Whether `guard`, of a declaration, refuses the call for `choice`, whatever
+    /// Whether `guard`, of a declaration, takes the call for `choice`, whatever
     /// the entries are. GEN-3: a type of the body that the condition turns on, and
     /// that `choice` does not give, leaves it untold.
-    fn guard_refuses(
+    fn guard_verdict(
         &mut self,
         (module, declaration, _): Candidate<'a>,
         guard: &Guard,
         choice: &Choice,
-    ) -> bool {
+    ) -> Option<bool> {
         let Guard::Condition {
             condition,
             laws,
@@ -504,21 +559,25 @@ impl<'a> Typer<'a> {
             ..
         } = guard
         else {
-            return true;
+            return Some(false);
         };
         let callee = (module, declaration);
         let (generics, packs) = with_choice((generics, packs), choice);
-        let verdict = self.consistent_laws(
+        self.consistent_laws(
             callee,
             laws,
             |typer, laws| {
                 let known = (&generics[..], &packs[..]);
-                let refuses = typer.condition_refuses(callee, known, laws, condition);
-                Some(refuses.then_some(false))
+                if typer.condition_refuses(callee, known, laws, condition) {
+                    return Some(Some(false));
+                }
+                // An entry may still give a quantifier what it lacks here.
+                let holds = typer.condition_part_holds(callee, known, (laws, &[]), condition);
+                Some(holds.filter(|holds| *holds))
             },
             |verdict| *verdict,
-        );
-        verdict == Some(Some(false))
+        )
+        .flatten()
     }
 }
 
