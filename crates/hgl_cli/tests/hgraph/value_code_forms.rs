@@ -12,7 +12,7 @@ fn lifted_patterns_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let source = include_str!("../fixtures/demo.lifted_patterns.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.lifted_patterns.hgl");
     let run = printed_cases("lifted_patterns", "demo.lifted_patterns", source, 8);
     for (case, expected) in [
         ("sinks", "a 1\nb 1\na 2\nb 2\n"),

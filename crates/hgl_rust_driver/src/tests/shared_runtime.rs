@@ -1,11 +1,11 @@
 //! The crates that `hgl` carries, built once for the driver's explicit host
 //! target and once for standalone Cargo.
 //!
-//! Each workspace has the same three, at `opt-level = 3`: most of what a test's
-//! build costs. A test gets them with what Cargo made of them, and its own
-//! Cargo then finds them fresh and compiles the generated crates alone. Cargo
-//! names a package by its place in the workspace and dates it by its files'
-//! times, so files with the same times are as good as the build.
+//! Each workspace of a `dev` build has the same three, at `opt-level = 3`: most
+//! of what a test's build costs. A test gets them with what Cargo made of them,
+//! and its own Cargo then finds them fresh and compiles the generated crates
+//! alone. Cargo names a package by its place in the workspace and dates it by
+//! its files' times, so files with the same times are as good as the build.
 //!
 //! A test of a first build, or of what an emitted workspace needs, does not
 //! use them.
@@ -39,29 +39,35 @@ const KEPT: &str = "HGL_KEPT_ENGINE";
 /// The file that marks such a directory. No other directory is ever replaced.
 const MARKER: &str = ".hgl-kept-engine";
 
+/// What is said of crates that could not be kept, before the reason.
+const NOT_KEPT: &str = ", and not kept: ";
+
 /// What is kept of a workspace: its manifest, the carried crates and Cargo's
 /// directory. The first two say which crates they are.
 const PARTS: [&str; 3] = ["Cargo.toml", "runtime", "target"];
 
 /// Puts the built crates into the new workspace `directory`.
 pub(super) fn write_to(directory: &Path) {
-    // Kept in memory: a directory in a `static` would never be removed.
-    static BUILT: OnceLock<Vec<Built>> = OnceLock::new();
-    for file in BUILT.get_or_init(built) {
+    for file in &shared().0 {
         let path = directory.join(&file.path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         copy::copy_file(Contents::Memory(&file.bytes, file.modified), &path).unwrap();
     }
 }
 
-/// The crates for this run, from the directory that [`KEPT`] names if it does.
-fn built() -> Vec<Built> {
-    let kept = std::env::var_os(KEPT).filter(|named| !named.is_empty());
-    let (files, from) = obtain(kept.as_ref().map(Path::new), compile);
-    if kept.is_some() {
-        say(&from);
-    }
-    files
+/// The crates for this run, from the directory that [`KEPT`] names if it does,
+/// and where they are from.
+fn shared() -> &'static (Vec<Built>, String) {
+    // Kept in memory: a directory in a `static` would never be removed.
+    static BUILT: OnceLock<(Vec<Built>, String)> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let kept = std::env::var_os(KEPT).filter(|named| !named.is_empty());
+        let (files, from) = obtain(kept.as_ref().map(Path::new), compile);
+        if kept.is_some() {
+            say(&from);
+        }
+        (files, from)
+    })
 }
 
 /// The crates and where they are from: taken from `kept`, or built by `compile`
@@ -96,7 +102,7 @@ fn obtain(
     if let Some(kept) = kept {
         from += &match keep(directory.path(), kept) {
             Ok(()) => ", and kept for the next run".to_string(),
-            Err(error) => format!(", and not kept: {error}"),
+            Err(error) => format!("{NOT_KEPT}{error}"),
         };
     }
     (read(directory.path()).unwrap(), from)
@@ -129,8 +135,9 @@ fn compile(root: &Path) -> Result<usize, String> {
     let mut hand = by_hand(root, "build");
     // The driver asks for JSON itself, and Cargo takes the option only once.
     hand.args(["--message-format", "json"]);
+    let profile = Profile::of(Optimisation::None);
     let mut compiled = 0;
-    for mut command in [cargo::command(root, None), hand] {
+    for mut command in [cargo::command(root, None, profile), hand] {
         let output = command.output().map_err(|error| error.to_string())?;
         let said = cargo::Said::read(&output.stdout, &output.stderr);
         let all = said.compiled + said.fresh == hgl_rust::runtime::CRATES.len();
@@ -301,7 +308,7 @@ fn a_directory_of_something_else_is_not_replaced_by_engine_crates() {
         Ok(1)
     };
     let (_, from) = obtain(Some(&other), compile);
-    assert!(from.starts_with("built, and not kept: "), "{from}");
+    assert!(from.starts_with(&format!("built{NOT_KEPT}")), "{from}");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(other.join("notes.txt")).unwrap(), "mine");
 }
@@ -314,9 +321,9 @@ fn kept_engine_crates_are_fresh_to_cargo() {
     let directory = scratch();
     let root = unbuilt();
     write_to(root.path());
-    if let Some(named) = std::env::var_os(KEPT).filter(|named| !named.is_empty()) {
-        assert!(Path::new(&named).join(MARKER).is_file(), "nothing was kept");
-    }
+    // An older run's crates may still be there, and are not to be packed.
+    let from = &shared().1;
+    assert!(!from.contains(NOT_KEPT), "{from}");
     let kept = directory.path().join("kept");
     keep(root.path(), &kept).unwrap();
     let (files, from) = obtain(Some(&kept), compile);

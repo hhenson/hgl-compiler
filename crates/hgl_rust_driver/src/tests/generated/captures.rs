@@ -14,8 +14,8 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn captures_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/captures/captures.hgl"),
-        include_str!("../../../tests/goldens/captures/captures.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures/captures.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures/captures.txt"),
     );
 }
 
@@ -25,8 +25,8 @@ fn captures_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_list_written_out_takes_a_part_of_a_capture() {
-    let source = include_str!(
-        "../../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
     );
     let directory = scratch();
     let record = record(directory.path(), &[("entries.hgl", source)]);
@@ -124,7 +124,7 @@ test wired {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/captures_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures_probe.rs"),
     );
 }
 
