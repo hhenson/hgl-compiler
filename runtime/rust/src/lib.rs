@@ -28,7 +28,8 @@
 //! - [`memory`] holds the values of an instance and the records of a plan.
 //!
 //! - [`Wiring::capture`] stops a failed child, retains its outputs and
-//!   by default starts a fresh child on the next input publication.
+//!   by default starts a fresh child on the next input publication. What the
+//!   result observed outside the child it goes on observing (`beyond`).
 //! - [`CapturedError`] is an `error` of HGL as a value (`error`), and [`Outcome`] a
 //!   `result` whose failure is one.
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
@@ -72,6 +73,7 @@
 extern crate self as hgl_engine;
 mod activity;
 mod alarm;
+mod beyond;
 mod branch;
 mod capture;
 pub mod collections;
@@ -154,7 +156,7 @@ pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
 pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
-pub use source::{Source, Yield};
+pub use source::{Late, Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Exits, Key};
 pub use table::set::Set;

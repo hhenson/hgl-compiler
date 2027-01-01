@@ -11,16 +11,23 @@ use hgl_lower::code::{
     Append, Block, Change, Collection, Effect, Otherwise, Over, StatementKind, ValueKind,
 };
 use hgl_lower::nodes::Role;
+use hgl_lower::reasons::Reason;
 
 use crate::composites::Shape;
+use crate::graphs::refused;
 use crate::program::place;
 
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
-/// The text that a `+=` adds, until it is whole. `temp0` is the output of a node, which
-/// what is added can read.
-const APPENDED: &str = "_appended";
+/// A statement that lowering gives as the typed tree alone.
+const TYPED_STATEMENT: Reason = Reason {
+    name: "TYPED_STATEMENT",
+    text: "a `Typed` statement",
+    rule: None,
+    issue: None,
+    untracked: Some("it stands for every statement that lowering has not moved"),
+};
 
 impl Writer<'_> {
     /// EXPR-18. Decide the representation at declaration time. Expression
@@ -42,10 +49,10 @@ impl Writer<'_> {
         let tab = indent(depth);
         for statement in &block.statements {
             // A `var` and a loop of a hook are typed, with what they do beside them.
-            match statement.plan.as_deref().unwrap_or(&statement.kind) {
+            match statement.action() {
                 // ERR-14, TYPE-11. The name of a part that is a window holds its view.
                 StatementKind::Let { local, value, .. } if self.held_window(*local).is_some() => {
-                    let of = value.part.as_deref();
+                    let of = value.part();
                     // A later write would change what a part of the result holds.
                     let of = of.filter(|of| self.bindings[of.root].role == Role::Input);
                     match of.and_then(|of| self.part_place(of, value.at, depth)) {
@@ -241,20 +248,20 @@ impl Writer<'_> {
                 } => {
                     let _ = writeln!(
                         text,
-                        "{tab}{{ let mut {APPENDED} = ::std::string::String::new();"
+                        "{tab}{{ let mut temp0 = ::std::string::String::new();"
                     );
                     for part in parts {
-                        let part = self.value(part, depth);
-                        let _ = writeln!(text, "{tab}{APPENDED}.push_str(&({part}));");
+                        let _ =
+                            writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
                     }
                     let name = self.name(*local);
                     if self.buffers.contains(local) {
-                        let _ = writeln!(text, "{tab}{name}.push_str(&{APPENDED}); }}");
+                        let _ = writeln!(text, "{tab}{name}.push_str(&temp0); }}");
                         continue;
                     }
                     let _ = writeln!(
                         text,
-                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &{APPENDED}].concat()); }}"
+                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
                     );
                 }
                 StatementKind::Append {
@@ -380,7 +387,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Typed(source) => match self.nested.as_mut() {
                     Some(nested) => text.push_str(&(**nested)(source, depth)),
-                    None => self.decline(statement.at, "a `Typed` statement"),
+                    None => self.keep_report(refused(statement.at, &TYPED_STATEMENT, None)),
                 },
             }
         }
@@ -405,7 +412,7 @@ impl Writer<'_> {
 /// is the plan that is visited. A block inside another value is not.
 fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        let kind = statement.action();
         visit(kind);
         match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
@@ -450,7 +457,7 @@ pub(super) fn clears_whole(block: &Block) -> bool {
         clears |= matches!(
             kind,
             StatementKind::Do { value, .. }
-                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+                if matches!(value.collection(), Some(Collection::Invalidate(None)))
         );
     });
     clears

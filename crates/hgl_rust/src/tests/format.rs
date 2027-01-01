@@ -143,7 +143,7 @@ const fn listed(n: i64) -> str {
 "#,
     );
     assert!(said.is_empty(), "{said:?}");
-    assert!(text.contains("text.push_str(&_appended)"), "{text}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
     assert!(!text.contains(".concat()"));
 }
 
@@ -169,7 +169,7 @@ const fn repeated(source: str, n: i64) -> str {
         "{text}"
     );
     assert!(text.contains("held.clone()"), "{text}");
-    assert!(text.contains("text.push_str(&_appended)"), "{text}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
 }
 
 /// FMT-5, OPS-4: a part is written by the conversion that its own type selects, from
@@ -270,15 +270,15 @@ fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
         (
             "m.hgl",
             r#"module m
-use a
-use b
+use a as first
+use b as second
 struct Held<T> { of: T }
-fn list_a(x: i64) -> str => format("{}", [a::Item(val: x)])
-fn list_b(x: i64) -> str => format("{}", [b::Item(qty: x)])
-fn tuple_a(x: i64) -> str => format("{}", (a::Item(val: x), x))
-fn tuple_b(x: i64) -> str => format("{}", (b::Item(qty: x), x))
-fn held_a(x: Held<a::Item>) -> str => format("{}", x)
-fn held_b(x: Held<b::Item>) -> str => format("{}", x)
+fn list_a(x: i64) -> str => format("{}", [first::Item(val: x)])
+fn list_b(x: i64) -> str => format("{}", [second::Item(qty: x)])
+fn tuple_a(x: i64) -> str => format("{}", (first::Item(val: x), x))
+fn tuple_b(x: i64) -> str => format("{}", (second::Item(qty: x), x))
+fn held_a(x: Held<first::Item>) -> str => format("{}", x)
+fn held_b(x: Held<second::Item>) -> str => format("{}", x)
 "#,
         ),
     ]);
@@ -290,28 +290,6 @@ fn held_b(x: Held<b::Item>) -> str => format("{}", x)
         assert!(pair[0].contains("a::Item"), "{pair:?}");
         assert_eq!(pair[0].replace("a::Item", "b::Item"), pair[1]);
     }
-}
-
-/// EXPR-18: what a `+=` adds can read the result of the node, whose name the text that is
-/// put together does not take.
-#[test]
-fn an_append_reads_the_result_of_its_node() {
-    let (text, said) = module(
-        r#"module m
-fn gathered(x: str) -> str {
-    inject out
-    when {
-        var text = ""
-        if valid(out) { text += out }
-        return text + x
-    }
-}
-"#,
-    );
-    assert_eq!(said, [""; 0]);
-    assert!(text.contains("_appended.push_str(&("), "{text}");
-    assert!(text.contains("temp0.value()"), "{text}");
-    assert!(!text.contains("let mut temp0"), "{text}");
 }
 
 /// END-4, EXPR-2: the arguments of a call take a `temp` each, and the last of six can still

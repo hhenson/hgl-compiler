@@ -34,6 +34,11 @@ hgraph: partial
   given a saved `quote(x)` are one (#4585), and so are two such calls of a value function,
   where the nullable has a connection of its own (#4826). Two uses of a result from elsewhere as its
   nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Equal reads of one connection that cannot fail share one node too: a property of a scalar,
+  `trade.month` (IDX-8), a tag test (ERR-3) and a part of an error, `failure.message`
+  (ERR-4). Two equal calls given such a read are then one (#5530). Tested in the hgraph
+  test `shared_results`. A read that can fail keeps a node for each place, which its
+  failure names (ERR-17).
 - Left: a branch or another child that is given a result, and its nullable as another
   input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant

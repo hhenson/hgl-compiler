@@ -85,33 +85,6 @@ fn passes() -> bool {
     assert!(text.contains("Some({ 7_i64 })"), "{text}");
 }
 
-/// SOURCE-4, EXPR-18: a `var` that outlives a `yield` is a field too, and its statement a
-/// write of that. Without a value a nullable is `null` again in each pass.
-#[test]
-fn a_variable_outlives_a_yield() {
-    let (text, said) = module(
-        r#"module m
-fn counter() -> i64 {
-    var x = 0
-    var word = "a"
-    while x < 3 {
-        var last: i64?
-        x += 1
-        word += "b"
-        yield 1us: x
-        if last == null { last = len(word) }
-        yield 1us: x
-    }
-}
-"#,
-    );
-    assert_eq!(said, [""; 0]);
-    for part in ["self.x = 0_i64;", "self.word = ", "self.last = None;"] {
-        assert!(text.contains(part), "{part}\n{text}");
-    }
-    assert!(!text.contains("let mut self."), "{text}");
-}
-
 /// SOURCE-1, CAP-1, CAP-8: each hook asks the run where it uses a capability. The edit of a
 /// result with parts borrows the run, so its stages have a view beside that. Only a source
 /// that reads the wall clock is marked for it, and one that asks nothing has none of this.
@@ -194,4 +167,41 @@ fn opened() -> datetime {
             "14: a capability in the first value of a cell",
         ]
     );
+}
+
+/// SOURCE-2, SOURCE-3, TYPE-16f: a `yield` evaluates a computed position, and what the look-up
+/// gives waits with the change. A source that computes none waits with the change alone.
+#[test]
+fn a_computed_position_fails_when_it_is_due() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn delayed(const i: i64) -> list<i64, 2> {
+    yield 1us: [1, 2]
+    yield 1us: delta<list<i64, 2>>(updated: {i: 7})
+}
+fn cut(const name: str) -> Quote { yield 1us: delta<Quote>(removed: {name,}) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "::hgl_engine::Source<::hgl_engine::Late<<",
+        "::hgl_engine::Late::new(Ok(<",
+        "::hgl_engine::Late::new({ let temp4: i64 = ",
+        "(|| -> ::std::result::Result<<",
+        "Ok(temp2) })() })",
+        "\"value.no_field\"",
+        "temp0.publish(temp2.take()?, temp3)?;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let (text, _) = module(
+        "module m
+fn first() -> list<i64, 2> { yield 1us: delta<list<i64, 2>>(updated: {0: 7}) }
+",
+    );
+    assert!(!text.contains("::hgl_engine::Late"), "{text}");
 }

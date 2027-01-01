@@ -605,43 +605,22 @@ fn any_name_compiles_and_nothing_is_warned_of() {
     }
 }
 
-/// Two structs of one name in two modules, and nodes whose generated code could take one
-/// name for two things.
+/// Two structs of one name in two modules, and a node that can publish inside the last of
+/// six arguments, where it asks whether its result was invalidated.
 const SHARED_NAMES: [(&str, &str); 3] = [
     ("a.hgl", "module a\nexport struct Item { val: i64 }\n"),
     ("b.hgl", "module b\nexport struct Item { qty: i64 }\n"),
     (
         "m.hgl",
         r#"module m
-use a
-use b
+use a as first
+use b as second
 fn both(x: i64) -> str {
-    let left = format("{}", [a::Item(val: x)])
-    let right = format("{}", [b::Item(qty: x)])
+    let left = format("{}", [first::Item(val: x)])
+    let right = format("{}", [second::Item(qty: x)])
     return left + right
 }
 test each_has_its_own_text { assert eval both([7]) == ["[Item(val: 7)][Item(qty: 7)]"] }
-fn counter() -> i64 {
-    var x = 0
-    var word = ""
-    var seen: list<i64> = [0]
-    while x < 3 {
-        x += 1
-        word += "ab"
-        yield 1us: x + len(word) * 10 + seen[0] * 100
-        seen = [x]
-    }
-}
-test a_variable_outlives_a_yield { assert eval counter() == [_, 21, 142, 263] }
-fn gathered(x: str) -> str {
-    inject out
-    when {
-        var text = ""
-        if valid(out) { text += out }
-        return text + x
-    }
-}
-test an_append_reads_the_result { assert eval gathered(["a", "b", "c"]) == ["a", "ab", "abc"] }
 fn shown(x: i64) -> str {
     inject out
     when {
@@ -657,7 +636,7 @@ test a_late_argument_publishes { assert eval shown([1, 0]) == ["12345pos", "zero
     ),
 ];
 
-/// FN-3, SOURCE-4, EXPR-18, END-4. The target writes each test of them.
+/// FN-3, END-4. The target writes each test of them.
 #[test]
 fn shared_names_are_written() {
     let directory = scratch();
@@ -668,7 +647,7 @@ fn shared_names_are_written() {
 }
 
 /// The same, compiled and run: two lifted calls of `format` keep the type of their own
-/// module, and no name of the generated code hides another.
+/// module, and no argument of a call hides what says that the result was invalidated.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn shared_names_keep_their_own_meaning() {

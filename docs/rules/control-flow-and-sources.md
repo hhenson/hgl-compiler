@@ -808,7 +808,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. `capture` in generated graphs is left.
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. A computed position or field that the type does not have fails the write when it is due (`Late`, TYPE-16f, #5667). `capture` in generated graphs is left.
 
 ## SOURCE-4
 
@@ -827,4 +827,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share, a `let` or a `var`, lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.
+- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.
