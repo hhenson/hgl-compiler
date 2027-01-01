@@ -87,13 +87,6 @@ impl Scalar for f64 {
     }
 }
 
-/// A member of an enum, by its place. The function that takes it says which enum.
-impl Scalar for crate::types::Member {
-    fn bits(&self) -> u64 {
-        u64::from(self.index())
-    }
-}
-
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 impl Scalar for Date {

@@ -3,11 +3,13 @@ module examples.venue_requests
 struct Query {
     key: tuple<requestor_id, request_id>
 }
+
 struct Receipt {
     client: requestor_id
     request: request_id
     last: request_id?
 }
+
 channel venue_requests(send: atomic<list<Query>>) -> atomic<Receipt>
 export native adaptor simulated_receipts serves venue_requests
 
