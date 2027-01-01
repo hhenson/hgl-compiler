@@ -204,7 +204,7 @@ pub(crate) fn compare_constants(
         // A later reading can still find a candidate: this is not kept.
         let selected = selected.or_else(|| {
             let ordered = (operator == BinaryOperator::Compare)
-                .then(|| super::part_orders::has_order(program, ty, scope))??;
+                .then(|| (program.comparisons.has_order?)(program, ty, scope))??;
             Some(Arc::new(if ordered {
                 ComparisonSelection::Ordered
             } else {
