@@ -245,7 +245,8 @@ test ordinary_callbacks {
     assert apply(double<i64>, 4) == 8
     assert apply(double, 3) == 6
     assert apply(lib::plus<2>, 3) == 5
-    assert apply(lib::with_default, 3) == 7
+    # FN-17d, GEN-2d: the template cannot infer the value parameter.
+    assert apply(lib::with_default<4>, 3) == 7
     assert relay(triple, 4) == 12
     assert through_lambda(increment, 4) == 5
     assert through_lambda(triple, 4) == 12
@@ -357,7 +358,7 @@ test explicit_operator_callbacks {
     assert describe_named(classify_text<str>, 8) == "integer"
     assert widened(exact_result<f64>, 8) == 18.0
     assert apply(signed<false>, 8) == -8
-    assert apply(signed, 8) == 8
+    assert apply(signed<true>, 8) == 8
     assert widened(option_bias<true>, 8) == 3.0
     assert widened(option_bias<true, 3>, 8) == 3.0
     assert widened(list_bias<true>, 8) == 3.0
@@ -488,7 +489,7 @@ impl fn fixed_whole_operator(items: list<i64, 2>) -> i64 => items[0]
 fn sized_i64_callback<const N: i64, ...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], N>} } => 71
 
-fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list, items)
+fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list<0>, items)
 fn result_list_binding(items: list<i64, 2>) -> i64 => sized_i64_callback<2>(first_item, items)
 fn operator_list_binding(items: list<i64, 2>) -> i64 =>
     sized_callback<2>(fixed_whole_operator, items)

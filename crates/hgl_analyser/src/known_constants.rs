@@ -1574,6 +1574,15 @@ fn is_core_length(program: &Program, callee: &Callee) -> bool {
         return operator.0 == module
             && program.modules[module].declarations[operator.1].name == "len";
     }
+    is_private_collection_length(program, module, declaration)
+}
+
+/// COLL-1, CORE-11, NATIVE-7: whether this Core declaration has the private
+/// collection length contract used by constant evaluation and lowering.
+pub fn is_private_collection_length(program: &Program, module: usize, declaration: usize) -> bool {
+    if program.core() != Some(module) {
+        return false;
+    }
     let declared = &program.modules[module].declarations[declaration];
     if declared.exported
         || declared.test_only
@@ -1596,6 +1605,7 @@ fn is_core_length(program: &Program, callee: &Callee) -> bool {
         || parameter.constant
         || parameter.configuration
         || parameter.pack.is_some()
+        || parameter.has_default
         || signature.reference
         || signature.result != Some(Type::Scalar(Scalar::I64))
     {

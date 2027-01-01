@@ -275,42 +275,6 @@ test providers {
     }
 }
 
-/// FN-15, NATIVE-7. A declaration with the same types but a different
-/// mutability contract cannot bind the set insertion provider.
-#[test]
-fn set_insertion_provider_requires_its_mutable_place() {
-    use hgl_lower::operations::Operations;
-
-    for (parameters, matched) in [
-        ("var values: set<T>, member: T", true),
-        ("values: set<T>, member: T", false),
-        ("var values: set<T>, var member: T", false),
-    ] {
-        let source = format!(
-            "module core part insertion_signature\nnative const fn _set_insert<T>({parameters})\n"
-        );
-        let (sources, program, diagnostics) =
-            super::read_bundled_program(&[("insertion_signature.hgl", &source)]);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        let core = program.core().unwrap();
-        let declaration = program.modules[core]
-            .declarations
-            .iter()
-            .position(|item| item.name == "_set_insert")
-            .unwrap();
-        let operations = Operations::of(&program);
-        assert_eq!(
-            operations.get(core, declaration).is_some(),
-            matched,
-            "{parameters}"
-        );
-    }
-}
-
 /// COLL-1, CORE-11, OPS-14, FN-6: direct size calls bind their providers
 /// in value code and when lifted. A program's more specific len stays public.
 #[test]

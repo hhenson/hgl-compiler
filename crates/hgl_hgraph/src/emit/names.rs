@@ -754,30 +754,71 @@ mod tests {
         }
     }
 
-    /// COLL-1, NATIVE-7: a mismatched declaration keeps its own provider name.
+    /// COLL-1, FN-15, NATIVE-7: a private provider requires its declared
+    /// parameter modes, generic binders and result.
     #[test]
-    fn an_unregistered_length_does_not_use_the_size_provider() {
-        let (sources, program, diagnostics) = super::input::read_bundled_program(&[(
-            "other_length.hgl",
-            "module core part other_length
-native const fn _list_len<T>(values: list<T>) -> bool
-",
-        )]);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            hgl_diagnostics::render::to_string(&sources, &diagnostics)
-        );
-        let core = program.core().unwrap();
-        let declaration = program.modules[core]
-            .declarations
-            .iter()
-            .position(|item| item.name == "_list_len")
-            .unwrap();
-        let operations = super::Operations::of(&program);
-        assert!(operations.get(core, declaration).is_none());
-        let (name, _) = super::provider(&program, &operations, core, declaration).unwrap();
-        assert_eq!(name, "fn__list_len");
+    fn private_providers_require_their_declared_contracts() {
+        for (name, signature, matched, fallback) in [
+            (
+                "_set_insert",
+                "<T>(var values: set<T>, member: T)",
+                true,
+                None,
+            ),
+            ("_set_insert", "<T>(values: set<T>, member: T)", false, None),
+            (
+                "_set_insert",
+                "<T>(var values: set<T>, var member: T)",
+                false,
+                None,
+            ),
+            ("_list_len", "<Item>(values: list<Item>) -> i64", true, None),
+            (
+                "_list_len",
+                "<T>(values: list<T>) -> bool",
+                false,
+                Some("fn__list_len"),
+            ),
+            (
+                "_list_len",
+                "<T>(const values: list<T>) -> i64",
+                false,
+                Some("fn__list_len"),
+            ),
+            (
+                "_list_len",
+                "<T, const N: i64>(values: list<T>) -> i64",
+                false,
+                Some("fn__list_len"),
+            ),
+        ] {
+            let source =
+                format!("module core part provider_contract\nnative const fn {name}{signature}\n");
+            let (sources, program, diagnostics) =
+                super::input::read_bundled_program(&[("provider_contract.hgl", &source)]);
+            assert!(
+                !diagnostics.has_errors(),
+                "{}",
+                hgl_diagnostics::render::to_string(&sources, &diagnostics)
+            );
+            let core = program.core().unwrap();
+            let declaration = program.modules[core]
+                .declarations
+                .iter()
+                .position(|item| item.name == name)
+                .unwrap();
+            let operations = super::Operations::of(&program);
+            assert_eq!(
+                operations.get(core, declaration).is_some(),
+                matched,
+                "{source}"
+            );
+            if let Some(fallback) = fallback {
+                let (provider, _) =
+                    super::provider(&program, &operations, core, declaration).unwrap();
+                assert_eq!(provider, fallback, "{source}");
+            }
+        }
     }
 
     /// GEN-8, NATIVE-7: renaming the type parameters of these native
