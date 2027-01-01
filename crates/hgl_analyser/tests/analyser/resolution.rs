@@ -46,6 +46,23 @@ fn uses(checked: &Checked, path: &str) -> Vec<String> {
 
 // ---- UNIT-10: what a name resolves to ----
 
+/// UNIT-10, TIME-9, FN-9: only the call is a wake selector.
+#[test]
+fn bare_scheduled_needs_a_value_binding() {
+    let bare = module("const fn wake() -> bool => scheduled\n");
+    assert_eq!(bare.summary(), ["m.hgl:2:28 name/name.unknown UNIT-10"]);
+
+    let bound = module("const scheduled: bool = true\nconst fn wake() -> bool => scheduled\n");
+    assert!(bound.findings.is_empty(), "{}", bound.report);
+    assert_eq!(uses(&bound, "m"), ["scheduled 3:28 -> m constant"]);
+
+    let call = module("const fn wake() -> bool => scheduled()\n");
+    assert_eq!(
+        call.summary(),
+        ["m.hgl:2:28 phase/scheduled.outside_node FN-9"]
+    );
+}
+
 /// UNIT-10: "A name resolves to the one binding in scope for it: an
 /// earlier local or iteration binding of an enclosing block; a parameter
 /// of an enclosing function; a generic parameter of an enclosing
@@ -166,6 +183,13 @@ fn a_name_nothing_binds_is_left_for_the_prelude() {
 }
 
 // ---- UNIT-12 and UNIT-5: one binding for a name ----
+
+/// UNIT-12, FN-15: a mutable parameter binds for the whole body.
+#[test]
+fn a_var_parameter_hiding_a_constant_is_not_a_local_warning() {
+    let checked = module("const count: i64 = 7\nconst fn bump(var count: i64) { count += 1 }\n");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
 
 /// UNIT-12 permits lexical bindings to hide declarations and imports.
 /// UNIT-5 and UNIT-12 still reject duplicate lexical bindings.
@@ -592,13 +616,19 @@ fn an_anonymous_function_uses_only_what_fn_14_admits() {
     assert_eq!(
         checked.summary(),
         [
+            // FN-17: a local holds no function, and a body is read all the same.
+            "m.hgl:10:24 type/function.value FN-17",
+            "m.hgl:12:19 type/function.value FN-17",
             "m.hgl:12:32 name/name.captured FN-14",
             "m.hgl:12:41 name/name.captured FN-14",
             "m.hgl:12:48 name/name.captured FN-14",
+            "m.hgl:13:21 type/function.value FN-17",
             "m.hgl:13:29 name/name.captured FN-14",
+            "m.hgl:14:21 type/function.value FN-17",
             "m.hgl:14:24 name/name.duplicate UNIT-12",
             "m.hgl:14:31 name/name.duplicate UNIT-12",
-            // FN-17: a function is no result.
+            "m.hgl:15:22 type/function.value FN-17",
+            // A function is no result either.
             "m.hgl:15:31 type/function.value FN-17",
             "m.hgl:15:48 name/name.captured FN-14",
         ]
@@ -1257,6 +1287,245 @@ fn comparisons_inside_generic_value_arguments() {
     }
 }
 
+/// GEN-14, condition 2, and GEN-14c: an attached `<` after a value's name
+/// compares inside an argument list, and leaves the `>` to the list.
+#[test]
+fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "struct F<const on: bool> { v: i64 }\n",
+        "const fn flagged<const on: bool>() -> bool => on\n",
+        "const fn left<const on: bool, const n: i64>() -> i64 => n\n",
+        "const fn right<const n: i64, const on: bool>() -> i64 => n\n",
+        "const fn plain() -> bool => flagged<limit<3>()\n",
+        "const fn generic<const n: i64>() -> bool => flagged<n<3>()\n",
+        "const fn made() -> i64 => F<limit<3>(v: 1).v\n",
+        "const fn first() -> i64 => left<limit<3, 4>()\n",
+        "const fn last() -> i64 => right<4, limit<3>()\n",
+        "const fn typed(f: F<limit<3>) -> i64 => f.v\n",
+        "instantiate flagged<limit<3>\n",
+        "const fn used() -> bool => generic<1>()\n",
+        // Another element after the call.
+        "const fn listed_calls() -> list<bool> => [flagged<limit<3>(), true]\n",
+        "const fn two_calls() -> list<bool> => [flagged<limit<3>(), flagged<limit<4>()]\n",
+        "const fn many<const on: bool, const a: i64, const b: i64, const c: i64, const d: i64, \
+         const e: i64, const f: i64, const g: i64, const h: i64, const i: i64, const j: i64, \
+         const k: i64, const l: i64, const m: i64, const n: i64, const o: i64, const p: i64>\
+         () -> i64 => p\n",
+        "const fn seventeen() -> i64 => \
+         many<limit<3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()\n",
+        // A name that is no generic one compares, whatever follows it.
+        "const fn value(a: i64, b: i64, c: i64) -> bool => a<b && b<c\n",
+        "const fn call<const k: i64>(n: i64) -> i64 => n + k\n",
+        "const fn beside(a: i64) -> bool => a<call<limit>(3)\n",
+        "const fn listed(a: i64) -> list<bool> => [a<limit, a<call<limit>(3)]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // A generic call beside the comparison, or inside it, is still one, and
+    // its value is the argument's, however it is written (GEN-8, #4908).
+    for argument in [
+        "count<i64>(3) + limit<3",
+        "(count<i64>(3) + limit < 3)",
+        "limit<count<i64>(3)",
+        "(limit < count<i64>(3))",
+    ] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             const fn flagged<const on: bool>() -> bool => on\n\
+             const fn count<T>(n: i64) -> i64 => n\n\
+             const fn a() -> bool => flagged<{argument}>()\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{argument}\n{}", checked.report);
+    }
+}
+
+/// GEN-14c sets no bound on the comparisons of one list, and LEX-27 leaves a
+/// `(` that stands apart to no call.
+#[test]
+fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
+    for count in [17, 40] {
+        let each = |entry: &dyn Fn(usize) -> String| {
+            let entries: Vec<String> = (0..count).map(entry).collect();
+            entries.join(", ")
+        };
+        let constants: String = (0..count)
+            .map(|at| format!("const limit{at}: i64 = {at}\n"))
+            .collect();
+        let parameters = each(&|at| format!("const on{at}: bool"));
+        let compared = each(&|at| format!("limit{at}<3"));
+        let checked = module(&format!(
+            "{constants}\
+             struct FlagsForTest<{parameters}> {{ v: i64 }}\n\
+             const fn flagged<{parameters}>() -> bool => on0\n\
+             const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+             const fn one() -> bool => flagged<{compared}>()\n\
+             const fn listed() -> list<bool> => [flagged<{compared}>(), true]\n\
+             const fn typed(m: FlagsForTest<{compared}>) -> i64 => m.v\n\
+             const fn beside() -> list<bool> => [{compared}, limit0<call<limit1>(3)]\n\
+             instantiate flagged<{compared}>\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{count}\n{}", checked.report);
+    }
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "const fn count_of<const on: bool>() -> i64 => 1\n",
+        "const fn apart(other: i64) -> bool => count_of<limit<3>() > (other)\n",
+        "const fn listed(other: i64) -> list<bool> => [count_of<limit<3>() > (other), true]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14 condition 2, GEN-14c, LEX-27: the name inside the list
+/// decides which call owns the first `>()`.
+#[test]
+fn a_comparison_after_a_generic_call_keeps_its_parenthesized_operand() {
+    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt};
+
+    // EXPR-1: arithmetic before the comparison belongs to its left operand.
+    for tail in ["", " + 1", " + (1)"] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+        const fn count_of<const on: bool>() -> i64 => 1\n\
+        const fn tight(other: i64) -> bool => count_of<limit<3>(){tail} >(other)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = common::body(&checked, "tight").statements.last()
+        else {
+            panic!("expected a return")
+        };
+        let (operator, left, _) = value.kind.binary().expect("outer comparison");
+        assert_eq!(operator, BinaryOperator::Greater);
+        let call = if tail.is_empty() {
+            left
+        } else {
+            let (operator, call, _) = left.kind.binary().expect("sum before comparison");
+            assert_eq!(operator, BinaryOperator::Add);
+            call
+        };
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("expected count_of")
+        };
+        assert!(arguments.is_empty());
+    }
+
+    // GEN-8: a generic inner call stays an application, and its value is
+    // the constant argument (#4908).
+    let nested = module(concat!(
+        "const fn limit<const n: i64>() -> bool => n < 4\n",
+        "const fn count_of<const on: bool>(value: i64) -> i64 => value\n",
+        "const fn tight(other: i64) -> i64 => count_of<limit<3>() >(other)\n",
+    ));
+    assert_eq!(nested.summary(), NONE, "{}", nested.report);
+}
+
+/// GEN-14: attached comparisons before an attached call in one list keep
+/// their reading, however many there are.
+#[test]
+fn attached_comparisons_stand_before_an_attached_application() {
+    for count in [1, 2, 5, 15, 16, 17, 40] {
+        let compared = "a<limit, ".repeat(count);
+        let made: String = (0..count)
+            .map(|at| format!("make<Key, Val>({at}), "))
+            .collect();
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+             struct Key {{ k: i64 }}\nstruct Val {{ v: i64 }}\n\
+             const fn make<T, U>(n: i64) -> bool => n == 0\n\
+             const fn both<const p: i64, const q: i64>(n: i64) -> i64 => n + p + q\n\
+             const fn e(a: i64) -> list<bool> => [{compared}a<call<limit>(3)]\n\
+             const fn f(a: i64) -> list<bool> => [{compared}a<both<limit, limit>(3)]\n\
+             const fn g(a: i64) -> list<bool> => [a<limit, {made}a<call<limit>(3)]\n\
+             const fn i(a: i64) -> list<bool> => [{compared}{made}a<limit]\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{count}\n{}", checked.report);
+    }
+}
+
+/// GEN-14, condition 3: an invalid application is not read again as a
+/// comparison, so the comparisons after its name report nothing more.
+#[test]
+fn an_invalid_application_reports_no_comparison() {
+    for (result, body) in [
+        ("bool", "flagged<limit > 1>()"),
+        ("i64", "flagged<limit > 1>()"),
+        ("i64", "count<3"),
+        ("i64", "Box < 3"),
+        ("i64", "count<3 == 4"),
+        ("i64", "count<3 > \"a\""),
+    ] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             struct Box<T> {{ value: T }}\n\
+             const fn count<T>(n: i64) -> i64 => n\n\
+             const fn flagged<const on: bool>() -> bool => on\n\
+             const fn a() -> {result} => {body}\n\
+             const fn b() -> bool {{\nlet x = {body}\nreturn true\n}}\n\
+             fn c(ts: i64) -> i64 {{\nlet x = {body}\nreturn ts\n}}\n"
+        ));
+        let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes, ["type/generic.invalid_application"; 3],
+            "{body}\n{}",
+            checked.report
+        );
+    }
+    // A construction is a value: comparing it is no application.
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "const fn a() -> bool => Box<i64>(value: 1) < 3\n",
+    ));
+    let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+    // What the operands report themselves is kept.
+    let checked = module(concat!(
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn a() -> i64 => count<(1 + \"a\")\n",
+    ));
+    let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "type/generic.invalid_application",
+            "operator/operator.no_candidate"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-14, condition 3: a rejected application in a generic call argument
+/// has no additional constant-evaluation diagnostic.
+#[test]
+fn a_rejected_application_in_a_generic_call_argument_reports_once() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn flagged<const on: bool>() -> bool => on\n",
+        "const fn a() -> bool => flagged<count<3>()\n",
+        "const fn b() -> bool => flagged<(count<3)>()\n",
+        "const fn c() -> bool => flagged<limit<3>()\n",
+        "const fn d() -> bool => flagged<(count<3 > 1)>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:33 type/generic.invalid_application GEN-14",
+            "m.hgl:6:34 type/generic.invalid_application GEN-14",
+            "m.hgl:8:34 type/generic.invalid_application GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-14: a qualified application uses the resolved callable and the
 /// `<` adjoining its final identifier.
 #[test]
@@ -1616,7 +1885,8 @@ const fn value(dep: i64) -> i64 => dep"#,
     );
 }
 
-/// UNIT-12 preserves contextual names and guards lexical duplicates.
+/// UNIT-12, ERR-13: activation and result names are reserved. The rejected
+/// activation parameter supplies no binding for the later use (UNIT-10).
 #[test]
 fn activation_and_result_forms_are_reserved_for_lexical_bindings() {
     let checked = module(
@@ -1633,6 +1903,7 @@ const fn local() -> i64 {
             "m.hgl:2:35 name/name.duplicate UNIT-12",
             "m.hgl:2:50 name/name.duplicate UNIT-12",
             "m.hgl:2:62 name/name.duplicate ERR-13",
+            "m.hgl:2:81 name/name.unknown UNIT-10",
             "m.hgl:4:9 name/name.duplicate UNIT-12",
         ],
         "{}",
@@ -2491,6 +2762,7 @@ fn angle_reading_keeps_unrelated_diagnostics_in_order() {
             ("missing_x", "name/name.unknown"),
             ("unknown_a", "name/name.unknown"),
             ("missing_y", "name/name.unknown"),
+            ("fn() => x + y<b>(c)", "type/function.value"),
             ("x", "name/name.captured"),
             ("y", "name/name.captured"),
             (">", "operator/operator.no_candidate"),

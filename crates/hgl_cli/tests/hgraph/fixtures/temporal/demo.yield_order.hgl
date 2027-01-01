@@ -1,0 +1,25 @@
+module demo.yield_order
+
+# SOURCE-2, FN-15. The time increments the cache before the payload
+# multiplies it. The next yield sees any extra call made on wake.
+const fn delay_once(var n: i64) -> duration {
+    n += 1
+    return 1us
+}
+
+const fn payload_once(var n: i64) -> i64 {
+    n *= 10
+    return n
+}
+
+fn counted() -> i64 {
+    cache n: i64 = 0
+    {
+        yield delay_once(n): payload_once(n)
+        yield 1us: n
+    }
+}
+
+test once { assert eval counted() == [_, 10, 10] }
+
+# eval-run: compiler, 1 test: hgraph coroutine evaluates yield operands once in order across suspension (#4870)

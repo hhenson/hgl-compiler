@@ -3,7 +3,7 @@ module demo.result_forms
 # TYPE-13, TYPE-14: a nullable result, a list of results, and a dictionary of
 # nullable results.
 
-errors { "probe.negative" }
+errors { "probe.negative", "probe.old" }
 
 const fn twice(value: i64) -> result<i64, error> {
     if value < 0 { return err(error(message: "negative", code: "probe.negative")) }
@@ -90,4 +90,34 @@ fn present(value: i64) -> str {
 }
 test a_filter_of_a_nullable_result { assert eval present(value: [1, 0, -1]) == ["2", _, "negative"] }
 
-# eval-run: compiler, 4 tests: Hgraph's `TS` of a nullable result, and a result as a part of a list or a dictionary (#2600, #2320)
+# FILT-6, GEN-2b. Without an expected type, keep the result including errors.
+fn filter_quote(x: i64) -> result<i64, error> {
+    when { return twice(x) }
+}
+fn inferred_failure(x: i64) -> bool {
+    let v = not_null(filter_quote(x))
+    return is_err(v)
+}
+test inferred_result_keeps_failures {
+    assert eval inferred_failure([5, -1, 7]) == [false, true, false]
+}
+
+# ASG-7, EXPR-18, ERR-15. The right operand runs first. The place is then read
+# as an operand, and one that holds an Err raises it. The function gives a `str`:
+# one that gives a `result` would give that Err as its own (ERR-5).
+const fn divided(given: result<i64, error>, d: i64) -> str {
+    var q = given
+    q //={zero: .error} (1 // d)
+    return told(q)
+}
+const fn old() -> result<i64, error> => err(error(message: "old", code: "probe.old"))
+test a_configured_compound_assignment {
+    assert divided(ok(7), 1) == "7"
+    assert raises("numeric.division_by_zero") { let lost = divided(old(), 0) }
+    assert raises("probe.old") { let lost = divided(old(), 1) }
+    var q: result<i64, error> = ok(7)
+    q //={zero: .error} 0
+    assert is_err(q)
+}
+
+# eval-run: compiler, 6 tests: Hgraph's `TS` of a nullable result, and a result as a part of a list or a dictionary (#2600, #2320)

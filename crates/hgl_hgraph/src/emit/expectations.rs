@@ -174,7 +174,7 @@ impl<'a> Emitter<'a> {
             // FN-20: "whose message is `expect` and the condition as
             // written".
             let message = names::string(&format!("expect {}", line.written));
-            let code = names::string(&line.code);
+            let code = names::error_code(&line.code);
             let raise = match raises {
                 Raises::Fails if self.position.is_some() => {
                     let site = self.source_location(line.at);

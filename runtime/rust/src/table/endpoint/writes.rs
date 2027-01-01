@@ -6,6 +6,7 @@ use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
+use crate::table::dict;
 use crate::table::reads::walked;
 use crate::views::{In, Out, Time};
 
@@ -18,6 +19,14 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// Whether it holds an entry of `key` (COLL-2).
     pub fn has(&self, key: &K) -> bool {
         each!(self, table => table.find(key).is_some_and(|at| table.valid(at)))
+    }
+
+    /// The keys of its entries, in no promised order, without those whose entry has no
+    /// value (END-8).
+    pub fn valid_keys(&self) -> impl Iterator<Item = K> {
+        (0..self.slots().count())
+            .filter(move |at| self.value(*at).is_some())
+            .map(move |at| self.key(at))
     }
 
     /// Its entries, in no promised order, without those that have no value (END-8).
@@ -36,7 +45,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
 impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// Refuses, at `at`, a write that gives one of `keys` a value after the
     /// evaluation invalidated the whole or that entry. Nothing is written before.
-    fn admit<'k>(&mut self, keys: impl Iterator<Item = &'k K>, at: Place) -> Result<(), Fault> {
+    pub(super) fn admit<'k>(
+        &mut self,
+        keys: impl Iterator<Item = &'k K>,
+        at: Place,
+    ) -> Result<(), Fault> {
         let admitted = self.edit().table.admit(keys);
         admitted.map_err(|code| Fault::new(code, at))
     }
@@ -66,14 +79,34 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// that is not there is ignored, and a change of nothing makes only a dictionary
     /// with no value tick (END-3).
     pub fn apply(&mut self, delta: DictDelta<K, V>, at: Place) -> Result<(), Fault> {
-        self.admit(delta.updated.iter().map(|(key, _)| key), at)?;
+        self.apply_each(
+            delta,
+            at,
+            |_| true,
+            |dict, key, value| {
+                dict.set_endpoint(key, value);
+            },
+        )
+    }
+
+    /// Publishes a change that has a `C` for an entry. `gives` says whether one gives
+    /// the entry a value, which an `invalidate` bars, and `update` writes one.
+    pub(super) fn apply_each<C>(
+        &mut self,
+        delta: DictDelta<K, C>,
+        at: Place,
+        gives: impl Fn(&C) -> bool,
+        update: impl Fn(&mut dict::Dict<K, V>, K, C),
+    ) -> Result<(), Fault> {
+        let given = delta.updated.iter().filter(|(_, change)| gives(change));
+        self.admit(given.map(|(key, _)| key), at)?;
         let dict = self.edit();
         dict.table.wrote = true;
         for key in &delta.removed {
             dict.remove(key);
         }
-        for (key, value) in delta.updated {
-            dict.set_endpoint(key, value);
+        for (key, change) in delta.updated {
+            update(dict, key, change);
         }
         self.settle();
         Ok(())

@@ -168,3 +168,26 @@ fn many_nullables_are_kept_whole_beside_a_result() {
         );
     }
 }
+
+/// GEN-5k, ERR-15, CTRL-10: reading the result still leaves both
+/// inline conditionals whole, just like the equivalent local bindings.
+#[test]
+fn inline_nullables_are_kept_whole_beside_a_result() {
+    let checked = module(
+        r#"operator combine<U, V, T>(r: U, v: V, a: T, b: T) -> T
+impl const fn combine<U, V, T>(r: U, v: V, a: T, b: T) -> T requires U == V => a
+const fn calls(r: result<i64, error>, extra: bool) {
+    let x = if extra { 1 }
+    let y = if extra { 2 }
+    let named = combine(r, 10, x, y)
+    let inline = combine(r, 10, if extra { 1 }, if extra { 2 })
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let locals = crate::common::locals(&checked, "calls");
+    assert!(
+        locals.ends_with(&["named: i64?".to_string(), "inline: i64?".to_string()]),
+        "{locals:?}"
+    );
+}

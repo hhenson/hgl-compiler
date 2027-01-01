@@ -55,6 +55,7 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
+    comparison_order_statements(program, diagnostics);
 }
 
 /// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
@@ -67,6 +68,127 @@ pub(crate) fn check_parameters(
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, read_relation, diagnostics);
+}
+
+/// GEN-45 and GEN-46: check the declaration metadata before typing calls.
+fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = program.body_tree.owner(owner);
+            let Some(first) = body.declaration.order_statements.first() else {
+                continue;
+            };
+            let report = |word: &TokenSite, message: &str| {
+                error(
+                    Category::FunctionKind,
+                    codes::PARAMETER_CONFIGURATION,
+                    Location::new(declaration.at.file, word.span),
+                    message.to_owned(),
+                    "GEN-45, GEN-46",
+                )
+            };
+            if declaration.name != "compare_"
+                || !matches!(
+                    declaration.kind,
+                    DeclarationKind::Implementation(..)
+                        | DeclarationKind::NativeCandidate(..)
+                        | DeclarationKind::NativeCandidateImplementation(..)
+                )
+            {
+                diagnostics.emit(report(
+                    first,
+                    "`ordered` belongs to a candidate of `compare_`",
+                ));
+                continue;
+            }
+            for repeated in body.declaration.order_statements.iter().skip(1) {
+                diagnostics.emit(report(
+                    repeated,
+                    "this candidate already has an `ordered` entry",
+                ));
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            // A native implementation matches the declaration's settings.
+            // NATIVE-2 does not require repeating defaults.
+            if matches!(
+                declaration.kind,
+                DeclarationKind::NativeCandidateImplementation(_)
+            ) {
+                continue;
+            }
+            let conditions = [Slot::Requires, Slot::OrderCondition]
+                .into_iter()
+                .filter_map(|slot| body.root(slot));
+            let reads: Vec<_> = written(body, conditions)
+                .iter()
+                .filter_map(|node| {
+                    match program.binding_of(
+                        owner,
+                        Use {
+                            term: node.term,
+                            at: node.site,
+                        },
+                    ) {
+                        Some(Binding::Local { at, .. }) => Some(*at),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let public_operands = declaration
+                .kind
+                .candidate()
+                .and_then(|(_, operator)| operator)
+                .and_then(|operator| {
+                    let Detail::Callable(public) =
+                        &program.modules[operator.module].details[operator.declaration]
+                    else {
+                        return None;
+                    };
+                    Some(
+                        public
+                            .candidate_parameters(signature)
+                            .zip(&public.parameters)
+                            .filter_map(|(slot, parameter)| {
+                                (!parameter.configuration).then_some(slot).flatten()
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+            let invalid_parameter =
+                signature
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, parameter)| {
+                        let option = parameter.configuration
+                            || public_operands
+                                .as_ref()
+                                .is_some_and(|operands| !operands.contains(&slot));
+                        option && (!parameter.has_default || reads.contains(&parameter.at))
+                    });
+            let invalid_generic = signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_))
+                    && !public_operands.iter().flatten().any(|&slot| {
+                        crate::declared::mentions(&signature.parameters[slot].ty, &[generic.at])
+                    })
+                    && (reads.contains(&generic.at)
+                        || !body.declaration.generics.iter().any(|binder| {
+                            binder.default.is_some()
+                                && binder
+                                    .parameter_name()
+                                    .is_some_and(|name| name.span == generic.at.span)
+                        }))
+            });
+            if invalid_parameter || invalid_generic {
+                diagnostics.emit(report(first, "a comparison with `ordered` needs defaults for every option, and its conditions cannot read them"));
+            }
+        }
+    }
 }
 
 /// The parameters a callable writes, as `read` reads them: its
@@ -389,10 +511,13 @@ fn native_node(body: &OwnerBody) -> bool {
 
 /// FN-15: "A value function, a `const fn` or a native one, may mark a
 /// parameter `var` ... So may a value candidate of an operator (GEN-6).
-/// Its type is an ordinary value type, and no capability's (TIME-8) or
-/// `endpoint<T>` (TIME-9), which no place holds ... A temporal `fn`, a
-/// temporal candidate, and an operator declare none (`parameter.var`)".
-/// Each is reported at the `var`.
+/// Its type is an ordinary value type or `endpoint<T>`, and no
+/// capability's (TIME-8), which no place holds (`parameter.var`) ... A
+/// temporal `fn` and a temporal candidate declare none (`parameter.var`)
+/// ... An operator may mark a parameter `var` ... every candidate then
+/// marks it (GEN-6)", which the candidates' contracts check. Each is
+/// reported at the `var`. Where an endpoint may stand, `endpoint.position`
+/// says (TYPE-12).
 fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
@@ -409,11 +534,8 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                 | DeclarationKind::NativeFunction(Role::Value)
                 | DeclarationKind::NativeImplementation(Role::Value)
                 | DeclarationKind::NativeCandidateImplementation(Role::Value) => None,
-                // "an operator gives the parameters every candidate
-                // takes, and each candidate says which of its own is
-                // `var`".
+                DeclarationKind::Operator => None,
                 kind if matches!(kind.candidate(), Some((Role::Value, _))) => None,
-                DeclarationKind::Operator => Some("an operator"),
                 kind if kind.candidate().is_some() => Some("a temporal candidate of an operator"),
                 DeclarationKind::NativeCandidateImplementation(_) => {
                     Some("a temporal candidate of an operator")
@@ -452,12 +574,11 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                         module: of,
                         ..
                     } if Some(*of) == program.core() => Some("a capability"),
-                    Type::Endpoint(_) => Some("an endpoint"),
                     _ => None,
                 };
                 let message = match (declares_none, no_place) {
                     (Some(what), _) => format!(
-                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function or a value candidate declares one",
+                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function, an operator or a value candidate declares one",
                         parameter.name
                     ),
                     (None, Some(what)) => format!(
@@ -606,6 +727,9 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                          comparison: bool,
                          diagnostics: &mut Diagnostics| {
                 let at = Location::new(file, span(used));
+                for warning in crate::constant::bracket_warnings((owner, used), Some(ty), scope) {
+                    diagnostics.defer_warning(warning);
+                }
                 let read = match crate::constant::typed((owner, used), Some(ty), scope) {
                     Ok(read) => read,
                     Err(fault) => {
@@ -701,6 +825,12 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 if names_parameter(ty) {
+                    // EXPR-9: a call says what `set<K>` holds, and the
+                    // declaration that it is a set.
+                    let used = (owner, default);
+                    for warning in crate::constant::bracket_warnings(used, Some(ty), &scope) {
+                        diagnostics.defer_warning(warning);
+                    }
                     continue;
                 }
                 let place = format!("the generic value parameter `{}`", generic.name);
@@ -735,7 +865,9 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 // LEX-12: one computed from a zoned datetime with no offset
                 // is no compile-time constant whatever a call gives. GEN-2d,
                 // item 7: one that reads a parameter is judged at the call.
-                let unknown = match crate::constant::typed((owner, default), Some(ty), &scope) {
+                // EXPR-6: a side that a call stands in is followed, so that one
+                // that `true ||` skips leaves the default its value.
+                let unknown = match crate::constant::computed((owner, default), Some(ty), &scope) {
                     Ok(read) => crate::constant::fit(read, Some(ty), program)
                         .is_ok_and(|value| !crate::constant::worked_out(&value)),
                     Err(fault) => fault == Fault::NotConstant,

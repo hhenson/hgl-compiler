@@ -79,8 +79,8 @@ fn a_size_worked_out_from_a_struct_parameter_is_written() {
     );
 }
 
-/// GEN-2, UNIT-13 (#2476): an instance whose value parameter is a constant
-/// held by its name reads that constant, one instance for each name.
+/// GEN-13c, UNIT-13: equal struct values under different names give
+/// one definition of the generic function.
 #[test]
 fn an_instance_of_a_named_constant_is_written() {
     let emitted = emit_with(
@@ -98,15 +98,9 @@ fn an_instance_of_a_named_constant_is_written() {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    let written: String = emitted
-        .output
-        .files
-        .iter()
-        .map(|file| file.text.as_str())
-        .collect();
-    for name in ["demo_named__settings", "demo_named__same"] {
-        assert!(written.contains(name), "{written}");
-    }
+    let written = emitted.module_cpp("demo-named");
+    let definitions = written.matches("namespace i_::width_hgl\n{").count();
+    assert_eq!(definitions, 1, "{written}");
 }
 
 /// TYPE-14, GEN-8, UNIT-13: a named constant supplies a nullable value
@@ -147,7 +141,8 @@ fn named_constants_supply_nullable_generic_values() {
 /// parameter, one declared after the pack among them (#2368). Such a struct
 /// has parents and is one, and passes its pack on inside a parent's own
 /// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
-/// on past its parent's own pack, or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
+/// on past its parent's own pack, or one indexed by a generic value or nested
+/// inside a type argument (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
 /// and none is held as a temporal bundle.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
@@ -157,6 +152,13 @@ fn a_struct_with_a_type_pack_is_written() {
             r#"module demo.pack_struct
 
 struct Row<...Ts> { cells: tuple<str, ...Ts> }
+
+# GEN-10c: a field takes the entire pack in two fixed slots.
+struct Bounds<A, B> {
+    low: A
+    high: B
+}
+struct Span<...Ts> { bounds: Bounds<...Ts> }
 
 struct Mixed<T, ...Ts> {
     head: T
@@ -184,6 +186,8 @@ test inherited {
 }
 
 test concrete {
+    let pending: Span<i64, str>? = null
+    assert pending == null
     let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
     assert row.cells[2] == 250
     let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
@@ -211,6 +215,10 @@ test concrete {
     let types = text_of("modules/type-demo-pack_struct.h");
     assert!(
         types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
+        "{types}"
+    );
+    assert!(
+        types.contains("Bounds_hgl<Ts_p_...> bounds_hgl;"),
         "{types}"
     );
     assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
@@ -276,6 +284,90 @@ test concrete {
             // `Split`, whose pack can give `Ended` its `T`.
             "m.hgl:12:35 the hgraph target does not write the type `_` yet".to_string(),
             format!("m.hgl:15:8 {kind}"),
+        ]
+    );
+}
+
+/// GEN-1a, GEN-17, TYPE-16 (#5241): a window given to a struct that has the
+/// parameter under `delta` keeps its bounds in the template argument, with the
+/// samples and the arrival. A member of the pack is named by its index.
+#[test]
+fn a_window_under_delta_keeps_its_identity_and_arrival() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const FIRST: i64 = 0\n",
+                "const SECOND: i64 = 1\n",
+                "struct Changes<...Ts> {\n",
+                "    first: Ts[FIRST]\n",
+                "    change: delta<Ts[SECOND]>\n",
+                "}\n",
+                "struct Beside<T> {\n",
+                "    value: T\n",
+                "    change: delta<T>\n",
+                "}\n",
+                "const fn three(x: Changes<i64, rolling_window<f64, 3>>?) -> bool => x != null\n",
+                "const fn four(x: Changes<i64, rolling_window<f64, 4>>?) -> bool => x != null\n",
+                "const fn beside(x: delta<Beside<rolling_window<i64, 3>>>) -> i64? => x.value\n",
+                "const fn sets(x: delta<Beside<rolling_window<set<i64>, 3>>>) -> set<i64>? => x.value\n",
+                "test t {\n",
+                "    assert sets(delta<Beside<rolling_window<set<i64>, 3>>>(value: {1,})) == {1,}\n",
+                "    assert !three(null)\n",
+                "    assert !four(null)\n",
+                "    assert beside(delta<Beside<rolling_window<i64, 3>>>(value: 1)) == 1\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "::hglrt::held_t<::hglrt::member_t<0, Ts_p_...>> first_hgl;",
+        "::hglrt::delta_t<::hglrt::member_t<1, Ts_p_...>> change_hgl;",
+        "::hglrt::held_t<T_p_> value_hgl;",
+        "::std::optional<::hglrt::delta_t<::hglrt::delta_t<T_p_>>> change_hgl",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for part in [
+        "Changes_hgl<::hgraph::Int, ::hglrt::windowed<::hglrt::list<::hgraph::Float>, ::hgraph::Float, ::hglrt::type_tag{",
+        // TYPE-3: the bounds tell one window from another.
+        "\"rolling_window<f64, 3>\"}>",
+        "\"rolling_window<f64, 4>\"}>",
+        "d_::Beside_hgl<::hglrt::windowed<::hglrt::list<::hgraph::Int>, ::hgraph::Int,",
+        // TYPE-11: a set arrives whole.
+        "Beside_hgl<::hglrt::windowed<::hglrt::list<::hglrt::set<::hgraph::Int>>, ::hglrt::set<::hgraph::Int>,",
+    ] {
+        assert!(unit.contains(part), "no `{part}` in\n{unit}");
+    }
+}
+
+/// TYPE-11, TYPE-16: a window is declined where the template does not say the
+/// field, with the parameter inside another type. A struct given one is no
+/// temporal value.
+#[test]
+fn a_window_the_template_does_not_say_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Slot<T> { change: delta<T> }\n",
+            "struct Listed<T> {\n",
+            "    change: delta<T>\n",
+            "    nested: delta<list<T>>\n",
+            "}\n",
+            "const fn listed(x: Listed<rolling_window<i64, 3>>?) -> bool => x != null\n",
+            "const fn sets(x: Slot<rolling_window<set<i64>, 3>>?) -> bool => x != null\n",
+            "const fn slot(x: Slot<rolling_window<i64, 3>>?) -> bool => x != null\n",
+            "fn published(x: i64) -> Slot<rolling_window<i64, 3>> { when { } }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:7:17 the hgraph target does not write the type `Listed<rolling_window<i64, 3>>?` yet",
+            "m.hgl:10:4 the hgraph target does not write a temporal value of `Slot<rolling_window<i64, 3>>` yet",
         ]
     );
 }

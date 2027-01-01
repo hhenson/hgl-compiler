@@ -35,19 +35,17 @@ impl Typer<'_> {
     /// before the run's graph is built, and read as a constant's is"
     /// (SVC-11 item 4). `None` where no adaptor is named, which is
     /// reported.
-    pub(super) fn bind_statement(self) -> Option<Body> {
-        self.bind_statement_for(None)
-    }
-
-    /// [`Typer::bind_statement`], with `applied` in place of the generic
-    /// arguments the `bind` leaves out: "each use instantiates it for its
-    /// generic arguments" (SVC-3b item 5). They are held to all that
-    /// written ones are.
+    /// SVC-3b item 5: `applied` supplies the generic arguments an open
+    /// binding leaves out. They meet the same checks as written ones.
     pub(super) fn bind_statement_for(
         mut self,
         applied: Option<&[GenericArgument]>,
+        store: Option<&Body>,
     ) -> Option<Body> {
         self.modes.enter_value_code();
+        if self.env.declaration.test_owner.is_none() {
+            self.inherit_configuration(store);
+        }
         let node = self
             .env
             .declaration

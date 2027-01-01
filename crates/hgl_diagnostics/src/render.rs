@@ -19,8 +19,8 @@
 //! ```
 //!
 //! The heading is the diagnostic's category and code. The notes begin with
-//! the specification rule it cites. A code the specification has not
-//! catalogued gets a further note that says it is local to this compiler.
+//! the specification rule it cites. An error's code that the specification has
+//! not catalogued gets a further note that says it is local to this compiler.
 
 use std::io::{self, IsTerminal};
 use std::ops::Range;
@@ -36,14 +36,22 @@ use crate::{Diagnostic, Diagnostics, Severity};
 /// Renders every diagnostic as plain text, without colour. Used by tests and
 /// when output is captured.
 pub fn to_string(sources: &SourceMap, diagnostics: &Diagnostics) -> String {
-    let files = RendererFiles(sources);
-    let config = Config::default();
     let mut out = String::new();
     for diagnostic in diagnostics.as_slice() {
-        term::emit_to_string(&mut out, &config, &files, &translate(diagnostic))
-            .expect("diagnostic locations refer to files in the source map");
+        append(sources, diagnostic, &mut out);
     }
     out
+}
+
+/// Appends one diagnostic in the same plain-text format as [`to_string`].
+pub fn append(sources: &SourceMap, diagnostic: &Diagnostic, out: &mut String) {
+    term::emit_to_string(
+        out,
+        &Config::default(),
+        &RendererFiles(sources),
+        &translate(diagnostic),
+    )
+    .expect("diagnostic locations refer to files in the source map");
 }
 
 /// Renders every diagnostic to standard error, in colour when standard error
@@ -144,7 +152,7 @@ fn translate(diagnostic: &Diagnostic) -> cs::Diagnostic<FileId> {
     if let Some(rule) = diagnostic.rule {
         notes.push(format!("rule {rule}"));
     }
-    if !diagnostic.code.is_catalogued() {
+    if !diagnostic.code.is_catalogued() && diagnostic.severity == Severity::Error {
         notes.push(format!(
             "{} is a compiler-local code; the specification has not catalogued this rejection",
             diagnostic.code.as_str()

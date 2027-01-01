@@ -14,12 +14,21 @@
 //! - `collections`: the Rust types of sets and dictionaries.
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
-//!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
+//!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
+//!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
+//!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
+//!   `capture` in `graphs::captures`. What a graph does with the run's
+//!   store is in `graphs::store`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
+//! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
+//!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
-//!   and published of a set or a dictionary in `nodes::keyed`.
+//!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
+//!   place in `nodes::changes`. `nodes::repr` has the
+//!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
+//!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
+//!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
@@ -27,13 +36,7 @@
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
 mod collections;
-#[cfg(test)]
-mod collections_tests;
 mod composites;
-#[cfg(test)]
-mod composites_tests;
-#[cfg(test)]
-mod format_tests;
 mod graphs;
 mod names;
 mod natives;
@@ -41,12 +44,8 @@ mod nodes;
 mod program;
 pub mod runtime;
 #[cfg(test)]
-mod structs_tests;
-#[cfg(test)]
 mod tests;
 mod windows;
-#[cfg(test)]
-mod windows_tests;
 
 use std::time::Duration;
 
@@ -166,8 +165,9 @@ impl Test {
 /// Writes the lowered program as Rust.
 ///
 /// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
-/// form of a module but core's that is not written is reported to `diagnostics`
-/// where it stands, and blocks the tests that reach it.
+/// form that is not written is reported to `diagnostics` where it stands, and
+/// blocks the tests that reach it. One in a function of core is reported at the
+/// call that a program or a test of core makes (UNIT-11).
 pub fn transpile(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     program::output(lowered, diagnostics)
 }

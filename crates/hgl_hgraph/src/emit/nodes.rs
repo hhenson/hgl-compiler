@@ -33,12 +33,13 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{fixed_list_size, read_whole_all_valid, read_with_children};
+use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
+use super::passed::Passed;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -110,9 +111,7 @@ pub(super) struct Context {
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
     /// True where an instance of core's `replay` is written: it yields
-    /// the cells a test gives, each of which `nullables` writes whole or
-    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
-    /// TST-5, `nullables::refuses_tuple_delta`).
+    /// the cells a test gives, and no arrival of a window (`windows`).
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
@@ -125,6 +124,8 @@ pub(super) struct Context {
     /// the modes of its parameters and its result, which a family reads
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
+    /// FN-16: slots assigned by the node's ordered follower inputs.
+    pub(super) followers: super::references::Followers,
     /// What wakes the node beside its inputs, the scheduler or the alarm
     /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
     pub(super) timer: Option<(Timer, usize)>,
@@ -132,7 +133,7 @@ pub(super) struct Context {
     pub(super) local_names: names::LocalNames,
     /// True while the body of a handler whose header selects
     /// `modified([])` is written, where it is `true` read as a value
-    /// (TIME-3, `scheduling`).
+    /// (TIME-3, `endpoints`).
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
@@ -156,6 +157,9 @@ pub(super) struct Context {
     /// True where the node's handlers can both invalidate `out` and write it:
     /// each write then goes through the evaluation's mark (TIME-7, END-4).
     marks_invalidation: bool,
+    /// TIME-7: an evaluation holds the writes, as a path through the selected
+    /// handlers can write twice or one asks for the time of a part (TIME-9).
+    multiple_writes: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
     pub(super) loses: Vec<usize>,
@@ -174,6 +178,7 @@ impl Context {
             mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
+            followers: Default::default(),
             timer: None,
             local_names,
             selected_empty: false,
@@ -184,8 +189,98 @@ impl Context {
             observed: Vec::new(),
             bound_roots: Vec::new(),
             marks_invalidation: false,
+            multiple_writes: false,
             loses: Vec::new(),
         }
+    }
+
+    /// TIME-7, TIME-9, END-4: count writes across the selected handlers and
+    /// emit the invalidation mark and entry timestamp where needed.
+    fn prepare_output(
+        &mut self,
+        program: &hgl_analyser::Program,
+        running: &[When<'_>],
+        written: &mut String,
+    ) {
+        let indent = INDENT.repeat(2);
+        let writes_twice = self
+            .roles
+            .iter()
+            .position(|role| *role == Role::Out)
+            .is_some_and(|out| {
+                hgl_lower::writes::stages_writes(
+                    running
+                        .iter()
+                        .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                    out,
+                )
+            });
+        // TIME-9: a write published where it is made would move the time of a
+        // part, so a node that asks for one holds even a single write.
+        self.multiple_writes = writes_twice || asks(running, &|value| self.own_part_time(value));
+        self.marks_invalidation = marks_invalidation(program, &self.roles, running);
+        if self.marks_invalidation {
+            written.push_str(&format!(
+                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
+                 {indent}::{}::Invalidation {INVALIDATED};\n",
+                runtime::NAMESPACE
+            ));
+        }
+        if asks(running, &|value| self.own_time(value)) {
+            written.push_str(&format!(
+                "{indent}// TIME-9: the node's own writes do not move it.\n\
+                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
+                runtime::NAMESPACE
+            ));
+        }
+    }
+
+    /// True where `value` is `last_modified(out)` (TIME-9).
+    fn own_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } if inputs.iter().any(|&local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// True where `value` is `last_modified` of a part of `out`,
+    /// `last_modified(out[key])` (TIME-9).
+    fn own_part_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::LastModified,
+                child,
+            } if child
+                .place_root()
+                .local_read()
+                .is_some_and(|local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
+    /// the direct publication of a single write unchanged.
+    pub(super) fn staged_handlers(&self, form: &str, name: &str, handlers: &str) -> Option<String> {
+        if !self.multiple_writes {
+            return None;
+        }
+        let indent = INDENT.repeat(2);
+        let inner: String = handlers
+            .lines()
+            .map(|line| format!("{INDENT}{line}\n"))
+            .collect();
+        let library = runtime::NAMESPACE;
+        let project = self
+            .result_forms
+            .as_ref()
+            .map_or_else(String::new, ResultForms::projection);
+        Some(format!(
+            "{indent}::{library}::{form}Evaluation<decltype({OUT})> {name}_evaluation_{{{OUT}}};\n\
+             {indent}{name}_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}}{project});\n"
+        ))
     }
 
     /// The C++ test of whether an input published, switched designation with
@@ -331,6 +426,44 @@ impl ResultForms {
             success: success_schema.map(|_| (**value).clone()),
             nullable: nullable.filter(|_| nullable_schema.is_some()),
         })
+    }
+
+    /// ERR-15: publish the projection of the last completed write. The
+    /// success mode already checked each outcome at its original call site.
+    fn projection(&self) -> String {
+        let indent = INDENT.repeat(3);
+        let mut text = String::from(", [&](const auto& held_) {\n");
+        for (form, value) in [
+            (ResultForm::Value, "**held_"),
+            (ResultForm::Nullable, "::hglrt::result_or_null(*held_)"),
+        ] {
+            let enabled = if form == ResultForm::Value {
+                self.success.is_some()
+            } else {
+                self.nullable.is_some()
+            };
+            if !enabled {
+                continue;
+            }
+            let view = Self::view(form);
+            let op = if form == ResultForm::Value {
+                "=="
+            } else {
+                "!="
+            };
+            let mode = ResultForm::Value.mode();
+            text.push_str(&format!(
+                "{indent}if ({RESULT_FORM}.value() {op} {mode}) {{\n\
+                 {indent}{INDENT}if (held_) {{ ::hglrt::publish({view}, {value}); }}\n\
+                 {indent}{INDENT}else {{ ::hglrt::fn_invalidate({view}); }}\n{indent}}}\n"
+            ));
+        }
+        format!("{text}{INDENT}{INDENT}}}")
+    }
+
+    /// The bundle's schema, where its last field is the nullable.
+    pub(super) fn with_nullable(&self) -> Option<&str> {
+        self.nullable.as_ref().map(|_| self.schema.as_str())
     }
 
     /// The output view for one projected form.
@@ -670,7 +803,9 @@ impl Emitter<'_> {
             .collect();
         let start = node.start.as_ref().map(|hook| hook.source.block(body));
         let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
         let (starting, evaluated): (Vec<_>, Vec<_>) =
@@ -699,6 +834,7 @@ impl Emitter<'_> {
         let Some(designated) = self.designated_inputs(signature, body) else {
             return;
         };
+        context.followers = designated.slots();
         let valid = designated.validity(valid);
         // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
         // list with no valid position given another size (TIME-7), an input a
@@ -1178,21 +1314,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
-        if context.marks_invalidation {
-            written.push_str(&format!(
-                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
-                 {indent}::{}::Invalidation {INVALIDATED};\n",
-                runtime::NAMESPACE
-            ));
-        }
-        if reads_last_modified(&context.roles, &running) {
-            written.push_str(&format!(
-                "{indent}// TIME-9: the node's own writes do not move it.\n\
-                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
-                runtime::NAMESPACE
-            ));
-        }
+        context.prepare_output(program, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
@@ -1202,6 +1324,12 @@ impl Emitter<'_> {
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
         match result {
+            // FN-16: a `ref` result publishes a designation, whatever its type.
+            Some(_) if reference => written.push_str(
+                &context
+                    .staged_handlers("Reference", "reference", &handlers)
+                    .unwrap_or(handlers),
+            ),
             Some(result) => {
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
@@ -1248,8 +1376,11 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output =
-                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
+            let reads_output = reads_out(
+                statements,
+                |id| context.roles.get(id) == Some(&Role::Out),
+                |_| true,
+            );
             if let Some(output) = &output
                 && reads_output
             {
@@ -1306,10 +1437,9 @@ impl Emitter<'_> {
             if let Some((_, at)) = stop {
                 closing = self.debug_end(at, at.span.end, closing);
             }
-            text.push_str(&format!(
-                "\n{INDENT}static void stop({})\n{INDENT}{{\n{core_site}{written}{closing}",
-                maybe_unused(&hook)
-            ));
+            let code = format!("{core_site}{written}{closing}");
+            self.piece.stop_readers |=
+                stop_hooks(&mut text, &physical, statements, &scope, &hook, &code);
         }
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
@@ -1562,7 +1692,7 @@ impl Emitter<'_> {
                 }
             }
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
-            // true" where its header selects it (`scheduling`).
+            // true" where its header selects it (`endpoints`).
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }
@@ -1889,6 +2019,10 @@ impl Emitter<'_> {
         let raw = self.temporal_publish(ty, OUT, &held, at);
         let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
+        let staged = self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.multiple_writes);
         let selects = forms.success.is_some();
         if let Some(ty) = forms.success {
             // ERR-17.3: a success projection reads the result at the call.
@@ -1897,15 +2031,25 @@ impl Emitter<'_> {
             } else {
                 self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
             };
-            let saved = names::temporary("published", self.temporary());
-            let view = ResultForms::view(ResultForm::Value);
-            let publish = self.temporal_publish(&ty, &view, &saved, at);
-            let mode = ResultForm::Value.mode();
-            text.push_str(&format!(
-                "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
+            if staged {
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode}) {{ static_cast<void>({value}); }}\n"
+                ));
+            } else {
+                let saved = names::temporary("published", self.temporary());
+                let view = ResultForms::view(ResultForm::Value);
+                let publish = self.temporal_publish(&ty, &view, &saved, at);
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
                  {indent}{INDENT}const auto {saved} = {value};\n\
                  {indent}{INDENT}{raw}\n{indent}{INDENT}{publish}\n{indent}}}\n{indent}else\n"
-            ));
+                ));
+            }
+        }
+        if staged {
+            return format!("{text}{indent}{raw}\n");
         }
         // The outcome as data is the `else` of that, or stands alone.
         let inner = if selects {
@@ -1943,16 +2087,23 @@ impl Emitter<'_> {
                 .is_some_and(|context| context.marks_invalidation)
     }
 
-    /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+    /// TIME-7: only the runtime knows whether the endpoint has a delta to admit.
+    pub(super) fn pass_on(&self, passed: &Passed, at: &str) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
+        } else if passed.taking.is_some() {
+            ", nullptr".into()
         } else {
             String::new()
         };
+        let taking = passed
+            .taking
+            .as_ref()
+            .map_or_else(String::new, |taking| format!(", {taking}"));
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark});",
-            runtime::NAMESPACE
+            "::{}::pass_on({OUT}, {}, {at}{mark}{taking});",
+            runtime::NAMESPACE,
+            passed.view
         )
     }
 
@@ -2037,7 +2188,11 @@ impl Emitter<'_> {
     /// Invalidate the declared output and each field that is published with
     /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
-        let forms = self.temporal.as_ref()?.result_forms.as_ref()?;
+        let context = self.temporal.as_ref()?;
+        if context.multiple_writes {
+            return None;
+        }
+        let forms = context.result_forms.as_ref()?;
         let invalidate = format!("::{}::fn_invalidate", runtime::NAMESPACE);
         let mut text = format!("[&] {{ {invalidate}({OUT});");
         let mode = ResultForm::Value.mode();
@@ -2155,12 +2310,18 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
-fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if has_members(payload) => &**payload,
+        _ => ty,
+    };
+    let ty = held(ty);
     if read_whole_all_valid(program, ty) {
         return true;
     }
     let collection = if let Type::List { element, .. } = ty {
-        let row = element.as_ref();
+        let row = held(element);
         if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
             return true;
         }
@@ -2374,6 +2535,57 @@ fn held_declarations(observed: &[usize], indent: &str) -> String {
     text
 }
 
+/// TIME-5, MAP-7, MAP-8: emit the ordinary stop hook and, for scalar
+/// readers, a mapped variant that binds one view per input before running
+/// the same code. Returns whether the unit needs SDK type resolution
+/// for the mapped variant's passive lookup inputs.
+fn stop_hooks(
+    text: &mut String,
+    physical: &Signature,
+    statements: &[Stmt],
+    scope: &Scope,
+    hook: &[String],
+    code: &str,
+) -> bool {
+    let indent = INDENT.repeat(2);
+    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+        .into_iter()
+        .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
+        .collect();
+    if !readers.is_empty() {
+        let mut mapped = hook.to_vec();
+        let mut types = Vec::new();
+        let mut bindings = String::new();
+        mapped.push("::hglrt::detail::StopKey stop_key_".to_string());
+        for &i in &readers {
+            let name = scope.local(i);
+            let reader = format!("stop_reader_{i}_");
+            text.push_str(&format!(
+                "{INDENT}using {reader} = ::hglrt::detail::StopReader<{i}, \"hgl.book{i}\", \"hgl.prior{i}\">;\n"
+            ));
+            types.push(reader.clone());
+            mapped[i].push_str("_sample_");
+            mapped.push(format!("{reader}::Collection book_{i}_"));
+            bindings.push_str(&format!(
+                "{indent}const auto {name} = ::hglrt::stop_sample<{}>({name}_sample_, stop_key_, book_{i}_, prior_{i}_);\n",
+                physical.parameters[i].reference
+            ));
+        }
+        for &i in &readers {
+            mapped.push(format!("stop_reader_{i}_::Binding prior_{i}_"));
+        }
+        text.push_str(&format!(
+            "{INDENT}using stop_readers = ::std::tuple<{}>;\n\n{INDENT}static void map_stop({})\n{INDENT}{{\n{bindings}{code}",
+            types.join(", "), maybe_unused(&mapped)
+        ));
+    }
+    text.push_str(&format!(
+        "\n{INDENT}static void stop({})\n{INDENT}{{\n{code}",
+        maybe_unused(hook)
+    ));
+    !readers.is_empty()
+}
+
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
 /// read every one hgraph gives it.
 fn maybe_unused(parameters: &[String]) -> String {
@@ -2401,8 +2613,13 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     found
 }
 
-/// True where `statements` name the node's `out`.
-pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
+/// True where `statements` read or name `out`, or ask it an endpoint
+/// operation accepted by `includes`.
+pub(super) fn reads_out(
+    statements: &[Stmt],
+    is_out: impl Fn(usize) -> bool,
+    includes: impl Fn(EndpointOperation) -> bool,
+) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
@@ -2410,9 +2627,9 @@ pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> 
                 is_out(*local)
             }
             ExprKind::Endpoint {
+                operation,
                 inputs: Some(inputs),
-                ..
-            } => inputs.iter().any(|local| is_out(*local)),
+            } => includes(*operation) && inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });
@@ -2447,20 +2664,13 @@ fn lends_out(
     })
 }
 
-/// True where a condition or the body of one of the handlers `running`, whose
-/// locals have `roles`, reads `last_modified(out)` (TIME-9).
-fn reads_last_modified(roles: &[Role], running: &[When<'_>]) -> bool {
+/// True where a condition or the body of one of the handlers `running` has an
+/// expression that `wanted` holds of.
+fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     let mut look = |node: Node<'_>| {
-        if let Node::Expression(value) = node
-            && let ExprKind::Endpoint {
-                operation: EndpointOperation::LastModified,
-                inputs: Some(inputs),
-            } = &value.kind
-        {
-            found |= inputs
-                .iter()
-                .any(|&local| roles.get(local) == Some(&Role::Out));
+        if let Node::Expression(value) = node {
+            found |= wanted(value);
         }
     };
     for handler in running {

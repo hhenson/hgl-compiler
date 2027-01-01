@@ -17,60 +17,26 @@ const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
 
 const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
-const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
-
 const MAPPING: &str = "hgl_core/spec/mapping.md";
-
-const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
 pub const PENDING: &[Pending] = &[
     Pending {
+        file: GENERICS,
+        opening: "module examples.selection_type_condition",
+        reason: "GEN-5j illustration uses the LEX-10 reserved word `run` as a function name (#5156)",
+    },
+    Pending {
         file: DIAGNOSTICS,
         opening: "export operator debug_print<...As, ...Ks>(",
         reason: "FN-19 pack spreading (#434)",
     },
     Pending {
-        file: COMPOUND,
-        opening: "export operator iadd_<L, R>(var lhs: L, rhs: R)",
-        reason: "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: COMPOUND,
-        opening: "struct Money { pence: i64 }",
-        reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "const fn tally(words: list<str>, step: i64) -> str {",
-        reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "enum Mode { fast, exact }",
-        reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
-        reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
         file: COLLECTION_OPS,
         opening: "export operator len<C>(values: C) -> i64",
         reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
-    },
-    Pending {
-        file: COLLECTION_OPS,
-        opening: "module examples.collections",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
     },
     Pending {
         file: MAPPING,

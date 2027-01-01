@@ -24,6 +24,8 @@ impl Piece for Counts {
     };
     const STARTS: bool = true;
     const STOPS: bool = true;
+    // Both of two stay in the graph, though only one gives the result.
+    const SINK: bool = true;
     type Consts = i64;
     type In = ();
     type Out = i64;
@@ -172,10 +174,10 @@ fn a_record_has_the_runs_of_each_test() {
          failed 1 2 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
          start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\nbroke 2 -\n\
          failed 2 1 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
-         start 3\neval 3 1\nfailed 3 1 panicked: no graph\n\
+         start 3\neval 3 1\nbroke 3 -\nfailed 3 1 panicked: no graph\n\
          start 4\neval 4 1\ncell 4 0 true\ncell 4 2 false\nended 4\n\
          eval 4 2\ncell 4 0 -9223372036854775808\ncell 4 7 -1\nended 4\npassed 4\n\
-         start 5\neval 5 1\nfailed 5 1 panicked: the result has another type\n"
+         start 5\neval 5 1\nbroke 5 -\nfailed 5 1 panicked: the result has another type\n"
     );
 }
 
@@ -203,8 +205,9 @@ fn a_command_line_with_no_results_file_is_refused() {
     assert!(refused.unwrap_err().contains("cannot be written"));
 }
 
-/// TST-10, TST-11, ERR-17.6: neither a failed stop nor a panic may pass
-/// raises, even when its code matches. Keep the first failure before cleanup.
+/// TST-10, TST-11, ERR-17.6: neither a stop that fails after another failure nor a panic
+/// may pass raises, even when its code matches. Keep the first failure before cleanup.
+/// CRUN-6: a stop that fails by itself is the failure of the run, and matches.
 #[test]
 fn cleanup_and_panics_cannot_match() {
     let tests = [
@@ -213,6 +216,17 @@ fn cleanup_and_panics_cannot_match() {
             body: |test| {
                 test.raises(1, "demo.stop", |test| {
                     test.eval::<i64>(1, |w| counts(w, -1))
+                })
+            },
+        },
+        Test {
+            name: "stops",
+            body: |test| {
+                test.raises(1, "demo.stop", |test| {
+                    test.eval::<i64>(1, |w| {
+                        counts(w, -1);
+                        w.node::<Counts>(-3, ());
+                    })
                 })
             },
         },
@@ -233,19 +247,25 @@ fn cleanup_and_panics_cannot_match() {
             },
         },
     ];
-    let text = results_of("cleanup", None, &["stop", "both", "panic"], &tests);
+    let text = results_of("cleanup", None, &["stop", "stops", "both", "panic"], &tests);
     assert!(
-        text.contains("failed 0 1 demo.hgl:4: demo.stop, in stop"),
+        text.contains("passed 0") && !text.contains("failed 0"),
         "{text}"
     );
     assert!(
         text.contains(
-            "failed 1 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+            "failed 1 1 demo.hgl:4: demo.stop, in stop of `counts`\\ndemo.hgl:4: demo.stop, in stop"
         ),
         "{text}"
     );
     assert!(
-        text.contains("failed 2 1 the block raised demo.hgl:2: engine.panic"),
+        text.contains(
+            "failed 2 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("failed 3 1 the block raised demo.hgl:2: engine.panic"),
         "{text}"
     );
 }
@@ -273,6 +293,28 @@ fn the_first_missing_publication_is_named() {
         trace.finish(None).unwrap_err().to_string(),
         "the traces differ at 0s from the start: the trace written out has 0, and the eval has nothing"
     );
+}
+
+/// FN-20. An ordinary assertion reports the condition as well as its code.
+#[test]
+fn a_value_fault_reports_the_expectation() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    assert_eq!(
+        TestFailure::Value(fault).to_string(),
+        "demo.hgl:7: demo.bad: expect x > 0"
+    );
+}
+
+/// ERR-17.3, ERR-17.7. Held as data and raised again, it still names the line of the
+/// `expect` beside that of the failure.
+#[test]
+fn a_raised_expectation_reports_both_lines() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    let called = TestFailure::Value(fault.clone().called_at(at(9)));
+    let raised = hgl_engine::CapturedError::from(fault).raised_at(at(9));
+    let said = "demo.hgl:9: demo.bad: expect x > 0, at demo.hgl:7";
+    assert_eq!(called.to_string(), said);
+    assert_eq!(TestFailure::Value(raised).to_string(), said);
 }
 
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
@@ -346,7 +388,7 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
         },
     ];
     let names = ["change", "whole", "other"];
-    let change = "delta<dict<i64, i64>>(updated: [2: 20], removed: [])";
+    let change = "delta<dict<i64, i64>>(updated: {2: 20})";
     let text = results_of("collections", None, &names, &tests);
     assert!(
         text.contains("passed 0\n") && text.contains("passed 1\n"),
@@ -354,12 +396,209 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
     );
     let said = format!(
         "difference 2 1 the traces differ at 1us from the start: the eval has {change}, and \
-         the trace written out has delta<dict<i64, i64>>(updated: [2: 21], removed: [])\n"
+         the trace written out has delta<dict<i64, i64>>(updated: {{2: 21}})\n"
     );
     assert!(text.contains(&said), "{text}");
     let text = results_of("recorded", Some("--record"), &names[..1], &tests);
     assert!(
-        text.contains(&format!("cell 0 1 {change}, holding [1: 10, 2: 20]\n")),
+        text.contains(&format!("cell 0 1 {change}, holding {{1: 10, 2: 20}}\n")),
         "{text}"
     );
+}
+
+/// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
+/// each change of a list, including before the list has a whole value.
+#[test]
+fn nullable_and_fixed_results_keep_their_publications() {
+    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+
+    struct Pair;
+    impl Described for Pair {
+        const NAMES: &'static Names = &Names {
+            ty: "list<i64, 2>",
+            kind: Kind::List,
+            parts: &[(
+                "",
+                Names {
+                    ty: "i64",
+                    kind: Kind::Scalar,
+                    parts: &[],
+                },
+            )],
+        };
+    }
+    type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
+    let tests = [Test {
+        name: "parts",
+        body: |test| {
+            test.eval::<Option<i64>>(1, |wiring| {
+                let input = wiring.replay(vec![(0, None), (2, Some(7_i64))]);
+                wiring.result(input);
+            })?;
+            let cells = [
+                (0, List::delta(Row([Moved::Given(1), Moved::Kept]))),
+                (1, List::whole(Row([1, 2]))),
+                (2, List::delta(Row([Moved::Kept, Moved::Given(3)]))),
+            ];
+            let expected = Expected {
+                cells: &cells,
+                negated: false,
+                left: false,
+            };
+            test.evaluate::<List>(2, None, Some(expected), |wiring| {
+                let first = wiring.replay(vec![(0, 1)]);
+                let second = wiring.replay(vec![(1, 2), (2, 3)]);
+                List::record(wiring, [first, second]);
+            })
+        },
+    }];
+    let text = results_of("fixed", Some("--record"), &["parts"], &tests);
+    assert!(text.contains("cell 0 0 null\ncell 0 2 7\n"), "{text}");
+    assert!(
+        text.contains("cell 0 0 delta<list<i64, 2>>(updated: {0: 1})\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cell 0 2 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]\n"),
+        "{text}"
+    );
+    assert!(text.contains("passed 0\n"), "{text}");
+}
+
+/// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
+/// time, and ends at its bound by the clock.
+#[test]
+fn a_run_in_real_time_waits() {
+    let tests = [Test {
+        name: "waits",
+        body: |test| {
+            let config = RunConfig {
+                length: Some(30_000),
+                ..RunConfig::default()
+            };
+            let at = Place {
+                file: "waits.hgl",
+                line: 1,
+            };
+            test.run::<i64>(1, Some((config, at)), None, |wiring| {
+                let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (40_000, 3)]);
+                wiring.result(input);
+            })
+        },
+    }];
+    let before = std::time::Instant::now();
+    let text = results_of("waits", Some("--record"), &["waits"], &tests);
+    assert!(before.elapsed() >= std::time::Duration::from_millis(30));
+    let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
+    assert!(text.ends_with(cells), "{text}");
+}
+
+/// CAP-2, CAP-4: one line a record, whatever its text holds.
+#[test]
+fn a_log_record_is_one_line() {
+    const NODE: &NodeDesc = &NodeDesc {
+        name: "asks",
+        at: Place {
+            file: "log.hgl",
+            line: 1,
+        },
+    };
+    let line = |level, said| {
+        log_line(&LogRecord {
+            level,
+            node: NODE,
+            time: 7,
+            said,
+        })
+    };
+    let text = line(Level::Error, Said::Text("one\ntwo"));
+    assert_eq!(text, "7us error asks: one\\ntwo");
+    let first = line(Level::Warning, Said::Dropped(3));
+    assert_eq!(first, "7us warning asks: dropped a wake asked for at 3us");
+    let more = line(Level::Info, Said::MoreDropped(2));
+    assert_eq!(more, "7us info asks: dropped 2 more wakes");
+}
+
+/// TST-4, TST-16, CEVAL-2: a recording keeps its instants, by which another is compared and
+/// an input replayed. Cells written out are held to the start of its own run.
+#[test]
+fn a_recording_keeps_its_instants() {
+    let recording = |start, cells: &[(Time, i64)]| Recording {
+        start,
+        cells: cells.to_vec(),
+    };
+    let seen = recording(10, &[(0, 7), (2, 8)]);
+    let expect = |cells: &[(Time, i64)], negated| {
+        seen.expect(Expected {
+            cells,
+            negated,
+            left: false,
+        })
+    };
+    assert!(expect(&[(0, 7), (2, 8)], false).is_ok());
+    assert!(expect(&[(0, 7)], false).is_err());
+    assert!(expect(&[(0, 7)], true).is_ok());
+
+    assert!(
+        seen.compare(&recording(8, &[(2, 7), (4, 8)]), false)
+            .is_ok()
+    );
+    let later = recording(11, &[(0, 7), (2, 8)]);
+    assert!(seen.compare(&later, true).is_ok());
+    let Err(TestFailure::Difference(said)) = seen.compare(&later, false) else {
+        panic!("another start gives other instants");
+    };
+    assert!(
+        said.ends_with("the left one has 7, and the right one has nothing"),
+        "{said}"
+    );
+    assert!(seen.compare(&seen.clone(), true).is_err());
+
+    assert_eq!(seen.replayed(9, at(1)), Ok(vec![(1, 7), (3, 8)]));
+    let early = seen.replayed(11, at(1)).unwrap_err();
+    assert_eq!((early.code, early.at), ("trace.before_start", at(1)));
+    let listed = seen.publications();
+    assert_eq!(listed[1].first.micros(), 12);
+    assert_eq!(listed[1].rest.first, 8);
+}
+
+/// TST-7, ERR-19, TYPE-2: times that only the test knows rise, and those of an input are
+/// neither before the start nor past the last `datetime`.
+#[test]
+fn computed_times_are_checked_as_the_test_runs() {
+    let code = |times: &[(Time, Place)]| {
+        let fault = input_times(times, START).err()?;
+        Some((fault.reported_code().map(str::to_owned), fault.at))
+    };
+    assert_eq!(code(&[(0, at(1)), (3, at(2))]), None);
+    assert_eq!(code(&[(3, at(1)), (3, at(2))]), Some((None, at(2))));
+    let early = Some("trace.before_start".to_owned());
+    assert_eq!(code(&[(-1, at(1)), (3, at(2))]), Some((early, at(1))));
+    let late = Some("numeric.out_of_range".to_owned());
+    assert_eq!(code(&[(i64::MAX, at(1))]), Some((late, at(1))));
+    assert!(ordered_times(&[(-2, at(1)), (-1, at(2))]).is_ok());
+}
+
+/// CEVAL-4, CEVAL-5: a kept run writes the record of any other, and a failure in it escapes.
+#[test]
+fn a_kept_run_has_its_record() {
+    let tests = [Test {
+        name: "kept",
+        body: |test| {
+            let seen = test.keep::<i64>(1, None, |wiring, started| {
+                assert_eq!(started, START);
+                let input = wiring.replay(vec![(0, 1_i64), (2, 2)]);
+                wiring.result(input);
+            })?;
+            assert_eq!(seen.cells, [(0, 1), (2, 2)]);
+            test.keep::<i64>(2, None, |wiring, _| {
+                wiring.fail(Fault::new("demo.cell", at(5)));
+            })?;
+            Ok(())
+        },
+    }];
+    let text = results_of("kept", Some("--record"), &["kept"], &tests);
+    let record = "eval 0 1\ncell 0 0 1\ncell 0 2 2\nended 0\neval 0 2\nbroke 0 demo.cell\n";
+    assert!(text.contains(record), "{text}");
+    assert!(text.contains("failed 0 2 "), "{text}");
 }

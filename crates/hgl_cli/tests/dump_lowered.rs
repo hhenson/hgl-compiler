@@ -76,49 +76,80 @@ fn a_rejected_program_is_not_lowered() {
     assert_ne!(dumped.status.code(), Some(0));
 }
 
-/// GEN-7: a program the analyser accepts and lowering rejects, for an
-/// instance only the target's pass finds faulty, prints nothing. Here core's
-/// structural `==` of a `Pair` calls the program's `==` of its field (OPS-2).
-#[test]
-fn a_program_lowering_rejects_prints_nothing() {
-    let root = scratch("lowered-instance-rejected");
-    write(
-        &root,
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "struct Money { cents: i64 }\n",
-            "struct Total { cents: i64 }\n",
-            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
-            "struct Held<T> { value: T }\n",
-            "impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool\n",
-            "    requires add_(T, T)\n",
-            "=> {\n",
-            "    let s = lhs.value + rhs.value == lhs.value\n",
-            "    true\n",
-            "}\n",
-            "struct Pair { held: Held<Money> }\n",
-            "test compares_it {\n",
-            "    let pair = Pair(held: Held<Money>(value: Money(cents: 1)))\n",
-            "    assert pair == pair\n",
-            "}\n",
-        ),
-    );
-    // The analyser accepts it, as `hgl check` and the typed dump do.
-    let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
-    assert_eq!(text(&typed.stderr), "");
-    assert_eq!(typed.status.code(), Some(0));
-    // Lowering makes `eq_<Money>`, whose body rejects (GEN-7, OPS-2).
-    let dumped = hgl(&["dump-lowered", &argument(&root)]);
-    let errors = text(&dumped.stderr);
+/// A program whose `+` of two `Money` gives another type, so an instance for
+/// `Money` that compares a sum with a `Money` rejects. The `==` of its `Held`
+/// is one. The analyser's test of structural comparisons reads it too.
+const HELD: &str = include_str!("fixtures/m.part_equality.hgl");
+
+/// After [`HELD`], a struct that core compares by the `==` of its field.
+const PAIR: &str = "struct Pair { held: Held<Money> }\n";
+
+/// GEN-7, OPS-2: check the rejection at the call that makes the instance
+/// and return the diagnostic so callers can also check its related labels.
+fn rejected_instance(root: &std::path::Path, command: &str, at: &str) -> String {
+    let output = hgl(&[command, &argument(root)]);
+    let errors = text(&output.stderr);
     assert!(
         errors.contains("operator/operator.no_candidate"),
         "{errors}"
     );
-    assert!(
-        errors.contains("the instance's body rejects here"),
-        "{errors}"
+    assert!(errors.contains(at), "{errors}");
+    assert_ne!(output.status.code(), Some(0));
+    if command == "dump-lowered" {
+        assert_eq!(text(&output.stdout), "");
+    }
+    errors
+}
+
+/// GEN-7, GEN-8, OPS-2: the checks alone reject the instance that an
+/// `instantiate` or a structural `==` asks for, where it is asked for.
+#[test]
+fn the_checks_reject_a_requested_and_a_compared_instance() {
+    let requested = "\
+const fn summed<T>(value: T, zero: T) -> T
+    requires add_(T, T)
+=> {
+    let s = value + zero == value
+    value
+}
+instantiate summed<Money>
+";
+    let compared = format!(
+        "{PAIR}{}",
+        "\
+test compares_it {
+    let pair = Pair(held: Held<Money>(value: Money(cents: 1)))
+    assert pair == pair
+}
+"
     );
-    assert_eq!(text(&dumped.stdout), "");
-    assert_ne!(dumped.status.code(), Some(0));
+    for (name, body, at) in [
+        ("requested-instance", requested, "m.hgl:18:13"),
+        ("compared-instance", compared.as_str(), "m.hgl:15:12"),
+    ] {
+        let root = scratch(name);
+        write(&root, "m.hgl", &format!("{HELD}{body}"));
+        for command in ["check", "dump-typed-bodies"] {
+            rejected_instance(&root, command, at);
+        }
+    }
+}
+
+/// GEN-7, GEN-16, OPS-2: the required comparison calls the equality
+/// of the field. The analyser rejects its instance at the call of same.
+#[test]
+fn a_required_structural_comparison_rejects_before_lowering() {
+    let root = scratch("required-instance-rejected");
+    let entry = "\
+const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b
+const fn compares_it(pair: Pair) -> bool => same(pair, pair)
+";
+    write(&root, "m.hgl", &format!("{HELD}{PAIR}{entry}"));
+    for command in ["check", "dump-typed-bodies", "dump-lowered"] {
+        let errors = rejected_instance(&root, command, "m.hgl:14:45");
+        assert!(
+            errors.contains("the instance's body rejects here"),
+            "{errors}"
+        );
+    }
 }

@@ -188,12 +188,15 @@ impl Parser<'_> {
     ///
     /// The cursor is on the identifier.
     pub(crate) fn named_type(&mut self) {
+        let name = self.position;
         self.start(NamedType);
         self.type_name();
         // GEN-14: in a type position, `<` after a name always opens
         // generic arguments.
-        if self.at(Lt) && !self.nl() {
+        // GEN-14c: but not after a value directly in an argument list.
+        if self.at(Lt) && !self.nl() && !self.compares_at(name) {
             self.generic_args();
+            self.note_application(name);
         }
         self.finish();
     }

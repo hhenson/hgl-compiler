@@ -3,7 +3,8 @@
 //! Each pass gives emitters a plan for the forms it can improve. Keeping the
 //! analysed body intact preserves its places and source spans for other passes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 use hgl_analyser::hir::{
     BinaryOperator, Body, Expr, ExprKind, Form, LocalId, Node, Raise, Stmt, Value,
@@ -15,6 +16,8 @@ use hgl_diagnostics::Location;
 /// The optimisation passes available when a checked body is written.
 pub struct Optimisations {
     text_variables: BTreeSet<LocalId>,
+    /// UNIT-12: whole-body use counts for all switches in this function.
+    pub(crate) mentions: OnceLock<HashMap<LocalId, usize>>,
 }
 
 impl Optimisations {
@@ -30,7 +33,10 @@ impl Optimisations {
                 text_variables.insert(*local);
             }
         });
-        Self { text_variables }
+        Self {
+            text_variables,
+            mentions: OnceLock::new(),
+        }
     }
 
     /// The pieces to append in place for a `str` variable's `+=` (TYPE-1,

@@ -49,8 +49,9 @@ const fn fixed<T, const N: i64, ...Ts{2}>(args: ...Ts) -> i64 {
 }
 
 instantiate fixed<Round, _, i64, str>
-# expect-error(type, "key.unstable")
 instantiate fixed<Round, _, str, i64>
+# expect-error(type, "key.unstable")
+instantiate fixed<Round, 1, str, i64>
 
 # GEN-8, GEN-17: neither omission nor a lone hole fixes the length.
 const fn retained<T, const key: str, ...Ts{2}>(args: ...Point) -> i64 {

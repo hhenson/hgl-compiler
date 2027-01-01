@@ -6,20 +6,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Seek};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
 
-use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
+use super::{Harness, HarnessResult, Pack, Program, Report, Result, children, relocate, step_jobs};
+
+mod runner;
 
 const LIMIT: Duration = Duration::from_secs(180);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
@@ -82,7 +85,21 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-fn comparison_base() -> Result<Option<String>> {
+pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
+    usable_base(pull_request, resolve_base())
+}
+
+fn usable_base(pull_request: bool, result: Result<Option<String>>) -> Result<Option<String>> {
+    match result {
+        Err(error) if pull_request => {
+            eprintln!("Using full test pack without a comparison base: {error}");
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn resolve_base() -> Result<Option<String>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
         return Ok(None);
@@ -128,6 +145,12 @@ impl ChangedFile {
 
 type ChangedFiles = BTreeMap<PathBuf, ChangedFile>;
 
+/// Whether the tests under `path` are run for a change to them: those of the workspace's
+/// crates and of the engine (#5418).
+fn has_cases(path: &Path) -> bool {
+    path.starts_with("crates") || path.starts_with("runtime/rust")
+}
+
 fn changed_files(
     paths: &[u8],
     source: &Path,
@@ -137,7 +160,7 @@ fn changed_files(
     let paths = paths
         .split(|&byte| byte == 0)
         .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| path.starts_with("crates") && path.extension() == Some(OsStr::new("rs")));
+        .filter(|path| has_cases(path) && path.extension() == Some(OsStr::new("rs")));
     for path in paths {
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
@@ -200,6 +223,30 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
         }
         visit::visit_item_fn(self, item);
     }
+
+    // A macro's tokens are not parsed. Where it makes a test of a name that
+    // it is given, libtest reports the name's place among these tokens.
+    fn visit_macro(&mut self, item: &'ast syn::Macro) {
+        self.names(item.tokens.clone());
+    }
+}
+
+impl EditedFunctions<'_> {
+    /// Take the changed lines on which a name stands in a macro's tokens.
+    fn names(&mut self, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => self.names(group.stream()),
+                TokenTree::Ident(name) => {
+                    let line = name.span().start().line;
+                    if self.lines.iter().any(|range| range.contains(&line)) {
+                        self.starts.insert(line);
+                    }
+                }
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
 }
 
 impl Case {
@@ -235,10 +282,11 @@ fn discover(
     index: usize,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
+    let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
     command.current_dir(&krate).arg("--list");
-    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), deadline)?;
+    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), expired)?;
     let Some(ignored) = ignored else {
         return Ok(None);
     };
@@ -263,7 +311,7 @@ fn discover(
                 "--exact",
             ])
             .args(ignored.flat_map(|name| ["--skip", name])),
-        deadline,
+        expired,
     )?;
     let Some(output) = output else {
         return Ok(None);
@@ -281,19 +329,20 @@ fn discover(
     Ok(Some(selected))
 }
 
-/// The output of a listing command, or None where `deadline` stopped it.
+/// The output of a listing command, or None where it did not end before
+/// `expired` said that its time is over.
 pub(super) fn discovery_output(
     command: &mut Command,
-    deadline: Instant,
+    expired: impl Fn() -> bool,
 ) -> Result<Option<Vec<u8>>> {
-    if Instant::now() >= deadline {
+    if expired() {
         return Ok(None);
     }
     let mut log = Report::capture(command)?;
     // The build's own listing is not watched, and `spawn` gives a group only
     // to a watched command. `wait_until` needs one in both.
     let child = children::spawn(command.process_group(0))?;
-    let Some(status) = children::wait_until(child, deadline)? else {
+    let Some(status) = children::wait_until(child, expired)? else {
         return Ok(None);
     };
     log.rewind()?;
@@ -365,8 +414,13 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
 
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
-pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
-    let Some(base) = comparison_base()? else {
+pub(super) fn pack_cases(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    base: Option<&str>,
+) -> Result<()> {
+    let Some(base) = base else {
         return Plan::NoBase.write(tree);
     };
     let diff = crate::output(Command::new("git").args([
@@ -376,7 +430,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         "-z",
         "--no-renames",
         "--diff-filter=AMT",
-        &base,
+        base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
@@ -392,7 +446,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
                     "--no-color",
                     "--unified=0",
                     "--inter-hunk-context=0",
-                    &base,
+                    base,
                     "HEAD",
                     "--",
                 ])
@@ -423,7 +477,9 @@ fn pack_cases_for_diff(
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
-        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+        // A bench has a `main` of its own, which lists nothing.
+        let listed = !matches!(program.kind.as_str(), "doc" | "bench");
+        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -478,6 +534,130 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Start a libtest process with exact filters and the worker's thread share.
+fn start_cases<'a>(
+    tree: &Path,
+    program: &'a Program,
+    names: &[&str],
+    threads: usize,
+    json: bool,
+) -> HarnessResult<Harness<'a, Child>> {
+    let threads = threads.to_string();
+    let single = (names.len() == 1).then_some(names[0]);
+    Harness::start(tree, program, single, |command| {
+        command
+            .process_group(0)
+            .env("RUST_TEST_THREADS", &threads)
+            .env("CARGO_BUILD_JOBS", &threads)
+            .args(["--exact", "--color=never"]);
+        if json {
+            command
+                .env("RUSTC_BOOTSTRAP", "1")
+                .args(["-Z", "unstable-options", "--format=json"]);
+        }
+        command.arg("--").args(names);
+    })
+}
+
+/// Read terminal events even when the process did not finish. Hold a
+/// separate completeness flag for deciding whether to retry the batch.
+fn batch_results(
+    log: impl BufRead,
+    names: &[&str],
+    status: Option<ExitStatus>,
+) -> io::Result<(Vec<Option<u8>>, bool)> {
+    let mut results = vec![None; names.len()];
+    let mut completed = false;
+    let mut valid = true;
+    for line in log.split(b'\n') {
+        let line = line?;
+        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let kind = event["type"].as_str();
+        let outcome = event["event"].as_str();
+        if kind == Some("suite") && matches!(outcome, Some("ok" | "failed")) {
+            completed = true;
+        }
+        if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
+            continue;
+        }
+        let index = names
+            .iter()
+            .position(|name| event["name"].as_str() == Some(*name));
+        match (index, outcome) {
+            (Some(index), Some("ok" | "failed")) => {
+                let code = if outcome == Some("ok") { 0 } else { 101 };
+                valid &= results[index].is_none();
+                results[index] = Some(results[index].unwrap_or(0).max(code));
+            }
+            _ => valid = false,
+        }
+    }
+    let exit = if results.contains(&Some(101)) { 101 } else { 0 };
+    let complete = completed
+        && valid
+        && results.iter().all(Option::is_some)
+        && status.and_then(|status| status.code()) == Some(exit);
+    Ok((results, complete))
+}
+
+/// Wait, using the same deadline for a batch and its individual retries.
+fn wait_cases(
+    harness: Harness<'_, Child>,
+    deadline: Instant,
+) -> Harness<'_, Result<Option<ExitStatus>>> {
+    harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline))
+}
+
+/// Record the transcript and let the scheduler launch any retries.
+fn record_cases(
+    mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    names: &[&str],
+    json: bool,
+    out: &mut fs::File,
+) -> HarnessResult<runner::BatchResult> {
+    let report = Report::default();
+    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+        return Ok(vec![ended.record(&report, out)?].into());
+    }
+    ended.log.rewind()?;
+    let status = ended
+        .state
+        .as_ref()
+        .ok()
+        .and_then(|state| state.as_ref().ok())
+        .copied()
+        .flatten();
+    let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
+    if names.len() == 1 {
+        let code = ended.record(&report, &mut *out)?;
+        if code == Some(0) && !complete {
+            writeln!(out, "error: {} did not report a test result", names[0])?;
+            codes[0] = Some(1);
+        } else if let Some(code) = code {
+            codes[0] = Some(code);
+        }
+        return Ok(codes.into());
+    }
+    if complete {
+        ended.record(&report, out)?;
+    } else {
+        writeln!(
+            out,
+            "{}: incomplete batch for {}; retrying individual cases within the step limit",
+            ended.program.label,
+            names.join(", ")
+        )?;
+        ended.log.rewind()?;
+        report.replay(BufReader::new(ended.log), out)?;
+    }
+    Ok(runner::BatchResult {
+        codes,
+        retry: !complete,
+    })
+}
+
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let plan = match Plan::read(&root.join("tree"))? {
@@ -507,60 +687,46 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             cases
         }
     };
+    let jobs = step_jobs()?;
     let start = Instant::now();
     let deadline = start + LIMIT;
     let tree = relocate(root)?;
     children::watch()?;
-    let report = Report::default();
-    let (failed, deferred_edits) = run_cases(plan, pack, |program, name| {
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        execute_harness(
-            &tree,
-            program,
-            &report,
-            Some(name),
-            |command| {
-                command.args(["--exact", "--color=never", "--", name]);
-            },
-            |child| children::wait_until(child, deadline),
-        )
-        .map_err(|error| error.to_string().into())
-    })?;
-    println!("Changed Rust test check took {:.2?}", start.elapsed());
+    let tree = &tree;
+    let scratch = tree.join("target/tmp");
+    let (failed, deferred_edits) = runner::run_batches(
+        &plan,
+        pack,
+        jobs,
+        &scratch,
+        io::stdout(),
+        |program, names, threads| {
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            let json = program.crate_dir == Path::new("crates/hgl_analyser");
+            let harness = start_cases(tree, program, &names, threads, json)?;
+            Ok(Some(move || {
+                let ended = wait_cases(harness, deadline);
+                // The runner needs an error of the wait before the record is written.
+                let waited = match &ended.state {
+                    Ok(Err(error)) => Err(error.to_string().into()),
+                    _ => Ok(()),
+                };
+                (waited, move |record: &mut fs::File| {
+                    record_cases(ended, &names, json, record)
+                })
+            }))
+        },
+    )?;
+    println!(
+        "Changed Rust test check took {:.2?} with {jobs} jobs",
+        start.elapsed()
+    );
     for line in deferred_edits {
         println!("{line}");
     }
     Ok(u8::from(failed))
-}
-
-fn run_cases(
-    plan: Vec<PlannedCase>,
-    pack: &Pack,
-    mut execute: impl FnMut(&Program, &str) -> Result<Option<u8>>,
-) -> Result<(bool, Vec<String>)> {
-    let mut failed = false;
-    let mut deferred_edits = Vec::new();
-    for PlannedCase {
-        program,
-        name,
-        edited,
-    } in plan
-    {
-        let program = pack
-            .programs
-            .get(program)
-            .ok_or("changed-test plan refers to a missing harness")?;
-        if let Some(code) = execute(program, &name)? {
-            failed |= code != 0;
-        } else if edited {
-            deferred_edits.push(format!("Deferred (edited test): {} {name}", program.label));
-        } else {
-            println!("Deferred: {} {name}", program.label);
-        }
-    }
-    Ok((failed, deferred_edits))
 }
 
 #[cfg(test)]
@@ -571,6 +737,49 @@ mod fixture_second;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn exact_batches_agree_with_single_runs_and_retry_missing_results() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let program = Program {
+            crate_dir: PathBuf::new(),
+            kind: "bin".into(),
+            label: "changed-case comparison".into(),
+            path: env::current_exe()?,
+        };
+        fs::write(tree.join("fail-changed-case"), "")?;
+        let names = [
+            "test_pack::changed::fixture::earlier_in_discovery_order",
+            "test_pack::changed::fixture_second::new_case",
+        ];
+        let deadline = Instant::now() + LIMIT;
+        let mut record = tempfile::tempfile()?;
+        let run = |names: &[&str], record: &mut fs::File| {
+            let child = start_cases(tree, &program, names, 1, true)?;
+            record_cases(wait_cases(child, deadline), names, true, record)
+        };
+        let batch = run(&names, &mut record)?;
+        let singles = names
+            .iter()
+            .map(|name| run(&[*name], &mut record).map(|result| result.codes[0]))
+            .collect::<HarnessResult<Vec<_>>>()?;
+        assert!(!batch.retry);
+        assert_eq!(batch.codes, singles);
+        assert_eq!(batch.codes, [Some(0), Some(101)]);
+        let missing = "test_pack::changed::fixture::does_not_exist";
+        let batch = run(&[names[0], missing], &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.codes, [Some(0), None]);
+        assert_eq!(run(&[missing], &mut record)?.codes, [Some(1)]);
+        let partial = br#"{ "type": "test", "event": "failed", "name": "early" }"#;
+        assert_eq!(
+            batch_results(&partial[..], &["early", "late"], None)?,
+            (vec![Some(101), None], false)
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_program_gets_at_most_the_remaining_discovery_budget() {
@@ -585,15 +794,59 @@ mod tests {
 
     #[test]
     fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
-        let mut stalled = Command::new("sh");
-        stalled.args(["-c", "exec sleep 60"]);
-        let deadline = Instant::now() + Duration::from_millis(50);
-        assert!(discovery_output(&mut stalled, deadline)?.is_none());
+        // The pipe stays open and empty, so `cat` cannot end by itself.
+        let (reader, _writer) = io::pipe()?;
+        let mut stalled = Command::new("cat");
+        stalled.stdin(reader);
+        // Its time is over at the first look after its start.
+        let looks = Cell::new(0);
+        let expired = || looks.replace(looks.get() + 1) > 0;
+        assert!(discovery_output(&mut stalled, expired)?.is_none());
+        assert_eq!(looks.get(), 2);
 
         let mut next = Command::new("sh");
         next.args(["-c", "printf listed"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        assert_eq!(discovery_output(&mut next, || false)?.unwrap(), b"listed");
+        Ok(())
+    }
+
+    /// #4677: one row of a list from which a macro makes the tests.
+    #[test]
+    fn a_changed_row_of_a_macro_is_an_edited_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "macro_rules! rows {\n    ($row:ident) => {\n        $row!(one, \"one\");\n        \
+             $row!(two, \"two\");\n    };\n}\nsuite!(three, \"three\");\nsuite!(four, \"four\");\n",
+        )?;
+        let file = ChangedFile {
+            lines: vec![4..=4, 7..=7],
+            ..ChangedFile::default()
+        };
+        for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
+            assert_eq!(file.edits_function(&path, line)?, edited, "line {line}");
+        }
+        Ok(())
+    }
+
+    /// The engine's tests are selected as those of `crates/` are (#5418).
+    #[test]
+    fn a_changed_test_of_the_engine_is_taken() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path();
+        for file in ["runtime/rust/src/a.rs", "runtime/hgraph/b.rs"] {
+            let file = source.join(file);
+            fs::create_dir_all(file.parent().expect("a folder"))?;
+            fs::write(file, "")?;
+        }
+        let paths = b"runtime/rust/src/a.rs\0runtime/rust/README.md\0runtime/hgraph/b.rs\0";
+        let files = changed_files(paths, source, |_| Ok(b"@@ -0,0 +1,2 @@\n".to_vec()))?;
+        let taken: Vec<_> = files.into_keys().collect();
+        assert_eq!(
+            taken,
+            [source.join("runtime/rust/src/a.rs").canonicalize()?]
+        );
         Ok(())
     }
 
@@ -616,8 +869,7 @@ mod tests {
     fn listing_errors_are_failures() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 7"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let error = discovery_output(&mut command, deadline).unwrap_err();
+        let error = discovery_output(&mut command, || false).unwrap_err();
         assert!(error.to_string().contains("could not list sh"));
     }
 
@@ -637,6 +889,7 @@ mod tests {
 
     fn pack_without_harnesses() -> Pack {
         Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: Vec::new(),
         }
     }
@@ -647,7 +900,11 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        Plan::NoBase.write(&tree)?;
+        let missing = || Err("git merge-base failed".into());
+        assert!(usable_base(false, missing()).is_err());
+        let base = usable_base(true, missing())?;
+        assert!(base.is_none());
+        pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
         assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -690,6 +947,7 @@ mod tests {
         let binary = PathBuf::from("target/debug/fixture-harness");
         std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
         let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: vec![Program {
                 crate_dir: crate_dir.clone(),
                 kind: "bin".into(),
@@ -717,15 +975,23 @@ mod tests {
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
+        let ran = || (Ok(()), |_: &mut fs::File| Ok(Some(0)));
+        let scratch = tempfile::tempdir()?;
         let mut finished = Vec::new();
-        let (failed, deferred_edits) = run_cases(cases, &pack, |_, name| {
-            // Model a deadline reached after two cases without depending on wall time.
-            if finished.len() == 2 {
-                return Ok(None);
-            }
-            finished.push(name.to_owned());
-            Ok(Some(0))
-        })?;
+        let (failed, deferred_edits) = runner::run_cases(
+            &cases,
+            &pack,
+            1,
+            scratch.path(),
+            io::sink(),
+            |_, name, _| {
+                // Model a deadline reached after two cases without depending on wall time.
+                Ok((finished.len() < 2).then(|| {
+                    finished.push(name.to_owned());
+                    ran
+                }))
+            },
+        )?;
         assert_eq!(
             finished,
             [
@@ -740,7 +1006,10 @@ mod tests {
             panic!("expected a compared plan");
         };
         assert_eq!(cases.len(), 3);
-        let (failed, deferred_edits) = run_cases(cases, &pack, |_, _| Ok(None))?;
+        let (failed, deferred_edits) =
+            runner::run_cases(&cases, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
+                Ok(false.then_some(ran))
+            })?;
         assert!(!failed);
         assert_eq!(
             deferred_edits,

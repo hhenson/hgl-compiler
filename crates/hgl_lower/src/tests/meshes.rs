@@ -313,6 +313,29 @@ fn plain(id: str) -> str => id
     });
 }
 
+/// ERR-10, MESH-3.5, FN-3: a dropped call whose argument asks a mesh, through
+/// a graph, has an effect (#4168). `lowered` takes no report.
+#[test]
+fn a_dropped_call_of_an_ask_has_no_warning() {
+    let text = r#"module m
+mesh price(id: i64) -> result<i64, error>
+impl fn price(id: i64) -> i64 => id + 1
+fn charge(r: result<i64, error>) -> i64 { when valid(r) { return 1 } }
+fn hop(id: i64) -> result<i64, error> => price(id)
+fn warm(id: i64) -> i64 {
+    price(id)
+    charge(hop(id))
+    return id
+}
+"#;
+    lowered(text, |lowered| {
+        for name in ["hop", "warm"] {
+            let body = BodyId::Declared(id(lowered.program, name));
+            assert!(lowered.graphs.holds_sink(body), "{name}");
+        }
+    });
+}
+
 /// MESH-9, condition 3: an ask has each option, the default of one left out
 /// among them, and apart from these the path that it writes.
 #[test]
@@ -1199,4 +1222,43 @@ test t { assert eval entry(what: [Share(id: "a")]) == ["a"] }
             assert!(lowered.services.plans().next().is_none());
         },
     );
+}
+
+/// GEN-40, MESH-2: distinct declarations take distinct slots in choice order.
+#[test]
+fn many_mesh_implementations_keep_choice_order() {
+    use hgl_analyser::DispatchTarget;
+
+    let mut text = String::from(
+        "module m\nabstract struct Instrument {}\nmesh price(what: atomic<Instrument>) -> result<i64, error>\n",
+    );
+    for i in 0..200 {
+        text.push_str(&format!("struct Asset{i} : Instrument {{}}\nimpl fn price(what: atomic<Asset{i}>) -> result<i64, error> => ok({i})\n"));
+    }
+    text.push_str(
+        "fn entry(what: atomic<Instrument>) -> result<i64, error> => price(what)
+test t { assert eval entry(what: [Asset0()]) == [_, ok(0)] }
+",
+    );
+    DispatchTarget::take_comparisons();
+    lowered(&text, |lowered| {
+        // GEN-40: both membership and mesh layout reuse the table slots.
+        assert_eq!(DispatchTarget::take_comparisons(), 0);
+        let table = &lowered.program.dispatch_tables[0];
+        let targets = table.implementations();
+        assert_eq!(DispatchTarget::take_comparisons(), 0);
+        // Calibrate against the former position search on this same table.
+        for (slot, (_, target)) in table.choices.iter().enumerate() {
+            assert_eq!(
+                targets.iter().position(|&other| other == target),
+                Some(slot)
+            );
+        }
+        assert_eq!(DispatchTarget::take_comparisons(), 20_100);
+        let [mesh] = lowered.meshes.all() else {
+            panic!("one mesh");
+        };
+        assert_eq!(mesh.implementations.len(), 200);
+        assert!(mesh.choices.iter().map(|(_, slot)| *slot).eq(0..200));
+    });
 }

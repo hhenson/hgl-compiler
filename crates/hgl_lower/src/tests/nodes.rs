@@ -6,7 +6,9 @@ use hgl_analyser::hir::EndpointOperation;
 use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
-use crate::code::{Change, Changes, Collection, Effect, StatementKind, Step, Value, ValueKind};
+use crate::code::{
+    Block, Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
+};
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
 use super::{LIMITS, PASSES, body, declaration, program, signature};
@@ -83,7 +85,7 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
 }
 
 /// EXPR-7, TYPE-11: an element of a window's held list, and of an ordinary one,
-/// has its list and its index beside the typed read. EXPR-2: a key written
+/// lowers to just the list, index and evaluation plan. EXPR-2: a key written
 /// first is evaluated first, one that is not constant in a block around the
 /// read. TIME-1: a child of a temporal list has no plan.
 #[test]
@@ -105,7 +107,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         match &handlers[0].body.code.statements[0].kind {
             StatementKind::Publish {
                 change: Change::Whole(value),
@@ -115,8 +119,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
         }
     };
     let element = |value: &Value| {
-        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
-        let element = value.element.as_ref().unwrap();
+        let ValueKind::Element(element) = &value.kind else {
+            panic!("{value:?}");
+        };
         assert_eq!(element.list.local(), Some(0));
         (element.index.local(), element.index_first)
     };
@@ -130,7 +135,56 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     };
     assert_eq!(value.local(), Some(1));
     assert_eq!(element(read).0, Some(*local));
-    assert!(returned("child").element.is_none());
+    assert!(matches!(returned("child").kind, ValueKind::Typed(_)));
+}
+
+/// EXPR-2, EXPR-7. Both inner reads can fail. Hold the row before
+/// looking up the column, with no typed subtree for either operand.
+#[test]
+fn nested_elements_lower_both_operands() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][cols[i]]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert_eq!(dump.matches("element Borrow").count(), 1, "{dump}");
+    assert_eq!(dump.matches("element Inline").count(), 2, "{dump}");
+}
+
+/// EXPR-2, EXPR-7, FN-15. A call in the index can replace the list
+/// through a var parameter without a statement block at the call site.
+#[test]
+fn an_index_that_writes_the_list_requires_a_snapshot() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn pick(var items: list<i64>) -> i64 => items[replace(items, 0)]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "pick"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!("expected a return");
+    };
+    let ValueKind::Element(of) = &value.kind else {
+        panic!("expected an element read");
+    };
+    assert!(of.index.changes);
+    assert_eq!(of.hold, crate::code::ElementHold::Own);
 }
 
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
@@ -158,7 +212,9 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let module = program.module_index("m").unwrap();
     let returned = |name: &str| -> &Value {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         let StatementKind::Publish {
             change: Change::Whole(value),
             ..
@@ -184,6 +240,209 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     assert!(returned("short").make.is_none());
 }
 
+/// TIME-8, TIME-9, END-5, CAP-4, CAP-8: what a hook asks of its run has a plan beside the
+/// typed form, and the node says what it uses, through a value function too.
+#[test]
+fn what_a_hook_asks_of_its_run_has_a_plan() {
+    use crate::capabilities::Uses;
+    use crate::code::Waking;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn late(scheduler: Scheduler, clock: Clock) { schedule(scheduler, clock.now) }
+fn asks(x: i64) -> bool {
+    inject scheduler
+    when valid([]) {
+        passivate(x)
+        schedule(scheduler, 1us)
+        if valid(x) { schedule(scheduler, 2us) }
+        let pending = scheduler.is_scheduled
+        return scheduled()
+    }
+}
+fn lends(x: i64) -> i64 {
+    inject scheduler, clock
+    when { late(scheduler, clock)
+        return x }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let node = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        &lowered.nodes.declared(id, None)[0]
+    };
+    let Work::Handlers(handlers) = &node("asks").work else {
+        panic!("a node has handlers");
+    };
+    let [switch, call, choice, pending, asked, ..] = &*handlers[0].body.code.statements else {
+        panic!("five statements");
+    };
+    let Some(StatementKind::Do { value, .. }) = switch.plan.as_deref() else {
+        panic!("{switch:?}");
+    };
+    assert_eq!(value.waking, Some(Waking::Switch(false, vec![0])));
+    assert!(matches!(
+        call.plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Void,
+            ..
+        })
+    ));
+    let StatementKind::If(choice) = &choice.kind else {
+        panic!("{choice:?}");
+    };
+    assert!(choice.then.statements[0].plan.is_some());
+    let StatementKind::Let { value, .. } = &pending.kind else {
+        panic!("{pending:?}");
+    };
+    let property = value.member.as_ref().unwrap();
+    assert_eq!(property.of.local(), Some(1));
+    assert!(matches!(property.step, Step::Member(1)));
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &asked.kind
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(value.waking, Some(Waking::Scheduled));
+    assert_eq!(node("asks").uses, Uses::default());
+    let all = Uses {
+        dated: true,
+        clocked: true,
+    };
+    assert_eq!(node("lends").uses, all);
+}
+
+/// What the first handler of the node `name` of the module `m` does.
+fn hook_statements<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l [Statement] {
+    let module = lowered.program.module_index("m").unwrap();
+    let id = (module, declaration(&lowered.program.modules[module], name));
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
+    &handlers[0].body.code.statements
+}
+
+/// The C++ writer reads each of `statements` as it is typed, beside its plan.
+fn stay_typed(statements: &[&Statement]) {
+    for statement in statements {
+        assert!(matches!(statement.kind, StatementKind::Typed(_)));
+    }
+}
+
+/// The block that the plan of a typed statement runs for its effect.
+fn planned_block(statement: &Statement) -> &Block {
+    stay_typed(&[statement]);
+    match statement.plan.as_deref() {
+        Some(StatementKind::Do { value, .. }) => match &value.kind {
+            ValueKind::Do(block, None, _) => block,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// FN-7, CTRL-5, CTRL-10: a call and a block that stand as statements of a hook have a
+/// plan beside the typed form, as the tail of a branch and a tail with a value do.
+#[test]
+fn a_call_and_a_block_of_a_hook_have_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"a\")
+        { write(\"b\")
+            12 // x }
+        if x > 1 { write(\"c\") }
+        return x
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let [call, block, choice, ..] = hook_statements(&lowered, "noted") else {
+        panic!("three statements");
+    };
+    let calls = |statement: &Statement| {
+        stay_typed(&[statement]);
+        assert!(matches!(
+            statement.plan.as_deref(),
+            Some(StatementKind::Do { value, effect: Effect::Void })
+                if matches!(value.kind, ValueKind::Call(_))
+        ));
+    };
+    calls(call);
+    let [inside, tail] = planned_block(block).statements.as_slice() else {
+        panic!("{block:?}");
+    };
+    calls(inside);
+    // The value of a tail is dropped, and its failure is not.
+    stay_typed(&[tail]);
+    assert!(matches!(
+        tail.plan.as_deref(),
+        Some(StatementKind::Do { value, effect: Effect::Drop }) if value.fails
+    ));
+    let StatementKind::If(choice) = &choice.kind else {
+        panic!("{choice:?}");
+    };
+    calls(&choice.then.statements[0]);
+}
+
+/// EXPR-3, CTRL-6, TIME-6: a `switch` of a hook, and an assignment to a part of a
+/// cell or a `var`, have a plan too. That of a part of `out` stays a publication.
+#[test]
+fn a_switch_and_a_part_of_a_cell_have_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+enum Side { buy, sell }
+fn signed(side: Side, x: i64) -> i64 {
+    state seen: list<i64> = [0, 0]
+    when {
+        seen[0] = x
+        seen[1] += x
+        switch side {
+            case .buy: { return seen[0] }
+            case .sell: { return seen[1] }
+        }
+    }
+}
+fn kept(k: str, x: i64) -> dict<str, i64> {
+    inject out
+    when { out[k] = x }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let [set, update, switch] = statements("signed") else {
+        panic!("three statements");
+    };
+    stay_typed(&[set, update, switch]);
+    let part = |statement: &Statement| match statement.plan.as_deref() {
+        Some(StatementKind::SetPart { updates, .. }) => updates.is_some(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((part(set), part(update)), (false, true));
+    let Some(StatementKind::Switch { cases, .. }) = switch.plan.as_deref() else {
+        panic!("{switch:?}");
+    };
+    assert_eq!(cases.len(), 2);
+    for (_, arm) in cases {
+        // CTRL-5. The braces of an arm are a block that stands as a statement.
+        let last = planned_block(&arm.statements[0]).statements.last().unwrap();
+        assert!(matches!(last.kind, StatementKind::Leave));
+    }
+    assert!(matches!(
+        statements("kept")[0].plan.as_deref(),
+        Some(StatementKind::Publish { .. })
+    ));
+}
+
 /// EXPR-3, CTRL-12: a `var` of a hook, what assigns it and a loop have a plan beside
 /// the typed statement. An update of `out` has none.
 #[test]
@@ -202,21 +461,20 @@ fn kept(x: i64) -> i64 {
     inject out
     when valid(x, out) { out += x }
 }
+fn summed(x: i64) -> i64 {
+    state sum: i64 = 7
+    when { sum += x
+        return sum }
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
-    let statements = |name: &str| {
-        let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
-        &handlers[0].body.code.statements
-    };
-    let [first, each, ..] = statements("total").as_slice() else {
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let [first, each, ..] = statements("total") else {
         panic!("a variable and a loop");
     };
-    for statement in [first, each] {
-        assert!(matches!(statement.kind, StatementKind::Typed(_)));
-    }
+    stay_typed(&[first, each]);
     assert!(matches!(
         first.plan.as_deref(),
         Some(StatementKind::Var { value: Some(_), .. })
@@ -232,6 +490,106 @@ fn kept(x: i64) -> i64 {
         })
     ));
     assert!(statements("kept")[0].plan.is_none());
+    // TIME-6: a cell is assigned as a `var` is, and has its first value lowered.
+    assert!(matches!(
+        statements("summed")[0].plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Store(_),
+            ..
+        })
+    ));
+    let summed = (module, declaration(&program.modules[module], "summed"));
+    let cells = &lowered.nodes.declared(summed, None)[0].cells;
+    assert!(cells[0].initial.is_some());
+}
+
+/// TIME-7, TYPE-16, EXPR-2, CTRL-12: a write of a part of an entry has the way to it,
+/// from its key on. A read of a part of an ordinary value in a local and a struct's
+/// change have plans too, but for a change that names what it removes.
+#[test]
+fn the_parts_of_an_entry_have_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Row {
+    sizes: list<i64, 2>
+    tag: i64
+}
+fn kept(k: str, i: i64, x: i64) -> dict<str, Row> {
+    inject out
+    when { out[k].sizes[i] = x }
+}
+fn tagged(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x)}) }
+}
+fn cut(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x, removed: {\"sizes\",})}) }
+}
+fn total(book: dict<str, Row>) -> i64 {
+    when {
+        var sum = 0
+        for key, row in book { sum = row.tag }
+        return sum
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let statements = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
+        &handlers[0].body.code.statements
+    };
+    let Some(StatementKind::Publish {
+        to,
+        change: Change::Whole(value),
+    }) = statements("kept")[0].plan.as_deref()
+    else {
+        panic!("a write with a plan");
+    };
+    let [Step::Key(key), Step::Member(0), Step::Position(index)] = to.path.as_slice() else {
+        panic!("{to:?}");
+    };
+    assert_eq!(
+        (key.local(), index.local(), value.local()),
+        (Some(0), Some(1), Some(2))
+    );
+
+    // The change of the one entry that the function publishes.
+    let entry = |name: &str| -> &Value {
+        let StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } = &statements(name)[0].kind
+        else {
+            panic!("a publication");
+        };
+        let Some(Collection::Delta(properties)) = value.collection.as_deref() else {
+            panic!("{value:?}");
+        };
+        let [(Changes::Given, updated)] = properties.as_slice() else {
+            panic!("{properties:?}");
+        };
+        match updated.collection.as_deref() {
+            Some(Collection::Dict(entries)) => &entries[0].1,
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = entry("tagged").make.as_ref().unwrap();
+    assert!(matches!(made.parts.as_slice(), [(1, value)] if value.local() == Some(1)));
+    assert!(entry("cut").make.is_none());
+
+    let Some(StatementKind::For { body, .. }) = statements("total")[1].plan.as_deref() else {
+        panic!("a loop with a plan");
+    };
+    let Some(StatementKind::Set { value, .. }) = body.statements[0].plan.as_deref() else {
+        panic!("{body:?}");
+    };
+    let part = value.part.as_ref().unwrap();
+    assert!(matches!(part.path.as_slice(), [Step::Member(1)]));
 }
 
 /// TIME-7, TYPE-16, END-6, END-8, END-11: a write and an `invalidate` of an entry of
@@ -257,13 +615,19 @@ fn since(book: dict<str, i64>, k: str) -> bool {
 }
 fn passed(ids: set<str>) -> atomic<set<str>> { when { return delta_value(ids).added } }
 fn whole(k: str) -> set<str> { when { return {k,} } }
+fn cleared(x: i64) -> i64 {
+    inject out
+    when { invalidate(out) }
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
     let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
         &handlers[0].body.code.statements
     };
     let published = |name: &str| match &statements(name)[0].kind {
@@ -299,6 +663,7 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
         }
     };
     assert_eq!(cleared(clear.plan.as_deref()), Some(0));
+    assert_eq!(cleared(statements("cleared")[0].plan.as_deref()), None);
     let StatementKind::If(choice) = &choice.kind else {
         panic!("{choice:?}");
     };
@@ -333,4 +698,139 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
         published("whole").collection.as_deref(),
         Some(Collection::Set(_))
     ));
+}
+
+/// FMT-2, FMT-7, FMT-9. Repeated places share a held argument, with a
+/// separate mark and specifier per place. Only operands can still be typed.
+#[test]
+fn format_is_an_operation_in_the_function_dump() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn show(x: Marked<i64>) -> str =>
+    format{ticked: "!"}("{*n:04x}{n}{wall_time:%S}", n: x)
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert_eq!(plan.arguments.len(), 2);
+    assert!(matches!(plan.ticked, FormatOption::Given(0)));
+    assert!(matches!(plan.not_valid, FormatOption::Default(_)));
+    assert!(matches!(plan.arguments[1].input, FormatInput::Marked(_)));
+    assert_eq!(plan.arguments[1].value.local(), Some(0));
+    assert_eq!(
+        plan.parts,
+        [
+            FormatPart::Field {
+                argument: 1,
+                marked: true,
+                specifier: "04x".into()
+            },
+            FormatPart::Field {
+                argument: 1,
+                marked: false,
+                specifier: String::new()
+            },
+            FormatPart::Clock {
+                name: "wall_time".into(),
+                specifier: "%S".into()
+            },
+        ]
+    );
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains(&format!("format {:?}", plan.pattern)),
+        "{dump}"
+    );
+}
+
+/// FMT-8, FMT-9. The private renderer borrows its input and takes the
+/// injected clock. Both indices exclude the pattern.
+#[test]
+fn format_binds_the_graph_clock_and_endpoint() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "render.hgl",
+        r#"module core part render_test
+fn render_input(x: i64) -> str {
+    inject clock
+    when { return _format{not_valid: "_"}("{engine_time:%S}{*}", clock, x) }
+}
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.core().unwrap();
+    let id = (
+        module,
+        declaration(&program.modules[module], "render_input"),
+    );
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &handlers[0].body.code.statements[0].kind
+    else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert!(matches!(plan.not_valid, FormatOption::Given(0)));
+    assert_eq!(plan.clock, Some(1));
+    assert!(matches!(plan.arguments[2].input, FormatInput::Endpoint(_)));
+    assert!(matches!(
+        plan.parts[1],
+        FormatPart::Field {
+            argument: 2,
+            marked: true,
+            ..
+        }
+    ));
+}
+
+/// TIME-7, END-11. Fixed positions keep their expressions beside the
+/// typed statements so each target can evaluate them once.
+#[test]
+fn an_output_position_has_a_write_and_a_clear_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn edit(i: i64, j: i64) -> list<f64, 4> {
+    inject out
+    when {
+        out[i] = 1.0
+        invalidate(out[j])
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "edit"));
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+        panic!("a node with handlers")
+    };
+    let statements = &handlers[0].body.code.statements;
+    let Some(StatementKind::Publish { to, .. }) = statements[0].plan.as_deref() else {
+        panic!("a planned write")
+    };
+    assert!(matches!(&to.path[..], [Step::Position(i)] if i.local() == Some(0)));
+    let Some(StatementKind::Do { value, .. }) = statements[1].plan.as_deref() else {
+        panic!("a planned invalidation")
+    };
+    let part = value.part.as_ref().unwrap();
+    assert_eq!(Some(part.root), to.root);
+    assert_eq!(part.asks, Some(EndpointOperation::Invalidate));
+    assert!(matches!(&part.path[..], [Step::Position(j)] if j.local() == Some(1)));
 }

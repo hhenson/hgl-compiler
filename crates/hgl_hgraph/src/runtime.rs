@@ -27,6 +27,9 @@ pub static FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/runtime
 /// driver precompiles.
 pub const HEADER: &str = "hglrt/hglrt.h";
 
+/// The extra runtime header for units that define tests (TST-2 to TST-11).
+pub const TEST_HEADER: &str = "hglrt/testing.h";
+
 /// The header an entry unit includes, and no other: the test host's
 /// registration and `main`, with nothing of hgraph's, so that the build
 /// driver compiles an entry unit with no precompiled header, in a
@@ -42,9 +45,9 @@ pub const APPLICATION_HOST_HEADER: &str = "hglrt/application_host.h";
 /// among them.
 pub const NAMESPACE: &str = "hglrt";
 
-/// The namespace of the library's test host (`hglrt/testing.h`): a
-/// test's `check` and `statement`, each test's `Registration`, and the
-/// `main` of an executable of tests.
+/// The namespace for test body support in `hglrt/testing.h`, test registration
+/// and `main` in `hglrt/host.h`, and the shared run interface used by
+/// applications and tests in `hglrt/run.h`.
 pub const TESTING: &str = "hglrt::testing";
 
 /// True where `hgl` carries the library's sources.
@@ -101,34 +104,29 @@ fn declared() -> HashSet<String> {
         .collect()
 }
 
-/// True where the library declares the enum `name`, `enum class name`,
-/// in its own namespace: one of core's enums its natives take, which
-/// has core's members in core's order (`ZeroPolicy`, `Rounding`). The
-/// generated code names that one, and writes no enum of its own for it. So
-/// its header is one that [`HEADER`] includes: any module may name the enum.
+/// Core's enums that the library declares in its own namespace, as its
+/// natives take them, with core's members in core's order. The generated
+/// code names the library's, and writes no enum of its own for one. So
+/// the header of each is one that [`HEADER`] includes: any module may name
+/// the enum. The library's other enums are its own affair, and are not
+/// listed. A test holds the list to the headers and to core's sources.
+const ENUMS: &[&str] = &[
+    "ByteOrder",
+    "ClosedEnds",
+    "CmpResult",
+    "InvalidPolicy",
+    "LogLevel",
+    "Rounding",
+    "Stream",
+    "ZeroPolicy",
+    "channel_status",
+];
+
+/// True where the library declares core's public enum `name` (TYPE-7). It
+/// answers for a declaration that core exports: a program's enum, or one that
+/// is private to core or to its tests, is never the library's.
 pub fn declares_enum(name: &str) -> bool {
-    static DECLARED: LazyLock<HashSet<String>> = LazyLock::new(|| {
-        FILES
-            .iter()
-            .filter(|(path, _)| path.starts_with("include/"))
-            .filter_map(|(_, bytes)| std::str::from_utf8(bytes).ok())
-            .flat_map(|text| {
-                text.split("enum class ")
-                    .skip(1)
-                    .filter_map(|after| {
-                        let name: String = after
-                            .chars()
-                            .take_while(|character| {
-                                character.is_ascii_alphanumeric() || *character == '_'
-                            })
-                            .collect();
-                        (!name.is_empty()).then_some(name)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    });
-    DECLARED.contains(name)
+    available() && ENUMS.contains(&name)
 }
 
 /// Every name in `text` that a `(` follows, spaces between allowed.
@@ -160,7 +158,7 @@ fn called_names(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, HEADER, WITHOUT_FUNCTION, called_names, declares_enum, provides};
+    use super::{ENUMS, FILES, HEADER, WITHOUT_FUNCTION, called_names, declares_enum, provides};
     use crate::emit::names::operation;
     use hgl_lower::operations::OPERATIONS;
     use std::collections::BTreeSet;
@@ -172,10 +170,14 @@ mod tests {
         std::str::from_utf8(bytes).ok()
     }
 
-    /// Generated code names the library's enum in place of core's, and
-    /// includes [`HEADER`] alone (#2570).
+    /// TYPE-7: the library names each of core's enums that it declares,
+    /// `"core::ZeroPolicy"`, and none of its private ones (#5341). Generated
+    /// code names the library's in place of core's, and includes [`HEADER`]
+    /// alone (#2570). That each stands in the library's own namespace, the C++
+    /// compiler checks: the SDK fixture `values/demo.library_enums.hgl` names
+    /// them all.
     #[test]
-    fn the_common_header_declares_each_of_cores_enums_that_the_library_has() {
+    fn the_listed_enums_are_those_of_core_that_the_common_header_declares() {
         let mut included = BTreeSet::new();
         let mut left = vec![HEADER.to_string()];
         while let Some(name) = left.pop() {
@@ -187,29 +189,39 @@ mod tests {
                 }));
             }
         }
-        let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl/core");
-        let mut checked = Vec::new();
-        for file in std::fs::read_dir(core).expect("core's sources are read") {
-            let source = std::fs::read_to_string(file.expect("an entry").path()).expect("a source");
-            for after in source.split("export enum ").skip(1) {
-                let name = after.split_whitespace().next().expect("an enum's name");
-                if declares_enum(name) {
-                    let declaration = format!("enum class {name} ");
-                    assert!(
-                        included
-                            .iter()
-                            .filter_map(|file| header(file))
-                            .any(|text| text.contains(&declaration)),
-                        "`{HEADER}` does not include the header that declares `{name}`"
-                    );
-                    checked.push(name.to_string());
-                }
+        // Of every header, so that one the common header leaves out is found.
+        let mut named = BTreeSet::new();
+        for (path, _) in FILES {
+            let Some(text) = path.strip_prefix("include/").and_then(header) else {
+                continue;
+            };
+            for after in text.split("return {\"core::").skip(1) {
+                let name = after.split('"').next().expect("an enum's name");
+                // At the start of a line: in no class and no function.
+                assert!(
+                    text.contains(&format!("\nenum class {name} {{")),
+                    "`{path}` names `{name}` and does not declare it"
+                );
+                assert!(
+                    included.contains(&path["include/".len()..]),
+                    "`{HEADER}` does not include `{path}`, which declares `{name}`"
+                );
+                named.insert(name);
             }
         }
-        assert!(
-            checked.iter().any(|name| name == "channel_status"),
-            "{checked:?}"
-        );
+        assert_eq!(named.into_iter().collect::<Vec<_>>(), ENUMS);
+        for name in ENUMS {
+            let declaration = format!("export enum {name} {{");
+            assert!(
+                hgl_analyser::CORE_FILES
+                    .iter()
+                    .any(|(_, source)| source.lines().any(|line| line == declaration)),
+                "core exports no enum `{name}`"
+            );
+            assert!(declares_enum(name));
+        }
+        // Private enums of the library, in a class and in a namespace.
+        assert!(!declares_enum("Action") && !declares_enum("Kind"));
     }
 
     #[test]

@@ -8,9 +8,8 @@
 
 use super::Written;
 use super::inference::mentions;
-use crate::body::terms::Predicate;
+use crate::body::terms::{Head, Operand, Predicate, Primitive, Term};
 use crate::body::{OwnerId, Slot, Use, walk};
-use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
 use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
@@ -19,14 +18,18 @@ use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::ops::Range;
 
 use super::env::{Env, InstanceInputs};
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
-use super::operands::{Read, SourceUse, written_generic_default};
+use super::modes::Modes;
+use super::operands::{Read, SourceUse, ungrouped, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
-use crate::constant::{ConstantLiterals, Constants, Fault, Refused, Scope, Typed};
+use crate::constant::{
+    ConstantLiterals, ConstantSubstitution, Constants, Fault, Refused, Scope, Typed,
+};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
@@ -35,6 +38,12 @@ use crate::types::{
     Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
+
+#[cfg(test)]
+thread_local! {
+    /// How many scopes were built to read a constant in, on this test thread.
+    pub(crate) static SCOPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
@@ -103,6 +112,36 @@ fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
         ),
         "ERR-9",
     )
+}
+
+/// The passes of a loop whose body needs them one by one.
+pub(super) enum RangePasses {
+    /// The value of the name in each.
+    Known(Range<i64>),
+    /// A bound names a generic value parameter, or the name of a loop whose
+    /// passes are the instance's (GEN-7 I6).
+    InInstance,
+    /// More than are read one by one ([`crate::INSTANCES`]).
+    TooMany,
+}
+
+/// True where `node` is a range, `a..<b`.
+pub(super) fn is_range(node: &SourceUse) -> bool {
+    matches!(
+        ungrouped(node.clone()).term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Range),
+            ..
+        }
+    )
+}
+
+/// The constant `value` as the name of a pass is given it.
+pub(super) fn integer(value: i64) -> Argument {
+    Argument::Constant(Constant {
+        text: value.to_string(),
+        value: ConstantValue::Int(value),
+    })
 }
 
 impl<'a> Typer<'a> {
@@ -219,7 +258,26 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
             crate::constant::typed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
+    }
+
+    /// GEN-8, EXPR-9: a bare key in dictionary braces can look like
+    /// a struct field. Keep the kind of a dependent slot while its
+    /// key and value types are still open.
+    pub(super) fn dependent_dictionary(
+        &self,
+        node: &SourceUse,
+        pattern: &Type,
+    ) -> Option<Result<Typed, Fault>> {
+        if !matches!(crate::constant::non_null(pattern), Type::Dict { .. }) {
+            return None;
+        }
+        let braces = node.ungrouped();
+        braces
+            .view()
+            .keyed()
+            .then(|| self.value_scope(braces.view(), crate::constant::computed_dictionary))
     }
 
     /// [`Self::typed_value`], with the value functions the constant calls
@@ -232,7 +290,38 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
             crate::constant::computed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
+    }
+
+    /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
+    /// the supplied arguments in place, before selecting a branch.
+    pub(super) fn computed_default_part(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        given: &[(Location, &Argument)],
+    ) -> Result<Typed, Fault> {
+        self.value_scope(node.view(), |used, scope| {
+            // A recursive call may bind the same parameter as the caller.
+            let arguments: Vec<_> = given.iter().chain(scope.arguments).copied().collect();
+            let scope = Scope {
+                arguments: &arguments,
+                ..*scope
+            };
+            crate::constant::computed_default(used, expected, &scope)
+        })
+    }
+
+    /// EXPR-9: warns of each set and dictionary that the constant `node`
+    /// writes in brackets, read as a value of `expected`.
+    pub(super) fn warn_constant_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {
+        let found = self.value_scope(node, |used, scope| {
+            crate::constant::bracket_warnings(used, expected, scope)
+        });
+        for warning in found {
+            self.results.diagnostics.defer_warning(warning);
+        }
     }
 
     /// Runs `read` on `node` in the scope a constant of the body being read
@@ -258,9 +347,119 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// [`Self::source_constant`] of what a call gives a function's generic
-    /// value parameter by its name (GEN-8c), as the same argument written
-    /// after the function's name is read.
+    /// GEN-8c: both explicit arguments and resolved generic slots given
+    /// by name or configuration take the same lexical evaluation path.
+    /// FN-7, UNIT-13: a direct call in one is no composition.
+    pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
+        let skipped = if self.env.instance().is_empty() {
+            None
+        } else {
+            let context = whole(expected).then_some(expected);
+            let parts = self.value_scope(node.view(), |used, scope| {
+                crate::constant::skipped_in_argument(used, context, scope)
+            });
+            (!parts.is_empty()).then(|| parts.into())
+        };
+        self.with_position(Modes::SKIPPED, skipped, |typer| {
+            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                typer.read_source(node, Some(expected))
+            })
+        })
+    }
+
+    /// GEN-7l, OPS-2: keep the guard of a computed key symbolic until
+    /// the instance can select structural equality for a named argument.
+    /// Reading the call with the name already substituted can lose the
+    /// choice before that selection.
+    pub(super) fn computed_instance_key(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+    ) -> Option<ConstantValue> {
+        if self.env.instance().is_empty() || !whole(ty) {
+            return None;
+        }
+        let read = self
+            .in_constant_scope(node, &|at| self.value_parameter(at), &[], |scope| {
+                crate::constant::computed((node.owner, node.used), Some(ty), scope)
+            })
+            .ok()?;
+        // As in checked_value, a call that reads a zone without its
+        // offset cannot supply a known key (LEX-12).
+        if read.evaluation_failed()
+            || !matches!(read.value, ConstantValue::Choice(_))
+            || !read.value.names_one_of(&self.env.generic_locations())
+            || self
+                .constants
+                .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return None;
+        }
+        let value = crate::constant::fit(read, Some(ty), self.env.program).ok()?;
+        Some(self.substitute_given(value))
+    }
+
+    /// GEN-13: normalize a named struct once its generic slot and field
+    /// layout are available, even if the declaration reader lacked them.
+    pub(super) fn normalize_struct_argument(
+        &self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        if !matches!(value, ConstantValue::Named { .. })
+            || !matches!(
+                expected,
+                Some(Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                })
+            )
+        {
+            return value;
+        }
+        // TYPE-3, TYPE-14: the root can be a child even when the name
+        // written at the call declares a parent or a nullable type.
+        if let ConstantValue::Named {
+            alias: Some(alias), ..
+        } = &value
+            && !matches!(
+                self.env.program.modules[alias.0].details.get(alias.1),
+                Some(Detail::Constant(ty)) if Some(ty) == expected
+            )
+        {
+            return value;
+        }
+        self.value_scope(node, |_, scope| {
+            let found = crate::constant::given_type(scope.program, &value);
+            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
+        })
+    }
+
+    /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
+    /// before discarding the argument. Prefer the specific report (ERR-9).
+    pub(super) fn report_named_failure(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        why: Refused,
+        name: &str,
+    ) {
+        if matches!(why, Refused::Fails)
+            && !self.env.instance().is_empty()
+            && crate::constant::contains_braces(node.body(), node.used)
+        {
+            let before = self.results.diagnostics.len();
+            self.read_generic_argument(node, expected.unwrap_or(&Type::Unknown));
+            if self.results.diagnostics.len() != before {
+                return;
+            }
+        }
+        self.results.diagnostics.emit(why.report(node.at(), name));
+    }
+
+    /// Like [`Self::source_constant`], following value calls when needed for
+    /// a named generic argument (GEN-8c).
     pub(super) fn computed_constant(
         &self,
         node: &SourceUse,
@@ -274,6 +473,38 @@ impl<'a> Typer<'a> {
             }
             read => read,
         }
+    }
+
+    /// GEN-8c.3, UNIT-13: follow calls for value checks. Written sizes
+    /// and switch labels keep their ordinary reader.
+    pub(super) fn checked_value(
+        &self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        match self.read_value(node, expected) {
+            Err(Fault::NotConstant) => {}
+            read => return read,
+        }
+        let expected = expected.filter(|expected| whole(expected));
+        let read = self.computed_value(node, expected)?;
+        // LEX-12: even an argument discarded by the function may contain
+        // a zone lookup. Its evaluation must survive until runtime.
+        if self
+            .constants
+            .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return Err(Fault::NotConstant);
+        }
+        // ERR-9: required positions report a failed computation. Optional
+        // checks leave it for runtime, as for ordinary failed expressions.
+        if read.evaluation_failed() {
+            return Ok(ConstantValue::Unevaluated);
+        }
+        if matches!(read.value, ConstantValue::Unevaluated) {
+            return Err(Fault::NotConstant);
+        }
+        crate::constant::fit(read, expected, self.env.program)
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -475,6 +706,8 @@ impl<'a> Typer<'a> {
         arguments: &[(Location, &Argument)],
         read: impl FnOnce(&Scope<'_>) -> R,
     ) -> R {
+        #[cfg(test)]
+        SCOPES.set(SCOPES.get() + 1);
         read(&Scope {
             program: self.env.program,
             file: node.at().file,
@@ -549,7 +782,7 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
-    /// [`Self::read_value`] of a place that takes a T and no null: a
+    /// [`Self::checked_value`] of a place that takes a T and no null: a
     /// constant of a `T?` is read there as the T it holds, and one that
     /// holds none comes to [`ConstantValue::Null`], for which that read
     /// fails (ERR-12).
@@ -558,12 +791,33 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: &Type,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, Some(expected)) {
+        match self.checked_value(node, Some(expected)) {
             Err(Fault::Mismatch(found)) if !matches!(expected, Type::Nullable(_)) => self
-                .read_value(node, Some(&Type::Nullable(Box::new(expected.clone()))))
+                .checked_value(node, Some(&Type::Nullable(Box::new(expected.clone()))))
                 .map_err(|_| Fault::Mismatch(found)),
             read => read,
         }
+    }
+
+    /// GEN-3, GEN-17b: a computed operand such as `M + 1` uses the
+    /// callee's arguments both when bounding pack lengths and on each pass.
+    pub(super) fn requirement_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        generics: &[GenericParameter],
+        given: &[(Location, &Argument)],
+    ) -> Option<ConstantValue> {
+        if !node
+            .generic_reads(self.env.program)
+            .any(|at| generics.iter().any(|parameter| parameter.at == at))
+        {
+            return self.source_constant(node, expected).ok();
+        }
+        let parameter = |at| given_value_type(generics, given, at);
+        self.in_constant_scope(node.view(), &parameter, given, |scope| {
+            crate::constant::read((node.owner, node.used), expected, scope).ok()
+        })
     }
 
     /// A constant argument is read in its own file.
@@ -593,6 +847,66 @@ impl<'a> Typer<'a> {
         deferred
     }
 
+    /// The constant expression `node` comes to, as
+    /// [`Typer::read_constant`] reads it, with what the instance being
+    /// read gives each generic value parameter of the declaration in
+    /// place ([`super::Env::instance`]), and what the declaration's `requires`
+    /// binds one to ([`Typer::bound`]): `mode: M` in an instance for `M =
+    /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
+    pub(super) fn given_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        // GEN-8c: use the same call-aware reading as option admission.
+        let read = self.computed_constant(node, expected)?;
+        Ok(self.substitute_given(read))
+    }
+
+    /// GEN-7: resolve forwarded sizes in both ordinary and computed bounds.
+    fn substitute_given(&self, read: ConstantValue) -> ConstantValue {
+        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
+            return read;
+        }
+        read.substituted(&|at| {
+            self.env
+                .instance()
+                .iter()
+                .chain(self.flow.bound())
+                .find(|(declared, _)| *declared == at)
+                .and_then(|(_, given)| match given {
+                    Argument::Constant(given) => Some(given.value.clone()),
+                    Argument::Type(_) | Argument::NoResult => None,
+                })
+        })
+    }
+
+    /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
+    pub(super) fn range_bound(&self, domain: &SourceUse, slot: Operand) -> Option<ConstantValue> {
+        let read = self
+            .checked_value(domain.operand(slot)?.view(), Some(INTEGER))
+            .ok()?;
+        Some(self.substitute_given(read))
+    }
+
+    /// The passes of a loop over the range `domain`, both of whose bounds are
+    /// compile-time constants (EXPR-16, GEN-8c). `None` where this compiler
+    /// does not work a bound out.
+    pub(super) fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
+        let domain = ungrouped(domain.clone());
+        let bound = |slot| self.range_bound(&domain, slot);
+        let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
+        match (&lower, &upper) {
+            (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
+                Some(RangePasses::Known(*lower..(*upper).max(*lower)))
+            }
+            _ if self.left_to_instances(&lower) || self.left_to_instances(&upper) => {
+                Some(RangePasses::InInstance)
+            }
+            _ => None,
+        }
+    }
+
     /// True where `value` names a generic argument or a loop's name
     /// that the instance still has to supply (GEN-7j, CTRL-16).
     pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
@@ -613,17 +927,20 @@ impl<'a> Typer<'a> {
     /// expected type of the default expression (EXPR-5).
     pub(super) fn instance_default_value(
         &self,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
     ) -> Result<ConstantValue, Fault> {
-        self.instance_value_with_keys(node, expected, (generics, arguments), &[])
+        self.instance_value_with_keys(select, node, expected, (generics, arguments), &[])
     }
 
     /// GEN-10b, GEN-17b: evaluate an equality operand with the current
     /// witness in scope at the location of the quantifier's binder.
+    /// OPS-2: the caller supplies equality selection for comparisons that settle here.
     pub(super) fn instance_value_with_keys(
         &self,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
@@ -645,12 +962,11 @@ impl<'a> Typer<'a> {
         let expected = whole(expected).then_some(expected);
         let read = self.typed_in_scope(node, expected, &parameter, keys)?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
-        Ok(value.substituted(
-            &|at| match map.iter().find(|(declared, _)| *declared == at)?.1 {
-                Argument::Constant(given) => Some(given.value.clone()),
-                Argument::Type(_) | Argument::NoResult => None,
-            },
-        ))
+        // GEN-8, TYPE-18: place arguments inside type descriptors too.
+        Ok(self
+            .env
+            .program
+            .specialize_constant(Some(select), &self.constants, &value, &map))
     }
 
     /// The constant the default of `generic`, a generic value parameter
@@ -1038,7 +1354,7 @@ impl<'a> Typer<'a> {
                     && !self.defer_value_check(&value, node)
                     && report
                 {
-                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
+                    self.report_failed_computation(node, INTEGER, index.at, "the index of a tuple");
                 }
                 return Type::Unknown;
             }
@@ -1110,6 +1426,18 @@ impl<'a> Typer<'a> {
         core
     }
 
+    /// Whether the constant reader works out the bounds of the range
+    /// `sequence`: an operator of the program's own in one gives a count that
+    /// is not known here, and the range stays as it is written.
+    pub(super) fn bounds_answered_by_core(&self, sequence: &Expr) -> bool {
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => {
+                self.answered_by_core(lower) && self.answered_by_core(upper)
+            }
+            _ => false,
+        }
+    }
+
     /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
     pub(super) fn constant_index(
         &self,
@@ -1130,7 +1458,7 @@ impl<'a> Typer<'a> {
             _ => self
                 .index_source(index, written)
                 .map_or(Err(Fault::Reported), |node| {
-                    self.read_value(node, Some(INTEGER))
+                    self.checked_value(node, Some(INTEGER))
                 }),
         }
     }
@@ -1303,13 +1631,72 @@ impl<'a> Typer<'a> {
         parameter: Location,
         own: &[Location],
     ) -> Option<Vec<Type>> {
+        // GEN-3c, GEN-7: only positive conjuncts link parameters throughout
+        // the declaration. Join them before reading bounds so order is immaterial.
+        if own.len() < 2 {
+            return self.linked_type_bound(condition, own, &|at| at == parameter);
+        }
+        let index = own.iter().position(|at| *at == parameter)?;
+        let mut links = petgraph::unionfind::UnionFind::<usize>::new(own.len());
+        let mut equalities = Vec::new();
+        super::operands::conjoined_terms(
+            condition,
+            &|term| term.predicate() == Some(Predicate::Equal),
+            &mut equalities,
+        );
+        let slot = |node: SourceUse| {
+            let at = self.bound_type_name(&node)?;
+            own.iter().position(|other| *other == at)
+        };
+        for equality in equalities {
+            if let Some((left, right)) = equality.predicate_pair()
+                && let (Some(a), Some(b)) = (slot(left), slot(right))
+            {
+                links.union(a, b);
+            }
+        }
+        self.linked_type_bound(condition, own, &|at| {
+            own.iter()
+                .position(|other| *other == at)
+                .is_some_and(|other| links.find(index) == links.find(other))
+        })
+    }
+
+    /// GEN-3c: only a bare type parameter can stand for another parameter.
+    fn bound_type_name(&self, node: &SourceUse) -> Option<Location> {
+        let at = self.named_parameter(node)?;
+        self.env.signature.generics.iter().find_map(|generic| {
+            (generic.at == at && matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
+                .then_some(at)
+        })
+    }
+
+    /// GEN-7: intersect the bounds on every spelling of the same parameter.
+    fn linked_type_bound(
+        &self,
+        condition: &SourceUse,
+        own: &[Location],
+        linked: &dyn Fn(Location) -> bool,
+    ) -> Option<Vec<Type>> {
         let condition = &condition.condition_term();
         match condition.predicate() {
-            Some(
-                Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
-            ) => {
+            Some(Predicate::Equal) => {
+                let (left, right) = condition.predicate_pair()?;
+                let (left, right) = (left.ungrouped(), right.ungrouped());
+                // GEN-3c: either side can name the parameter.
+                let other = if self.bound_type_name(&left).is_some_and(linked) {
+                    right
+                } else if self.bound_type_name(&right).is_some_and(linked) {
+                    left
+                } else {
+                    return None;
+                };
+                let ty = self.env.written_of(other.owner, other.used)?;
+                (whole(ty) && !mentions(ty, own)).then(|| vec![ty.clone()])
+            }
+            Some(Predicate::Membership) => {
                 let (at, members) = self.stated_membership(condition, own, false, None)?;
-                if at != parameter {
+                if !linked(at) {
                     return None;
                 }
                 members
@@ -1322,8 +1709,8 @@ impl<'a> Typer<'a> {
             }
             Some(Predicate::And | Predicate::Or) => {
                 let (left, right) = condition.predicate_pair()?;
-                let left = self.type_bound(&left, parameter, own);
-                let right = self.type_bound(&right, parameter, own);
+                let left = self.linked_type_bound(&left, own, linked);
+                let right = self.linked_type_bound(&right, own, linked);
                 if condition.predicate() == Some(Predicate::And) {
                     match (left, right) {
                         (Some(mut left), Some(right)) => {
@@ -1376,41 +1763,51 @@ impl<'a> Typer<'a> {
         quantified: Option<Location>,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
-        let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
-        else {
-            return None;
-        };
-        let kind = if quantified == Some(*at) {
+        let predicate = relation.predicate();
+        // GEN-3b.5: either side of equality can name the parameter.
+        let (at, written) = self
+            .relation_members(predicate, &left, &right)
+            .or_else(|| {
+                if predicate == Some(Predicate::Equal) {
+                    self.relation_members(predicate, &right, &left)
+                } else {
+                    None
+                }
+            })?;
+        let kind = if quantified == Some(at) {
             &GenericKind::Type
         } else {
             let generics = &self.env.signature.generics;
-            &generics.iter().find(|generic| generic.at == *at)?.kind
+            &generics.iter().find(|generic| generic.at == at)?.kind
         };
-        let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
+        let within = predicate == Some(Predicate::Membership);
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
         // those parameters' own finite domains (GEN-3, GEN-7).
         // GEN-3e.3: `T is S` names S as its one member. The caller tells
         // whether a struct that inherits from it is another.
-        let is = dependent_types && relation.predicate() == Some(Predicate::Is);
+        let is = predicate == Some(Predicate::Is);
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
+            // GEN-3e: only a concrete right operand closes the domain.
+            if is
+                && !dependent_types
+                && super::fit::abstract_struct(self.env.program, ty) != Some(false)
+            {
+                return None;
+            }
             let ordinary = dependent_types && (within || is) && !self.names_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
-        let equal = relation.predicate() == Some(Predicate::Equal);
         let members: Vec<Argument> = match kind {
-            GenericKind::Type | GenericKind::Plain if within => right
-                .parts()
-                .map(|member| type_at(&member).map(Argument::Type))
+            GenericKind::Type | GenericKind::Plain => written
+                .iter()
+                .map(|member| type_at(member).map(Argument::Type))
                 .collect::<Option<Vec<_>>>()?,
-            GenericKind::Type | GenericKind::Plain if equal || is => {
-                vec![Argument::Type(type_at(&right)?)]
-            }
-            GenericKind::Value(ty) if within => right
-                .parts()
+            GenericKind::Value(ty) if within => written
+                .iter()
                 .map(|member| {
-                    let value = self.source_constant(&member, Some(ty)).ok()?;
+                    let value = self.source_constant(member, Some(ty)).ok()?;
                     (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
                         Argument::Constant(Constant {
                             text: member.text().trim().to_string(),
@@ -1421,7 +1818,39 @@ impl<'a> Typer<'a> {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        (!members.is_empty()).then_some((*at, members))
+        (!members.is_empty()).then_some((at, members))
+    }
+
+    /// GEN-3: the parameter that `left` names in a relation, and what
+    /// `right` says it is: each member of a written set, or the one operand
+    /// of `==` and `is`.
+    pub(super) fn relation_members(
+        &self,
+        predicate: Option<Predicate>,
+        left: &SourceUse,
+        right: &SourceUse,
+    ) -> Option<(Location, Vec<SourceUse>)> {
+        let at = self.named_parameter(left)?;
+        let right = right.ungrouped();
+        let members = match predicate? {
+            Predicate::Membership if right.constraint_set() => right.parts().collect(),
+            Predicate::Equal | Predicate::Is => vec![right],
+            _ => return None,
+        };
+        Some((at, members))
+    }
+
+    /// The parameter that an operand of a relation names alone.
+    pub(super) fn named_parameter(&self, operand: &SourceUse) -> Option<Location> {
+        // EXPR-1, GEN-3: grouping a parameter preserves its binding.
+        let operand = operand.ungrouped();
+        if !operand.named_type() && operand.bare_name().is_none() {
+            return None;
+        }
+        match self.binding(&operand)? {
+            Binding::Local { at, .. } => Some(*at),
+            _ => None,
+        }
     }
 }
 
@@ -1562,6 +1991,20 @@ impl Program {
             ConstantValue::Boxed(payload, value, true) => self.lifted_box(payload, value, at),
             _ => None,
         };
+        // GEN-13: retain the reference to the original initializer at the
+        // proven list size, including a payload about to be lifted.
+        let read = read.map(|mut read| {
+            let target = match ty {
+                Type::Nullable(payload) if !matches!(read.ty, Type::Nullable(_)) => {
+                    payload.as_ref()
+                }
+                _ => ty,
+            };
+            if read.ty != *target && crate::constant::sized_name(self, value, &read.ty, target) {
+                read.ty = target.clone();
+            }
+            read
+        });
         if let Type::Nullable(payload) = ty {
             let inner = match read {
                 Some(read) if read.ty == *ty => return Some(read.kind),
@@ -1642,6 +2085,45 @@ impl Program {
                     member,
                 })
             }
+            // GEN-13, TYPE-5: a concrete instance reads a construction
+            // with each field at its applied type.
+            ConstantValue::Struct(actual, fields) if **actual == *ty => {
+                let Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let bindings: Vec<_> = read.generics.iter().map(|g| g.at).zip(arguments).collect();
+                let mut given = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    let index = read
+                        .members
+                        .iter()
+                        .position(|member| member.name == *name)?;
+                    let field = substitute_within(&read.members[index].ty, &bindings);
+                    given.push(crate::hir::Argument {
+                        parameter: Some(index),
+                        pack: None,
+                        value: element(value, &field)?,
+                    });
+                }
+                Some(ExprKind::Construct {
+                    module: *module,
+                    declaration: *declaration,
+                    arguments: given,
+                    infer_types: false,
+                    defaulted: Vec::new(),
+                    pending: Default::default(),
+                })
+            }
             ConstantValue::List(values) => {
                 let Type::List { element: of, .. } = ty else {
                     return None;
@@ -1655,20 +2137,47 @@ impl Program {
             ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
                 self.keyed_constant(value, ty, at)
             }
-            ConstantValue::Tuple(values) => {
-                let Type::Tuple(elements) = ty else {
-                    return None;
-                };
-                if elements.len() != values.len() {
-                    return None;
-                }
-                values
+            ConstantValue::Tuple(values) => match ty {
+                Type::Tuple(elements) if elements.len() == values.len() => values
                     .iter()
                     .zip(elements)
                     .map(|(value, of)| element(value, of))
                     .collect::<Option<Vec<Expr>>>()
-                    .map(ExprKind::Tuple)
-            }
+                    .map(ExprKind::Tuple),
+                // GEN-2d, TYPE-3: an evaluated struct default stores one
+                // constant per field, including fields the constructor omitted.
+                Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } => {
+                    let fields = self.field_types(ty)?;
+                    if fields.len() != values.len() {
+                        return None;
+                    }
+                    let arguments = values
+                        .iter()
+                        .zip(&fields)
+                        .enumerate()
+                        .map(|(index, (value, ty))| {
+                            Some(crate::hir::Argument {
+                                parameter: Some(index),
+                                pack: None,
+                                value: element(value, ty)?,
+                            })
+                        })
+                        .collect::<Option<_>>()?;
+                    Some(ExprKind::Construct {
+                        module: *module,
+                        declaration: *declaration,
+                        arguments,
+                        infer_types: false,
+                        defaulted: Vec::new(),
+                        pending: crate::hir::PendingFields::default(),
+                    })
+                }
+                _ => None,
+            },
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }

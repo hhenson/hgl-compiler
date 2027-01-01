@@ -1408,3 +1408,247 @@ fn graph_instances_reject_a_loop_whose_sequence_settles_to_change() {
         checked.report
     );
 }
+
+/// CTRL-6, CTRL-11, FN-7: a covered default contributes no exit.
+#[test]
+fn only_reachable_switch_arms_have_to_return_or_assign() {
+    let checked = module(
+        "enum Side { buy, sell }
+const fn pick(b: bool) -> i64 {
+    switch b {
+        case true: return 1
+        case false: return 0
+        default: {}
+    }
+}
+const fn sign(s: Side) -> i64 {
+    var x: i64
+    switch s {
+        case .buy: x = 1
+        case .sell: x = -1
+        default: {}
+    }
+    return x
+}
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// CTRL-15, CTRL-17: the graph loop retains the original receiver.
+#[test]
+fn graph_struct_passes() {
+    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    for ty in ["Quote", "atomic<Quote>"] {
+        for names in ["name", "name, value"] {
+            let read = if names == "name" {
+                "getattr_(held, name)"
+            } else {
+                "value"
+            };
+            let checked = module(&format!(
+                "struct Quote {{ bid: f64\n    ask: f64 }}
+fn sum(quote: {ty}, other: {ty}, price: f64) -> f64 {{
+    var held = quote
+    var total = price
+    for {names} in held {{
+        held = other
+        total = total + {read}
+    }}
+    return total
+}}
+"
+            ));
+            assert_eq!(checked.summary(), NONE, "{ty} {names}: {}", checked.report);
+            let graph = body(&checked, "sum");
+            let mut fields = Vec::new();
+            walk_statement_nodes(&graph.statements, &mut |node| {
+                if let Node::Expression(expr) = node
+                    && let ExprKind::Field { base, member } = &expr.kind
+                    && let ExprKind::Local(id) = base.kind
+                {
+                    assert_eq!(expr.category, ValueCategory::Connection);
+                    fields.push((id, *member));
+                }
+            });
+            let held = graph
+                .locals
+                .iter()
+                .position(|local| local.name == "held")
+                .unwrap();
+            let [(first, 0), (second, 1)] = fields.as_slice() else {
+                panic!("expected bid then ask, got {fields:?}");
+            };
+            assert_eq!(first, second);
+            assert_eq!(*first == held, names == "name");
+        }
+    }
+}
+
+/// TYPE-14, CTRL-15: omission leaves the published atomic fields intact.
+#[test]
+fn graph_struct_passes_over_an_omissible_input() {
+    for (names, read) in [("name", "getattr_(q, name)"), ("name, value", "value")] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: i64 }}
+fn price(q: atomic<Quote>?) -> i64 {{
+    for {names} in q {{ let projected = {read} }}
+    return q.bid
+}}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert!(locals(&checked, "price").contains(&"projected: i64 (connection)".to_string()));
+    }
+}
+
+/// CTRL-14, CTRL-15, GEN-19b: before the field name is known, a read by
+/// that name and the second binder are already connections of the same type.
+#[test]
+fn generic_field_reads_keep_the_receiver_category() {
+    for receiver in ["S", "atomic<S>"] {
+        let checked = module(&format!(
+            "fn inspect<S>(row: {receiver}) -> i64 requires S in struct {{
+    for name, value in row {{
+        var held = value
+        held = getattr_(row, name)
+        var projected = getattr_(row, name)
+        projected = value
+    }}
+    return 0
+}}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{receiver}: {}", checked.report);
+    }
+}
+
+/// CTRL-15, GEN-7 I6: the instance supplies the layout.
+#[test]
+fn generic_graph_struct_passes() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n    ask: f64 }\n",
+        "fn count<S>(row: S, price: f64) -> f64 requires S in struct {\n",
+        "    var total = price\n",
+        "    for name in row { total = total + price }\n",
+        "    return total\n",
+        "}\n",
+        "fn count_quote(q: Quote, p: f64) -> f64 => count(q, p)\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+}
+
+/// CTRL-15, CTRL-16, EXPR-7: each pass checks the selected branch with
+/// the field type that a direct projection would have.
+#[test]
+fn graph_struct_passes_select_by_inherited_name() {
+    let checked = module(
+        r#"abstract struct Tagged { tag: str }
+struct Row : Tagged { cells: list<i64> }
+fn inspect(row: atomic<Row>, base: i64) -> i64 {
+    var total = base
+    for name, value in row {
+        if name == "cells" { let cells = value }
+        else { let tag: str = value }
+    }
+    return total
+}
+fn ordinary(const row: Row) -> str {
+    var label = ""
+    for name in row { label = label + name }
+    return label
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let values: Vec<_> = locals(&checked, "inspect")
+        .into_iter()
+        .filter(|item| item.starts_with("value:"))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "value: str (connection)",
+            "value: atomic<list<i64>> (connection)"
+        ]
+    );
+}
+
+/// EXPR-3, MESH-1, EXPR-18. A mesh is immutable. A connection is read
+/// before the right operand, even when that operand first assigns it.
+#[test]
+fn mesh_writes_and_unassigned_connection_reads_are_rejected() {
+    let checked = module(
+        r#"mesh quotes(sym: str) -> result<i64, error> => ok(1)
+const fn write_mesh() -> i64 {
+    quotes = 2
+    quotes += 3
+    return 0
+}
+fn live(input: i64) -> i64 {
+    var count: i64
+    count += { count = input
+        2 }
+    return count
+}
+fn ordinary() -> i64 {
+    var count: i64
+    count += { count = 1
+        2 }
+    return count
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:5 name/binding.immutable EXPR-3",
+            "m.hgl:5:5 name/binding.immutable EXPR-3",
+            "m.hgl:10:5 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-3, EXPR-18, GEN-7. The same first assignment is legal when
+/// selection makes it ordinary work and too late for a connection.
+#[test]
+fn placement_decides_when_a_compound_assignment_reads_its_var() {
+    let declarations = r#"operator initial<T>(x: T) -> i64
+impl const fn initial<T>(x: T) -> i64 => 1
+impl fn initial(x: i64) -> i64 { when { return x } }
+fn apply_count(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+"#;
+    // FN-7, FN-14: both a direct graph and a callback capture the
+    // selected result. The count slot belongs to the anonymous body.
+    let update = r#"var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count"#;
+    let callback = format!("fn(y: i64) -> i64 {{\n        {update}\n    }}");
+    for body in [
+        update.replace("seed", "initial(input)"),
+        format!("let seed = initial(input)\n    return ({callback})(x)"),
+        format!("let seed = initial(input)\n    return apply_count({callback}, x)"),
+    ] {
+        let source = format!(
+            r#"{declarations}fn total<T>(const input: T, x: i64) -> i64 {{
+    {body}
+}}
+fn ordinary(x: i64) -> i64 => total("a", x)
+"#
+        );
+        let ordinary = module(&source);
+        assert_eq!(ordinary.summary(), NONE, "{body}\n{}", ordinary.report);
+        let live = module(&format!("{source}fn live(x: i64) -> i64 => total(1, x)\n"));
+        assert_eq!(live.findings.len(), 1, "{body}\n{}", live.report);
+        assert_eq!(
+            live.findings[0].code, "name/binding.unassigned",
+            "{body}\n{}",
+            live.report
+        );
+    }
+}

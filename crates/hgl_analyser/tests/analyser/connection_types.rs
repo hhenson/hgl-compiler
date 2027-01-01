@@ -65,6 +65,13 @@ fn nullable_success(x: i64) -> i64 {
     # expect-error(type, "type.mismatch")
     return find(x)
 }
+fn half(x: i64) -> i64? {
+    when { return if x > 0 { x } else { null } }
+}
+fn whole_null(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return half(x)
+}
 fn passive(main: i64, other: i64?) -> i64 {
     # expect-error(type, "type.mismatch")
     return unread(main, other)

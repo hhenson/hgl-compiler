@@ -378,7 +378,7 @@ impl fn live<const on: bool>(id: str) -> result<f64, error> requires on => ok(1.
     );
 }
 
-/// GEN-40.3: a parameter that the mesh writes twice, a requirement that the
+/// GEN-6d, GEN-40.3: a parameter that the mesh writes twice, a requirement that the
 /// candidate repeats, and a condition that no argument fails.
 #[test]
 fn a_candidate_restricts_what_some_set_fails() {
@@ -387,7 +387,8 @@ fn a_candidate_restricts_what_some_set_fails() {
         r#"module m
 mesh source<R>(id: str) -> result<R, error>
 mesh couple<T>(id: str) -> result<tuple<T, T>, error> { return couple<T>(id) }
-impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id)
+impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id) #! operator/impl.result GEN-6
+impl fn couple(id: str) -> result<tuple<i64, i64>, error> => source<tuple<i64, i64>>(id)
 impl fn couple<U>(id: str) -> result<tuple<U, U>, error> => source<tuple<U, U>>(id) #! operator/impl.default GEN-40
 mesh summed<T>(k: T) -> result<T, error> requires add_(T, T) -> T => ok(k + k)
 impl fn summed<U>(k: U) -> result<U, error> requires add_(U, U) -> U => ok(k + k) #! operator/impl.default GEN-40
@@ -945,4 +946,44 @@ fn a_mesh_that_asks_for_ever_new_arguments_rejects() {
             );
         }
     }
+}
+
+/// GEN-8, GEN-40.3, GEN-3e.3: the key binds a size by position. Only
+/// an abstract struct can leave room for another type under an is bound.
+#[test]
+fn inferred_sizes_and_exact_struct_bounds_cover_the_block() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh quote<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error> requires N in {1, 2} => ok(0)
+impl fn quote<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> requires M == 1 || M == 2 => ok(1) #! operator/impl.default GEN-40
+mesh source<R>(id: str) -> result<R, error>
+mesh sized<const N: i64>(id: str) -> result<list<i64, N>, error> requires N in {1, 2} => source<list<i64, N>>(id)
+impl fn sized<const M: i64>(id: str) -> result<list<i64, M>, error> requires M == 1 || M == 2 => source<list<i64, M>>(id) #! operator/impl.default GEN-40
+struct Leaf { x: i64 }
+mesh item<T>(id: atomic<T>) -> result<i64, error> requires T is Leaf => ok(0)
+impl fn item<U>(id: atomic<U>) -> result<i64, error> requires U == Leaf => ok(1) #! operator/impl.default GEN-40
+"#,
+    )]);
+}
+
+/// GEN-40: a name reused for the other size cannot override the key
+/// and result bindings when the program selects its implementation.
+#[test]
+fn a_mesh_can_swap_the_names_of_two_inferred_sizes() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh sized<const N: i64, const M: i64>(ids: atomic<list<i64, N>>) -> result<list<i64, M>, error>
+impl fn sized<const M: i64, const N: i64>(ids: atomic<list<i64, M>>) -> result<list<i64, N>, error> => sized<M, N>(ids)
+fn first(ids: atomic<list<i64, 2>>) -> result<list<i64, 3>, error> => sized<2, 3>(ids)
+test choose {
+    assert eval first(ids: [[1, 2]]) == [_, ok([1, 2, 3])]
+}
+"#,
+    )]);
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 1);
+    let selected = tables[0].default.as_ref().unwrap();
+    assert_eq!(selected.generics, tables[0].dispatch.generics);
 }

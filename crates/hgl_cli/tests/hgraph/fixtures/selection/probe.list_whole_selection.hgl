@@ -1,6 +1,6 @@
 module probe.list_whole_selection
 
-# eval-run: compiler, 86 tests: routing replacement and incremental list deltas
+# eval-run: compiler, 88 tests: routing replacement and incremental list deltas
 # TIME-10, TYPE-16, END-3, END-10, TYPE-16e.1, TIME-7
 
 errors { "probe.list_wake" }
@@ -938,6 +938,36 @@ fn quiet_list(go: bool, x: i64, vacant: i64, ask: i64) -> list<i64, 2> {
     let left: list<i64, 2> = [x, vacant]
     let right: list<i64, 2> = [x, offer_until_zero(ask)]
     return pick(go, left, right)
+}
+
+# TIME-3, TIME-10. Taking a different list with the same held first
+# position counts both in the guard and in the body.
+fn no_change(q: list<i64, 2>) -> bool {
+    when modified(q) { return modified([]) }
+}
+
+fn quiet_no_change(go: bool, x: i64, vacant: i64, ask: i64) -> bool =>
+    no_change(quiet_list(go, x, vacant, ask))
+
+test a_quiet_switch_counts_in_the_body {
+    assert eval quiet_no_change([false, true], [8, _], [_, _], [_, _]) == [false, false]
+}
+
+# TIME-3, TIME-10. Only the negated question needs the passive list's
+# designation. In the selected body the empty selection is always true.
+fn sampled_on_alarm(q: list<i64, 2>) -> bool {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when modified([]) && !modified([]) { return modified([]) }
+    when modified([]) { return false }
+}
+
+fn quiet_sample(go: bool, x: i64, vacant: i64, ask: i64) -> bool =>
+    sampled_on_alarm(quiet_list(go, x, vacant, ask))
+
+test a_passive_switch_counts_at_the_alarm {
+    assert eval quiet_sample([false, true], [8, _], [_, _], [_, _]) == [_, true]
+    assert eval quiet_sample([false, false], [8, _], [_, _], [_, _]) == [_, false]
 }
 
 fn quiet_scheduler(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>

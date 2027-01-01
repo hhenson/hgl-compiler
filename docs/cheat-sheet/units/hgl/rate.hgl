@@ -1,0 +1,3 @@
+module units.rate
+
+export struct Rate { percent: i64 }

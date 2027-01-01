@@ -18,6 +18,26 @@ use crate::declared::{names_one_of, splits_pack, substitute_within};
 use crate::program_tables::QueryKey;
 use crate::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Program, StructType, Type};
 
+/// The fields of the struct `ty`, each its member and its type with
+/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
+/// is an `i64`), a parent's first. `None` where `ty` is no struct of
+/// the program.
+pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p crate::Member, Type)>> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: crate::NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return None;
+    };
+    Some(read.members.iter().zip(program.field_types(ty)?).collect())
+}
+
 /// The key of the query at `at` under `arguments`; `None` where an argument has
 /// no identity yet.
 pub(crate) fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Option<QueryKey> {
@@ -33,6 +53,29 @@ pub(crate) fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Opt
         })
         .collect::<Option<Vec<_>>>()?;
     Some((at, keys))
+}
+
+/// Each struct application that `ty` names, itself included, at any depth of
+/// its written parts, in their order. Not those of a struct's fields.
+pub(crate) fn struct_applications(ty: &Type) -> Vec<Type> {
+    // `any_part` takes a shared closure: the `RefCell` lets it collect.
+    let found = RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if matches!(
+                part,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) {
+                found.borrow_mut().push(part.clone());
+            }
+            false
+        },
+        &|_| false,
+    );
+    found.into_inner()
 }
 
 /// A struct's layout for later stages.
@@ -305,23 +348,7 @@ impl AppliedStructs {
     ) {
         let mut pending = vec![(root.clone(), Vec::new())];
         while let Some((ty, ancestors)) = pending.pop() {
-            let applications = RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(
-                        part,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        applications.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            for application in applications.into_inner() {
+            for application in struct_applications(&ty) {
                 let Type::Named {
                     module,
                     declaration,

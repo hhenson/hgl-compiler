@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
     Node, Stmt, UnaryOperator, Value, ValueCategory,
 };
-use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
+use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type, omission_removed};
 use hgl_diagnostics::Location;
 use std::collections::{BTreeMap, HashMap};
 
@@ -59,7 +59,11 @@ pub struct Lifted {
 impl Lifted {
     /// FN-3, FN-6, FN-17: the selected body, including static functions and
     /// ordered packs. Lowering positions and analyser IDs are different.
-    pub fn identity(&self, program: &Program, instances: &Instances) -> String {
+    ///
+    /// `apart` holds the parameters whose reads the target wires ahead of the
+    /// node. The node is then the one given what such a read gives, so they
+    /// are no part of what it is (ERR-15).
+    pub fn identity(&self, program: &Program, instances: &Instances, apart: &[usize]) -> String {
         let call = &self.call;
         let mut key = match call.instance.and_then(|index| instances.at(index)) {
             Some(instance) => format!("instance {}", instance.id.index()),
@@ -100,6 +104,9 @@ impl Lifted {
         // parameters. Keep the expanded slots, including scalar arguments.
         for input in &call.inputs {
             key.push_str(&format!(" slot {}", input.parameter));
+            if apart.contains(&input.parameter) {
+                continue;
+            }
             for read in &input.reads {
                 key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
             }
@@ -205,7 +212,7 @@ impl Builder<'_, '_> {
             parts,
         } = lifting;
         let program = self.site.program;
-        let unknown = || Unwritten::new(at, &reasons::LIFT_CALL);
+        let unknown = || Unwritten::ruled_out(at, "FN-6");
         let ExprKind::Call {
             callee,
             arguments,
@@ -221,7 +228,7 @@ impl Builder<'_, '_> {
         let (declared, arguments) = if let Callee::Anonymous(function) = callee {
             anonymous_declared = anonymous_signature(function);
             anonymous_args = anonymous_arguments(self.site.locals, function, arguments)
-                .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
             (&anonymous_declared, anonymous_args.as_slice())
         } else {
             let (module, index) = callee.declaration().ok_or_else(unknown)?;
@@ -285,20 +292,20 @@ impl Builder<'_, '_> {
             let supplied = given.iter().position(|(pos, _)| *pos == position);
             // EXPR-2, FN-17: count even a static callback in the conservative
             // failure tally, though it supplies no runtime slot.
-            let changing = supplied.is_none() && order.include(arg);
+            let changing = supplied.is_none() && order.include(self.site, arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
             let at = arg.at;
             let index = parameter_for(argument)
                 .filter(|&index| index < inputs.len())
-                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_PACK))?;
+                .ok_or_else(|| Unwritten::ruled_out(at, "GEN-10"))?;
             let parameter = &signature.parameters[index];
             // One argument to a parameter. Two parameters may share a name:
             // an anonymous function takes on the captures of one it calls
             // (FN-14, #3053), and a target tells them apart by their place.
             if inputs[index].is_some() {
-                return Err(Unwritten::new(at, &reasons::LIFT_CALL));
+                return Err(Unwritten::ruled_out(at, "FN-6"));
             }
             let raw = reader_operand(arg);
             let input_ty = match supplied {
@@ -324,7 +331,8 @@ impl Builder<'_, '_> {
                 // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
                 // a list, and that of an atomic connection is its whole value.
                 // An omission mark is not part of either view (TYPE-14).
-                let mut read = hgl_analyser::held_type(program, ty.omission_removed());
+                let published = omission_removed(program, ty);
+                let mut read = hgl_analyser::held_type(program, published);
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
@@ -333,9 +341,12 @@ impl Builder<'_, '_> {
                 // What is sliced, the first ordinary parameter, follows FN-11.
                 let ordinary =
                     (signature.parameters.iter()).position(|parameter| !parameter.configuration);
+                // FN-3, ERR-15: a saved result taken as its nullable is asked
+                // as the nullable that the call gives.
+                let asked = if input.reads.is_empty() { ty } else { &arg.ty };
                 let waits = *form == Form::Slice
                     && ordinary != Some(index)
-                    && !matches!(ty.omission_removed(), Type::Nullable(_));
+                    && !matches!(asked.omission_removed(), Type::Nullable(_));
                 let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),
@@ -409,6 +420,7 @@ impl Builder<'_, '_> {
                 kind: LocalKind::Parameter,
                 ty,
                 category: ValueCategory::Value,
+                holds: None,
             });
         }
         // FN-3, FN-6: a nullable default, even a literal null, is
@@ -419,7 +431,7 @@ impl Builder<'_, '_> {
                 continue;
             }
             if parameter.pack.is_some() {
-                return Err(Unwritten::new(at, &reasons::LIFT_PACK));
+                return Err(Unwritten::ruled_out(at, "FN-8"));
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
@@ -442,10 +454,7 @@ impl Builder<'_, '_> {
                     (ty, input)
                 }
                 None => {
-                    return Err(Unwritten {
-                        parameter: Some(parameter.name.clone()),
-                        ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
-                    });
+                    return Err(Unwritten::ruled_out(at, "UNIT-8"));
                 }
             };
             inputs[index] = Some(input);
@@ -467,6 +476,7 @@ impl Builder<'_, '_> {
                 kind: LocalKind::Parameter,
                 ty,
                 category: ValueCategory::Value,
+                holds: None,
             });
         }
         // FMT-9: retain the checked native formatting plan in value code.
@@ -523,6 +533,8 @@ impl Builder<'_, '_> {
             received: None,
             graph: None,
             dispatch: None,
+            fold: None,
+            positions: None,
         };
         let lifted = Box::new(Lifted {
             at: operation,

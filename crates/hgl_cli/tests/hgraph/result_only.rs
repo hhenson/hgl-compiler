@@ -78,13 +78,12 @@ eval execute()
     let run = hgl_in(&["run", &root, "--target", "hgraph"], &[], &[]);
     let stdout = text(&run.stdout);
     assert_eq!(run.status.code(), Some(0), "{stdout}{}", text(&run.stderr));
-    assert_eq!(
-        stdout,
-        "ran demo.callbacks.execute on hgraph: its entry has no result\n"
-    );
-    // The driver keeps the entry's stream writes separate from publications.
-    let stderr = text(&run.stderr);
-    let mut effects: Vec<_> = stderr.lines().collect();
+    // OUT-1: what the entry writes comes first, then the run's record.
+    let written = stdout
+        .strip_suffix("ran demo.callbacks.execute on hgraph: its entry has no result\n")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(text(&run.stderr), "");
+    let mut effects: Vec<_> = written.lines().collect();
     effects.sort_unstable();
     assert_eq!(effects, ["1", "11", "2", "21", "3", "31", "4", "5"]);
 

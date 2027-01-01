@@ -141,6 +141,7 @@ impl<'a> Typer<'a> {
             &type_packs,
             (&tried.given, &tried.bound, &wanted),
             (reading.widening, reading.converting(), false),
+            reading.options.lacking,
         ) == Ok(false);
     }
 }
@@ -293,7 +294,7 @@ pub(super) fn bind_listed<'t>(
 /// GEN-2b.1, GEN-8: what the generic arguments that the call writes make of a
 /// candidate's own, told by the types that the operator and the candidate
 /// give one place. Each is read as a key, so that it keeps the parts written.
-fn written_bindings(
+pub(in crate::values) fn written_bindings(
     program: &Program,
     signature: &Signature,
     declaration: &Declaration,

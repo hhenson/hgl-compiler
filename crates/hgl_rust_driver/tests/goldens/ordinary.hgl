@@ -1,0 +1,132 @@
+module demo.ordinary_values
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Leg {
+    quote: Quote
+    sizes: list<i64>
+    note: str?
+}
+
+# FN-1, TYPE-5: a value function takes and gives a struct, a tuple, a list, a set and a dictionary.
+const fn quote(mid: f64, half: f64) -> Quote => Quote(ask: mid + half, bid: mid - half)
+const fn width(q: Quote) -> f64 => q.ask - q.bid
+const fn leg(mid: f64, note: str?) -> Leg =>
+    Leg(quote: quote(mid, 1.0), sizes: [1, 2], note: note)
+const fn swapped(p: tuple<i64, str>) -> tuple<str, i64> => (p[1], p[0])
+const fn doubled(xs: list<i64>) -> list<i64> => [xs[0] * 2, xs[-1] * 2]
+const fn total(xs: list<i64>) -> i64 {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum
+}
+const fn ids(a: str, b: str) -> set<str> => {a, b}
+const fn counts(a: str, b: str) -> dict<str, i64> => {a: 1, b: 2}
+const fn book(id: str, q: Quote) -> dict<str, Quote> => {id: q}
+const fn bid_of(quotes: dict<str, Quote>, id: str) -> f64 => quotes[id].bid
+
+test functions_take_and_give {
+    assert width(quote(10.0, 0.5)) == 1.0
+    assert width(leg(10.0, null).quote) == 2.0
+    assert swapped((7, "a")) == ("a", 7)
+    assert total(leg(10.0, null).sizes) == 3
+    assert len(ids("a", "b")) == 2
+    assert bid_of(book("VOD", quote(10.0, 1.0)), "VOD") == 9.0
+    assert raises("value.missing_key") {
+        assert bid_of(book("VOD", quote(10.0, 1.0)), "BP") == 9.0
+    }
+}
+
+# OPS-2: part by part. A set and a dictionary have no order.
+test values_are_equal_by_their_parts {
+    assert leg(10.0, "x") == leg(10.0, "x")
+    assert leg(10.0, "x") != leg(10.0, null)
+    assert leg(10.0, "x") != leg(11.0, "x")
+    assert doubled([1, 2]) == [2, 4]
+    assert doubled([1, 2]) != [2, 4, 6]
+    assert ids("a", "b") == ids("b", "a")
+    assert ids("a", "b") != ids("a", "a")
+    assert counts("a", "b") == {"b": 2, "a": 1}
+    assert counts("a", "b") != counts("b", "a")
+}
+
+# OPS-2, OPS-12: a part whose type has an `==` of the program's is compared by it.
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+const fn graded(label: str, rank: i64, count: i64) -> tuple<Grade, i64> =>
+    (Grade(label: label, rank: rank), count)
+const fn grades(label: str, first: i64, second: i64) -> list<Grade> =>
+    [Grade(label: label, rank: first), Grade(label: label, rank: second)]
+
+test a_part_has_its_own_equality {
+    assert graded("pass", 1, 3) == graded("merit", 1, 3)
+    assert !(graded("pass", 1, 3) == graded("fail", 0, 3))
+    assert !(graded("pass", 1, 3) == graded("pass", 1, 4))
+    assert grades("a", 1, 2) == grades("b", 1, 2)
+    assert !(grades("a", 1, 2) == grades("a", 1, 3))
+}
+
+# UNIT-13: a constant is worked out once, from other constants and value functions.
+const BASE: i64 = 2 + 3
+const LIMITS: list<i64> = [BASE, BASE * 2]
+const HOUSE: Quote = quote(100.0, 0.5)
+const fn limit(n: i64) -> i64 => LIMITS[n]
+const fn house_width() -> f64 => width(HOUSE)
+
+test constants_are_computed {
+    assert limit(0) == 5
+    assert limit(1) == 10
+    assert house_width() == 1.0
+}
+
+# TYPE-10, TYPE-14: a list of any length and a nullable are made, read and compared.
+const fn half(x: i64) -> i64? => if x % 2 == 0 { x // 2 } else { null }
+const fn or_zero(x: i64?) -> i64 {
+    if x != null { return x }
+    return 0
+}
+const fn same(a: i64?, b: i64?) -> bool => a == b
+const fn holds(b: i64, a: i64?) -> bool => a == b
+const fn pair(x: i64?, y: i64?) -> list<i64?> => [x, y]
+const fn second_absent(xs: list<i64?>) -> bool => xs[1] == null
+
+test nullable_values {
+    assert or_zero(half(6)) == 3
+    assert or_zero(half(7)) == 0
+    assert same(null, null)
+    assert !same(1, null)
+    assert holds(3, half(6))
+    assert !holds(3, half(7))
+    assert second_absent(pair(1, null))
+    assert pair(1, 2) == pair(1, 2)
+    assert pair(1, null) != pair(1, 2)
+}
+
+# TIME-7: a handler uses the same values, and gives a struct that a function made.
+fn middle(bid: f64, ask: f64) -> f64 {
+    when {
+        let q = Quote(bid: bid, ask: ask)
+        return q.bid + width(q) / 2.0
+    }
+}
+fn quoted(p: f64) -> Quote { when { return quote(p, 1.0) } }
+fn spread(p: f64) -> f64 {
+    let q = quoted(p)
+    return q.ask - q.bid
+}
+fn capped(x: i64) -> i64 {
+    when { return if x > LIMITS[1] { LIMITS[1] } else { x } }
+}
+
+test handlers_use_them {
+    assert eval middle([1.0, 2.0], [3.0, _]) == [2.0, 2.5]
+    assert eval spread([5.0]) == [2.0]
+    assert eval capped([7, 70]) == [7, 10]
+}
+
+# eval-run: compiler, 6 tests: ordinary structs, collections, nullable values and computed constants, by one record for both targets

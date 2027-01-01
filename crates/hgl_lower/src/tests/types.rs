@@ -212,6 +212,7 @@ fn ancestors_compose_two_levels_of_generic_arguments() {
         r#"module m
 abstract struct Base<T> { value: T }
 abstract struct Mid<U> : Base<list<U>> {}
+abstract struct Unused {}
 struct Leaf<V> : Mid<V?> {}
 fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<list<i64>>) {}
 "#,
@@ -219,6 +220,10 @@ fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<lis
     let module = program.module_index("m").unwrap();
     let decl = |name| (module, declaration(&program.modules[module], name));
     let parents = parent_structs(&program);
+    // TYPE-3, GEN-39f: even an abstract struct without a known leaf
+    // needs an abstract schema for incoming values.
+    assert!(parents.contains(&decl("Unused")));
+    assert!(inherited(&program, module, decl("Unused").1));
     assert!(parents.contains(&decl("Base")));
     assert!(parents.contains(&decl("Mid")));
     assert!(!parents.contains(&decl("Leaf")));
@@ -281,6 +286,6 @@ fn read(w: Box<rolling_window<i64, 3>>, a: Box<atomic<list<i64>>>, l: Box<list<i
     assert!(!holds_window(&list.ty) && !holds_atomic(&list.ty));
     for (boxed, expected) in [(window, arrival), (atomic, whole), (list, change)] {
         let fields = fields_of(&program, &boxed.ty).unwrap();
-        assert_eq!(property_type(&fields[0].1), expected.ty);
+        assert_eq!(property_type(&program, &fields[0].1), expected.ty);
     }
 }

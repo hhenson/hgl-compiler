@@ -22,8 +22,8 @@ use crate::statement;
 use crate::wire::ProgramId;
 use crate::wire::readers::{Collector, take_floats};
 
-/// A graph's body, whole, or the loop that the target's pass budget does
-/// not admit (CTRL-5), which a target reports where it writes the graph.
+/// A graph's body, whole, or the expansion limit exceeded (CTRL-5, CTRL-14),
+/// which a target reports where it writes the graph.
 pub type Lowering = Result<GraphBody, Unwritten>;
 
 /// CTRL-5, FN-16: keep the expansion of each returning loop available to
@@ -119,6 +119,7 @@ impl GraphBody {
             None
         };
         let expanded = expand_returning_loops(program, selected.as_ref().unwrap_or(body), passes)?;
+        crate::each::check_continuations(program, &expanded, passes)?;
 
         let locals = &expanded.locals;
         let statements = &expanded.statements;
@@ -126,8 +127,14 @@ impl GraphBody {
             let parameter = signature.parameters.get(local);
             parameter.is_some_and(|parameter| !parameter.constant)
         };
+        // FN-14, CTRL-7: what an anonymous function captures is a parameter of
+        // its signature, but its local keeps the kind it has where it is
+        // declared, such as `let`. An adaptor's chosen members are parameters
+        // by kind alone, after its other locals (SVC-10).
         let bound: Vec<usize> = (0..locals.len())
-            .filter(|&local| locals[local].kind == LocalKind::Parameter)
+            .filter(|&local| {
+                local < signature.parameters.len() || locals[local].kind == LocalKind::Parameter
+            })
             .collect();
         let site = Site {
             program,
@@ -223,24 +230,14 @@ impl Graphs {
             } else {
                 lower((signature, body))
             };
-            // MAP-7, MAP-10: the fixed candidates in core implement the
-            // callback with one top-level comprehension or statement loop.
-            // Mark that pass only, never the body of the supplied function.
+            // FN-3, MAP-7, RED-2: only fixed reductions isolate calls.
+            // Fixed map passes compose in the enclosing graph.
             if program.core() == Some(module)
                 && matches!(kind, DeclarationKind::Implementation(..))
                 && let Ok(body) = &mut lowered
             {
                 let name = &program.modules[module].declarations[declaration].name;
                 body.reduction = name == "reduce";
-                if name == "map" {
-                    for statement in &mut body.graph.body {
-                        for step in &mut statement.steps {
-                            if let crate::selection::Step::Each(each) = step {
-                                each.map_position = true;
-                            }
-                        }
-                    }
-                }
             }
             graphs.bodies.insert(id, lowered);
         }

@@ -86,6 +86,8 @@ fn the_header_and_phase_passes_keep_their_order() {
             "16:74 property.duplicate GEN-9",
             "2:54 ref.position FN-16",
             "10:27 ref.position FN-16",
+            // The bodies.
+            "12:13 function.value FN-17",
         ]
     );
 }

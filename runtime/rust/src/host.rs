@@ -47,15 +47,18 @@ use crate::table::endpoint::{Dict, Key};
 use crate::table::slots::{Look, Seen, Slots};
 use crate::views::{NEVER, News, Time};
 use crate::wakes::Found as Wake;
-use crate::wants::Wants;
+use crate::wants::{Wantable, Wants};
 
-/// Which keys have a member, where a `map` splits two dictionaries (MAP-5).
+/// Which keys have a member, where a `map` splits several dictionaries (MAP-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Join {
     /// Those that every one has: `.inner`.
     Inner,
     /// Those that any has: `.outer`.
     Outer,
+    /// Those of the first: `.left`. One of explicit keys is given as the first too, and
+    /// the members then read only the others.
+    Left,
 }
 
 /// A slot of a host: what it knows of one key, beside what the table of the
@@ -64,20 +67,20 @@ pub enum Join {
 struct Member {
     /// One bit per split for current validity, then the same bits for
     /// cycle entry (CTRL-13). The next bits mark a live member and a
-    /// slot in [`State::look`]. The top two count dictionaries with the key.
-    flags: u8,
+    /// slot in [`State::look`]. The top ones count dictionaries with the key.
+    flags: u16,
 }
 
 impl Member {
-    const CURRENT: u8 = (1 << MOST_SPLITS) - 1;
-    const LIVE: u8 = 1 << (2 * MOST_SPLITS);
-    const LOOKED_AT: u8 = Self::LIVE << 1;
-    const ONE_SOURCE: u8 = Self::LOOKED_AT << 1;
-    const SOURCES: u8 = !(Self::ONE_SOURCE - 1);
+    const CURRENT: u16 = (1 << MOST_SPLITS) - 1;
+    const LIVE: u16 = 1 << (2 * MOST_SPLITS);
+    const LOOKED_AT: u16 = Self::LIVE << 1;
+    const ONE_SOURCE: u16 = Self::LOOKED_AT << 1;
+    const SOURCES: u16 = !(Self::ONE_SOURCE - 1);
 
-    /// Up to two dictionaries can have this key, even without a value.
+    /// How many dictionaries have this key, even without a value.
     fn sources(&self) -> u8 {
-        self.flags / Self::ONE_SOURCE
+        (self.flags / Self::ONE_SOURCE) as u8
     }
 
     /// A live member of a `mesh` need not be a key of the result.
@@ -86,18 +89,18 @@ impl Member {
     }
 
     fn current(&self) -> u8 {
-        self.flags & Self::CURRENT
+        (self.flags & Self::CURRENT) as u8
     }
 
     /// Save current validity for the next cycle without changing it.
     fn remember(&mut self) {
         let before = Self::CURRENT << MOST_SPLITS;
-        self.flags = (self.flags & !before) | (self.current() << MOST_SPLITS);
+        self.flags = (self.flags & !before) | ((self.flags & Self::CURRENT) << MOST_SPLITS);
     }
 
     /// The two sets of split bits for Up, without lifecycle flags.
     fn validity(&self) -> u8 {
-        self.flags & (Self::LIVE - 1)
+        (self.flags & (Self::LIVE - 1)) as u8
     }
 }
 
@@ -118,6 +121,31 @@ impl<K> Default for MemberHosts<K> {
     }
 }
 
+/// CTRL-2. What only a host inside a branch keeps for its members. Every other
+/// host has no such value and pays one word for it (G2).
+struct InBranch<K> {
+    /// Slot buffers outlive the members.
+    hosts: Vec<MemberHosts<K>>,
+    /// One row per member in a fixed branch, indexed by port.
+    unseen: Vec<Option<Source>>,
+}
+
+// By hand, as for `MemberHosts`.
+impl<K> Default for InBranch<K> {
+    fn default() -> Self {
+        InBranch {
+            hosts: Vec::new(),
+            unseen: Vec::new(),
+        }
+    }
+}
+
+/// The rows of [`InBranch::unseen`]: none for a host outside a branch. It
+/// borrows that field of the state alone.
+fn unseen<K>(warm: &Option<Box<InBranch<K>>>) -> &[Option<Source>] {
+    warm.as_ref().map_or(&[][..], |warm| warm.unseen.as_slice())
+}
+
 /// What a host keeps from one entry to the next, also inside one turn. Its
 /// lists are used again, so a turn allocates nothing once they have grown.
 ///
@@ -134,8 +162,8 @@ pub(crate) struct State<K> {
     walking: bool,
     /// Whether the result may have changed since step 4 ran.
     changed: bool,
-    /// Whether a dictionary ever had a value or a key. Before that the result
-    /// is not valid.
+    /// Whether this host has seen a value or key in a qualifying split.
+    /// Before that the result is not valid.
     begun: bool,
     /// Which dictionaries were there at the last turn.
     there: [bool; MOST_SPLITS],
@@ -145,10 +173,8 @@ pub(crate) struct State<K> {
     /// Scratch shared by the members on repeated walks only.
     publications: Option<Box<Publications>>,
     members: Vec<Member>,
-    /// Only for hosts inside a branch. Slot buffers outlive the members.
-    member_hosts: Vec<MemberHosts<K>>,
-    /// CTRL-2. One row per member in a fixed branch, indexed by port.
-    unseen: Vec<Option<Source>>,
+    /// Only for hosts inside a branch.
+    in_branch: Option<Box<InBranch<K>>>,
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
@@ -175,8 +201,7 @@ registered! {
     [K: Key] State<K> {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            publications, members, member_hosts, unseen, slots, due,
-            look, ended, hints, wakes, wants, failed, unstopped,
+            publications, members, in_branch, slots, due, look, ended, hints, wakes, wants, failed, unstopped,
         }
     }
 }
@@ -195,8 +220,7 @@ impl<K: Key> State<K> {
             by_key: Vec::new(),
             publications: None,
             members: Vec::new(),
-            member_hosts: Vec::new(),
-            unseen: Vec::new(),
+            in_branch: None,
             slots: Vec::new(),
             due: Due::new(),
             look: Vec::new(),
@@ -233,8 +257,17 @@ impl<K: Key> State<K> {
     }
 
     /// ERR-8, CRUN-6. A lifecycle failure outranks a run fault. A panic leaves at once.
-    fn fail(&mut self, failure: Box<Failure>) -> Result<(), Box<Failure>> {
+    /// `failure` came out of a member before whose call `before` stops had failed.
+    fn fail(
+        &mut self,
+        failure: Box<Failure>,
+        given: &Given,
+        before: usize,
+    ) -> Result<(), Box<Failure>> {
         if failure.code == Failure::PANIC {
+            if failure.phase == Phase::Stop {
+                given.stop_leads(before);
+            }
             return Err(failure);
         }
         let prior = self.failed.as_ref().map(|first| first.phase);
@@ -246,7 +279,8 @@ impl<K: Key> State<K> {
 
     /// Save nested capacity only when the member's values can be dropped.
     fn clear_member(&mut self, slab: &mut Slab, slot: u32) {
-        if let Some(hosts) = self.member_hosts.get_mut(slot as usize)
+        if let Some(warm) = &mut self.in_branch
+            && let Some(hosts) = warm.hosts.get_mut(slot as usize)
             && let Some(saved) = &mut hosts.saved
         {
             saved.exchange(slab, slot);
@@ -310,8 +344,6 @@ pub(crate) trait Wanted: Send + Sync {
 }
 
 impl<K: Key, V: Stored> Wanted for Link<Dict<K, V>> {
-    /// It goes through the keys that changed or those that are wanted, whichever
-    /// are fewer.
     fn gather(
         &self,
         host: &Lower<'_>,
@@ -323,25 +355,38 @@ impl<K: Key, V: Stored> Wanted for Link<Dict<K, V>> {
     ) {
         let dict = host.input(*self, now).place();
         let keys = dict.map(|dict| dict.inside().slots());
-        let same = wants.there(nth, keys.is_some());
-        let (replaced, touched) = keys.map_or((false, &[][..]), |keys| seen.gather(keys, now));
-        let wants = &*wants;
-        let mut wake = |key: &K| wants.of(nth, key).for_each(|(slot, node)| wake(slot, node));
-        match keys {
-            // The old entries expire on replacement too (END-10).
-            _ if !same || replaced => wants.each_key(nth, wake),
-            None => {}
-            Some(keys) if touched.len() <= wants.keys(nth) => {
-                let news = touched.iter().filter(|at| keys.is_news(**at, now));
-                news.for_each(|at| wake(keys.look(*at).key));
-            }
-            Some(keys) => wants.each_key(nth, |key| {
-                // Also a key that has left has a slot, until the next cycle.
-                if keys.indexed(key).is_some_and(|at| keys.is_news(at, now)) {
-                    wake(key);
-                }
-            }),
+        gather_keys::<K, _>(keys, now, seen, wants, nth, wake);
+    }
+}
+
+/// The same, once the keys are found, if they are there. It goes through those
+/// that changed or those that are wanted, whichever are fewer.
+pub(crate) fn gather_keys<K: Wantable, S: Slots<K> + ?Sized>(
+    keys: Option<&S>,
+    now: Time,
+    seen: &mut Seen,
+    wants: &mut Wants,
+    nth: usize,
+    wake: &mut dyn FnMut(u32, u32),
+) {
+    let same = wants.there(nth, keys.is_some());
+    let (replaced, touched) = keys.map_or((false, &[][..]), |keys| seen.gather(keys, now));
+    let wants = &*wants;
+    let mut wake = |key: &K| wants.of(nth, key).for_each(|(slot, node)| wake(slot, node));
+    match keys {
+        // The old entries expire on replacement too (END-10).
+        _ if !same || replaced => wants.each_key(nth, wake),
+        None => {}
+        Some(keys) if touched.len() <= wants.keys(nth) => {
+            let news = touched.iter().filter(|at| keys.is_news(**at, now));
+            news.for_each(|at| wake(keys.look(*at).key));
         }
+        Some(keys) => wants.each_key(nth, |key| {
+            // Also a key that has left has a slot, until the next cycle.
+            if keys.indexed(key).is_some_and(|at| keys.is_news(at, now)) {
+                wake(key);
+            }
+        }),
     }
 }
 
@@ -358,6 +403,8 @@ pub(crate) struct ByKey {
 pub(crate) struct Template<K> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) join: Join,
+    /// Whether the keys are the positions of a list (MAP-6).
+    pub(crate) positional: bool,
     /// The graph of a member. Its ports are first the splits, then what the
     /// members read as a whole.
     pub(crate) plan: Arc<Plan>,
@@ -375,6 +422,8 @@ pub(crate) struct Template<K> {
     pub(crate) sources: Box<[Source]>,
     /// What is new at a member's result.
     pub(crate) result: Tell,
+    /// The offsets of that result's leaves, if it has parts (TYPE-5).
+    pub(crate) leaves: Box<[u32]>,
     /// Where a member's key lies, if a node reads it.
     pub(crate) key: Option<Off<Node<K, ()>>>,
 }
@@ -438,21 +487,34 @@ impl<K: Key> Template<K> {
         }
     }
 
-    /// Whether a key that so many dictionaries have gets a member.
-    fn wants(&self, sources: u8) -> bool {
+    /// Whether a key that so many dictionaries have gets a member. `first` says whether
+    /// the first of them does.
+    fn wants(&self, sources: u8, first: bool) -> bool {
         match self.join {
             Join::Inner => usize::from(sources) == self.splits.len(),
             Join::Outer => sources > 0,
+            Join::Left => first,
+        }
+    }
+
+    /// The same for the key of a slot.
+    fn wanted(&self, own: &State<K>, slot: u32) -> bool {
+        let first = own.slots.get(slot as usize * self.splits.len());
+        let sources = own.members[slot as usize].sources();
+        self.wants(sources, first.is_some_and(|at| is_slot(*at)))
+    }
+
+    /// What a path says of the member of `key`.
+    fn step(&self, key: &K) -> Step {
+        Step {
+            node: self.desc,
+            key: key.text().into(),
         }
     }
 
     /// Adds to a failure in a member that it was this host's, and the key.
     fn of_member(&self, mut failure: Failure, key: &K) -> Box<Failure> {
-        let step = Step {
-            node: self.desc,
-            key: key.text().into(),
-        };
-        failure.path.steps.insert(0, step);
+        failure.path.steps.insert(0, self.step(key));
         Box::new(failure)
     }
 
@@ -477,7 +539,10 @@ impl<K: Key> Template<K> {
     /// down, so its frame and subscription list fit in the warmed storage.
     /// Gather still determines membership and all input news from scratch.
     fn match_members(&self, turn: &mut Turn<'_, K>) {
-        let hosts = &mut turn.own.member_hosts;
+        let Some(warm) = &mut turn.own.in_branch else {
+            return;
+        };
+        let hosts = &mut warm.hosts;
         let found = &turn.found;
         for old in 0..hosts.len() {
             let Some(key) = hosts[old].held.take() else {
@@ -486,7 +551,8 @@ impl<K: Key> Template<K> {
             let sources = (0..self.splits.len())
                 .filter_map(|split| found[split]?.keys().member(&key))
                 .count();
-            if self.wants(sources as u8) {
+            let first = found[0].is_some_and(|dict| dict.keys().member(&key).is_some());
+            if self.wants(sources as u8, first) {
                 let slot = turn.keys.reserve(key) as usize;
                 debug_assert!(slot <= old);
                 hosts.swap(old, slot);
@@ -507,7 +573,8 @@ impl<K: Key> Template<K> {
                 .get_or_insert_with(Box::default)
                 .clear();
         }
-        if turn.own.turn == NEVER && !turn.own.member_hosts.is_empty() {
+        let warm = turn.own.in_branch.as_ref();
+        if turn.own.turn == NEVER && warm.is_some_and(|warm| !warm.hosts.is_empty()) {
             self.match_members(turn);
         }
         for split in 0..self.splits.len() {
@@ -522,7 +589,12 @@ impl<K: Key> Template<K> {
 
     /// What one split dictionary touched.
     fn gather_split(&self, turn: &mut Turn<'_, K>, split: usize) {
-        if !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
+        // MAP-5. Without the first there is no set of keys to join to.
+        let counts = self.join != Join::Left || split == 0;
+        if counts
+            && !turn.own.begun
+            && turn.found[split].is_some_and(|dict| dict.has_value_or_keys())
+        {
             turn.own.begun = true;
             turn.own.changed = true;
         }
@@ -594,8 +666,11 @@ impl<K: Key> Template<K> {
             look_at(&mut own.look, member, slot);
         }
         if member.live() {
-            if valid && !self.sources.is_empty() {
-                own.unseen[slot as usize * self.sources.len() + split] = None;
+            if valid
+                && !self.sources.is_empty()
+                && let Some(warm) = &mut own.in_branch
+            {
+                warm.unseen[slot as usize * self.sources.len() + split] = None;
             }
             if turn.walk != 0
                 && let Some(all) = &mut own.publications
@@ -641,7 +716,8 @@ impl<K: Key> Template<K> {
             let splits = self.splits.len();
             own.members.resize(members, Member::default());
             if !self.sources.is_empty() {
-                own.unseen.resize(members * self.sources.len(), None);
+                let warm = own.in_branch.get_or_insert_with(Box::default);
+                warm.unseen.resize(members * self.sources.len(), None);
             }
             own.slots.resize(members * splits, ABSENT);
             own.due.grow(members);
@@ -655,8 +731,13 @@ impl<K: Key> Template<K> {
             let (news, valid) = tell(&turn.host, turn.now, parent);
             // TIME-3, END-4. A passive value can return and leave before
             // the next read. Remember it without waking the readers.
-            if turn.walk != 0 && news == News::Value && valid && !self.sources.is_empty() {
-                for row in turn.own.unseen.chunks_exact_mut(self.sources.len()) {
+            if turn.walk != 0
+                && news == News::Value
+                && valid
+                && !self.sources.is_empty()
+                && let Some(warm) = &mut turn.own.in_branch
+            {
+                for row in warm.unseen.chunks_exact_mut(self.sources.len()) {
                     row[port] = None;
                 }
             }
@@ -734,26 +815,29 @@ impl<K: Key> Template<K> {
     fn replace(&self, turn: &mut Turn<'_, K>) -> Result<(), Box<Failure>> {
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
+            let wanted = self.wanted(turn.own, slot);
             let member = &mut turn.own.members[slot as usize];
             member.flags &= !Member::LOOKED_AT;
-            if member.live() && !self.wants(member.sources()) {
+            if member.live() && !wanted {
                 turn.own.changed = true;
                 // Only removals need to keep values until the next turn.
                 turn.own.ended.push(slot);
+                let failed_stops = turn.given.failed_stops();
                 let stopped = self.stop_member(turn, slot);
                 turn.keys.leave(slot);
-                stopped.or_else(|failure| turn.own.fail(failure))?;
+                stopped.or_else(|failure| turn.own.fail(failure, turn.given, failed_stops))?;
             }
         }
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
             let member = &turn.own.members[slot as usize];
-            if !member.live() && self.wants(member.sources()) {
+            if !member.live() && self.wanted(turn.own, slot) {
                 turn.own.changed = true;
+                let failed_stops = turn.given.failed_stops();
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
                     Ok(slot) => turn.keys.join(slot),
-                    Err(failure) => turn.own.fail(failure)?,
+                    Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
                 }
             } else if !member.live() && member.sources() == 0 {
                 // Its member stopped, or it waited here for the other dictionary.
@@ -808,20 +892,22 @@ impl<K: Key> Template<K> {
         made.map_err(|failure| self.of_member(*failure, key))?;
 
         let own = &mut *turn.own;
-        // A two-way inner join can leave gaps in the slab. Subscriptions
+        // An inner or a left join can leave gaps in the slab. Subscriptions
         // and nested hosts may also be present for only some members.
-        let sparse = self.join == Join::Inner && self.splits.len() > 1;
+        let sparse = self.join != Join::Outer && self.splits.len() > 1;
         let match_slots = !self.nested.is_empty()
             || (!self.sources.is_empty() && (sparse || !self.by_key.is_empty()));
-        if match_slots && own.member_hosts.len() <= slot as usize {
-            own.member_hosts
-                .resize_with(slot as usize + 1, MemberHosts::default);
-        }
-        if !self.nested.is_empty() {
-            own.member_hosts[slot as usize]
-                .saved
-                .get_or_insert_with(|| Saved::new(&self.nested))
-                .exchange(turn.slab, slot);
+        if match_slots {
+            let hosts = &mut own.in_branch.get_or_insert_with(Box::default).hosts;
+            if hosts.len() <= slot as usize {
+                hosts.resize_with(slot as usize + 1, MemberHosts::default);
+            }
+            if !self.nested.is_empty() {
+                hosts[slot as usize]
+                    .saved
+                    .get_or_insert_with(|| Saved::new(&self.nested))
+                    .exchange(turn.slab, slot);
+            }
         }
         let (frame, others) = turn.slab.one(slot);
         // CTRL-2. This member held nothing before its start. Seed the
@@ -855,13 +941,12 @@ impl<K: Key> Template<K> {
         }
         // CTRL-2. Reserve for all returning members while the time index
         // is still empty, before the first start inserts a deadline.
-        // For sparse joins member_hosts ends at the highest started slot,
+        // For sparse joins these hosts end at the highest started slot,
         // excluding any trailing keys still waiting for a match.
         if !self.sources.is_empty() {
-            let frames = if match_slots {
-                own.member_hosts.len()
-            } else {
-                own.members.len()
+            let frames = match &own.in_branch {
+                Some(warm) if match_slots => warm.hosts.len(),
+                _ => own.members.len(),
             };
             own.hints.reserve_for_flip(plan.nodes(), frames);
         }
@@ -871,7 +956,9 @@ impl<K: Key> Template<K> {
         crate::trial::starts(number);
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
+        let failed_stops = turn.given.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            turn.given.stops_inside(failed_stops, || self.step(key));
             own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -883,8 +970,10 @@ impl<K: Key> Template<K> {
         // Overwrite the entire row, even for a reused member slot.
         for (port, tell) in self.ports.iter().enumerate() {
             let (news, valid) = tell(&frame.read(), now, None);
-            if let Some(&source) = self.sources.get(port) {
-                own.unseen[slot as usize * self.sources.len() + port] = (!valid).then_some(source);
+            if let Some(&source) = self.sources.get(port)
+                && let Some(warm) = &mut own.in_branch
+            {
+                warm.unseen[slot as usize * self.sources.len() + port] = (!valid).then_some(source);
             }
             wake(plan, &mut frame, port, news);
         }
@@ -906,7 +995,7 @@ impl<K: Key> Template<K> {
             host: turn.host,
             parent: (!self.sources.is_empty()).then(|| Parent {
                 report: None,
-                unseen: slots_of(&own.unseen, slot, self.sources.len()),
+                unseen: slots_of(unseen(&own.in_branch), slot, self.sources.len()),
             }),
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
@@ -918,6 +1007,7 @@ impl<K: Key> Template<K> {
             others: None,
         };
         let mut frame = frame.inside(&up);
+        let failed_stops = turn.given.failed_stops();
         let ended = graph::end(
             &self.plan,
             &mut frame,
@@ -926,7 +1016,9 @@ impl<K: Key> Template<K> {
             u32::MAX,
             turn.given,
         );
-        ended.map_err(|failure| self.of_member(failure, turn.keys.key(slot)))
+        let key = turn.keys.key(slot);
+        turn.given.stops_inside(failed_stops, || self.step(key));
+        ended.map_err(|failure| self.of_member(failure, key))
     }
 
     /// Step 3, for one member. `None` where none is due.
@@ -951,7 +1043,7 @@ impl<K: Key> Template<K> {
             host: turn.host,
             parent: parent.map(|report| Parent {
                 report: Some(report),
-                unseen: slots_of(&own.unseen, slot, self.sources.len()),
+                unseen: slots_of(unseen(&own.in_branch), slot, self.sources.len()),
             }),
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
@@ -971,6 +1063,7 @@ impl<K: Key> Template<K> {
         if parent.is_some() {
             cx.publications = own.publications.as_deref_mut();
         }
+        let failed_stops = turn.given.failed_stops();
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             waiting.push(slot);
@@ -979,9 +1072,16 @@ impl<K: Key> Template<K> {
         let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
         if news != News::None && turn.keys.held(slot) {
             turn.keys.note(slot, news, valid);
+            // CTRL-13. A stamp of this cycle does not say which walk gave it.
+            if let Some(report) = cx.report() {
+                let edited = self.leaves.iter().map(|leaf| report.part(*leaf));
+                turn.keys.note_parts(slot, edited);
+            }
             own.changed = true;
         }
-        Some(walked.map_err(|failure| self.of_member(*failure, turn.keys.key(slot))))
+        let key = turn.keys.key(slot);
+        turn.given.stops_inside(failed_stops, || self.step(key));
+        Some(walked.map_err(|failure| self.of_member(*failure, key)))
     }
 
     /// Starts the members that a test asks for in the middle of step 3. No
@@ -1017,7 +1117,11 @@ impl<K: Key> Template<K> {
         // MESH-5. Drain the pass before putting any waiter back. A map
         // with no waiting member allocates nothing.
         let mut waiting = Vec::new();
-        while let Some(walked) = self.walk_next(turn, parent, &mut waiting) {
+        loop {
+            let failed_stops = turn.given.failed_stops();
+            let Some(walked) = self.walk_next(turn, parent, &mut waiting) else {
+                break;
+            };
             match walked {
                 Ok(Walked::Done) => {}
                 Ok(Walked::Waits) => {
@@ -1034,7 +1138,7 @@ impl<K: Key> Template<K> {
                         break;
                     }
                 }
-                Err(failure) => turn.own.fail(failure)?,
+                Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
             }
         }
         if !waiting.is_empty() {
@@ -1094,6 +1198,7 @@ impl<K: Key> Template<K> {
         // Skip only a table already gathered at this revision outside
         // a branch (a flip can change the binding, CTRL-2).
         let in_branch = !self.sources.is_empty();
+        let mut lookup_failed = false;
         for split in 0..self.splits.len() {
             let Some(keys) = turn.from(split) else {
                 continue;
@@ -1108,8 +1213,14 @@ impl<K: Key> Template<K> {
                     // CRUN-6. Native hashing or equality can panic. Still stop
                     // every member, without reading a possibly reassigned slot.
                     let current = caught(|| keys.member(key)).unwrap_or_else(|said| {
-                        if first.is_ok() {
-                            first = Err(Box::new(Failure::panicked(said, self.desc, Phase::Stop)));
+                        // ERR-17.6. It names no member, so one stands for the lookups
+                        // of all. A second one would hide the `stop` of a member.
+                        if !std::mem::replace(&mut lookup_failed, true) {
+                            let failure = Failure::panicked(said, self.desc, Phase::Stop);
+                            turn.given.stop_failed(&failure);
+                            if first.is_ok() {
+                                first = Err(Box::new(failure));
+                            }
                         }
                         None
                     });
@@ -1200,7 +1311,8 @@ impl<K: Key, V: Stored> Host<K, V> {
         let (keys, slab) = out.members();
         for slot in 0..own.members.len() as u32 {
             if slab.holds(slot) {
-                if let Some(hosts) = own.member_hosts.get_mut(slot as usize)
+                if let Some(warm) = &mut own.in_branch
+                    && let Some(hosts) = warm.hosts.get_mut(slot as usize)
                     && keys.held(slot)
                 {
                     hosts.held = Some(keys.key(slot).clone());
@@ -1220,7 +1332,9 @@ impl<K: Key, V: Stored> Host<K, V> {
         }
         swap(out, empty);
         own.members.clear();
-        own.unseen.clear();
+        if let Some(warm) = &mut own.in_branch {
+            warm.unseen.clear();
+        }
         own.slots.clear();
         own.look.clear();
         own.by_key.clear();
@@ -1231,8 +1345,7 @@ impl<K: Key, V: Stored> Host<K, V> {
             own.hints.drop_first();
         }
         swap(&mut own.members, &mut saved.members);
-        swap(&mut own.member_hosts, &mut saved.member_hosts);
-        swap(&mut own.unseen, &mut saved.unseen);
+        swap(&mut own.in_branch, &mut saved.in_branch);
         swap(&mut own.slots, &mut saved.slots);
         swap(&mut own.by_key, &mut saved.by_key);
         swap(&mut own.look, &mut saved.look);
@@ -1292,7 +1405,12 @@ impl<K: Key, V: Stored> Host<K, V> {
             own.wakes = Wakes::new();
         }
         let settles = std::mem::take(&mut own.changed) && own.begun;
-        let news = if settles { out.settle() } else { News::None };
+        let mut news = if settles { out.settle() } else { News::None };
+        // TYPE-16. A change of size alone ticks a list that has a value.
+        if self.template.positional && news == News::Keys && out.valid() {
+            out.publish();
+            news = News::Value;
+        }
         let (keys, _) = out.inside().members();
         if settles {
             keys.publish();

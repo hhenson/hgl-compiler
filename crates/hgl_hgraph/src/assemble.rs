@@ -27,8 +27,8 @@ use crate::emit::{
 };
 use crate::{
     Application, Entries, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit,
-    application_path, entry_path, header_name, header_path, path_stem, provider_check_path,
-    provider_stem, runtime, test_stem, types_header_name, types_header_path,
+    application_path, entry_path, header_name, path_stem, provider_check_path, provider_stem,
+    runtime, test_stem, types_header_name,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -166,6 +166,7 @@ pub(crate) fn check_entry_boxes(
 /// reported where the program reaches them.
 pub(crate) fn output(
     program: &Program,
+    suffix: &str,
     written: &[Written],
     natives: Natives,
     entries: Entries<'_>,
@@ -492,16 +493,19 @@ pub(crate) fn output(
             runtime::HEADER
         );
         if !typed.is_empty() {
-            header.push_str(&format!("#include \"{}\"\n", types_header_name(path)));
-            let types = types_header_path(path);
+            header.push_str(&format!(
+                "#include \"{}\"\n",
+                types_header_name(path, suffix)
+            ));
+            let types = format!("modules/{}", types_header_name(path, suffix));
             let native = provider_of.get(&index).map(|&own| &providers[own]);
             files.push(File {
-                text: restored(types_header(program, index, &typed, native), &types),
+                text: restored(types_header(program, index, &typed, native, suffix), &types),
                 path: types,
             });
         }
         named.remove(&index);
-        append_type_includes(&mut header, program, &named);
+        append_type_includes(&mut header, program, suffix, &named);
         let namespace = module_namespace(path);
         // TYPE-9: declare each surviving schema once before its first use.
         let aliases: BTreeMap<_, _> = consumers()
@@ -520,7 +524,7 @@ pub(crate) fn output(
             namespace.trim_start_matches("::"),
             &functions,
         ));
-        let module_header = header_path(path);
+        let module_header = format!("modules/{}", header_name(path, suffix));
         files.push(File {
             text: restored(header, &module_header),
             path: module_header.clone(),
@@ -593,11 +597,11 @@ pub(crate) fn output(
                     test_leaf_roots.into_iter().collect(),
                     &mut test_providers,
                 );
-                let name = format!("{}.h", path_stem("test-leaves-", path));
+                let name = format!("{}{suffix}.h", path_stem("test-leaves-", path));
                 let header_path = format!("modules/{name}");
                 let mut header = format!("{GENERATED_HEADER}\n#pragma once\n\n");
                 test_named.remove(&index);
-                append_type_includes(&mut header, program, &test_named);
+                append_type_includes(&mut header, program, suffix, &test_named);
                 append_applied_leaves(&mut header, &test_namespace(path), &test_leaves);
                 files.push(File {
                     text: restored(header, &header_path),
@@ -678,6 +682,7 @@ pub(crate) fn output(
                 .extend(calls);
             let prefix = if tests_only { "test-mod-" } else { "mod-" };
             let mut stem = path_stem(prefix, path);
+            stem.push_str(suffix);
             // A dot never occurs in a module stem. Keep the old name
             // even for a single file with a part name (UNIT-1).
             if declared.files.len() > 1
@@ -687,13 +692,13 @@ pub(crate) fn output(
             }
             let render = |chunk: &UnitPieces<'_>| {
                 unit_text(
-                    program,
+                    (program, suffix),
                     index,
                     chunk,
                     &headers,
                     included
                         .iter()
-                        .map(|&module| header_name(&program.modules[module].path))
+                        .map(|&module| header_name(&program.modules[module].path, suffix))
                         .chain(test_header.iter().filter(|_| tests_only).cloned()),
                     &own,
                     &mut test_lines[index],
@@ -712,8 +717,8 @@ pub(crate) fn output(
                     test_only: tests_only,
                     source: file.path.clone(),
                     header: module_header.clone(),
-                    includes_core: core
-                        .is_some_and(|core| core == index || included.contains(&core)),
+                    includes_core: suffix.is_empty()
+                        && core.is_some_and(|core| core == index || included.contains(&core)),
                 });
                 files.push(file);
             }
@@ -1130,11 +1135,16 @@ fn applied_leaves<'a>(
 }
 
 /// Include the type definitions needed by a header.
-fn append_type_includes(header: &mut String, program: &Program, named: &BTreeSet<usize>) {
+fn append_type_includes(
+    header: &mut String,
+    program: &Program,
+    suffix: &str,
+    named: &BTreeSet<usize>,
+) {
     for &module in named {
         header.push_str(&format!(
             "#include \"{}\"\n",
-            types_header_name(&program.modules[module].path)
+            types_header_name(&program.modules[module].path, suffix)
         ));
     }
 }
@@ -1270,7 +1280,7 @@ fn provider_check(native: &Native) -> File {
 /// Write definitions and keep statement offsets relative to the object
 /// that now holds the test (TST-15).
 fn unit_text(
-    program: &Program,
+    (program, suffix): (&Program, &str),
     index: usize,
     content: &UnitPieces<'_>,
     headers: &[&Piece],
@@ -1279,7 +1289,14 @@ fn unit_text(
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
     let path = &program.modules[index].path;
-    let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    let mut unit = format!(
+        "{GENERATED_HEADER}\n#include \"{}\"\n",
+        header_name(path, suffix)
+    );
+    // TST-2, TST-3: the test bodies use the host's assertions and statement markers.
+    if !content.tests.is_empty() {
+        unit.push_str(&format!("#include <{}>\n", runtime::TEST_HEADER));
+    }
     // ERR-8: the SDK exposes fixed children only in its full wiring API.
     if content
         .pieces()
@@ -1287,6 +1304,10 @@ fn unit_text(
         .any(|piece| piece.capture)
     {
         unit.push_str("#include <hgraph/types/subgraph_wiring.h>\n");
+    } else if content.pieces().any(|piece| piece.stop_readers) {
+        // MAP-7: only the call site knows the private key and book schemas.
+        // The capture header above already includes this resolver.
+        unit.push_str("#include <hgraph/types/graph_wiring.h>\n");
     }
     if content
         .pieces()
@@ -1350,6 +1371,22 @@ fn unit_text(
         restore_after(&mut unit, &piece.text);
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
+    // TIME-9a.1: beside the code that makes each struct, so an executable that
+    // can make one has it, whichever module wires it.
+    let constants: BTreeSet<&str> = content
+        .pieces()
+        .flat_map(|piece| piece.constants.schemas())
+        .collect();
+    if !constants.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for (slot, schema) in constants.iter().enumerate() {
+            unit.push_str(&format!(
+                "[[maybe_unused]] const bool struct_constant_{slot}_ = ::{}::register_constant<{schema}>();\n",
+                runtime::NAMESPACE
+            ));
+        }
+        unit.push_str("}  // namespace\n");
+    }
     unit
 }
 
@@ -1367,6 +1404,7 @@ fn types_header(
     index: usize,
     typed: &[&Piece],
     native: Option<&Native>,
+    suffix: &str,
 ) -> String {
     let path = &program.modules[index].path;
     let namespace = module_namespace(path);
@@ -1383,7 +1421,7 @@ fn types_header(
     for &module in &named {
         text.push_str(&format!(
             "#include \"{}\"\n",
-            types_header_name(&program.modules[module].path)
+            types_header_name(&program.modules[module].path, suffix)
         ));
     }
     let traits: Vec<&str> = typed

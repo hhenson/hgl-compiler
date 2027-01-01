@@ -1,0 +1,58 @@
+target hgraph
+test demo.map_lists::grows_and_shrinks
+eval 7
+cell 0 delta<list<i64>>(updated: {0: 2}, size_modified: 1), holding [2]
+cell 1 delta<list<i64>>(updated: {0: 2, 1: 4, 2: 6}, size_modified: 3), holding [2, 4, 6]
+cell 2 delta<list<i64>>(updated: {1: 10}), holding [2, 10, 6]
+cell 3 delta<list<i64>>(updated: {0: 8, 1: 10}, removed: {2,}, size_modified: 2), holding [8, 10]
+cell 4 delta<list<i64>>(removed: {0, 1}, size_modified: 0), holding []
+cell 5 delta<list<i64>>(updated: {0: 14}, size_modified: 1), holding [14]
+ended
+eval 15
+cell 0 delta<list<i64>>(updated: {0: 2, 1: 4}, size_modified: 2), holding [2, 4]
+cell 1 delta<list<i64>>(updated: {2: 10}, size_modified: 3), holding [2, 4, 10]
+cell 2 delta<list<i64>>(removed: {1, 2}, size_modified: 1), holding [2]
+ended
+passed
+test demo.map_lists::state_by_position
+eval 29
+cell 0 delta<list<i64>>(updated: {0: 101, 1: 102}, size_modified: 2), holding [101, 102]
+cell 1 delta<list<i64>>(updated: {0: 203, 1: 204}), holding [203, 204]
+cell 2 delta<list<i64>>(updated: {0: 305}, removed: {1,}, size_modified: 1), holding [305]
+cell 3 delta<list<i64>>(updated: {0: 406, 1: 107}, size_modified: 2), holding [406, 107]
+ended
+passed
+test demo.map_lists::positions_and_shared
+eval 36
+cell 0 delta<list<i64>>(updated: {0: 10, 1: 120, 2: 230}, size_modified: 3), holding [10, 120, 230]
+cell 1 delta<list<i64>>(updated: {0: 10, 1: 220, 2: 430}), holding [10, 220, 430]
+cell 2 delta<list<i64>>(updated: {0: 10, 1: 220}, removed: {2,}, size_modified: 2), holding [10, 220]
+ended
+passed
+test demo.map_lists::joins
+eval 51
+cell 0 delta<list<i64>>(updated: {0: 11, 1: 22}, size_modified: 2), holding [11, 22]
+ended
+eval 52
+cell 0 delta<list<i64>>(updated: {0: 11, 1: 22, 2: 30}, size_modified: 3), holding [11, 22, 30]
+ended
+eval 53
+cell 0 delta<list<i64>>(updated: {0: 11, 1: 2}, size_modified: 2), holding [11, 2]
+ended
+passed
+test demo.map_lists::a_position_fails
+eval 61
+cell 0 delta<list<i64>>(updated: {0: 6}, size_modified: 1), holding [6]
+broke numeric.division_by_zero
+passed
+test demo.map_lists::a_fixed_list
+eval 70
+cell 0 delta<list<i64, 2>>(updated: {0: 2, 1: 4}), holding [2, 4]
+cell 1 delta<list<i64, 2>>(updated: {1: 10}), holding [2, 10]
+ended
+eval 71
+cell 0 delta<list<i64, 2>>(updated: {0: 10, 1: 120}), holding [10, 120]
+ended
+eval 73
+broke numeric.division_by_zero
+passed

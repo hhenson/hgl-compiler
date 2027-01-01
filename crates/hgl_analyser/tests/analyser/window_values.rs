@@ -103,12 +103,49 @@ fn a_windows_value_is_a_list_wherever_it_is_read() {
         "fn generic<T, const N: i64>(held: rolling_window<T, N, 1>) -> list<T> {\n",
         "    when all_valid(held) { return held }\n",
         "}\n",
-        "fn not_a_window(held: rolling_window<i64, 3, 2>) -> rolling_window<i64, 3, 2> {\n",
+        "fn not_a_window(held: rolling_window<i64, 3, 2>) -> rolling_window<i64, 4, 2> {\n",
         "    inject out\n",
         "    when all_valid(held) { out = held }\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), ["m.hgl:24:34 type/type.mismatch EXPR-5"]);
+}
+
+/// TIME-7, TYPE-11: a window, or a child that is one, is passed on to a place of
+/// its own type. Its admission is that of any other input. A copy holds a list, and
+/// a `ref` input has no value to pass on (FN-16).
+#[test]
+fn a_window_is_passed_on_to_its_own_type() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<i64, 3> }\n",
+        "fn returned(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when { return w } }\n",
+        "fn assigned(w: rolling_window<i64, 3s>) -> rolling_window<i64, 3s> { inject out\n    when { out = w } }\n",
+        "fn named(w: rolling_window<i64?, 3>) -> rolling_window<i64?, 3> { when { let same = w\n    return same } }\n",
+        "fn child(r: Recent) -> rolling_window<i64, 3> { when valid(r.prices) { return r.prices } }\n",
+        "fn entry(d: dict<str, rolling_window<i64, 3>>, k: str) -> rolling_window<i64, 3> { when { return d[k] } }\n",
+        "fn held(d: list<rolling_window<i64, 3>>) -> rolling_window<i64, 3> { when valid(d[0]) { let w = d[0]\n    return w } }\n",
+        "fn placed(w: rolling_window<i64, 3>) -> Recent { inject out\n    when { out.prices = w } }\n",
+        "fn generic<T>(w: rolling_window<T, 3>) -> rolling_window<T, 3> { when { return w } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = module(concat!(
+        "fn copied(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when { var v = w\n    return v } }\n",
+        "fn itself(x: i64) -> rolling_window<i64, 3> { inject out\n    when valid(out) { return out } }\n",
+        "fn unguarded(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when valid([]) { return w } }\n",
+        "fn referred(ref w: dict<str, rolling_window<i64, 3>>) -> rolling_window<i64, 3> { when { return w[\"a\"] } }\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &*found.code).collect();
+    assert_eq!(
+        codes,
+        [
+            "type/type.mismatch",
+            "type/type.mismatch",
+            "phase/payload.unguarded",
+            "phase/ref.read",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TIME-1, TYPE-9, TYPE-11: in a hook a loop's item is a value, an
@@ -387,6 +424,87 @@ fn a_generic_hook_local_publishes_no_window() {
     );
 }
 
+/// GEN-7, TIME-7, TYPE-11, TYPE-12: an instance checks a local that holds a
+/// `list<T>` as one that holds a T. A list handed on without a value local
+/// reads nothing (#2992).
+#[test]
+fn a_generic_hook_local_of_a_list_publishes_no_window() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { tag: i64
+    w: rolling_window<i64, 3> }
+fn hold<T>(xs: list<T>) -> list<T> { when { var v = xs
+    return v } }
+fn pass<T>(xs: list<T>) -> list<T> { when { return xs } }
+fn alias<T>(xs: list<T>) -> list<T> { when { let v = xs
+    return v } }
+fn a(d: list<rolling_window<i64, 3>>) -> list<rolling_window<i64, 3>> => hold(d) #! type/type.mismatch EXPR-5
+fn b(d: list<Recent>) -> list<Recent> => hold(d) #! type/type.not_ordinary TYPE-12
+fn c(d: list<i64>) -> list<i64> => hold(d)
+fn e(d: list<rolling_window<i64, 3>>) -> list<rolling_window<i64, 3>> => pass(d)
+fn f(d: list<Recent>) -> list<Recent> => pass(d)
+fn g(d: list<Recent>) -> list<Recent> => alias(d)
+"#,
+    )]);
+}
+
+/// TYPE-12, TYPE-14: a `?` in a local's annotation follows an ordinary value
+/// type, in a graph and a test as in a hook and a source. Each annotation is
+/// reported once (#4503).
+#[test]
+fn a_nullable_local_is_of_an_ordinary_type() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct RecentPrices { prices: rolling_window<i64, 2> }
+struct Order { q: i64 }
+struct Box<T> { value: T }
+struct Saved { change: delta<RecentPrices> }
+fn graph() -> i64 {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-14
+    let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+    let b: Box<atomic<Order>>? = null #! type/type.not_ordinary TYPE-14
+    let saved: Saved? = null
+    let plain: Box<Order>? = null
+    return 1
+}
+fn hook(d: i64) -> i64 {
+    when {
+        let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
+        let b: Box<atomic<Order>>? = null #! type/type.not_ordinary TYPE-14
+        let change: delta<list<RecentPrices>?>? = null #! type/type.not_ordinary TYPE-14
+        let saved: Saved? = null
+        return d
+    }
+}
+fn initialized(d: i64) -> i64 {
+    state level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
+        1
+    } else { 0 }
+    when { return d }
+}
+fn source_initialized() -> i64 {
+    cache level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
+        1
+    } else { 0 }
+    for x in [1] { yield 1us: x }
+}
+fn sourced() -> i64 {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
+    yield 1s: 1
+}
+test in_a_test {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
+    assert true
+}
+"#,
+    )]);
+}
+
 /// TYPE-12, TIME-5, TIME-6: a `state` and a `cache` stand outside the hooks
 /// and hold values too, in a node and in a source (#2528).
 #[test]
@@ -565,7 +683,7 @@ fn selected_and_inherited_reads_are_checked_at_their_use() {
         "fn chosen(r: Recent) -> i64 => count_one(r)\n",
         "fn inherited(r: Live) -> i64 => count_one(r)\n",
         "fn nested(r: Outer<Recent>) -> i64 => count_one(r.inner)\n",
-        "fn opened<T>(x: T) -> i64 { when all_valid(x) { return count_one(x) } }\n",
+        "fn opened<T>(x: T) -> i64 requires T in struct { when all_valid(x) { return count_one(x) } }\n",
         "fn instance(r: Recent) -> i64 => opened(r)\n",
     ));
     assert_eq!(
@@ -744,4 +862,208 @@ fn published_dictionary_entries_can_construct_and_forward_window_structs() {
         "fn fields(book: dict<str, Held>) -> i64 { when { for k, held in book { return held.last }\n    return 0 } }\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// TYPE-12, GEN-7 (#4614): a `state`, a `cache`, and a local of `start`, of a
+/// source and of a value function wait for the instance as one of a `when`
+/// does. An `i64`, and a window given for T, which holds its list, pass.
+#[test]
+fn each_generic_value_local_is_checked_in_its_instance() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+struct Box<T> { value: T }
+fn stated<T>(x: T) -> i64 {
+    state kept: list<T> = []
+    when { return 1 }
+}
+fn boxed<T>(x: T) -> i64 {
+    state kept: Box<T>? = null
+    when { return 1 }
+}
+fn cached<T>(x: T) -> i64 {
+    cache kept: list<T> = []
+    when { return 1 }
+}
+fn started<T>(x: T) -> i64 {
+    start { let kept: list<T> = [] }
+    when { return 1 }
+}
+fn sourced<T>() -> i64 {
+    let kept: list<T> = []
+    yield 1us: 1
+}
+const fn valued<T>() -> i64 {
+    let kept: list<T> = []
+    return 1
+}
+fn a(r: Recent) -> i64 => stated(r) #! type/type.not_ordinary TYPE-12
+fn b(r: Recent) -> i64 => boxed(r) #! type/type.not_ordinary TYPE-12
+fn c(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
+fn d(r: Recent) -> i64 => started(r) #! type/type.not_ordinary TYPE-12
+fn e() -> i64 => sourced<Recent>() #! type/type.not_ordinary TYPE-12
+fn f() -> i64 => valued<Recent>() #! type/type.not_ordinary TYPE-12
+fn g(r: i64) -> i64 => stated(r)
+fn h(r: rolling_window<i64, 3>) -> i64 => stated(r)
+fn i() -> i64 => sourced<i64>()
+"#,
+    )]);
+}
+
+/// TYPE-12, FN-1, SOURCE-1 (#4614): a struct with a window is no value where
+/// its abstract parent is, in a value function, `start` and a source as in a
+/// `when`. A graph still wires one, and a hook and a source publish one.
+#[test]
+fn a_widened_construction_with_a_window_is_no_value() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+struct Plain : Base { size: i64 }
+const fn local() -> i64 {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn assigned(a: Base) -> i64 {
+    var b = a
+    b = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn placed(a: Base) -> i64 {
+    var b: list<Base> = [a]
+    b[0] = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    b += [Rows(n: 7, rows: [])] #! type/type.not_ordinary TYPE-12
+    return len(b)
+}
+const fn given() -> Base => Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+const fn joined(a: Base, c: bool) -> i64 {
+    let b: Base = if c { a } else { Rows(n: 7, rows: []) } #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn nothing() -> i64 {
+    let b: Rows? = null #! type/type.not_ordinary TYPE-12
+    return 1
+}
+const fn plain() -> Base {
+    var b: Base = Plain(n: 7, size: 1)
+    b = Plain(n: 8, size: 2)
+    return b
+}
+fn started(x: i64) -> i64 {
+    state kept: Base? = null
+    state all: list<Base> = []
+    start {
+        kept = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+        all += [Rows(n: 7, rows: [])] #! type/type.not_ordinary TYPE-12
+    }
+    when { return x }
+}
+fn sourced() -> i64 {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    yield 1us: 1
+}
+fn source_assigned() -> i64 {
+    state kept: Base? = null
+    {
+        kept = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+        yield 1us: 1
+    }
+}
+fn wired() -> i64 {
+    let b: Base = Rows(n: 7, rows: [])
+    return b.n
+}
+fn published(x: i64) -> Rows { when { return Rows(n: x, rows: []) } }
+fn yielded() -> Rows { yield 1us: Rows(n: 7, rows: []) }
+"#,
+    )]);
+}
+
+/// TYPE-12, TST-3, GEN-7 (#4773): a test and a nested initializer need
+/// whole values. A graph can still alias the same connection.
+/// UNIT-12: keep the local b distinct from the module functions.
+#[test]
+fn test_and_initializer_locals_require_ordinary_values() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+struct Plain : Base { size: i64 }
+struct Recent { w: rolling_window<i64, 3> }
+test hidden {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    assert b.n == 7
+}
+test ordinary {
+    let b: Base = Plain(n: 7, size: 1)
+    assert b.n == 7
+}
+fn alias(r: Rows) -> i64 {
+    let b: Base = r
+    return b.n
+}
+fn stated<T>(x: T) -> i64 {
+    state s: i64 = if 1 < 2 {
+        let q: list<T> = []
+        1
+    } else { 0 }
+    when { return s }
+}
+fn cached<T>(x: T) -> i64 {
+    cache s: i64 = if 1 < 2 {
+        let q: list<T> = []
+        1
+    } else { 0 }
+    when { return s }
+}
+fn a(r: Recent) -> i64 => stated(r) #! type/type.not_ordinary TYPE-12
+fn read_cached(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
+fn c(x: i64) -> i64 => stated(x)
+fn d(x: i64) -> i64 => cached(x)
+"#,
+    )]);
+}
+
+/// TYPE-12, TYPE-14, TST-3, TST-17, RUN-6: configuration locals take
+/// values. Only the target call is composition. Report each local once.
+#[test]
+fn run_configuration_locals_are_checked_once() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+fn pass(value: i64) -> i64 => value
+test configured {
+    assert eval{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+test target {
+    assert eval pass(value: [{
+        let v: Recent? = null #! type/type.not_ordinary TYPE-14
+        7
+    }]) == [7]
+}
+integration_test injected {
+    inject run_config{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}
+    assert run{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+integration_test mixed {
+    inject run_config{length: { #! phase/test.statement_phase TST-3
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}, clock
+}
+"#,
+    )]);
 }

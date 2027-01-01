@@ -14,10 +14,11 @@ use super::Typer;
 use super::candidates::{Given, GivenOperands, bound};
 
 use super::fit::{not_null, open, whole};
+use super::unification::incomplete;
 use crate::declared::substitute_within;
 use crate::hir::{Expr, ExprKind, Node};
 
-use crate::program::OperatorRef;
+use crate::program::{OperatorRef, Role};
 use crate::types::{Detail, NamedKind, Type};
 
 /// A brace literal's reading with nothing expected of it, for a candidate
@@ -83,13 +84,15 @@ impl Typer<'_> {
             lifted: None,
             callback: None,
         };
-        for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
+        for candidate_info @ (module, index, candidate) in self.value_candidates(operator) {
             let Some(places) = bound(candidate, public, given.iter(), None) else {
                 continue;
             };
             let Some(needed) = places[target].parameter() else {
                 continue;
             };
+            let declaration = &self.env.program.modules[module].declarations[index];
+            let value_candidate = declaration.kind.role() == Some(Role::Value);
             // GEN-2b: infer from known arguments in declaration order.
             let mut evidence: Vec<_> = given
                 .iter()
@@ -97,16 +100,18 @@ impl Typer<'_> {
                 .enumerate()
                 .filter_map(|(at, (argument, place))| match place {
                     Place::Parameter(slot) if at != target && settled(argument) => {
-                        Some((*slot, argument))
+                        let held = self.held_candidate_input(argument, value_candidate);
+                        Some((*slot, argument, held))
                     }
                     _ => None,
                 })
                 .collect();
-            evidence.sort_by_key(|(slot, _)| *slot);
+            evidence.sort_by_key(|(slot, ..)| *slot);
             let mut found = vec![None; candidate.generics.len()];
-            for (slot, argument) in &evidence {
+            for (slot, argument, held) in &evidence {
                 let pattern = &candidate.parameters[*slot].ty;
-                super::unification::infer(pattern, argument.ty(), &candidate.generics, &mut found);
+                let actual = held.as_ref().unwrap_or(argument.ty());
+                super::unification::infer(pattern, actual, &candidate.generics, &mut found);
             }
             let bindings: Vec<_> = candidate
                 .generics
@@ -116,12 +121,18 @@ impl Typer<'_> {
                 .collect();
             let in_place =
                 |slot: usize| substitute_within(&candidate.parameters[slot].ty, &bindings);
-            if evidence.iter().any(|(slot, argument)| {
-                !argument.by_place && !self.admits(&in_place(*slot), argument.ty())
+            if evidence.iter().any(|(slot, argument, held)| {
+                let actual = held.as_ref().unwrap_or(argument.ty());
+                !argument.by_place && !self.admits(&in_place(*slot), actual)
             }) {
                 continue;
             }
             let ty = in_place(needed);
+            // EXPR-9, TYPE-5: reject incompatible brackets before a concrete
+            // place can compete or a generic one can spend a read (EXPR-5).
+            if !super::candidates::form_admits(given[target].node.as_ref()?, &ty) {
+                continue;
+            }
             let missing: Vec<_> = candidate
                 .generics
                 .iter()
@@ -315,9 +326,23 @@ fn field_literal(node: Written<'_>) -> bool {
             .any(|key| key.retain().field_name().is_some())
 }
 
-/// TYPE-5, EXPR-9: follow the expected type to the actual field literal.
+/// What an expected type says of the field literals of a written value.
+enum FieldSchema<'a, 't> {
+    /// The value is a field literal, and this struct is its type.
+    Struct(&'t Type),
+    /// The parts of the value that have a type of their own.
+    Parts {
+        parts: Vec<(Written<'a>, &'t Type)>,
+        /// No part is without one.
+        complete: bool,
+    },
+    /// The type gives the value nothing.
+    Nothing,
+}
+
+/// TYPE-5, EXPR-9: follow the expected type one step to the field literals.
 /// A set of structs gives no schema to the keys of a dictionary.
-pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
+fn field_schema<'a, 't>(node: Written<'a>, ty: &'t Type) -> FieldSchema<'a, 't> {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     match (node.aggregate(), ty) {
@@ -327,42 +352,73 @@ pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
                 kind: NamedKind::Struct,
                 ..
             },
-        ) => field_literal(node),
-        (Some(Aggregate::Product), Type::Tuple(types)) => node
-            .entries()
-            .zip(types)
-            .any(|(entry, ty)| supplies_field_schema(entry, ty)),
+        ) if field_literal(node) => FieldSchema::Struct(ty),
+        (Some(Aggregate::Product), Type::Tuple(types)) => FieldSchema::Parts {
+            parts: node.entries().zip(types).collect(),
+            complete: node.entries().count() == types.len(),
+        },
         (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
-            node.entries().filter(|entry| entry.pair()).any(|pair| {
-                pair.entries()
-                    .zip([key.as_ref(), value.as_ref()])
-                    .any(|(part, ty)| supplies_field_schema(part, ty))
-            })
+            let sides: [&'t Type; 2] = [key.as_ref(), value.as_ref()];
+            let pairs = node.entries().filter(|entry| entry.pair());
+            FieldSchema::Parts {
+                parts: pairs.flat_map(|pair| pair.entries().zip(sides)).collect(),
+                complete: node.entries().all(|entry| entry.pair()),
+            }
         }
         (Some(Aggregate::Sequence), Type::List { element, .. })
         | (Some(Aggregate::Sequence | Aggregate::Braces), Type::Set(element))
             if !node.keyed() =>
         {
-            node.entries()
-                .any(|entry| supplies_field_schema(entry, element))
+            FieldSchema::Parts {
+                parts: node.entries().map(|entry| (entry, &**element)).collect(),
+                complete: true,
+            }
         }
         (None, _) => {
-            let mut found = false;
-            contextual_parts(node, ty, |part, expected| {
-                found |= supplies_field_schema(part, expected);
-            });
-            found
+            let mut parts = Vec::new();
+            contextual_parts(node, ty, |part, expected| parts.push((part, expected)));
+            let complete = !parts.is_empty();
+            FieldSchema::Parts { parts, complete }
         }
-        _ => false,
+        _ => FieldSchema::Nothing,
+    }
+}
+
+/// TYPE-5: whether `ty` gives some `{field: value}` in `node` its struct.
+pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
+    match field_schema(node, ty) {
+        FieldSchema::Struct(_) => true,
+        FieldSchema::Parts { parts, .. } => parts
+            .into_iter()
+            .any(|(part, ty)| supplies_field_schema(part, ty)),
+        FieldSchema::Nothing => false,
+    }
+}
+
+/// TYPE-5, GEN-2: whether `ty` gives every `{field: value}` in `node` its
+/// struct, with no type or value of it open. What stands beside them can be.
+pub(super) fn settles_field_schemas(node: Written<'_>, ty: &Type) -> bool {
+    if !contains_field_literal(node) {
+        return true;
+    }
+    match field_schema(node, ty) {
+        FieldSchema::Struct(ty) => !incomplete(ty),
+        FieldSchema::Parts { parts, complete } => {
+            complete
+                && parts
+                    .into_iter()
+                    .all(|(part, ty)| settles_field_schemas(part, ty))
+        }
+        FieldSchema::Nothing => false,
     }
 }
 
 /// ERR-2, CTRL-10, EXPR-17: pass the expected type to a tag's payload,
 /// a branch or block tail, or the element produced by a comprehension.
-pub(super) fn contextual_parts<'a>(
+pub(super) fn contextual_parts<'a, 't>(
     node: Written<'a>,
-    ty: &Type,
-    mut visit: impl FnMut(Written<'a>, &Type),
+    ty: &'t Type,
+    mut visit: impl FnMut(Written<'a>, &'t Type),
 ) {
     if let Type::Result { value, error } = ty
         && let Some((success, payload)) = node.tagged_payload()

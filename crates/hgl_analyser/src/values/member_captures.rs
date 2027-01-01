@@ -12,6 +12,8 @@
 //! for: the instance takes each capture as an input of its own (FN-17). So a
 //! member is a capture as soon as the body is typed, and a connection of the
 //! adaptor's body as any `let` is. A read in the body itself stays as it is.
+//! While the body is being typed the member is not a capture yet, and
+//! `lifting::captured_category` counts the read itself.
 
 use crate::LocalKind;
 use crate::hir::{
@@ -55,6 +57,7 @@ pub(super) fn bind_captured(body: &mut Body, record: &dyn Fn(&mut Body, bool)) {
             kind: LocalKind::Let,
             ty: value.ty.clone(),
             category: value.category,
+            holds: None,
         });
         bound.push((read, local));
         declared.push(Stmt::Declare {

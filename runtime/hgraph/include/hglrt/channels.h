@@ -84,8 +84,8 @@ struct Names {
     str adaptor{};
     /// The channel with its generic arguments, `ticks<i64>`.
     str channel{};
-    /// The path it is bound at.
-    str path{};
+    /// SVC-3: only the default instance has no path.
+    std::optional<str> path{};
     std::source_location bind{}; // ERR-17.5
 };
 
@@ -114,7 +114,7 @@ struct Setting {
 /// A channel instance that a native adaptor serves, whatever its types: its
 /// life, its status and its reset. The run's calls are made on the run's
 /// thread, and the setters from any. `mutex_` guards every member but
-/// `delivered_` and `beside_`, which only the run's thread reads. That thread
+/// `delivered_`, which only the run's thread reads. That thread
 /// alone changes `resets_`, and so reads it without the lock. No call of the
 /// adaptor's is made with it held.
 class Instance {
@@ -140,10 +140,6 @@ class Instance {
     /// Makes the adaptor and starts it, in the run's start phase (CSVC-9,
     /// CSVC-18). A failure closes the instance and is thrown again, naming it.
     void start(datetime now);
-
-    /// A cycle begins: fixes the arrivals the cycle may take and the setting it
-    /// delivers. The first delivers `not_connected` (CSVC-22).
-    void begin_cycle();
 
     /// Stops the adaptor where a terminal `failed` asks for it (CSVC-42). It is
     /// called once the cycle has begun for every instance of the run, so that
@@ -177,10 +173,6 @@ class Instance {
 
     /// The call is live from `now`, or no longer (CSVC-19).
     void live(bool is_live, datetime now);
-
-    /// Gives the node that sends beside the call's child, which is evaluated
-    /// in each cycle in which the call becomes live.
-    void sends_beside(services::detail::Wake node) { beside_ = node; }
 
     /// Whether the call sends its argument at `now`: it is live, and the
     /// argument ticked or the call's child starts in this cycle (CSVC-20).
@@ -256,6 +248,11 @@ class Instance {
     bool open_ = false;
 
   private:
+    friend class Adaptors;
+    /// With every instance locked, fix arrivals and deliver one setting
+    /// (initially not_connected, CSVC-22).
+    void begin_cycle(const Lock&);
+
     /// Where a terminal `failed` stands: none, waiting for its cycle, or
     /// delivered, after which a reset starts the adaptor.
     enum class Terminal { none, waiting, delivered };
@@ -273,8 +270,6 @@ class Instance {
     std::optional<Setting> delivered_;
     std::optional<std::thread::id> caller_;
     std::optional<datetime> live_since_;
-    /// Read by the run's thread alone.
-    services::detail::Wake beside_{};
     std::size_t resets_ = 0;
     Terminal terminal_ = Terminal::none;
     bool started_ = false;
@@ -586,6 +581,9 @@ struct always_ticks<S>
           return (always_ticks<typename hglrt::detail::field_of<I, S>::schema>::value || ...);
       }(std::make_index_sequence<hglrt::detail::field_count<S>>{})> {};
 
+template <class S>
+struct always_ticks<null_or<S>> : always_ticks<S> {};
+
 /// Whether a T published whole over `held`, a T too, leaves nothing to publish
 /// in the form `Schema` (TIME-7, CSVC-33): a scalar and an atomic always
 /// tick, a set with the same members does not, and a list, a dictionary or a
@@ -643,6 +641,14 @@ struct unchanged<S> {
     template <std::size_t I, class V>
     static bool part(const V& held, const V& value) {
         return unchanged<typename hglrt::detail::field_of<I, S>::schema>::by(held, value);
+    }
+};
+/// A null always ticks, and so does what follows one (TYPE-15).
+template <class S>
+struct unchanged<null_or<S>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return held.has_value() && value.has_value() && unchanged<S>::by(*held, *value);
     }
 };
 
@@ -891,29 +897,6 @@ struct Give {
     }
 };
 
-/// `Give` for a call in a child whose argument is made outside it: it stands
-/// beside the child, so that the child's rank does not bind the argument's
-/// (SVC-25). It is ranked after the child, whose call wakes it as it becomes
-/// live, at whatever depth it stands.
-template <class Schema, class C>
-struct GiveBeside {
-    static constexpr auto name = "hgl.channel.give";
-
-    using Site = hgraph::Scalar<"site", services::detail::Shared<services::detail::Chosen>>;
-
-    static void start(hgraph::Scalar<"channel", Handle<C>> channel, Site site, hgraph::NodeView node) {
-        if (site.value().book->call) {
-            channel.value().channel->sends_beside(services::detail::Wake{node});
-        }
-    }
-    static void eval(hgraph::In<"value", Schema, hgraph::InputValidity::Unchecked> value,
-                     hgraph::Scalar<"channel", Handle<C>> channel, Site site, hgraph::DateTime now) {
-        if (site.value().book->call) {
-            Give<Schema, C>::send(*channel.value().channel, value, now);
-        }
-    }
-};
-
 /// A channel's status (SVC-17): each setting is a tick, one equal to the
 /// status before it included (CSVC-13). It has the run's first cycle run
 /// (CSVC-22).
@@ -1016,17 +999,6 @@ template <class Schema, class P, class Sent, class Result>
 void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P, Sent, Result>& channel) {
     using Bound = Channel<P, Sent, Result>;
     hgraph::wire<Give<Schema, Bound>>(wiring, value, Handle<Bound>{&channel});
-}
-
-/// Wires what the call of `channel` in a child sends, beside that child.
-/// Gives the node, which the caller ranks after the child. It sends where `site`
-/// is the call.
-template <class Schema, class C>
-const hgraph::WiringInstance*
-give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, C& channel,
-            services::detail::Shared<services::detail::Chosen> site = services::detail::the_one_site()) {
-    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}, site)
-        .peered_node();
 }
 
 /// Wires the status of `instance`, on the run's root graph: every instance has

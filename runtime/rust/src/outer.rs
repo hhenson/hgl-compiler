@@ -11,7 +11,7 @@ use crate::memory::{Link, Lower, Others, Stamped, Stored};
 use crate::publications::Report;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::slots::Slots;
-use crate::views::{In, NEVER, News, Time};
+use crate::views::{Edited, In, NEVER, News, Time};
 
 /// In a host's list of slots: the dictionary has not the key.
 pub(crate) const ABSENT: u32 = u32::MAX;
@@ -86,10 +86,15 @@ pub(crate) trait Divided: Send + Sync {
     fn held(&self, at: u32) -> bool;
     /// The `Stamped<_>` in a slot that does, if it has one.
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)>;
+    /// CTRL-13. The leaves of that entry which a later walk of this cycle edited.
+    fn edited(&self, _: u32) -> Edited<'_> {
+        None
+    }
 }
 
-/// The most dictionaries that a host splits.
-pub(crate) const MOST_SPLITS: usize = 2;
+/// The most dictionaries that a host splits, the one of explicit keys among them. The
+/// bits of [`Up::valid`] and of a host's `Member` have room for these.
+pub(crate) const MOST_SPLITS: usize = 4;
 
 /// Those of one host. It is `None` where one was an entry itself and has left,
 /// and past their count.
@@ -99,8 +104,8 @@ pub(crate) type Splits<'c> = [Option<&'c dyn Divided>; MOST_SPLITS];
 /// `K`. It is one pointer, so that a turn copies nothing.
 pub(crate) trait Split<K>: Divided {
     fn keys(&self) -> &dyn Slots<K>;
-    /// Whether it ever had a value or a key.
-    fn begun(&self) -> bool;
+    /// Whether the dictionary now holds a value or a key.
+    fn has_value_or_keys(&self) -> bool;
 }
 
 impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
@@ -108,8 +113,10 @@ impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
         self.inside().slots()
     }
 
-    fn begun(&self) -> bool {
-        self.stamp() != NEVER || self.inside().keys_at() != NEVER
+    fn has_value_or_keys(&self) -> bool {
+        // CTRL-2, END-4. A loss before entry stays out of sight on every gather.
+        // MAP-10. A key can be held even when the dictionary is invalid.
+        self.stamp() > NEVER || self.inside().has_keys()
     }
 }
 
@@ -146,6 +153,18 @@ impl<'c> Lower<'c> {
             frame = up.host;
         }
         report.output(link)
+    }
+
+    /// CTRL-13. Which leaves of the entry that `link` names were edited on a later walk of
+    /// this cycle. `None` also where the link is of no entry.
+    pub(crate) fn edited<T: Stored>(&self, link: Link<T>) -> Edited<'c> {
+        let split = usize::from(link.split()?);
+        let mut up = self.up?;
+        for _ in 1..link.levels() {
+            up = up.host.up?;
+        }
+        let slot = Some(up.slots[split]).filter(|slot| is_slot(*slot))?;
+        up.splits[split]?.edited(slot)
     }
 
     /// The view of an input outside the reader's graph.

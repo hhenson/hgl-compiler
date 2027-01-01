@@ -1,5 +1,7 @@
 //! UNIT-1, UNIT-14: compare the hgraph target's C++ across input orders.
 
+use std::path::PathBuf;
+
 use super::{Diagnostics, fs, parse_files, render, walk};
 use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
 
@@ -33,7 +35,7 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
 }
 
 /// UNIT-1: change the actual FileIds, keeping source names and text.
-fn check_order(paths: &[std::path::PathBuf]) {
+fn check_order(paths: &[PathBuf]) {
     let sources: Vec<_> = paths
         .iter()
         .map(|path| fs::read_to_string(path).unwrap())
@@ -54,20 +56,68 @@ fn check_order(paths: &[std::path::PathBuf]) {
     }
 }
 
+fn sdk_fixtures() -> PathBuf {
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_cli/tests/hgraph/fixtures")
+}
+
 /// UNIT-1: the SDK harness builds a whole folder as one program. Keep
 /// all its module parts, imports and operator candidates together.
-#[test]
-fn sdk_output_is_independent_of_file_order() {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_cli/tests/hgraph/fixtures");
-    let mut paths = walk(&root);
+fn check_sdk_folder(folder: &str) {
+    let mut paths: Vec<_> = fs::read_dir(sdk_fixtures().join(folder))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
     paths.sort();
     assert!(!paths.is_empty());
-    // Sorting puts files in the same directory next to one another.
-    for program in paths.chunk_by(|a, b| a.parent() == b.parent()) {
+    check_order(&paths);
+}
+
+/// One test for each folder of the SDK harness, so that they run on all the
+/// threads (#4677).
+mod sdk_output_is_independent_of_file_order {
+    macro_rules! folder_test {
         // parse_files supplies bundled core, which this program replaces.
-        if !program.iter().any(|file| file.ends_with("core.hgl")) {
-            check_order(program);
-        }
+        (full_operators, $folder:literal) => {};
+        ($name:ident, $folder:literal) => {
+            #[test]
+            fn $name() {
+                super::check_sdk_folder($folder);
+            }
+        };
+    }
+
+    sdk_folders!(folder_test);
+
+    /// The fixture beside the folders.
+    #[test]
+    fn alone() {
+        super::check_sdk_folder("");
+    }
+}
+
+/// A new folder needs a line in `hgl_cli/tests/hgraph/fixture_folders.rs`.
+#[test]
+fn every_sdk_folder_has_a_file_order_test() {
+    let root = sdk_fixtures();
+    let folders: std::collections::BTreeSet<_> = walk(&root)
+        .iter()
+        .map(|path| path.strip_prefix(&root).unwrap().parent().unwrap())
+        .map(|folder| folder.to_str().unwrap().to_owned())
+        .collect();
+    let mut listed = vec![""];
+    macro_rules! list {
+        ($name:ident, $folder:literal) => {
+            listed.push($folder);
+        };
+    }
+    sdk_folders!(list);
+    listed.sort_unstable();
+    assert!(listed.iter().eq(&folders), "{listed:?}\n{folders:?}");
+    // The only folder without a test is the one that replaces core.
+    for folder in folders {
+        let core = root.join(&folder).join("core.hgl").exists();
+        assert_eq!(core, folder == "full/operators", "{folder}");
     }
 }
 

@@ -112,6 +112,45 @@ fn boxing_checks_the_whole_type_before_its_parts() {
     }
 }
 
+/// OPS-14, TYPE-8: each singleton tuple contributes one recorded member
+/// comparison on the path to the abstract leaf.
+#[test]
+fn boxing_deeply_nested_tuples_of_abstract_values() {
+    let nested = (0..20).fold("Quote".to_owned(), |ty, _| format!("tuple<{ty}>"));
+    module(&format!(
+        "module m
+abstract struct Quote {{ price: i64 }}
+struct Bid : Quote {{}}
+const fn wrap(x: {nested}) -> any => x
+"
+    ));
+}
+
+/// OPS-14, TYPE-8: a core abstract comparison must leave the declared
+/// comparison in another position of the tuple visible.
+#[test]
+fn boxing_checks_declared_siblings_of_abstract_members() {
+    for ty in ["tuple<Ordered, Quote>", "tuple<Quote, Ordered>"] {
+        let source = format!(
+            "module m
+abstract struct Quote {{ price: i64 }}
+struct Bid : Quote {{}}
+struct Ordered {{ rank: i64 }}
+impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equivalent
+const fn wrap(x: {ty}) -> any => x
+"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `{ty}`");
+        assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].contains(&expected),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// TYPE-3, TYPE-6, TYPE-8, OPS-2: field and leaf candidates both
 /// matter, and a different application of the parent stays available.
 #[test]
@@ -131,13 +170,19 @@ impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equ
 const fn wrap(x: Base<Grade>) -> any => x
 const fn plain(x: Base<i64>) -> any => x
 const fn other(x: Other) -> any => x
+const fn nested(x: list<Other>) -> any => x
 "#,
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(emitted.reported.len(), 2, "{:?}", emitted.reported);
-    for part in ["Grade", "Ordered"] {
-        let expected = format!("with declared equality for `{part}`");
+    // TYPE-8, OPS-14: core compares the list, but Ordered overrides the leaf.
+    assert_eq!(emitted.reported.len(), 3, "{:?}", emitted.reported);
+    for (ty, part) in [
+        ("Base<Grade>", "Grade"),
+        ("Other", "Ordered"),
+        ("list<Other>", "Ordered"),
+    ] {
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `{part}`");
         assert!(
             emitted
                 .reported
@@ -1081,6 +1126,8 @@ fn boxed_delta_construction_and_abstract_fields() {
                 "const fn publish_null() -> delta<any?> => delta<any?>(value: null)\n",
                 "const fn publish_opt(p: any?) -> delta<any?> => delta<any?>(value: p)\n",
                 "const fn empty_quotes(xs: list<Quote>) -> set<any> => {xs,}\n",
+                // OPS-14, TYPE-8: a tuple also selects core for its abstract member.
+                "const fn tagged(x: tuple<i64, Quote>) -> any => x\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,

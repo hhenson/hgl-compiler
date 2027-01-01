@@ -80,14 +80,13 @@ macro_rules! given {
 // TYPE-2. Calendar values contain only an integer. Like the other scalars,
 // they can move between frames without retaining a reference to either.
 given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
-impl<T: 'static + Send + Sync + ?Sized> crate::mesh::Moving for Box<T> {}
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
     std::sync::Arc<dyn crate::refs::AnyKey>);
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}
 // SAFETY: the elements lie behind a pointer and are dropped by the collection.
-unsafe impl<T: 'static + Send + Sync> Part for Vec<T> {}
+unsafe impl<T: 'static + Send + Sync> Stored for Vec<T> {}
 // SAFETY: as for `Vec`. A downstream crate could implement `Stored` for
 // `Box` of its own type, so a separate `Part` impl would overlap.
 unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
@@ -95,7 +94,9 @@ unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
 // Its hasher is stateless.
 unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumber<K, V> {}
 // SAFETY: one `Part` or none.
-unsafe impl<T: Part> Part for Option<T> {}
+unsafe impl<T: Part> Stored for Option<T> {
+    const OPTIONAL: bool = true;
+}
 // SAFETY: both fields are `Part`.
 unsafe impl<A: Part, B: Part> Part for (A, B) {}
 // SAFETY: all elements are `Part`.

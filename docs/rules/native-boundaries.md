@@ -20,6 +20,7 @@ analyser: partial
 
 - Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
 - Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Parameter and result types keep the same generic type and value positions through renaming, including list sizes (GEN-8).
 - Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either order, and finite memberships in any type order (GEN-3, GEN-8).
 - Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
 - Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters carries the known type to both (GEN-3, #4477).
@@ -105,9 +106,9 @@ analyser: done
 
 lowering: partial
 
-- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
+- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core. Rows for providers that land first are marked `ahead`, as for `log_message` (#2359) and `_set_insert` (#4950).
 - Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
-- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
+- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`), whatever provides it, and a form of core's `map` or `reduce` with none (`COLLECTION_CALL`, #370).
 
 hgraph: partial
 

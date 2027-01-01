@@ -12,27 +12,26 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The directory of each carried crate in a generated workspace's `runtime`
-/// (`src/runtime.rs` says the rest of it), and here.
-const CARRIED: [(&str, &str); 3] = [
-    ("engine", "runtime/rust"),
-    ("test_host", "runtime/rust/test_host"),
-    ("value_rules", "crates/hgl_value_rules"),
+/// Each carried directory of Rust sources, in a generated workspace
+/// (`src/runtime.rs` says the rest of it) and here, from the repository's root.
+/// `hgl_build_tool` reads these paths too: `recipe.toml` has to name them (#4899).
+const CARRIED: [(&str, &str); 4] = [
+    ("runtime/engine/src", "runtime/rust/src"),
+    // The engine's unit tests share these helpers with its integration tests.
+    ("runtime/engine/tests/common", "runtime/rust/tests/common"),
+    ("runtime/test_host/src", "runtime/rust/test_host/src"),
+    ("runtime/value_rules/src", "crates/hgl_value_rules/src"),
 ];
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by Cargo"));
     let root = manifest.join("../..");
     let mut files = Vec::new();
-    for (name, directory) in CARRIED {
-        let sources = root.join(directory).join("src");
+    for (to, directory) in CARRIED {
+        let sources = root.join(directory);
         println!("cargo::rerun-if-changed={}", sources.display());
-        collect(&sources, &format!("runtime/{name}/src"), ".rs", &mut files);
+        collect(&sources, to, ".rs", &mut files);
     }
-    // The engine's unit tests share these helpers with its integration tests.
-    let helpers = root.join("runtime/rust/tests/common");
-    println!("cargo::rerun-if-changed={}", helpers.display());
-    collect(&helpers, "runtime/engine/tests/common", ".rs", &mut files);
 
     // The value-rule tests share these tables with hgraph's C++ tests. Keep
     // their paths for `include_str!` and watch the directory for new tables.

@@ -149,7 +149,7 @@ fn generic_instance_key(
                     .iter()
                     .map(|(key, ty)| (key, by_value(ty)))
                     .collect::<Vec<_>>();
-                (inputs.fixed, prefix)
+                (inputs.fixed, prefix, inputs.numbered_by_place)
             });
             (
                 pack.parameter,
@@ -368,7 +368,7 @@ pub fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(
 /// complete canonical arguments. Until the analyser compares types
 /// structurally (hgl-compiler#1041) a whole type is its canonical text
 /// ([`canonical`]). A type that is not whole, one that names a generic
-/// parameter, a function type or an unknown type, is its written-out
+/// parameter or an unknown type, is its written-out
 /// structure with each constant held by its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKey {
@@ -376,6 +376,11 @@ pub enum TypeKey {
     Whole(String),
     /// The structure of a type that is not whole.
     Open(String),
+    /// FN-17: a pack's entry that is a function given whole: the canonical
+    /// text of its type, and which function it is.
+    Function(String, Box<FunctionKey>),
+    /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -393,11 +398,40 @@ impl TypeKey {
         TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
     }
 
+    /// The key of an entry that a call gives a pack parameter (FN-8). A type
+    /// alone does not say which function an entry of function type is.
+    fn of_entry(program: &Program, entry: &PackInput) -> TypeKey {
+        match (TypeKey::of(program, &entry.ty), &entry.function) {
+            (TypeKey::Whole(text), Some(function)) => {
+                TypeKey::Function(text, Box::new(FunctionKey::of(program, function)))
+            }
+            (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
+                TypeKey::Open(text)
+            }
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
+            (key, _) => key,
+        }
+    }
+
     /// The canonical text of a whole type.
     pub fn whole(&self) -> Option<&str> {
         match self {
-            TypeKey::Whole(text) => Some(text),
+            TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+            TypeKey::Ordinary(key, _) => key.whole(),
+        }
+    }
+
+    /// Whether a target can write what it stands for.
+    fn is_whole(&self) -> bool {
+        match self {
+            TypeKey::Whole(_) => true,
+            TypeKey::Open(_) => false,
+            TypeKey::Function(_, function) => function.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -595,6 +629,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
@@ -669,13 +716,16 @@ pub struct PackArg {
     pub keys: Vec<PackKey>,
     /// Each entry's type, in binding order.
     pub types: Vec<TypeKey>,
-    /// A reflected pack's fixed inputs: how many, and each one's key and type.
+    /// A reflected pack's fixed inputs: how many, each one's key and type,
+    /// and how the positions among the keys count.
     pub reflected: Option<Reflected>,
 }
 
 /// A reflected pack's fixed inputs: how many, and each one's key, where
-/// it has one, and type (GEN-17).
-pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>);
+/// it has one, and type (GEN-17). The last part says how positions count
+/// ([`ReflectedInputs::numbered_by_place`](crate::hir::ReflectedInputs)):
+/// a function given on with the same keys can have others there (GEN-17a).
+pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>, bool);
 
 impl PackArg {
     fn of(program: &Program, pack: &TypePackArgument) -> PackArg {
@@ -694,6 +744,7 @@ impl PackArg {
                         .iter()
                         .map(|(key, ty)| (key.clone(), TypeKey::in_pack(program, ty)))
                         .collect(),
+                    inputs.numbered_by_place,
                 )
             }),
         }
@@ -1065,14 +1116,23 @@ fn anonymous_key(
                     .flat_map(|inputs| &inputs.prefix)
                     .map(|(key, ty)| Some((key, payload(ty)?)))
                     .collect::<Option<Vec<_>>>()?;
-                Some((pack.parameter, &pack.keys, types, prefix))
+                let by_place = (pack.reflected.as_ref()).map(|inputs| inputs.numbered_by_place);
+                Some((pack.parameter, &pack.keys, types, prefix, by_place))
             })
             .collect::<Option<Vec<_>>>()?;
         let pack_inputs = function
             .specialization
             .pack_inputs
             .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .map(|entry| {
+                Some((
+                    entry.parameter,
+                    &entry.key,
+                    canonical(program, &entry.ty)?,
+                    entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         // The same source lambda may close over different static
         // functions when its enclosing function is specialized.
@@ -1332,7 +1392,7 @@ impl Request<'_> {
                     (
                         entry.parameter,
                         entry.key.clone(),
-                        TypeKey::of(program, &entry.ty),
+                        TypeKey::of_entry(program, entry),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1366,11 +1426,9 @@ impl Request<'_> {
                         .any(|(given, key)| *given == slot && key.is_whole())
                 })
         });
-        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
-            entries
-                .iter()
-                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
-        });
+        let entries_whole = pack_entries
+            .as_ref()
+            .is_none_or(|entries| entries.iter().all(|(_, _, entry)| entry.is_whole()));
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
             && functions_given
@@ -1536,6 +1594,19 @@ impl InstanceSet {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Takes back what was entered for `key`, the last one entered.
+    pub(crate) fn forget(&mut self, declaration: (usize, usize), key: &InstanceKey) {
+        if let Some(Some(id)) = self.by_key.remove(key) {
+            self.instances.truncate(id.0);
+            if let Some(made) = self.by_declaration.get_mut(&declaration) {
+                made.pop();
+                if made.is_empty() {
+                    self.by_declaration.remove(&declaration);
+                }
+            }
+        }
+    }
+
     /// Whether analysis made `id`. One made later was made by the
     /// monomorphisation pass for a target (`monomorphise`).
     pub fn analysed(&self, id: InstanceId) -> bool {
@@ -1580,10 +1651,11 @@ impl Program {
         key: InstanceKey,
         made: Option<(CheckedInstance, Faults)>,
     ) -> Option<InstanceId> {
-        let mut set = self.instance_set.borrow_mut();
-        if let Some(found) = set.by_key.get(&key) {
-            return *found;
+        if let Some(found) = self.asked_instance(&key) {
+            return found;
         }
+        self.note_instance(declaration, &key);
+        let mut set = self.instance_set.borrow_mut();
         let id = made.map(|(checked, faults)| {
             let id = InstanceId(set.instances.len());
             set.instances.push(Arc::new(Instance {
@@ -1612,7 +1684,11 @@ impl Program {
     /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
     pub fn close_instances(&self) {
         let mut set = self.instance_set.borrow_mut();
-        set.analysed = Some(set.instances.len());
+        let made = set.instances.len();
+        let before = set.analysed.replace(made);
+        self.note_undo(|| {
+            move |program: &Program| program.instance_set.borrow_mut().analysed = before
+        });
     }
 
     /// The inputs that decide an instance: pack entries count only for a
@@ -1752,6 +1828,7 @@ impl CheckedInstance {
 #[cfg(test)]
 mod tests {
     use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
+    use crate::hir::{PackKey, ReflectedInputs, TypePackArgument};
     use crate::types::{Argument, Constant, ConstantValue, Type};
 
     fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
@@ -1776,6 +1853,25 @@ mod tests {
             assert_eq!(answer.text().unwrap().len(), leaf + depth * step);
             assert!(answer.is_whole());
         }
+    }
+
+    // GEN-17a (#5283): `scale, 0` of a function's own pack and of an input
+    // with no name are given on with different keys, so they are two instances.
+    #[test]
+    fn instance_keys_tell_how_a_reflected_position_counts() {
+        let key = |numbered_by_place: bool| {
+            let real = || Type::Scalar(crate::Scalar::F64);
+            let mut pack = TypePackArgument::positional(0, vec![real()]);
+            pack.reflected = Some(ReflectedInputs {
+                fixed: 1,
+                prefix: vec![(Some(PackKey::Name("scale".to_string())), real())],
+                numbered_by_place,
+                forwarded: None,
+            });
+            bounded_instance_key((0, 2), &[], &[pack], &[]).unwrap()
+        };
+        assert_eq!(key(true), key(true));
+        assert_ne!(key(true), key(false));
     }
 
     // GEN-16: sibling answers and a candidate's own answers are distinct.

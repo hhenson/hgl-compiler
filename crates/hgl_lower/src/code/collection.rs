@@ -1,18 +1,20 @@
-//! Sets and dictionaries in a node's hooks: one written out (EXPR-9), a change of
-//! one (TYPE-16), what an input published (END-3), a write of one entry of `out`
-//! (TIME-7) and an `invalidate` of `out` or of an entry of it (END-11).
+//! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
+//! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
+//! part of `out` (TIME-7) and an `invalidate` of `out`, of any type, or of a part of it
+//! (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
 //! target that reads no typed expression.
 
-use super::{Change, Effect, Place, StatementKind, Step, Value, Values};
+use super::{Change, Effect, Part, Place, StatementKind, Step, Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
 use crate::nodes::is_out;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
-/// What a typed value of a set, a dictionary or a change of one is.
+/// What a typed value of a set, a dictionary or a change of one is, and an `invalidate` of
+/// an `out` that is one of these or a scalar.
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two
@@ -31,10 +33,10 @@ pub enum Collection {
     Invalidate(Option<Box<Value>>),
 }
 
-/// A property of the change of a set or a dictionary (TYPE-16c).
+/// A property of a change (TYPE-16c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changes {
-    /// `added` of a set, or `updated` of a dictionary.
+    /// `added` of a set, or `updated` of a dictionary, a list or a tuple.
     Given,
     /// `removed`.
     Removed,
@@ -87,7 +89,8 @@ impl Values<'_> {
                 },
                 _,
             ) => match inputs.as_slice() {
-                [out] if is_out(self.locals, *out) && keyed(&self.locals[*out].ty) => {
+                // What has fixed parts is a `Part` instead (`invalidation`).
+                [out] if is_out(self.locals, *out) && !self.output_parts(*out) => {
                     Collection::Invalidate(None)
                 }
                 _ => return None,
@@ -104,6 +107,20 @@ impl Values<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// TIME-7, END-11. A fixed composite output, including the whole.
+    fn output_parts(&self, root: LocalId) -> bool {
+        is_out(self.locals, root)
+            && matches!(
+                self.locals[root].ty,
+                Type::Tuple(_)
+                    | Type::Named {
+                        kind: hgl_analyser::NamedKind::Struct,
+                        ..
+                    }
+                    | Type::List { size: Some(_), .. }
+            )
     }
 
     /// Whether `local` is `out`, and a dictionary.
@@ -130,12 +147,21 @@ impl Values<'_> {
         }
     }
 
-    /// TIME-7: `out[key] = value`, whose key is evaluated before the value (EXPR-2).
-    pub(super) fn entry_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
-        let (root, key) = self.out_entry(place)?;
+    /// TIME-7: a part of a fixed output, `out[key] = value` and `out[key].field = value`, whose key and indexes
+    /// are evaluated before the value (EXPR-2).
+    pub(super) fn part_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
+        let (root, steps) = self.place(place)?;
+        let parts = match steps.as_slice() {
+            [Step::Key(_), parts @ ..] if self.keyed_out(root) => parts,
+            parts if self.output_parts(root) => parts,
+            _ => return None,
+        };
+        if parts.iter().any(|step| matches!(step, Step::Key(_))) {
+            return None;
+        }
         let to = Place {
             root: Some(root),
-            path: vec![Step::Key(Box::new(self.apart(key)))],
+            path: steps,
         };
         let change = Change::Whole(self.apart(value));
         Some(StatementKind::Publish { to, change })
@@ -145,6 +171,33 @@ impl Values<'_> {
     pub(super) fn invalidation(&self, value: &Expr) -> Option<StatementKind> {
         if !self.reads.plans_parts() {
             return None;
+        }
+        let target = match &value.kind {
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::Invalidate,
+                child,
+            } => self.place(child),
+            ExprKind::Endpoint {
+                operation: EndpointOperation::Invalidate,
+                inputs: Some(inputs),
+            } if inputs.len() == 1 => Some((inputs[0], Vec::new())),
+            _ => None,
+        };
+        if let Some((root, path)) = target
+            && self.output_parts(root)
+        {
+            let part = Part {
+                root,
+                path,
+                asks: Some(EndpointOperation::Invalidate),
+            };
+            return Some(StatementKind::Do {
+                value: Value {
+                    part: Some(Box::new(part)),
+                    ..self.typed(value)
+                },
+                effect: Effect::Void,
+            });
         }
         let value = Value {
             collection: Some(Box::new(self.collection(value)?)),

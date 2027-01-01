@@ -7,13 +7,35 @@ use hgl_diagnostics::Location;
 
 pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
-use crate::hir::TypePackArgument;
+use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
-use crate::substitution::{TypePart, expand_argument_pattern, for_each_part, place_pack_keys};
+use crate::substitution::{
+    Specialization, TypePart, expand_argument_pattern, for_each_part, place_pack_keys,
+};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
-    Type,
+    Parameter, Signature, Type,
 };
+
+/// GEN-17a: whether the positions in `keys` count the names before them, as
+/// those of inputs that a function type does not name do. Only for a pack
+/// that values or a tuple captured, which has no record of its reflection:
+/// the keys `a, 1` prove it, and `0` after a name that was taken does not.
+fn counts_names(keys: &[PackKey]) -> bool {
+    keys.iter()
+        .enumerate()
+        .skip_while(|(_, key)| matches!(key, PackKey::Position(_)))
+        .any(|(index, key)| *key == PackKey::Position(index))
+}
+
+/// The position after the last one in `keys`, 0 where all are names.
+fn next_position(keys: &[PackKey]) -> usize {
+    let positions = keys.iter().filter_map(|key| match key {
+        PackKey::Position(position) => Some(position + 1),
+        PackKey::Name(_) => None,
+    });
+    positions.max().unwrap_or(0)
+}
 
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
@@ -21,6 +43,9 @@ pub(crate) struct PackTypes<'p> {
     /// Parallel to `packs`: true where the pack was declared by position
     /// (GEN-17a, condition 5), so negative indices count from the end.
     positional: Vec<bool>,
+    /// GEN-10d: a length trial can supply the ordered types of a named
+    /// pack before it knows the keys used for member lookup.
+    sequences: &'p [TypePackArgument],
     heaviest: usize,
     sequence_weight: usize,
 }
@@ -33,6 +58,16 @@ impl<'p> PackTypes<'p> {
 
     /// Match resolved packs to their declarations, by generic slot.
     pub(crate) fn new(generics: &[GenericParameter], packs: &'p [TypePackArgument]) -> Self {
+        Self::with_sequences(generics, packs, &[])
+    }
+
+    /// GEN-10d, GEN-17a: use the trial's sequences for expansions and
+    /// the original packs for lookups by key.
+    pub(crate) fn with_sequences(
+        generics: &[GenericParameter],
+        packs: &'p [TypePackArgument],
+        sequences: &'p [TypePackArgument],
+    ) -> Self {
         let mut bound = Vec::new();
         let mut positional = Vec::new();
         for pack in packs {
@@ -43,6 +78,7 @@ impl<'p> PackTypes<'p> {
         }
         Self {
             packs: bound,
+            sequences,
             positional,
             heaviest: packs
                 .iter()
@@ -52,6 +88,7 @@ impl<'p> PackTypes<'p> {
                 .unwrap_or(1),
             sequence_weight: packs
                 .iter()
+                .chain(sequences)
                 .map(|pack| {
                     pack.types
                         .iter()
@@ -64,6 +101,17 @@ impl<'p> PackTypes<'p> {
 
     /// Put the enclosing compile-time inputs into a passed-on pack (GEN-17).
     pub(crate) fn place_forwarded(&self, pack: &mut TypePackArgument) {
+        // GEN-17a: an equality can settle the types before the caller
+        // supplies the keys. Do not append those types a second time.
+        if let Some(source) = pack.key_source
+            && let Some((_, given)) = self.packs.iter().find(|(at, _)| *at == source)
+            && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
+        {
+            pack.keys.clone_from(&given.keys);
+            pack.key_source = given.key_source;
+            pack.pending_keys.clone_from(&given.pending_keys);
+            pack.keys_from_arguments = given.keys_from_arguments;
+        }
         if !pack.tuple_sources.is_empty() {
             let sources = std::mem::take(&mut pack.tuple_sources);
             let mut unresolved = Vec::new();
@@ -87,13 +135,6 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    // GEN-17a: the whole source supplies the keys, even
-                    // when it replaces a single marker with a single type.
-                    if pack.keys_forwarded {
-                        pack.keys.clone_from(&given.keys);
-                        pack.keys_forwarded = given.keys_forwarded;
-                        pack.keys_from_arguments = given.keys_from_arguments;
-                    }
                     match (&pattern, source) {
                         (Some(pattern), Some(source)) => types.extend(
                             given
@@ -136,18 +177,44 @@ impl<'p> PackTypes<'p> {
             if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
                 // The original fixed inputs and the reflected suffix are
                 // one sequence. GEN-17 takes the suffix left by this template.
-                let mut inputs = original.prefix.iter().cloned().chain(
-                    given
-                        .keys
-                        .iter()
-                        .cloned()
-                        .zip(given.types.iter().cloned())
-                        .map(|(key, ty)| (Some(key), ty)),
-                );
+                // GEN-17a: number what is left as a direct reflection does,
+                // after the fixed inputs are taken. An input with no name
+                // has its place among all that are left. An entry of the
+                // function's own pack has its place among those entries.
+                let by_place = original.numbered_by_place;
+                let suffix = given.keys.iter().map(|key| match key {
+                    PackKey::Position(_) if by_place => None,
+                    key => Some(key.clone()),
+                });
+                let mut inputs = (original.prefix.iter().cloned())
+                    .chain(suffix.zip(given.types.iter().cloned()));
+                receiving.numbered_by_place = by_place;
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                (pack.keys, pack.types) = inputs.filter_map(|(key, ty)| Some((key?, ty))).unzip();
+                let mut entries = 0;
+                (pack.keys, pack.types) = inputs
+                    .enumerate()
+                    .map(|(place, (key, ty))| {
+                        let key = match key {
+                            Some(name @ PackKey::Name(_)) => name,
+                            _ if by_place => PackKey::Position(place),
+                            _ => {
+                                entries += 1;
+                                PackKey::Position(entries - 1)
+                            }
+                        };
+                        (key, ty)
+                    })
+                    .unzip();
             } else {
-                pack.keys.extend(given.keys.iter().cloned());
+                if let Some(receiving) = &mut pack.reflected {
+                    receiving.numbered_by_place |= counts_names(&given.keys);
+                }
+                // GEN-17a: two entries never have one position.
+                let before = next_position(&pack.keys);
+                pack.keys.extend(given.keys.iter().map(|key| match key {
+                    PackKey::Position(position) => PackKey::Position(position + before),
+                    name @ PackKey::Name(_) => name.clone(),
+                }));
                 pack.types.extend(given.types.iter().cloned());
             }
             pack.forwarded_from = given.forwarded_from;
@@ -164,6 +231,43 @@ impl<'p> PackTypes<'p> {
     ) -> Result<Type, MemberFault> {
         let (ty, faults) = self.project_known(ty, map, &[]);
         faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// `ty` as an instance has it, the arguments of `map` and the packs in
+    /// place: `Unknown` where a pack has no such member.
+    pub(crate) fn project_in_instance(
+        &self,
+        program: &Program,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+    ) -> Type {
+        program.resolve_instance_type(self.project(ty, map).unwrap_or(Type::Unknown))
+    }
+
+    /// `signature` as its instance for `generics` has it, `map` giving each
+    /// by the place of its parameter (GEN-2). The instance is read with it,
+    /// and a call that passes the function on selects by it (FN-17, GEN-7).
+    pub(crate) fn signature_in_instance(
+        &self,
+        program: &Program,
+        signature: &Signature,
+        generics: &[GenericArgument],
+        map: &[(Location, &GenericArgument)],
+    ) -> Signature {
+        let project = |ty: &Type| self.project_in_instance(program, ty, map);
+        Signature {
+            generics: Vec::new(),
+            parameters: signature
+                .parameters
+                .iter()
+                .map(|parameter| Parameter {
+                    ty: project(&parameter.ty),
+                    ..parameter.clone()
+                })
+                .collect(),
+            result: signature.result_at_call(generics).map(project),
+            reference: signature.reference,
+        }
     }
 
     /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
@@ -257,6 +361,19 @@ impl<'p> PackTypes<'p> {
                     if pack.forwarded_from.is_some() {
                         return None;
                     }
+                    // GEN-17a/b: defer only if the instance could supply
+                    // this key. A stated tuple already fixes the width.
+                    if !by_position && pack.keys_pending() {
+                        let asked = match key.value {
+                            ConstantValue::Int(i) if self.positional[index] => {
+                                resolve_index(i, pack.types.len()).map(PackKey::Position)
+                            }
+                            _ => PackKey::from_constant(&key.value),
+                        };
+                        if asked.is_some_and(|key| pack.pending_membership(&key) != Some(false)) {
+                            return None;
+                        }
+                    }
                     MemberFault::Missing {
                         pack: name.to_string(),
                         key: key.clone(),
@@ -289,6 +406,13 @@ impl<'p> PackTypes<'p> {
                 return Some(Vec::new());
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
+            if let Some(sequence) = self
+                .sequences
+                .iter()
+                .find(|view| view.parameter == pack.parameter)
+            {
+                return Some(sequence.expanded_types());
+            }
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // GEN-17: the pack a callback reflects is its types and then
                 // the pack the callback forwards, which stands as its own

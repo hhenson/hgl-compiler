@@ -197,6 +197,7 @@ impl Typer<'_> {
             return;
         };
         let clock = renderer.clock_argument(arguments);
+        let mut needs_cycle = false;
         let mut used = vec![false; arguments.len()];
         let mut conversions = vec![None; arguments.len()];
         let mut next_position = 0;
@@ -205,6 +206,8 @@ impl Typer<'_> {
             let Piece::Place(place) = part else {
                 continue;
             };
+            // FMT-9: only a parsed place can introduce the implicit clock.
+            needs_cycle |= place.name == "engine_time" && clock.is_none();
             // TST-3 temporarily reads an eval's target as composition,
             // but its trace cells and const operands remain value code.
             if place.name == "engine_time"
@@ -342,6 +345,7 @@ impl Typer<'_> {
         }
         *planned = Some(Box::new(TextCall {
             pattern: text.to_string(),
+            needs_cycle,
             conversions: conversions.into_boxed_slice(),
         }));
     }

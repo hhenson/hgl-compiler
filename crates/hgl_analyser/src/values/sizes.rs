@@ -714,6 +714,36 @@ pub(super) fn call_sizes(
     }
 }
 
+/// GEN-7l, TYPE-10, TYPE-11: a call that forwards a constant can
+/// settle a signature size even if the callee has no body to check.
+pub(super) fn forwarded_size(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    given: &[Argument],
+    packs: &[crate::hir::TypePackArgument],
+) -> Option<Diagnostic> {
+    if !given
+        .iter()
+        .any(|argument| matches!(argument, Argument::Constant(_)))
+    {
+        return None;
+    }
+    let unit = &program.modules[module];
+    let Detail::Callable(signature) = unit.details.get(declaration)? else {
+        return None;
+    };
+    let mut diagnostics = Diagnostics::new();
+    call_sizes(
+        program,
+        (at, &unit.declarations[declaration].name),
+        signature,
+        (&generic_places(signature), given, packs),
+        &mut diagnostics,
+    );
+    diagnostics.as_slice().first().cloned()
+}
+
 /// Where each generic parameter of `signature` is declared. An instance's
 /// generic arguments are aligned with every generic of the signature, a pack
 /// keeping a placeholder, so a value parameter declared after a pack, given by
@@ -770,6 +800,22 @@ pub(super) fn branch_size(
     )?;
     let what = format!("this instance of `{name}`");
     Some(fault.report(written.at, &what, Some("this type")))
+}
+
+/// GEN-7l, ERR-9: the first fault in `written`, a type that a call of the
+/// operator `name` at `at` gives as a generic argument, with what `given` gives
+/// the generic parameters of the declaration that the call is written in.
+pub(super) fn argument_size(
+    program: &Program,
+    written: &Type,
+    given: &[(Location, &Argument)],
+    (at, name): (Location, &str),
+) -> Option<Diagnostic> {
+    let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
+    let mut seen = Vec::new();
+    let fault = fault_in(program, written, (given, &own), (&[], 0), &mut seen, None)?;
+    let what = format!("this call of `{name}`");
+    Some(fault.report(at, &what, Some("a generic argument")))
 }
 
 /// Generic callables with a type written in the body whose list or
@@ -876,6 +922,11 @@ fn applications_in<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
 /// arguments, a tuple's elements.
 pub(super) fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-10, TYPE-11, GEN-10c: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -1086,7 +1137,7 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,

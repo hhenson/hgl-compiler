@@ -6,7 +6,7 @@ use super::{
     LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, open_parameters,
     packs_pass_on, passes_on, reflects, required,
 };
-use crate::body::{Site, terms::Predicate};
+use crate::body::terms::Predicate;
 use crate::hir;
 use crate::program::Program;
 use crate::program_tables::Entry;
@@ -134,7 +134,10 @@ impl Typer<'_> {
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
-        let pending: Vec<_> = self.pending_pass_names().collect();
+        let pending: Vec<_> = self
+            .pending_pass_names()
+            .chain(self.flow.symbolic_key_names())
+            .collect();
         if pending.is_empty() {
             return Vec::new();
         }
@@ -246,9 +249,9 @@ impl Typer<'_> {
     ) -> Option<ToldOfCallee> {
         let left = self.conjuncts_of_operators(callee, (generics, type_packs));
         let field = self.conjuncts_of_field_names(callee, (generics, type_packs));
-        let stated: Vec<Site> = (left.iter().chain(&field).map(SourceUse::site))
-            .chain(self.left_to_instance.iter().copied())
-            .collect();
+        let sites = (left.iter().chain(&field).map(SourceUse::site))
+            .chain(self.left_to_instance.iter().copied());
+        let stated: Vec<_> = super::stated_to_hold(sites).collect();
         for conjunct in &left {
             self.defer_use(conjunct, Entry::Select, at);
         }
@@ -261,6 +264,9 @@ impl Typer<'_> {
             member_fault,
             TrialFacts {
                 laws,
+                // GEN-16, GEN-17b: project direct member operands just
+                // as for a candidate's requirements.
+                supplied_packs: true,
                 stated: &stated,
                 ..TrialFacts::default()
             },

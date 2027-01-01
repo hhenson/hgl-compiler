@@ -1,0 +1,381 @@
+//! Ordinary values that hold others, as text (`nodes::repr`, `nodes::ordinary`), and
+//! computed constants. The driver's `generated::ordinary` compiles and runs a program
+//! of them.
+
+use crate::tests::{module, written};
+
+/// Asserts that `text` has each of `parts`.
+fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "no `{part}` in\n{text}");
+    }
+}
+
+/// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
+/// and a nullable, and two are compared as their type is.
+#[test]
+fn a_value_function_holds_and_compares_values_of_parts() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+const fn quote(p: f64) -> Quote => Quote(ask: p + 1.0, bid: p)
+const fn best(q: Quote) -> f64 => q.ask
+const fn same(a: Quote, b: Quote) -> bool => a == b
+const fn alike(a: set<i64>, b: set<i64>) -> bool => a == b
+const fn either(b: i64, a: i64?) -> bool => a == b
+const fn listed(x: i64) -> list<i64?> => [x, null]
+const fn found(book: dict<str, Quote>, id: str) -> f64 => book[id].bid
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let quote = "::hgl_engine::composite::Both<f64, ::hgl_engine::composite::Both<f64, ()>>";
+    holds(
+        &text,
+        &[
+            &format!(
+                "pub fn quote(mut p: f64) -> ::std::result::Result<{quote}, ::hgl_engine::Fault> {{"
+            ),
+            &format!("pub fn best(mut q: {quote}) -> "),
+            "q.rest.first.clone()",
+            &format!(
+                "let temp3: {quote} = a.clone(); let temp4: {quote} = b.clone(); (temp3 == temp4)"
+            ),
+            "::hgl_engine::collections::same_members(&temp3, &temp4)",
+            "let temp4: ::std::option::Option<i64> = Some(b);",
+            "::std::vec::Vec::<::std::option::Option<i64>>::from([",
+            "\"value.missing_key\"",
+        ],
+    );
+}
+
+/// OPS-2, OPS-12: a part whose type has an `==` of the program's is given to it.
+#[test]
+fn a_part_is_compared_by_its_own_equality() {
+    let (text, said) = module(
+        "module m
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+const fn same(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a == b
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = "(crate::eq_(temp3.first.clone(), temp4.first.clone())? && \
+                 (temp3.rest.first == temp4.rest.first))";
+    holds(&text, &[parts]);
+}
+
+/// OPS-12, OPS-14, COLL-11: two dictionaries and two tuples that have a `<=>` of core's are
+/// compared part by part, and the body of that `<=>` is not needed. The values of a key
+/// are compared before the next key is looked up.
+#[test]
+fn collections_that_core_orders_are_compared_by_their_parts() {
+    let (text, said) = module(
+        "module m
+const fn book(a: dict<str, i64>, b: dict<str, i64>) -> bool => a == b
+const fn groups(a: dict<str, set<str>>, b: dict<str, set<str>>) -> bool => a == b
+const fn pair(a: tuple<i64, str>, b: tuple<i64, str>) -> bool => a == b
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::collections::same_entries(&temp3, &temp4)",
+            "if temp3.len() != temp4.len() { return Ok(false); } \
+             for pair in ::hgl_engine::collections::by_key(&temp3, &temp4) { \
+             let Some((temp5, temp6)) = pair else { return Ok(false); };",
+            "::hgl_engine::collections::same_members(&(*temp5), &(*temp6))",
+            "(temp3 == temp4)",
+        ],
+    );
+}
+
+/// UNIT-13: a constant that is computed is a function that keeps its value.
+#[test]
+fn a_computed_constant_is_kept() {
+    let (text, said) = module(
+        "module m
+const STEP: i64 = 2
+const TOTAL: i64 = STEP + 3
+const fn total() -> i64 => TOTAL + STEP
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "pub fn TOTAL() -> ::std::result::Result<i64, ::hgl_engine::Fault> {",
+            "static HELD: ::std::sync::OnceLock<",
+            "crate::TOTAL()?",
+            "2_i64",
+        ],
+    );
+    assert!(!text.contains("fn STEP("), "{text}");
+}
+
+/// What is left is named where it stands: a field that takes its default.
+#[test]
+fn every_other_form_of_an_ordinary_value_is_named() {
+    let (_, said) = module(
+        "module m
+struct Point {
+    x: i64
+    y: i64 = 2
+}
+const fn point() -> Point => Point(x: 1)
+",
+    );
+    assert_eq!(said, ["6: a `Typed` expression"]);
+}
+
+/// UNIT-13, CTRL-10: the statements of a block in an initializer are written.
+#[test]
+fn a_constant_computed_by_a_block_is_written() {
+    let (text, said) = module(
+        "module m
+const TOTAL: i64 = {
+    let step = 1 + 1
+    step * 3
+}
+const fn total() -> i64 => TOTAL
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["let step: i64 = ", "crate::TOTAL()?"]);
+}
+
+/// TYPE-5, TYPE-10: a node has a tuple that holds a fixed list in another form than a
+/// value function has. What holds such a tuple is named, made here or by a function, and
+/// so is a loop over it. A struct that holds a fixed list has one form.
+#[test]
+fn what_holds_a_tuple_with_a_fixed_list_is_named_in_a_node() {
+    let (_, said) = module(
+        "module m
+const fn made(x: i64) -> list<tuple<i64, list<i64, 2>>> => [(x, [x, x])]
+fn kept(x: i64) -> i64 {
+    when {
+        let r: tuple<i64, list<i64, 2>> = (x, [x, x])
+        let xs: list<tuple<i64, list<i64, 2>>> = [r]
+        return len(xs)
+    }
+}
+fn walked(x: i64) -> i64 {
+    when {
+        var sum = 0
+        for r in made(x) { sum += r[1][0] }
+        return sum
+    }
+}
+fn paired(x: i64) -> i64 {
+    when {
+        let p: tuple<tuple<i64, list<i64, 2>>, list<i64>> = ((x, [x, x]), [x])
+        return p[1][0]
+    }
+}
+",
+    );
+    let ty = "tuple<i64, list<i64, 2>>";
+    assert_eq!(
+        said,
+        [
+            format!("6: the local type `list<{ty}>`"),
+            "13: an unsupported collection loop binding".to_owned(),
+            format!("19: the local type `tuple<{ty}, list<i64>>`"),
+        ]
+    );
+}
+
+/// What each test of `files` is blocked by, and the crates.
+fn crates(files: &[(&str, &str)]) -> (Vec<Option<String>>, Vec<crate::Crate>) {
+    let (output, _) = written(files);
+    let blocked = output.tests.iter().map(|test| {
+        let form = test.blocked.as_ref()?.unsupported_form.as_deref()?;
+        Some(form.to_owned())
+    });
+    (blocked.collect(), output.crates)
+}
+
+/// Whether the crate `name` uses the crate `used`.
+fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
+}
+
+const BACK: &str = "a specialization that calls back into a crate that uses its own";
+/// `client` imports `lower` and `grades`, and neither of those the other. The driver's
+/// `generated::ordinary` builds and runs the same files.
+const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
+const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
+const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
+
+/// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
+/// crate. One that would call the `==` of a module whose crate uses that one is left out,
+/// and with it what calls it.
+#[test]
+fn an_instance_calls_no_crate_that_uses_its_own() {
+    let upper = "module upper
+use lower::{same}
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+const fn graded(rank: i64) -> tuple<Grade, i64> => (Grade(label: \"a\", rank: rank), 1)
+test through { assert same(graded(1), graded(1)) }
+test whole { assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1)) }
+test plain { assert same(1, 1) }
+test here { assert graded(1) == graded(1) }
+";
+    let (blocked, made) = crates(&[("lower.hgl", LOWER), ("upper.hgl", upper)]);
+    let back = Some(BACK.to_owned());
+    assert_eq!(blocked, [back.clone(), back, None, None]);
+    assert!(uses(&made, "upper", "lower") && !uses(&made, "lower", "upper"));
+}
+
+/// GEN-2, GEN-16: such an instance is written where the crate that it calls does not use
+/// its own, though its module does not import that one.
+#[test]
+fn an_instance_calls_a_module_that_it_does_not_import() {
+    let files = [
+        ("lower.hgl", LOWER),
+        ("grades.hgl", GRADES),
+        ("client.hgl", CLIENT),
+    ];
+    let (blocked, made) = crates(&files);
+    assert_eq!(blocked, [None, None]);
+    assert!(uses(&made, "client", "lower") && uses(&made, "lower", "grades"));
+    assert!(!uses(&made, "grades", "lower"));
+}
+
+/// A function that is left out makes no crate use another: here one of `grades` that calls
+/// `lower`, and a third that is not written. Where nothing is left out, the crates would use
+/// each other.
+#[test]
+fn a_function_that_is_left_out_makes_no_circle() {
+    let grades = |more: &str| {
+        let head = "module grades\nuse lower::{same}\n";
+        GRADES.replacen("module grades\n", head, 1) + more
+    };
+    // A field that takes its default is not written.
+    let unwritten = "struct Point {
+    x: i64
+    y: i64 = 2
+}
+const fn point() -> Point => Point(x: 1)
+const fn helper() -> bool => same(1, 1) && point().x == 1
+";
+    let helper = "const fn helper() -> bool => same(1, 1)\n";
+    let back = Some(BACK.to_owned());
+    let cases = [
+        (grades(unwritten), [None, None], true),
+        (grades(helper), [back.clone(), back], false),
+    ];
+    for (grades, wanted, used) in cases {
+        let files = [
+            ("lower.hgl", LOWER),
+            ("grades.hgl", &*grades),
+            ("client.hgl", CLIENT),
+        ];
+        let (blocked, made) = crates(&files);
+        assert_eq!(blocked, wanted);
+        assert_eq!(uses(&made, "lower", "grades"), used);
+    }
+}
+
+/// Two generic modules, neither of which imports the other, can each call back into the
+/// other. The first call is written, and the one that would close the circle is not.
+#[test]
+fn two_modules_that_call_back_into_each_other_are_no_circle() {
+    let part = |name: &str, of: &str| {
+        format!(
+            "module {name}
+export struct {of} {{
+    rank: i64
+    note: str
+}}
+impl const fn eq_(lhs: {of}, rhs: {of}) -> bool => lhs.rank == rhs.rank
+export const fn same_{name}<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b
+"
+        )
+    };
+    let (left, right) = (part("left", "Left"), part("right", "Right"));
+    let client = "module client
+use left::{Left, same_left}
+use right::{Right, same_right}
+test one { assert same_left(Right(rank: 1, note: \"a\"), Right(rank: 1, note: \"b\")) }
+test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \"b\")) }
+";
+    let files = [
+        ("left.hgl", &*left),
+        ("right.hgl", &*right),
+        ("client.hgl", client),
+    ];
+    let (blocked, made) = crates(&files);
+    assert_eq!(blocked, [None, Some(BACK.to_owned())]);
+    assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
+}
+
+/// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.
+#[test]
+fn a_dictionary_loop_reuses_positions() {
+    let (text, said) = module(
+        "module m
+const fn total(d: dict<i64, i64>) -> i64 {
+    var sum = 0
+    for k, v in d { sum += d[k] }
+    return sum
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "::hgl_engine::collections::Entries<i64, i64>",
+            "::hgl_engine::collections::entry(temp3, &temp4).cloned()",
+            "value.missing_key",
+        ],
+    );
+    assert!(!text.contains(".iter().find("));
+}
+
+/// UNIT-13, EXPR-7. Indexing borrows the list, while a whole return owns it.
+#[test]
+fn a_computed_list_is_borrowed_for_indexing() {
+    let (text, said) = module(
+        "module m
+const LIMITS: list<i64> = [1 + 1, 3]
+const fn limit(i: i64) -> i64 => LIMITS[i]
+const fn all_limits() -> list<i64> => LIMITS
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "&'static ::std::vec::Vec<i64>",
+            " = crate::LIMITS()?;",
+            "crate::LIMITS()?.clone()",
+        ],
+    );
+}
+
+/// OPS-12, GEN-5. An ordinary call reads the selected comparison's outcome
+/// even when both operands have a native Boolean representation.
+#[test]
+fn boolean_equality_reads_the_programs_comparison_outcome() {
+    let (text, said) = module(
+        "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+const fn same(a: bool, b: bool) -> bool => a == b
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(&text, &["crate::compare_(", "CmpResult::number("]);
+}

@@ -13,7 +13,8 @@
 //! * ground: the diagnostic [`codes`], their constructors and the limits, in this file;
 //! * body tree: [`body`], what was written and where;
 //! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
-//!   ([`program_tables`]), and instance identity ([`instance_set`]);
+//!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
+//!   instance identity ([`instance_set`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
 //!   each declares (UNIT-5, UNIT-12), [`imports`] finds what each `use` names
 //!   (UNIT-2, UNIT-3), and [`resolve`] the one binding of each name (UNIT-10).
@@ -21,6 +22,7 @@
 //! An item is `pub` where the analyser or its tests name it, or where a `pub` field or
 //! result has its type. Every other is `pub(crate)` or less.
 
+pub mod apart;
 pub mod assemble;
 pub mod body;
 pub mod canonical;
@@ -73,6 +75,10 @@ pub use types::{
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
 pub const INSTANCES: usize = 4096;
+
+/// The most a type may weigh once arguments stand for its parameters
+/// (GEN-13). A type weighs one for itself and for each type inside it.
+pub const WEIGHT: usize = 10_000;
 
 /// The time limit of an integration test that writes none: one minute.
 /// TST-17: an integration test "is time-bound: it runs within a time
@@ -418,6 +424,8 @@ pub mod codes {
     /// constant nonnegative `size_modified` of the same delta gives
     /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
+    /// TYPE-10, TYPE-16e, ERR-18: a constant change to a fixed list's size.
+    pub const DELTA_SIZE_MISMATCH: &str = "delta.size_mismatch";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
     pub const SIGNAL_POSITION: &str = "signal.position";
@@ -586,6 +594,8 @@ pub mod codes {
     /// admits (GEN-5: "No match rejects"; OPS-1, OPS-2 for a symbol's
     /// operands).
     pub const OPERATOR_NO_CANDIDATE: &str = "operator.no_candidate";
+    /// GEN-46: the comparison operands have no order.
+    pub const OPERATOR_UNORDERED: &str = "operator.unordered";
     /// A call of an operator that two candidates admit equally (GEN-5:
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";
@@ -671,6 +681,10 @@ pub mod codes {
         /// (EXPR-9, GEN-5g, #4062, #4064).
         pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
 
+        /// Brackets are read as a set or a dictionary, which braces write
+        /// (EXPR-9). A warning until brackets are always a list (#4062, #4064).
+        pub const SEQUENCE_BRACES_EXPECTED: &str = "sequence.braces_expected";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -685,11 +699,6 @@ pub mod codes {
         /// arguments stopped before it could tell whether the list fits
         /// (GEN-10).
         pub const LENGTH_LIMIT: &str = "generic.length_limit";
-
-        /// A module's constant or default selects another candidate in one
-        /// application of the program than in another (UNIT-14, GEN-5).
-        /// This compiler keeps one value of it.
-        pub const APPLICATION_VALUE: &str = "application.value";
 
         /// An interface declared in a form its kind does not have
         /// (SVC-2, SVC-3, SVC-7, SVC-51).
@@ -784,11 +793,11 @@ pub mod codes {
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
+            SEQUENCE_BRACES_EXPECTED,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
-            APPLICATION_VALUE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
             SERVICE_PATH,
@@ -876,10 +885,15 @@ pub fn local_warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 25] = [
+pub const CORE_FILES: [(&str, &str); 27] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
+    ),
+    // OPS-14
+    (
+        "<core>/core/collection_order.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/collection_order.hgl"),
     ),
     (
         "<core>/core/collection_text.hgl",
@@ -935,6 +949,11 @@ pub const CORE_FILES: [(&str, &str); 25] = [
     (
         "<core>/core/slices.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/slices.hgl"),
+    ),
+    // OPS-17
+    (
+        "<core>/core/windows.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/windows.hgl"),
     ),
     (
         "<core>/native/capabilities.hgl",

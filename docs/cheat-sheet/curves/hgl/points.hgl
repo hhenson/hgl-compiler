@@ -1,0 +1,10 @@
+module curves.points
+
+use units.rate::{Rate}
+
+# LIB-16: each module of the library `curves` begins with its name.
+export const fn basis_points(percent: i64) -> i64 => percent * 100
+
+# LIB-12: who uses these needs no entry for `units`.
+export const fn flat() -> Rate => Rate(percent: 3)
+export const fn points_of(rate: Rate) -> i64 => basis_points(rate.percent)

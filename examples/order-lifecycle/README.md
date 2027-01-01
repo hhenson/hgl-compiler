@@ -73,7 +73,9 @@ A `switch` in a value function compares its selector with each label, a
 constant of the selector's type, and runs the case that matches. There
 is no fallthrough, and a `switch` has no value, so each case returns
 ([CTRL-6][control], [CTRL-12][control]). The cases cover every member of
-the enum, so no `default` is needed:
+the enum, so the empty `default` can never run. Adding a status makes
+that path reachable. The compiler then reports a missing return until
+the function handles the new status ([FN-7][functions]).
 
 ```hgl
 const fn is_closed(status: Status) -> bool {
@@ -83,6 +85,7 @@ const fn is_closed(status: Status) -> bool {
         case .filled: return true
         case .cancelled: return true
         case .expired: return true
+        default: {}
     }
 }
 ```

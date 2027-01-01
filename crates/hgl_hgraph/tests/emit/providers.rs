@@ -200,7 +200,8 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
          native const fn fixed(value: list<i64, 2>) -> i64\n\
          native const fn nested(value: list<i64?>) -> i64\n\
          native const fn fails(value: i64) -> result<i64, error>\n\
-         native const fn zone(value: timezone) -> i64\n",
+         native const fn zone(value: timezone) -> i64\n\
+         native const fn lend(var target: endpoint<i64>, value: i64)\n",
     )]);
     let of = |place: &str, what: &str| {
         format!(
@@ -234,6 +235,8 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
                 "function `fails` (a value of `result<i64, error>`)"
             ),
             of("16:17", "function `zone` (a value of `timezone`)"),
+            // FN-15: an output for the function to write (#1051).
+            of("17:17", "function `lend` (a `var` parameter, `target`)"),
         ]
     );
     let [provider] = found.as_slice() else {
@@ -745,6 +748,43 @@ fn a_struct_is_declared_once_for_two_adaptors() {
     assert!(!whole.contains("collections.h"), "{whole}");
 }
 
+/// CSVC-9.1, CSVC-20.7, SVC-41, TYPE-16a: a delta crosses whole in
+/// either direction. A window inside its argument publishes one sample.
+#[test]
+fn a_delta_value_crosses_once() {
+    let (found, reported) = provided(&[
+        (
+            "m.hgl",
+            "module m\n\
+             channel wire(send: delta<set<i64>>) -> delta<set<i64>>\n\
+             channel samples(send: delta<dict<i64, rolling_window<i64, 2>>>)\n\
+             native adaptor link serves wire\n\
+             native adaptor sink serves samples\n",
+        ),
+        (
+            "part.hgl",
+            "module m part provider\n\
+             native adaptor link serves wire { start; when; stop; }\n\
+             native adaptor sink serves samples { start; when; stop; }\n",
+        ),
+    ]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    assert_eq!(marked(header.as_bytes()), Some(6));
+    let set = "::hglrt::set_delta<::hgraph::Int>";
+    let dict = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
+    assert!(
+        header.contains(&format!("using connector = ::hglrt::connector<{set}>;")),
+        "{header}"
+    );
+    for ty in [set, dict] {
+        assert!(
+            header.contains(&format!("void on_input(const {ty}& value)")),
+            "{header}"
+        );
+    }
+}
+
 /// SVC-35: a type pack takes every type argument that is left, as it does where
 /// a run binds the adaptor.
 #[test]
@@ -1077,6 +1117,16 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
             left_out("it has no header: `hgl prepare` writes one")
         )
     );
+    // CSVC-20.7, NATIVE-7: format 5 omitted a delta-valued channel.
+    let delta = mixed.replace("dict<i64, str>", "delta<set<i64>>");
+    assert_eq!(
+        run(&delta, Committed::Format(5)),
+        (
+            vec![1],
+            left_out("its header has format 5, which leaves it out: `hgl prepare` writes it again")
+        )
+    );
+    assert_eq!(run(&delta, Committed::Format(6)), (vec![6], String::new()));
     // Each of the rest is held to all the module declares.
     for (source, committed) in [
         (mixed, Committed::Missing),
@@ -2064,6 +2114,43 @@ fn a_conversion_has_the_librarys_header() {
     );
     assert!(!plain.contains("::hglrt::channels::"), "{plain}");
     assert!(!plain.contains(library), "{plain}");
+}
+
+/// NATIVE-6, TYPE-16i: even a scalar-only struct needs the removal
+/// check when its delta comes from a property with no channel in the unit.
+#[test]
+fn a_delta_property_includes_the_removal_check() {
+    let read = unit(
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         native type Wire { update: delta<Point> }\n\
+         native const fn wire() -> Wire\n\
+         const fn latest() -> delta<Point> => wire().update\n",
+    );
+    assert!(read.contains("::hglrt::channels::lost_fields<"), "{read}");
+    assert!(
+        read.contains("#include <hglrt/channel_calls.h>\n"),
+        "{read}"
+    );
+}
+
+/// NATIVE-7, TYPE-16: a function returning a native type can be the only
+/// declaration that needs the delta of a struct in its argument.
+#[test]
+fn a_native_result_keeps_the_argument_structs_delta() {
+    let (found, reported) = provided(&[(
+        "m.hgl",
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         struct Packet { update: delta<Point> }\n\
+         native type Wire { id: i64 }\n\
+         native const fn make(packet: Packet) -> Wire\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    let (before, _) = header
+        .split_once("Point_hgl::delta update_hgl;")
+        .expect(header);
+    assert!(before.contains("struct delta\n"), "{header}");
+    assert!(header.contains("make_hgl("), "{header}");
 }
 
 /// NATIVE-6, NATIVE-7 (#2868): a header with no adaptor includes what defines

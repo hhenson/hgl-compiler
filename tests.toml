@@ -9,6 +9,9 @@
 # `needs` are v2's but for these: a test step cannot need a build step or a source, the SDK
 # is an artifact, and the pack ships the Rust `hgl-tests` executable. `cxx_cache` needs a
 # source, so it is gone.
+#
+# No step unpacks the archive of `kept-runtime` (recipe.toml), as a build with an older recipe
+# has none. `hgl-tests packed` looks for it once the SDK is given, and says what it found.
 repo = "hgl-compiler"
 unit = "repository"
 env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
@@ -18,17 +21,22 @@ env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native
 [release]
 paths = ["docs/releases"]
 steps = [
-    "test-full", "sdk-full", "sdk-sanitize-full",
-    "macos-sdk-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
+    "test-full", "sdk-full", "sdk-integration-full", "sdk-sanitize-full",
+    "macos-sdk-full", "macos-sdk-integration-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
+    "sdk-release-runtime", "macos-sdk-release-runtime",
 ]
 
 # --- The checks of hand-kept counts and lists ---
 # Each step with a limit above 20 minutes needs this one, so a list that is wrong fails the
-# run before a long program starts (#3954). It takes every platform, trigger and path: a
+# run before a long program starts (#3954). It covers the full pack on every platform and path: a
 # step whose need did not run does not run either. These are the static checks of
 # list_checks.rs, with the two corpus tests that `test` ignores.
+# Since 31 December 2026 a landing group only compiles: steps without
+# "train" run in the nightly and at a release. Restore train after the pause.
+# Generate the pull-request consumers with generate-pr-steps (#4900).
 [[step]]
 name = "check-lists"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -42,15 +50,17 @@ needs = ["tool:tar", "tool:git"]
 # Local check-lists uses these paths too, including the analyser test helper.
 [[step]]
 name = "check-lists-pins"
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
 paths = [
     "spec/**", "crates/hgl_analyser/tests/analyser/common/mod.rs",
     "crates/hgl_analyser/tests/analyser/corpus.rs",
-    "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
+    "crates/hgl_analyser/tests/conformance_warnings.toml",
+    "crates/hgl_analyser/tests/example_lists.toml", "crates/hgl_cli/tests/check.rs",
     "crates/hgl_hgraph/ci/unsupported_cases.toml",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
 platforms = ["linux"]
+cargo_group = "pins"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
@@ -62,7 +72,7 @@ needs = ["step:check-lists", "tool:tar", "tool:git"]
 # Check each changed fixture program with the packed compiler, without the SDK.
 [[step]]
 name = "check-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
 parallel_safe = true
@@ -80,14 +90,16 @@ needs = ["tool:tar"]
 # activation of the recipe that supplies the comparison base.
 [[step]]
 name = "test-changed"
-on = ["pull-request"]
-paths = ["crates/*/tests/**", "crates/*/src/**"]
+on = ["workflow-dispatch"]
+paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed changed"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
-# The launcher budgets three minutes from relocation. Leave time to unpack
+# The launcher batches exact analyser cases by harness (#5143).
+# The analyser's deadline checks run alone.
+# It budgets three minutes from relocation. Leave time to unpack
 # and stop a case at the deadline.
 time = "10m"
 parser = "cargo"
@@ -100,11 +112,10 @@ needs = ["tool:tar"]
 # which can be a companion with no case.
 # After ten minutes it stops the fixture that runs, starts no other and names
 # each as "not run here". The rest of `time` is for unpacking.
-# Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library
-# from there. The step's log counts the runtime libraries built.
+# The step's log counts the runtime libraries built and those taken ready-made.
 [[step]]
 name = "run-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
@@ -120,7 +131,7 @@ needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:
 
 [[step]]
 name = "macos-run-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
@@ -140,7 +151,7 @@ needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 # fixture that does not fit fails the step, and so does a pack with no base.
 [[step]]
 name = "gate-changed-fixtures"
-on = ["train"]
+on = ["workflow-dispatch"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["linux"]
@@ -156,7 +167,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "macos-gate-changed-fixtures"
-on = ["train"]
+on = ["workflow-dispatch"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["macos"]
@@ -176,11 +187,15 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 # The full workspace step runs on the landing stack (`train`), as the SDK step does.
+# The tester never runs two steps of one `cargo_group` together, and a step without one is
+# in the group `default`. These share nothing with the steps there, nor do the pins, so
+# each has a group of its own and waits for `check-lists` alone (#4676).
 [[step]]
 name = "test"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
-on = ["main", "train", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all --lists-passed"
+cargo_group = "workspace-tests"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
@@ -197,6 +212,7 @@ name = "test-full"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
 on = ["nightly", "release"]
 run = "tar -xf artifacts/test-full-programs/test-full-programs.tar.gz && ./hgl-tests packed all"
+cargo_group = "workspace-tests"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 6144
@@ -208,7 +224,7 @@ needs = ["step:check-lists", "tool:tar", "tool:git"]
 # The analyser's layers.toml may not rise above the base's, which the build packs.
 [[step]]
 name = "check-analyser-layers"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
 cargo_group = "core"
@@ -224,11 +240,13 @@ needs = ["tool:tar"]
 # A change to either recipe or an unknown path runs both (#3791).
 [[step]]
 name = "runtime-plain-test"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-plain/cpp-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -244,11 +262,13 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "runtime-sanitize-test"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-sanitize/cpp-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -266,22 +286,52 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # --- Programs that hgl compiles with the SDK ---
 # The plain gate runs the Core packs (including Linux doc examples) and
 # the SDK harness side by side in separate cargo groups.
-# Each tester step has a private SDK path,
-# part of hgl's runtime key, and prepares its own runtime library (#3791).
+# Each tester step has a private SDK path, part of the key of hgl's cache, and so
+# prepares its own toolchain (#3791). The runtime library comes with the
+# build where `hgl-tests` finds one (#4138).
 # The SDK harness uses gate.txt. Integration runs integration.txt serially.
 # It waited for the whole gate only to keep its real-time cases off a loaded
 # host (#4134, #4146), and uses nothing a gate step leaves. It now waits for
 # the Core half alone and takes its place, with the same grants, beside the
 # end of the SDK half (#4532). So it has a cargo group of its own.
 # Nightly and release run the full suites.
+# #5141: keep all gate and integration filters together. The only paths that
+# can skip them are the standalone Rust tests listed in recipe.toml's inert.
+# The baseline feeds the SDK records, and Cargo embeds tests/common. HGL
+# fixtures are named by another test step, so include them here as well.
+# An unlisted path or an unavailable comparison runs the eligible gates.
 # Neither half waits for `test`: they unpack the archives themselves and use
 # nothing it leaves (#4499). With `test` and both runtime tests beside them,
 # the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
 # on macOS. Where a fixture changed, `gate-changed-fixtures` adds 10 GiB and
-# 14 GB. Keep the existing job and memory grants for each half.
+# 14 GB. `check-lists-pins`, which no landing stack runs, adds 3 GiB and 8 GB (#4676).
+# Keep the existing job and memory grants for each half.
 [[step]]
 name = "gate-core"
-on = ["main", "train", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -296,7 +346,32 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "gate-sdk"
-on = ["main", "train", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -309,10 +384,11 @@ time = "210m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
+# The serial integration step proves the other half of the nightly and release SDK lists.
 [[step]]
 name = "sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-parallel"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
@@ -324,9 +400,50 @@ time = "210m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20 # #2975
+time = "30m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
 [[step]]
 name = "sdk-integration"
-on = ["train"]
+on = ["workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -340,8 +457,8 @@ parser = "cargo"
 needs = ["step:check-lists", "step:gate-core", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
-name = "sdk-integration-nightly"
-on = ["nightly"]
+name = "sdk-integration-full"
+on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -381,11 +498,13 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 # step's whole cap: up to 12 plain or 10 sanitized jobs leave cores for other steps.
 [[step]]
 name = "macos-runtime-plain-test"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-plain/cpp-macos-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]
@@ -400,11 +519,13 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-runtime-sanitize-test"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-sanitize/cpp-macos-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]
@@ -420,7 +541,32 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-gate-core"
-on = ["main", "train", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -435,7 +581,32 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-gate-sdk"
-on = ["main", "train", "workflow-dispatch"]
+on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -448,10 +619,11 @@ time = "150m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
+# The serial integration step proves the other half of the nightly and release SDK lists.
 [[step]]
 name = "macos-sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-parallel"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
@@ -463,9 +635,50 @@ time = "150m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "macos-sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20
+time = "30m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
 [[step]]
 name = "macos-sdk-integration"
-on = ["train"]
+on = ["workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
+paths = [
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
+    "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
+    "crates/hgl_hgraph_driver/build.rs", "crates/hgl_build_tool/check-sdk-stamp",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/gather-dsyms.sh", "scripts/hgraph-dependencies.sh", "scripts/keep-lto-objects.sh",
+    "scripts/package-release.sh", "scripts/provision-hgraph-sdk.sh", "scripts/release-body.sh",
+    "scripts/release-provenance.sh", "scripts/release-tap.sh", "scripts/tap-app-token.sh",
+    "scripts/test-workspace.sh", "scripts/tests/**", "scripts/pack/keep-doc-test",
+    "scripts/pack/keep-runtime", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "runtime/hgraph/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -479,8 +692,8 @@ parser = "cargo"
 needs = ["step:check-lists", "step:macos-gate-core", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
-name = "macos-sdk-integration-nightly"
-on = ["nightly"]
+name = "macos-sdk-integration-full"
+on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -524,3 +737,68 @@ memcap_gb = 36
 time = "90m"
 parser = "lines"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
+# Generated by hgl_build_tool generate-pr-steps. Edit the source steps above.
+
+[[step]]
+name = "pr-test-changed"
+on = ["pull-request"]
+paths = ["crates/*/tests/**", "crates/*/src/**", "runtime/rust/**"]
+run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request changed"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+# The launcher batches exact analyser cases by harness (#5143).
+# The analyser's deadline checks run alone.
+# It budgets three minutes from relocation. Leave time to unpack
+# and stop a case at the deadline.
+time = "10m"
+parser = "cargo"
+needs = ["tool:tar"]
+
+[[step]]
+name = "pr-check-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request check-fixtures"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
+[[step]]
+name = "pr-run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "pr-macos-run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
+# End of generated pull-request steps.

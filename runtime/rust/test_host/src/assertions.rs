@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use hgl_engine::{Failure, Failures, Fault, Phase, Time};
+use hgl_engine::{Failure, Failures, Fault, Time};
 use hgl_value_rules::{temporal::Duration, text::duration_text};
 
 use super::{Cell, Recorded, Running};
@@ -28,7 +28,21 @@ impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Value(fault) => {
-                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)
+                let code = fault.reported_code().unwrap_or("an error with no code");
+                write!(f, "{}:{}: {code}", fault.at.file, fault.at.line)?;
+                if let Some(message) = fault.message {
+                    write!(f, ": {message}")?;
+                }
+                if let Some(at) = fault.expected {
+                    write!(f, ", at {}:{}", at.file, at.line)?;
+                }
+                if let Some(error) = &fault.raised {
+                    write!(f, ": {}", error.message().as_str())?;
+                    if let Some(at) = error.expected_at().filter(|at| *at != fault.at) {
+                        write!(f, ", at {}:{}", at.file, at.line)?;
+                    }
+                }
+                Ok(())
             }
             Self::Run(failures) => failures.fmt(f),
             Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
@@ -36,7 +50,20 @@ impl fmt::Display for TestFailure {
     }
 }
 
+/// What `?` makes of a failed operation in an ordinary statement of a test (TST-3).
+impl From<Fault> for TestFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Value(fault)
+    }
+}
+
 impl Running<'_> {
+    /// TST-3. The test is at the ordinary statement numbered `statement`, where a
+    /// failure in it is reported.
+    pub fn reach(&mut self, statement: usize) {
+        self.statement = statement;
+    }
+
     /// TST-4. An execution failure may escape the assertion into a raises block.
     pub fn check(
         &mut self,
@@ -52,7 +79,9 @@ impl Running<'_> {
     }
 
     /// TST-10, TST-11, ERR-17.6: run the block once. Only its escaping
-    /// execution failure can match, and only after successful cleanup.
+    /// execution failure can match, and only after successful cleanup. A `stop` that
+    /// fails where nothing failed before is the run's own failure (CRUN-6, CEVAL-6), and
+    /// can match. One that fails after another failure cannot.
     pub fn raises(
         &mut self,
         statement: usize,
@@ -65,17 +94,17 @@ impl Running<'_> {
             Err(error @ (TestFailure::Assertion(_) | TestFailure::Difference(_))) => {
                 return Err(error);
             }
-            Err(TestFailure::Value(fault)) if fault.code == code => return Ok(()),
+            Err(TestFailure::Value(fault)) if fault.reported_code() == Some(code) => return Ok(()),
             Err(TestFailure::Value(fault)) => format!(
                 "the block raised {}, and `{code}` was expected",
                 TestFailure::Value(fault)
             ),
             Err(TestFailure::Run(failures)) => {
                 let first = &failures.first;
-                if first.phase == Phase::Stop || failures.stop.is_some() {
+                if failures.stop.is_some() {
                     return Err(TestFailure::Assertion(failures.to_string()));
                 }
-                if first.code == code && first.code != Failure::PANIC {
+                if first.reported_code() == Some(code) && first.code != Failure::PANIC {
                     return Ok(());
                 }
                 format!("the block raised {first}, and `{code}` was expected")

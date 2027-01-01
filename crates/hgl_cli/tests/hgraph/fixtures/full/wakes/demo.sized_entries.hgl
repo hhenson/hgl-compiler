@@ -1,5 +1,5 @@
 module demo.sized_entries
-# eval-run: compiler, 23 tests: how the runtime reads hgraph's added and removed keys, whose slots can hold only the size of a list (#4518)
+# eval-run: compiler, 26 tests: how the runtime reads hgraph's added and removed keys, whose slots can hold only the size of a list (#4518)
 
 # TYPE-16: a list can have a size and hold no value. hgraph keeps a slot for
 # it, and lists the key of that slot as added or removed.
@@ -96,6 +96,20 @@ fn closing(step: i64) -> dict<str, Sides> {
             out = delta<dict<str, Sides>>(removed: {"b",})
             out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
         }
+        # the loss alone, then the key beside an update, and a key with a value
+        if step == 3 {
+            out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            )})
+        }
+        if step == 4 {
+            out = delta<dict<str, Sides>>(
+                updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 11}))},
+                removed: {"b",},
+            )
+        }
+        if step == 5 { out = delta<dict<str, Sides>>(removed: {"b",}) }
     }
 }
 fn closing_wake(step: i64) -> bool => book_wake(closing(step))
@@ -356,4 +370,38 @@ test a_resize_beside_vacant_keys {
         delta<dict<i64, dict<str, Sides>>>(updated: {1: delta<dict<str, Sides>>(updated: {"c": larger})}),
         delta<dict<i64, dict<str, Sides>>>(updated: {0: delta<dict<str, Sides>>(updated: {"b": asked})}),
     ]) == [true, _, true]
+}
+
+# TIME-7, END-5, TYPE-16: "b" is in `removed` as it loses its last ask, though
+# its bid keeps a size. It is not as its key then leaves beside an update of "a".
+fn lost_side(book: dict<str, Sides>) -> str {
+    when modified(book) {
+        for key in delta_value(book).removed { return key }
+        return "none"
+    }
+}
+fn passed_on(book: dict<str, Sides>) -> dict<str, Sides> { when modified(book) { return delta_value(book) } }
+fn lost_direct(step: i64) -> str => lost_side(closing(step))
+fn lost_in_a_copy(step: i64) -> str => lost_side(passed_on(closing(step)))
+test a_key_is_removed_as_its_last_value_leaves {
+    assert eval lost_direct(step: [0, 3, 4]) == ["none", "b", "none"]
+    assert eval lost_direct(step: [0, 5]) == ["none", "b"]
+}
+test a_copy_drops_the_key_with_its_last_value {
+    assert eval lost_in_a_copy(step: [0, 3, 4]) == ["none", "b", "none"]
+    assert eval lost_in_a_copy(step: [0, 5]) == ["none", "b"]
+}
+
+# CTRL-13.2, CTRL-13.6: the same measure where the reader moves. A key with only
+# a size holds nothing, in the dictionary it leaves and in the one it comes to.
+fn lost_by_a_move(side: bool, a: dict<str, Sides>, b: dict<str, Sides>) -> str => lost_side(if side { a } else { b })
+test a_move_counts_only_the_keys_with_a_value {
+    let sized = delta<Sides>(bid: delta<list<i64>>(size_modified: 2))
+    let asked = delta<Sides>(ask: delta<list<i64>>(updated: {0: 7}))
+    assert eval lost_by_a_move(side: [true, false],
+        a: [delta<dict<str, Sides>>(updated: {"a": asked, "b": asked})],
+        b: [delta<dict<str, Sides>>(updated: {"a": asked, "b": sized})]) == ["none", "b"]
+    assert eval lost_by_a_move(side: [true, false],
+        a: [delta<dict<str, Sides>>(updated: {"a": asked, "b": sized})],
+        b: [delta<dict<str, Sides>>(updated: {"a": asked})]) == ["none", "none"]
 }

@@ -2,11 +2,18 @@
 //! same preludes, line directives and branch writer as typed value code
 //! (EXPR-2, CTRL-10, FN-7).
 
-use super::{Alternatives, Emitter, INDENT, Scope};
+use super::{Alternatives, Emitter, INDENT, Scope, Type};
+use crate::emit::expressions::leaf;
 use crate::emit::given::local_leaf;
-use crate::emit::{losses, nullables, windows};
-use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
+use crate::emit::names::temporary;
+use crate::emit::nodes::OUT;
+use crate::emit::passed::Passed;
+use crate::emit::windows;
+use hgl_analyser::hir::{Expr, ExprKind};
+use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over, Taken};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
+use hgl_lower::endpoints::read_or_null;
+use std::borrow::Cow;
 
 impl Emitter<'_> {
     /// The statements of a hook, a value function or one of their branches.
@@ -67,9 +74,7 @@ impl Emitter<'_> {
                 }
             }
             StatementKind::Do { value, effect } => {
-                scope.statement_call = true;
                 let written = self.code_value(scope, value);
-                scope.statement_call = false;
                 if matches!(effect, Effect::Void) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {
@@ -182,19 +187,23 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
-                    || value.any_result(&mut |leaf| match &leaf.kind {
-                        ValueKind::Typed(expr) => losses::refuses_lost_field(self, &result, expr),
-                        _ => false,
-                    })
-                    || windows::refuses_value(self, value)
-                {
-                    return false;
-                }
-                if let Some(view) = self.passed_on(scope, value) {
+                if let Some(passed) = self.returned_endpoint(scope, value, &result) {
+                    if matches!(result.omission_removed(), Type::RollingWindow { .. }) {
+                        // TYPE-11, END-5: the evaluation holds the one arrival.
+                        let given = temporary("given", self.temporary());
+                        let held = self.temporal_publish(&result, OUT, &given, statement.at);
+                        text.push_str(&format!(
+                            "{indent}{}\n{indent}{INDENT}{held}\n{indent}}});\n",
+                            passed.opened(&given)
+                        ));
+                        return true;
+                    }
                     let at = self.source_location(statement.at);
-                    text.push_str(&format!("{indent}{}\n", self.pass_on(&view, &at)));
+                    text.push_str(&format!("{indent}{}\n", self.pass_on(&passed, &at)));
                     return true;
+                }
+                if windows::refuses_value(self, value) {
+                    return false;
                 }
                 let written = self.code_value(scope, value);
                 text.push_str(&self.publish_result(&result, &written, statement.at, indent));
@@ -202,29 +211,46 @@ impl Emitter<'_> {
             StatementKind::Give(value) => self.give(scope, value.as_ref(), indent, text),
             StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
             StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
+            // EXPR-3. This target writes the typed statement that has the plan.
+            StatementKind::SetPart { .. } => unreachable!("a plan stands beside its statement"),
         }
         true
     }
 }
 
 impl Emitter<'_> {
-    /// TIME-9a.3, TIME-7: the endpoint that `value` names, where its type has
-    /// a plain abstract struct in it. It has no whole value to publish, so
-    /// what it published in the cycle is passed on.
-    fn passed_on(&mut self, scope: &mut Scope, value: &Value) -> Option<String> {
+    /// TIME-7: the endpoint that `value` names, where a `return` or an
+    /// assignment to `out` passes it on to a result of type `result`.
+    fn returned_endpoint(
+        &mut self,
+        scope: &mut Scope,
+        value: &Value,
+        result: &Type,
+    ) -> Option<Passed> {
+        let endpoint = named_endpoint(value)?;
+        if let Some(passed) = self.passed_on(scope, &endpoint, result) {
+            return Some(passed);
+        }
+        // TIME-9a.3: what has no whole value is passed on in any node.
         if !self.keeps_given(&value.ty) {
             return None;
         }
-        let named;
-        let endpoint = match &value.kind {
-            ValueKind::Read(local) => {
-                named = local_leaf(value, *local);
-                &named
-            }
-            ValueKind::Typed(expr) => &**expr,
-            _ => return None,
-        };
-        self.structure_delta_view(scope, endpoint)
+        self.structure_delta_view(scope, &endpoint)
+            .map(|view| Passed { view, taking: None })
+    }
+}
+
+/// The typed form of `value`, where it names an endpoint or a part of one.
+fn named_endpoint(value: &Value) -> Option<Cow<'_, Expr>> {
+    match &value.kind {
+        ValueKind::Read(local) => Some(Cow::Owned(local_leaf(value, *local))),
+        // ERR-12: a nullable proved present is still the endpoint it names.
+        ValueKind::Proved(local) => Some(Cow::Owned(leaf(value, ExprKind::Narrowed(*local)))),
+        ValueKind::Take(Taken::PresentChild, of) => named_endpoint(of),
+        // ERR-14: a nullable place takes a checked read as null where it fails.
+        ValueKind::OrNull(of) => read_or_null(of.expression()?).map(Cow::Borrowed),
+        ValueKind::Typed(expr) => Some(Cow::Borrowed(expr)),
+        _ => None,
     }
 }
 

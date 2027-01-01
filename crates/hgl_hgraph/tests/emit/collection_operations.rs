@@ -280,16 +280,12 @@ fn drop_seen(key: str) -> i64 {
     );
     has(
         &unit,
-        "::hglrt::len_dict_K__V_<::hgraph::Str, ::hgraph::Int>(",
-        2,
-    );
-    has(&unit, "::hglrt::len_bytes(", 1);
-    has(
-        &unit,
-        "::hglrt::has_dict_K__V__K<::hgraph::Str, ::hgraph::Int>(",
+        "::hglrt::len_dict_K__V_<::hgraph::Str, ::hgraph::Int>(held_hgl)",
         1,
     );
-    has(&unit, "::hglrt::has_set_T__T<::hgraph::Str>(", 1);
+    has(&unit, "::hglrt::len_input(::hglrt::readable_input(", 1);
+    has(&unit, "::hglrt::len_bytes(", 1);
+    has(&unit, "::hglrt::has_input(", 2);
     has(
         &unit,
         "::hglrt::remove_dict_K__V__K<::hgraph::Str, ::hgraph::Int>(held_hgl, ",
@@ -372,4 +368,65 @@ fn shifted{offset: i64, const width: i64 = 10}(value: i64) -> i64 {
             "::hgraph::In<\"value\", ",
         ],
     );
+}
+
+/// COLL-2, TIME-9a.3, ERR-14: each probe checks the dictionary and
+/// looks up just one child, even inside a comprehension.
+#[test]
+fn structural_has_looks_up_one_entry() {
+    let unit = written(
+        "module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn hits(book: dict<str, Shape>, probes: list<str>) -> list<bool> {
+    when { return [for k in probes: has(book, k)] }
+}
+",
+    );
+    has(&unit, "::hglrt::checked_structure_view(book_hgl, ", 1);
+    has(&unit, "::hglrt::structural_has(", 1);
+    has(&unit, "::hglrt::structure(", 0);
+}
+
+/// COLL-1 to COLL-3, COLL-6, SET-1, TIME-1 (#5348): a question about a set or
+/// a dictionary input asks the input, and no value is made of it.
+#[test]
+fn questions_about_an_input_copy_nothing() {
+    let unit = written(
+        "module m
+fn sizes(book: dict<str, i64>, days: set<str>) -> i64 { when { return len(book) + len(days) } }
+fn empty(book: dict<str, i64>) -> bool { when { return len(book) == 0 } }
+fn held(book: dict<str, i64>, days: set<str>, key: str) -> bool {
+    when { return has(book, key) && has(days, key) }
+}
+fn within(book: dict<str, i64>, days: set<str>, key: str) -> bool {
+    when { return key in book || key in days }
+}
+fn names(book: dict<str, i64>) -> i64 { when { return len(keys(book)) } }
+",
+    );
+    has(&unit, "::hglrt::len_input(::hglrt::readable_input(", 3);
+    has(&unit, "::hglrt::has_input(", 2);
+    has(&unit, "::hglrt::in_input(", 2);
+    has(&unit, "::hglrt::keys_input(::hglrt::readable_input(", 1);
+    for whole in ["book_hgl", "days_hgl"] {
+        has(&unit, &format!("checked_whole({whole})"), 0);
+    }
+}
+
+/// COLL-6, COLL-11, TIME-1: a dictionary's entry, and a key whose type can
+/// declare its `==`, are still looked up in the value read whole.
+#[test]
+fn an_entry_or_a_struct_key_reads_the_input_whole() {
+    let unit = written(
+        "module m
+struct Id { name: str }
+fn entry(book: dict<str, i64>, key: str) -> bool { when { return (key, 1) in book } }
+fn known(ids: set<Id>, id: atomic<Id>) -> bool { when { return has(ids, id) } }
+",
+    );
+    has(&unit, "::hglrt::in_input(", 0);
+    has(&unit, "::hglrt::has_input(", 0);
+    has(&unit, "checked_whole(book_hgl)", 1);
+    has(&unit, "checked_whole(ids_hgl)", 1);
 }

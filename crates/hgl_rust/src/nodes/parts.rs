@@ -3,22 +3,23 @@
 //! (EXPR-8, EXPR-9), and a loop over a list (CTRL-12).
 //!
 //! A node has a view of each part of an input, and reads a part through that view
-//! alone. Its result is written whole, each part evaluated once before the first
-//! is written (TIME-7). A read of a whole input and a write of a part are not
-//! written yet.
+//! alone. Writes to a fixed output share one evaluation (TIME-7). The entry
+//! of a dictionary has such views too, and its parts are read
+//! and written alone (`entries`).
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
+use hgl_analyser::{PartEqualities, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Constant, Make, Part, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
+use hgl_lower::types::fields_of;
 
-use super::Writer;
-use super::values::Repr;
+use super::repr::Repr;
+use super::{Writer, ordinary_type};
 use crate::collections::Keyed;
-use crate::composites::{PATH, Shape, member, together};
+use crate::composites::{Held as Lies, PATH, Shape, atomic_type, converts, member, together};
 use crate::graphs;
 
 /// How a node takes one input: the type and the Rust of its connection.
@@ -33,10 +34,67 @@ pub(super) struct Port {
     pub(super) endpoints: Vec<String>,
 }
 
+/// What holds the parent of a nullable part while that is read. Its number is above those of
+/// the indices on the way, one for each step of a path that is no deeper than a shape.
+const PARENT: &str = "temp100";
+
+/// How a node has the composite that a part is read of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// By a view of each part.
+    Views,
+    /// As an ordinary value, in a local or a cell.
+    Plain,
+}
+
+/// A part that a read or a question names.
+struct Found {
+    held: Held,
+    /// The Rust that leads to it.
+    place: String,
+    /// That of the read of a nullable part, which asks the parent too (TIME-9).
+    optional: Option<String>,
+    shape: Shape,
+}
+
 impl Writer<'_> {
     /// The shape of `ty`, where that has parts.
-    fn shape(&self, ty: &Type) -> Option<Shape> {
+    pub(super) fn shape(&self, ty: &Type) -> Option<Shape> {
         Shape::of(self.lowered.program, ty)
+    }
+
+    /// A fixed result whose leaves support changes (TIME-7).
+    pub(super) fn edited(&self) -> Option<Shape> {
+        self.shape(&self.node?.output.as_ref()?.ty)
+            .filter(Shape::is_kept)
+    }
+
+    /// TIME-7, END-11. Evaluate the entire change before borrowing the output.
+    pub(super) fn edit(
+        &mut self,
+        shape: &Shape,
+        path: &[Step],
+        value: Option<&Value>,
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let mut text = String::from("{\n");
+        if let Some(change) = self.part_change(shape, path, value, at, depth, &mut text) {
+            let call = if value.is_some() {
+                let site = crate::program::place(self.lowered, self.module, at);
+                format!("publish({change}, {site})?")
+            } else {
+                format!("clear({change})")
+            };
+            let _ = write!(
+                text,
+                "{}temp0.{call};\n{}",
+                super::indent(depth + 1),
+                super::indent(depth)
+            );
+        }
+        text.push('}');
+        text
     }
 
     /// The composite that the input `local` is.
@@ -78,67 +136,80 @@ impl Writer<'_> {
         [connection(ty, shape), made]
     }
 
-    /// TIME-1, TIME-9. A part of an input, read or asked where it is needed.
-    pub(super) fn part(&mut self, of: &Part, value: &Value, depth: usize) -> String {
+    /// TIME-1, TIME-9. A part of an input, of `out` or of the value in a
+    /// local, read or asked where it is needed. `composite` says that one with parts of
+    /// its own is wanted in the engine's form.
+    pub(super) fn part(
+        &mut self,
+        of: &Part,
+        value: &Value,
+        composite: bool,
+        depth: usize,
+    ) -> String {
         let at = value.at;
-        let binding = &self.bindings[of.root];
-        let ty = &binding.ty;
-        if let ([Step::Key(key)], Some(Keyed::Dict(key_ty, _))) =
-            (of.path.as_slice(), Keyed::of(ty))
-        {
-            return self.entry(of, (&**key, key_ty), at, depth);
-        }
-        // TYPE-9. A part of an `atomic` is a part of the one value it holds.
-        let held = match ty {
-            Type::Atomic(whole) => Some(&**whole),
-            _ => None,
-        };
-        let Some(mut shape) = self.shape(held.unwrap_or(ty)) else {
-            let what = format!("a part of the input `{}` of the type `{ty}`", binding.name);
-            return self.missing(at, what);
-        };
-        let atomic = held.is_some();
-        let view = self.view(of.root).to_owned();
-        let mut place = if atomic {
-            "temp3".to_owned()
-        } else {
-            view.clone()
-        };
-        for step in &of.path {
-            shape = match (shape, step) {
-                (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
-                    place.push_str(&member(*nth));
-                    members.swap_remove(*nth)
-                }
-                (Shape::List(element, _), Step::Position(index)) if !atomic => {
-                    // TIME-9. A question of an element that is not there has no
-                    // answer that this target writes.
-                    if of.asks.is_some() && !literal(index) {
-                        return self.missing(at, "a question of a part at a computed index");
-                    }
-                    // EXPR-7. An index outside the list fails the read.
-                    let index = self.value(index, depth);
-                    let found = format!("{PATH}::position(&{place}, {index})");
-                    place = self.take(found, "value.index_out_of_range", at);
-                    *element
-                }
-                _ => return self.missing(at, "this part of an input"),
+        if of.asks == Some(EndpointOperation::Invalidate) {
+            let Some(shape) = self.edited() else {
+                return self.missing(at, "an invalidate of this output");
             };
+            return self.edit(&shape, &of.path, None, at, depth);
         }
+        if let [Step::Key(key)] = of.path.as_slice() {
+            let ty = &self.bindings[of.root].ty;
+            let key_ty = match Keyed::of(ty) {
+                Some(Keyed::Dict(key_ty, _)) => Some(key_ty),
+                // These two ask each part of the entry.
+                _ if matches!(of.asks, None | Some(EndpointOperation::AllValid)) => None,
+                _ => self.entries(ty).map(|entries| entries.key),
+            };
+            if let Some(key_ty) = key_ty {
+                return self.entry(of, (&**key, key_ty), at, depth);
+            }
+        }
+        if let Type::Atomic(whole) = &self.bindings[of.root].ty
+            && !self.plain(of.root)
+        {
+            return self.atomic_part(of, whole, value, composite, depth);
+        }
+        let found = self.found(of, at, depth);
+        let Some(Found {
+            held,
+            place,
+            optional,
+            shape,
+        }) = found
+        else {
+            return String::new();
+        };
         let method = match of.asks {
-            None => {
-                if !matches!(shape, Shape::Leaf(_)) {
-                    return self.missing(at, "a read of a part that has parts itself");
-                }
+            None if shape.is_leaf() => {
                 // ERR-14. A part without a value fails the read.
-                let read = if atomic {
-                    format!("{view}.value().map(|temp3| {place}.clone())")
-                } else {
-                    format!("{place}.value().cloned()")
+                let read = match (held, optional) {
+                    (Held::Plain, _) => return format!("{place}.clone()"),
+                    (Held::Views, Some(read)) => read,
+                    (Held::Views, None) => format!("{place}.value().cloned()"),
                 };
                 return self.take(read, "value.unset_read", at);
             }
-            Some(_) if atomic => return self.missing(at, "a question of a part of an `atomic`"),
+            None => {
+                // TIME-1. The read of a composite takes each of its parts.
+                let read = match held {
+                    Held::Plain => format!("{place}.clone()"),
+                    Held::Views if shape.is_kept() => {
+                        let read = format!("{}::read(&{place})", shape.entry_parts());
+                        self.take(read, "value.unset_read", at)
+                    }
+                    _ => return self.missing(at, "a read of a part that has parts itself"),
+                };
+                return match shape {
+                    _ if composite || self.one_form(&value.ty) => read,
+                    shape if shape.is_leaf_list() => format!("({read}).0.to_vec()"),
+                    _ if self.converts(&value.ty) => self.to_ordinary(&value.ty, read),
+                    _ => self.missing(at, "a read of a part that has parts itself"),
+                };
+            }
+            Some(_) if held != Held::Views => {
+                return self.missing(at, "a question of a part of a local");
+            }
             Some(EndpointOperation::Valid) => "valid",
             Some(EndpointOperation::AllValid) => "all_valid",
             Some(EndpointOperation::Modified) => "modified",
@@ -150,11 +221,302 @@ impl Writer<'_> {
         format!("{PATH}::{method}(&{place})")
     }
 
+    /// The Rust that leads to the part `of`. `None` where it is declined.
+    fn found(&mut self, of: &Part, at: Location, depth: usize) -> Option<Found> {
+        let bindings = self.bindings;
+        let binding = &bindings[of.root];
+        let ty = &binding.ty;
+        let view = if self.plain(of.root) {
+            self.name(of.root)
+        } else {
+            self.view(of.root).to_owned()
+        };
+        let entries = self.entries(ty);
+        let (held, mut place, mut shape, path) =
+            if let ([Step::Key(key), path @ ..], Some(entries)) = (of.path.as_slice(), entries) {
+                // END-8. The parts of a key that is not there have no value.
+                let key = self.fitted(key, Some(&Repr::Scalar(entries.key)), depth);
+                let place = if binding.role == Role::Out {
+                    format!("{view}.parts(&({key}))")
+                } else {
+                    format!("{view}.parts({key})")
+                };
+                (Held::Views, place, entries.shape, path)
+            } else {
+                let (held, place, whole) = match ty {
+                    _ if self.plain(of.root) => (Held::Plain, view, ty),
+                    _ if binding.role == Role::Out => {
+                        if self.edited().is_none() {
+                            self.decline(at, "a part of this output");
+                            return None;
+                        }
+                        (Held::Views, format!("{view}.parts()"), ty)
+                    }
+                    _ => (Held::Views, view, ty),
+                };
+                let shape = self.shape(whole);
+                // A list of scalars in a local is an ordinary one.
+                let shape = shape.filter(|_| held != Held::Plain || self.through_engine(of));
+                let Some(shape) = shape else {
+                    let role = if held == Held::Plain {
+                        "local"
+                    } else {
+                        "input"
+                    };
+                    let name = &binding.name;
+                    self.missing(
+                        at,
+                        format_args!("a part of the {role} `{name}` of the type `{ty}`"),
+                    );
+                    return None;
+                };
+                (held, place, shape, of.path.as_slice())
+            };
+        // EXPR-2, TIME-7. A selector can itself write out. Check each
+        // position in path order before borrowing any of the output views.
+        let fixed_out = binding.role == Role::Out && self.edited().is_some();
+        let mut selectors = String::new();
+        let mut parent = String::new();
+        // The last step, from a parent that `PARENT` holds.
+        let mut last = String::new();
+        for (nth, step) in path.iter().enumerate() {
+            parent.clone_from(&place);
+            shape = match (shape, step) {
+                (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
+                    place.push_str(&member(*nth));
+                    last = format!("{PARENT}{}", member(*nth));
+                    members.swap_remove(*nth)
+                }
+                (Shape::List(element, length), Step::Position(index)) => {
+                    // TIME-9. A question of an element that is not there has no
+                    // answer that this target writes.
+                    if of.asks.is_some() && !literal(index) {
+                        self.missing(at, "a question of a part at a computed index");
+                        return None;
+                    }
+                    // EXPR-7. An index outside the list fails the read.
+                    let index = self.value(index, depth);
+                    place = if held == Held::Plain || fixed_out {
+                        let found = format!("{PATH}::place_of({length}, {index})");
+                        let found = self.take(found, "value.index_out_of_range", at);
+                        if fixed_out {
+                            let slot = nth + 5;
+                            let _ = write!(selectors, "let temp{slot}: usize = {found}; ");
+                            last = format!("{PARENT}[temp{slot}]");
+                            format!("{place}[temp{slot}]")
+                        } else {
+                            format!("{place}.0[{found}]")
+                        }
+                    } else {
+                        let found = |of: &str| {
+                            let found = format!("{PATH}::position(&{of}, {index})");
+                            self.take(found, "value.index_out_of_range", at)
+                        };
+                        last = found(PARENT);
+                        found(&place)
+                    };
+                    *element
+                }
+                _ => {
+                    self.missing(at, "this part of an input");
+                    return None;
+                }
+            };
+        }
+        let mut optional = None;
+        if matches!(shape, Shape::Nullable(_)) && held == Held::Views && of.asks.is_none() {
+            // EXPR-2. The way to the parent can have a key or an index that changes a value.
+            optional = Some(format!(
+                "{{ {selectors}let {PARENT} = {parent}; {PATH}::optional(&{PARENT}, {last}) }}"
+            ));
+        }
+        if !selectors.is_empty() {
+            place = format!("{{ {selectors}{place} }}");
+        }
+        Some(Found {
+            held,
+            place,
+            optional,
+            shape,
+        })
+    }
+
+    /// TYPE-9. A part of the one value that `of` names in an `atomic` of `whole`, as
+    /// `value` has it.
+    fn atomic_part(
+        &mut self,
+        of: &Part,
+        whole: &Type,
+        value: &Value,
+        composite: bool,
+        depth: usize,
+    ) -> String {
+        let at = value.at;
+        if of.asks.is_some() {
+            return self.missing(at, "a question of a part of an `atomic`");
+        }
+        let program = self.lowered.program;
+        let Some((_, lies)) = atomic_type(program, whole) else {
+            return self.missing(at, format_args!("a part of an `atomic<{whole}>`"));
+        };
+        let mut place = String::from("temp3");
+        let mut ty = whole.clone();
+        let mut indices = String::new();
+        for (nth, step) in of.path.iter().enumerate() {
+            let part = match (step, &ty) {
+                (Step::Member(nth), Type::Tuple(positions)) => {
+                    place.push_str(&member(*nth));
+                    positions.get(*nth).cloned()
+                }
+                (Step::Member(nth), ty) => {
+                    place.push_str(&member(*nth));
+                    let fields = fields_of(program, ty).unwrap_or_default();
+                    let mut fields = fields.into_iter();
+                    fields
+                        .nth(*nth)
+                        .map(|(_, ty)| program.equality_field_type(&ty))
+                }
+                (Step::Position(index), Type::List { element, .. }) => {
+                    // EXPR-7. An index outside the list fails the read.
+                    let row = if lies == Lies::Engine { ".0" } else { "" };
+                    let index = self.value(index, depth);
+                    let found = format!("{PATH}::place_of({place}{row}.len(), {index})");
+                    let found = self.take(found, "value.index_out_of_range", at);
+                    let slot = nth + 4;
+                    let _ = write!(indices, "let temp{slot}: usize = {found}; ");
+                    let _ = write!(place, "{row}[temp{slot}]");
+                    Some((**element).clone())
+                }
+                _ => None,
+            };
+            let Some(part) = part else {
+                return self.missing(at, "this part of an `atomic`");
+            };
+            ty = part;
+        }
+        let view = self.view(of.root).to_owned();
+        let read = if indices.is_empty() {
+            let read = format!("{view}.value().map(|temp3| {place}.clone())");
+            self.take(read, "value.unset_read", at)
+        } else {
+            let held = self.take(format!("{view}.value()"), "value.unset_read", at);
+            format!("{{ let temp3 = {held}; {indices}{place}.clone() }}")
+        };
+        let shape = self.shape(&ty);
+        match (lies, shape) {
+            (Lies::Engine, Some(_)) if composite => read,
+            (Lies::Engine, Some(shape)) if shape.is_leaf_list() => {
+                format!("({read}).0.to_vec()")
+            }
+            (Lies::Engine, Some(_)) if self.one_form(&ty) => read,
+            (Lies::Engine, Some(_)) if self.converts(&ty) => self.to_ordinary(&ty, read),
+            (Lies::Engine, Some(_)) => self.missing(at, "a read of a part that has parts itself"),
+            (Lies::Ordinary, Some(shape)) if composite => {
+                format!("{PATH}::engine::<{}, _>({read})", shape.value())
+            }
+            // A node has no local in the ordinary form of some tuples and lists.
+            _ if ordinary_type(program, &ty) == self.repr(&ty).map(|repr| repr.text()) => read,
+            _ => self.missing(at, "a read of a part that has parts itself"),
+        }
+    }
+
+    /// Whether a value of `ty`, a composite or a dictionary of some, has another form in an
+    /// endpoint than in this node's value code.
+    pub(super) fn converts(&self, ty: &Type) -> bool {
+        let of = match ty {
+            Type::Dict { value, .. } if self.entries(ty).is_some() => value,
+            ty => ty,
+        };
+        self.node.is_some() && converts(self.lowered.program, of)
+    }
+
+    /// Whether `value`, of a type that converts, is written in the form of the endpoint at
+    /// once: it is put together, or an endpoint has it, on each path.
+    pub(super) fn engines(&self, value: &Value) -> bool {
+        match &value.kind {
+            ValueKind::If(..) | ValueKind::Do(..) | ValueKind::Read(_) => true,
+            ValueKind::Typed(_) => {
+                let endpoint = |of: &Part| !self.plain(of.root);
+                value.make.is_some() || value.part.as_deref().is_some_and(endpoint)
+            }
+            _ => false,
+        }
+    }
+
+    /// The Rust types of a value of `ty` in an endpoint and in value code, where it
+    /// converts.
+    fn forms(&self, ty: &Type) -> Option<[String; 2]> {
+        if !self.converts(ty) {
+            return None;
+        }
+        let program = self.lowered.program;
+        // TYPE-10. Convert the values in the endpoint sequence before building an
+        // index on read, and after dropping it on publication.
+        if let Type::Dict { value, .. } = ty {
+            let entries = self.entries(ty)?;
+            let key = entries.key;
+            let value = ordinary_type(program, value)?;
+            return Some([
+                entries.wholes(),
+                format!("::std::vec::Vec<({key}, {value})>"),
+            ]);
+        }
+        Some([self.shape(ty)?.value(), ordinary_type(program, ty)?])
+    }
+
+    /// `value`, of the type `ty` and in the form of an endpoint, as value code has it.
+    pub(super) fn to_ordinary(&self, ty: &Type, value: String) -> String {
+        match self.forms(ty) {
+            Some([engine, plain]) => format!("{PATH}::ordinary::<{engine}, {plain}>({value})"),
+            None => value,
+        }
+    }
+
+    /// The other way.
+    pub(super) fn to_engine(&self, ty: &Type, value: String) -> String {
+        let value = if matches!(ty, Type::Dict { .. }) {
+            format!("({value}).into_vec()")
+        } else {
+            value
+        };
+        match self.forms(ty) {
+            Some([engine, plain]) => format!("{PATH}::engine::<{engine}, {plain}>({value})"),
+            None => value,
+        }
+    }
+
+    /// TIME-7. The part of an input that `value` names, where that has parts itself: an
+    /// input passed on, as far as the place that it is written to has its type.
+    pub(super) fn passed_part<'v>(&self, value: &'v Value) -> Option<&'v Part> {
+        let of = value.part.as_deref()?;
+        let named = matches!(value.kind, ValueKind::Typed(_)) && of.asks.is_none();
+        // TYPE-9. One of an `atomic` is a value of its own.
+        let root = &self.bindings[of.root];
+        let input = root.role == Role::Input && !matches!(root.ty, Type::Atomic(_));
+        (named && input && self.shape(&value.ty).is_some()).then_some(of)
+    }
+
+    /// The views of the part `of` of an input, which has parts itself. `None` where it
+    /// is declined.
+    pub(super) fn part_views(&mut self, of: &Part, at: Location, depth: usize) -> Option<String> {
+        let Found {
+            held, place, shape, ..
+        } = self.found(of, at, depth)?;
+        if held == Held::Views && shape.is_kept() {
+            return Some(place);
+        }
+        self.missing(at, "a part of an input that is passed on");
+        None
+    }
+
     /// Whether the result of the node is a composite, or an `atomic` one.
     pub(super) fn publishes_parts(&self) -> bool {
         let output = self.node.and_then(|node| node.output.as_ref());
         output.is_some_and(|output| match &output.ty {
             Type::Atomic(whole) => self.shape(whole).is_some(),
+            Type::RollingWindow { value, .. } => {
+                matches!(self.shape(value), Some(Shape::Members(_)))
+            }
             ty => self.shape(ty).is_some(),
         })
     }
@@ -164,19 +526,60 @@ impl Writer<'_> {
     pub(super) fn composes(&self, value: &Value) -> bool {
         match &value.kind {
             ValueKind::If(arms, _) => arms.otherwise.is_some(),
+            _ if self.converts(&value.ty) => true,
             ValueKind::Do(..) | ValueKind::Read(_) => true,
-            ValueKind::Typed(_) => value.make.is_some(),
+            // EXPR-7, FN-1. A part of a local and what a function gives.
+            ValueKind::Call(_) => self.one_form(&value.ty),
+            ValueKind::Typed(_) if value.make.is_some() || value.part.is_some() => true,
+            ValueKind::Typed(_) => value.member.is_some() && self.one_form(&value.ty),
             _ => false,
         }
     }
 
-    /// TYPE-9. The whole of `local` in the engine's form, for a result. Only an
-    /// `atomic` holds that.
+    /// Whether an ordinary value of `ty` has the engine's form of the composite. One
+    /// that holds a fixed list has not: that is a `Vec` in value code.
+    pub(super) fn one_form(&self, ty: &Type) -> bool {
+        let engines = self.shape(ty).map(|shape| shape.value());
+        engines.is_some() && engines == self.repr(ty).map(|repr| repr.text())
+    }
+
+    /// Whether the part `of` is read through the engine's form of what it is a part of:
+    /// of an endpoint, and of a local that a node holds so.
+    pub(super) fn through_engine(&self, of: &Part) -> bool {
+        let root = &self.bindings[of.root];
+        !self.plain(of.root) || self.repr(&root.ty).is_none() || self.one_form(&root.ty)
+    }
+
+    /// TYPE-9. The whole of `local` in the engine's form, for a result. An `atomic`
+    /// holds that, and so does a local.
     pub(super) fn whole(&mut self, local: LocalId, at: Location) -> String {
         let binding = &self.bindings[local];
+        if self.plain(local) {
+            let name = self.name(local);
+            match (self.repr(&binding.ty), self.shape(&binding.ty)) {
+                (None, _) => return format!("{name}.clone()"),
+                _ if self.converts(&binding.ty) => {
+                    return self.to_engine(&binding.ty, format!("{name}.clone()"));
+                }
+                // TYPE-10. A list of a fixed length is an ordinary one in a local.
+                (Some(Repr::Elements(ty)), Some(Shape::List(element, length)))
+                    if element.is_leaf() =>
+                {
+                    return format!("{PATH}::row::<{}, {length}>(&{name})", ty.text());
+                }
+                _ => {}
+            }
+        }
         if !matches!(binding.role, Role::Input | Role::Out) {
+            let held = self.plain(local) || binding.role == Role::Setting;
+            if held && self.one_form(&binding.ty) {
+                return self.read(local, at);
+            }
             let what = format!("the local `{}` as a result with parts", binding.name);
             return self.missing(at, what);
+        }
+        if let Some(shape) = self.shape(&binding.ty).filter(Shape::is_kept) {
+            return self.read_parts(local, &shape, at);
         }
         if !matches!(binding.ty, Type::Atomic(_)) {
             return self.read(local, at);
@@ -185,20 +588,50 @@ impl Writer<'_> {
         self.take(read, "value.unset_read", at)
     }
 
+    /// TIME-1. A whole read needs every leaf, including those below a field.
+    fn read_parts(&self, local: LocalId, shape: &Shape, at: Location) -> String {
+        let view = self.view(local);
+        let parts = if self.bindings[local].role == Role::Out {
+            ".parts()"
+        } else {
+            ""
+        };
+        self.take(
+            format!("{}::read(&{view}{parts})", shape.entry_parts()),
+            "value.unset_read",
+            at,
+        )
+    }
+
     /// TIME-1, TYPE-9. A read of the whole of `local`, an input or the result, as an
-    /// ordinary value. An `atomic` list of scalars gives a list, as a window does. No
-    /// other composite has a form in a local. `None` where it has no parts.
+    /// ordinary value. An `atomic` list of scalars gives a list, as a window does, and an
+    /// `atomic` struct or tuple the value it holds. `None` where it has no parts.
     pub(super) fn read_composite(&mut self, local: LocalId, at: Location) -> Option<String> {
         let binding = &self.bindings[local];
         let shape = match &binding.ty {
-            Type::Atomic(whole) => self.shape(whole),
-            ty => self.shape(ty),
-        }?;
-        if let (Type::Atomic(_), Shape::List(element, _)) = (&binding.ty, &shape)
-            && matches!(**element, Shape::Leaf(_))
-        {
+            Type::Atomic(whole) => match self.shape(whole) {
+                Some(shape) => shape,
+                None => return self.ordinary_whole(local, whole, at),
+            },
+            ty => self.shape(ty)?,
+        };
+        if matches!(binding.ty, Type::Atomic(_)) && shape.is_leaf_list() {
             let read = format!("{}.value().map(|temp3| temp3.0.to_vec())", self.view(local));
             return Some(self.take(read, "value.unset_read", at));
+        }
+        if let Type::Atomic(whole) = &binding.ty
+            && (self.one_form(whole) || self.converts(whole))
+        {
+            let read = format!("{}.value().cloned()", self.view(local));
+            let read = self.take(read, "value.unset_read", at);
+            return Some(self.to_ordinary(whole, read));
+        }
+        if !matches!(binding.ty, Type::Atomic(_)) && shape.is_kept() {
+            let read = self.read_parts(local, &shape, at);
+            if shape.is_leaf_list() {
+                return Some(format!("({read}).0.to_vec()"));
+            }
+            return Some(self.to_ordinary(&binding.ty, read));
         }
         let what = match binding.role {
             Role::Out => "a read of the whole of the result".to_owned(),
@@ -207,27 +640,17 @@ impl Writer<'_> {
         Some(self.missing(at, what))
     }
 
-    /// EXPR-9. A list of scalars put together as an ordinary value. No other
-    /// composite has a form outside a result.
-    pub(super) fn make_list(&mut self, make: &Make, value: &Value, depth: usize) -> String {
-        let element = match self.shape(&value.ty) {
-            Some(Shape::List(element, _)) => match *element {
-                Shape::Leaf(ty) => Some(ty),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(ty) = element else {
-            let what = format!("a value of the type `{}` outside a result", value.ty);
-            return self.missing(value.at, what);
-        };
-        // EXPR-2. The entries of a list are written in the order of its positions.
-        let entries: Vec<_> = make
-            .parts
-            .iter()
-            .map(|(_, part)| self.fitted(part, Some(Repr::Scalar(ty)), depth))
-            .collect();
-        format!("::std::vec::Vec::<{ty}>::from([{}])", entries.join(", "))
+    /// The same of an `atomic` of `whole` that has no form of the engine's (TYPE-9). `None`
+    /// where it is not written at all.
+    fn ordinary_whole(&mut self, local: LocalId, whole: &Type, at: Location) -> Option<String> {
+        let (text, _) = atomic_type(self.lowered.program, whole)?;
+        if self.repr(whole).map(|repr| repr.text()) != Some(text) {
+            let name = &self.bindings[local].name;
+            let what = format!("a read of the whole of the input `{name}`");
+            return Some(self.missing(at, what));
+        }
+        let read = format!("{}.value().cloned()", self.view(local));
+        Some(self.take(read, "value.unset_read", at))
     }
 
     /// TYPE-5, EXPR-2. A composite put together for a result, its parts evaluated
@@ -241,26 +664,41 @@ impl Writer<'_> {
                 return self.missing(value.at, what);
             }
         };
+        let forms: Vec<_> = parts
+            .iter()
+            .map(|shape| (Repr::part(shape), shape.value()))
+            .collect();
+        let row = matches!(value.ty, Type::List { .. });
+        let assemble = |parts: Vec<String>| {
+            if row {
+                format!("{PATH}::Row([{}])", parts.join(", "))
+            } else {
+                together(parts.into_iter())
+            }
+        };
+        self.assembled(make, &forms, assemble, depth)
+    }
+
+    /// EXPR-2. The parts of `make`, each evaluated once in the order written and bound by
+    /// its place, and then put together by `assemble` in the order of the type. `forms` has
+    /// what is expected of each place and its Rust type.
+    pub(super) fn assembled(
+        &mut self,
+        make: &Make,
+        forms: &[(Repr, String)],
+        assemble: impl FnOnce(Vec<String>) -> String,
+        depth: usize,
+    ) -> String {
         let mut text = String::from("{ ");
         for (place, part) in &make.parts {
-            let Some(shape) = parts.get(*place) else {
+            let Some((repr, ty)) = forms.get(*place) else {
                 return self.missing(part.at, "this part of a value");
             };
-            let repr = match shape {
-                Shape::Leaf(ty) => Repr::Scalar(ty),
-                _ => Repr::Composite,
-            };
             let from = self.fitted(part, Some(repr), depth);
-            let _ = write!(text, "let temp{}: {} = {from}; ", place + 3, shape.value());
+            let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
-        let parts = (0..parts.len()).map(|place| format!("temp{}", place + 3));
-        let made = match value.ty {
-            Type::List { .. } => {
-                format!("{PATH}::Row([{}])", parts.collect::<Vec<_>>().join(", "))
-            }
-            _ => together(parts),
-        };
-        text + &made + " }"
+        let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));
+        text + &assemble(parts.collect()) + " }"
     }
 
     /// TIME-7. What the output is written with, for the value `written` that is
@@ -277,6 +715,10 @@ impl Writer<'_> {
         if self.shape(&value.ty) != shape {
             let what = format!("a value of the type `{}` as the result", value.ty);
             return self.missing(value.at, what);
+        }
+        // TIME-7. It is published as the change it received, and not whole.
+        if self.passed_part(value).is_some() {
+            return self.missing(value.at, "a part of an input as the result");
         }
         format!("{PATH}::InPlace::of({written})")
     }

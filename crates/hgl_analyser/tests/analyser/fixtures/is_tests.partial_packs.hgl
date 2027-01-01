@@ -63,7 +63,7 @@ instantiate homo_domain<Round, "z">
 # expect-error(type, "key.unstable")
 instantiate homo_domain<Round, "x">
 
-# GEN-8: an open key does not defer an independent entry of the same pack.
+# GEN-8a.3: even an independent entry waits for the complete request.
 const fn fixed_entry<T, const N: i64, ...Ts{2}>(args: ...Ts) -> i64 {
     for name, value in POINT {
         if type(args[0]) == type("") { if T is Shape { let s: set<T>? = null } }
@@ -72,10 +72,11 @@ const fn fixed_entry<T, const N: i64, ...Ts{2}>(args: ...Ts) -> i64 {
 }
 
 instantiate fixed_entry<Round, _, i64, str>
-# expect-error(type, "key.unstable")
 instantiate fixed_entry<Round, _, str, i64>
+# expect-error(type, "key.unstable")
+instantiate fixed_entry<Round, 1, str, i64>
 
-# CTRL-16: a runtime operand keeps both arms live beside an open query.
+# CTRL-16: a runtime operand keeps both arms live in a complete request.
 const fn mixed<T, const N: i64, ...Ts{2}>(flag: bool, args: ...Ts) -> i64 {
     for name, value in POINT {
         if flag && type(args[N]) == type("") { if T is Shape { let s: set<T>? = null } }
@@ -83,8 +84,9 @@ const fn mixed<T, const N: i64, ...Ts{2}>(flag: bool, args: ...Ts) -> i64 {
     return 0
 }
 
-# expect-error(type, "key.unstable")
 instantiate mixed<Round, _, i64, str>
+# expect-error(type, "key.unstable")
+instantiate mixed<Round, 1, i64, str>
 
 # FN-19, GEN-7j: a homogeneous pack can acquire its layout from U.
 const fn homo_alias<T, U, const key: str>(args: ...U) -> i64 {

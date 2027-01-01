@@ -13,7 +13,9 @@ use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
 use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
-use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
+use crate::body::{
+    BodyStore, OwnerId, OwnerRole, Site, Slot, Term, TermKey, Use, WrittenForm, walk,
+};
 use crate::program::{Binding, Declaration, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Signature, Type, WrittenType};
@@ -557,15 +559,8 @@ impl Program {
     /// selects and no reading of the declaration has judged: an instance
     /// that selects it judges it.
     pub(crate) fn unjudged_branch_places(&self, owner: OwnerId) -> Vec<Location> {
-        let store = &self.body_tree;
-        unjudged_branches(self, owner)
-            .into_iter()
-            .map(|branch| {
-                let body = store.owner(branch.owner);
-                let file = store.files[body.key.file as usize].file;
-                Location::new(file, body.origin(branch.origin).span)
-            })
-            .collect()
+        let branches = unjudged_branches(self, owner).into_iter();
+        branches.map(|branch| place(self, branch)).collect()
     }
 
     /// Positions in publication order. A cold query can run before the
@@ -662,7 +657,7 @@ impl Program {
     pub(crate) fn types_in_branch(
         &self,
         site: Site,
-        judged: impl Fn(TermKey) -> bool,
+        mut judged: impl FnMut(TermKey) -> bool,
     ) -> BranchTypes<'_> {
         let unit = super::required(self.module_of(site.owner));
         let annotations = self
@@ -797,6 +792,14 @@ impl Program {
     }
 }
 
+/// Where `site` is written.
+pub(super) fn place(program: &Program, site: Site) -> Location {
+    let store = &program.body_tree;
+    let body = store.owner(site.owner);
+    let file = store.files[body.key.file as usize].file;
+    Location::new(file, body.origin(site.origin).span)
+}
+
 /// The written site of `branch`, a branch of a conditional in `owner`.
 pub(super) fn branch_site(program: &Program, owner: OwnerId, branch: Use) -> Site {
     Site {
@@ -837,7 +840,9 @@ pub(super) fn loop_name_guard(program: &Program, owner: OwnerId, guard: Use) -> 
     }
     let mut uses_name = false;
     for part in program.operand_use(owner, guard).retain().operations() {
-        if part.callee().is_some() || part.projection() {
+        // CTRL-16: a projection can read a constant enum member or entry.
+        // Its base and index still undergo the local binding checks below.
+        if part.callee().is_some() {
             return false;
         }
         if part.is_name()
@@ -939,8 +944,18 @@ pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site>
 }
 
 /// Those of [`type_test_branches`] that no reading of the declaration itself
-/// has judged ([`Program::judged_branches`]), once the bodies are read.
+/// has judged ([`Program::judged_branches`]), once the bodies are read. A body
+/// that is left unread has judged nothing written in it, and is one such
+/// region whole ([`Program::left_out`]).
 pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    if program.left_out.contains(&owner) {
+        let body = program.body_tree.owner(owner);
+        let block = match body.declaration.role {
+            OwnerRole::Test | OwnerRole::Example => Some(body.at),
+            _ => body.root(Slot::Body).map(|root| root.at),
+        };
+        return Vec::from_iter(block.map(|origin| Site { owner, origin }));
+    }
     let mut branches = type_test_branches(program, owner);
     let judged = program.judged_branches.borrow();
     branches.retain(|branch| !judged.contains(branch));
@@ -970,6 +985,20 @@ fn written_use(program: &Program, owner: OwnerId, node: &walk::Written) -> Sourc
 /// test of a type, in source order.
 pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
     conditionals_on(program, owner, tests_a_type)
+        .map(|node| written_use(program, owner, &node))
+        .collect()
+}
+
+/// CTRL-16: the conditionals written in `owner` on `key in arg_keys(Ps)`, and
+/// those in a loop, whose passes can decide them, that hold no test of a type,
+/// in source order.
+pub(super) fn pack_key_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    let on_key = |program: &Program, owner: OwnerId, guard: Use| {
+        !tests_a_type(program, owner, guard)
+            && (selects_branch(program, owner, guard)
+                || enclosing_loops(program, owner, guard).next().is_some())
+    };
+    conditionals_on(program, owner, on_key)
         .map(|node| written_use(program, owner, &node))
         .collect()
 }

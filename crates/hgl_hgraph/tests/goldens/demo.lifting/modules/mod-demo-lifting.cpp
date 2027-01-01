@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-lifting.h"
+#include <hglrt/testing.h>
 #include <hgraph/types/subgraph_wiring.h>
 #include "mod-core.h"
 
@@ -161,8 +162,8 @@ struct impl_
         }
     };
 
-    // The `capture` of `check` on line 44 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `check` on line 44 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(check)";
@@ -377,8 +378,8 @@ namespace n_::shifted_values_hgl
 // shifted_values(value: i64) -> i64 (graph), module demo.lifting, line 79
 struct impl_
 {
-    // The `capture` of `shifted` on line 80 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `shifted` on line 80 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(shifted)";
@@ -443,8 +444,8 @@ namespace n_::guarded_values_hgl
 // guarded_values(value: i64) -> i64 (graph), module demo.lifting, line 88
 struct impl_
 {
-    // The `capture` of `guarded` on line 89 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `guarded` on line 89 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(guarded)";
@@ -486,12 +487,15 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 96 (TIME-3)
-        {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
-            [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
-            ::hglrt::publish(out_, tenfold_hgl);
-        }
+        ::hglrt::WholeEvaluation<decltype(out_)> whole_evaluation_{out_};
+        whole_evaluation_.run([&](auto& out_) {
+            // when, line 96 (TIME-3)
+            {
+                ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
+                [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
+                ::hglrt::publish(out_, tenfold_hgl);
+            }
+        });
     }
 };
 }  // namespace n_::write_then_fail_hgl
@@ -509,8 +513,8 @@ namespace n_::written_values_hgl
 // written_values(value: i64) -> i64 (graph), module demo.lifting, line 103
 struct impl_
 {
-    // The `capture` of `write_then_fail` on line 104 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `write_then_fail` on line 104 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(write_then_fail)";
@@ -582,8 +586,8 @@ namespace n_::handled_hgl
 // handled(value: i64, repeat: bool) -> error (graph), module demo.lifting, line 118
 struct impl_
 {
-    // The `capture` of `raised` on line 119 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `raised` on line 119 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(raised)";
@@ -661,8 +665,8 @@ namespace n_::provenance_hgl
 // provenance(value: i64, repeat: bool) -> datetime (graph), module demo.lifting, line 133
 struct impl_
 {
-    // The `capture` of `handled` on line 134 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `handled` on line 134 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(handled)";
@@ -702,8 +706,8 @@ namespace n_::errors_of_hgl
 // errors_of(value: i64) -> error (graph), module demo.lifting, line 179
 struct impl_
 {
-    // The `capture` of `raised` on line 180 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `raised` on line 180 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(raised)";
@@ -1393,8 +1397,8 @@ namespace n_::captured_shown_hgl
 // captured_shown(x: i64) -> str (graph), module demo.lifting, line 283
 struct impl_
 {
-    // The `capture` of `shown` on line 284 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `shown` on line 284 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(shown)";
@@ -1518,8 +1522,8 @@ namespace n_::captured_pick_hgl
 // captured_pick(flag: bool, low: i64) -> str (graph), module demo.lifting, line 299
 struct impl_
 {
-    // The `capture` of `pick` on line 299 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `pick` on line 299 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_03_
     {
         static constexpr auto name = "demo.lifting:capture(pick)";

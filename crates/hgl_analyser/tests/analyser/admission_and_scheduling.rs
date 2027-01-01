@@ -46,6 +46,20 @@ fn header_reads_are_judged_after(count: usize) {
     );
 }
 
+/// TIME-3, EXPR-3: earlier handler locals survive subsequent header probes.
+#[test]
+fn handlers_keep_their_own_bindings() {
+    let mut source = String::from("fn many(x: i64) -> i64 {\n");
+    for index in 0..500 {
+        source.push_str(&format!(
+            "    when x == {index} {{ let y{index} = x + 1\n        return y{index} }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    let checked = module(&source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// See [`header_reads_are_judged_after`]: 1,000 handlers.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -181,8 +195,8 @@ fn scheduled_takes_no_generic_argument() {
     );
 }
 
-/// UNIT-10 and TIME-9: the wake selector keeps its meaning when a
-/// declaration or a local binds the same name.
+/// UNIT-10, UNIT-12 and TIME-9: the wake selector keeps its meaning beside
+/// a rejected declaration or parameter. The bare name is unbound.
 #[test]
 fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
     let declared = module(concat!(
@@ -218,6 +232,7 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
         parameter.summary(),
         [
             "m.hgl:2:15 name/name.duplicate UNIT-12",
+            "m.hgl:2:43 name/name.unknown UNIT-10",
             "m.hgl:3:12 name/name.duplicate UNIT-12",
             "m.hgl:4:19 injectable/inject.no_scheduler TIME-9",
         ]
@@ -232,7 +247,8 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
 /// rejected (`endpoint.argument`)". So an operation in an anonymous
 /// function is
 /// given what it would be given where the function is written: not the
-/// function's own parameter, nor a `let` of its body, and not an
+/// function's own parameter, nor a `let` of its body that holds a value
+/// (ERR-14: one that writes no type holds the endpoint), and not an
 /// endpoint at all in a value function; core's `is_active` alike, and a
 /// child of the function's parameter is no child of an input. Each is
 /// held to the number of arguments it takes too, `delta_value` one, and
@@ -248,7 +264,7 @@ fn an_endpoint_operation_in_an_anonymous_function_takes_what_it_would_where_writ
         "fn bound(value: i64) -> bool {\n",
         "    when {\n",
         "        return (fn() {\n",
-        "            let held = value\n",
+        "            let held: i64 = value\n",
         "            return modified(held)\n",
         "        })()\n",
         "    }\n",

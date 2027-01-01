@@ -75,7 +75,7 @@ impl Statement {
             && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
         {
             match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
+                Wired::View { of: Ok(of), .. } | Wired::Unsized { of: Ok(of), .. } => from = of,
                 what => return test(what),
             }
         }
@@ -283,7 +283,7 @@ fn run_lists<'s>(
                 if let Cow::Borrowed(before) = &bound {
                     note_all(Work::CopiedBound, before.len());
                 }
-                bind_statement(site.program, bound.to_mut(), statement);
+                bind_statement(bound.to_mut(), statement);
             }
         }
     }
@@ -480,11 +480,11 @@ fn unwired(
         | Stmt::Return {
             value: Some(value), ..
         } if value.is_connection() => refused(value.at, &reasons::CONNECTION_HERE),
-        // GEN-21c: a place in a connection of a `T?`, which `wire` rebinds no
-        // part of.
-        Stmt::AssignPlace { place, at, .. } if place.is_connection() => {
-            refused(*at, &reasons::PLACE_ASSIGNMENT)
-        }
+        // EXPR-15: `wire` rebinds the `var` that each such place is in.
+        Stmt::AssignPlace { place, at, .. } if place.is_connection() => Step::Refused {
+            error: Unwritten::ruled_out(*at, "EXPR-15"),
+            first: Vec::new(),
+        },
         Stmt::Declare { .. }
         | Stmt::Assign { .. }
         | Stmt::AssignPlace { .. }
@@ -504,10 +504,10 @@ fn unwired(
         | Stmt::Bind(_)
         | Stmt::Output { .. }
         | Stmt::ChannelStatus { .. }
-        | Stmt::Unread { .. } => refused(
-            statement_at(statement, site.locals),
-            &reasons::WIRE_STATEMENT,
-        ),
+        | Stmt::Unread { .. } => Step::Refused {
+            error: Unwritten::ruled_out(statement_at(statement, site.locals), "FN-3"),
+            first: Vec::new(),
+        },
     }
 }
 

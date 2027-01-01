@@ -395,7 +395,7 @@ test proven_results_with_identical_inputs {
 
 const fn ambiguous_description(other: const fn(i64, i64) -> i64, xs: list<i64, 2>) -> str
     requires commutative(other) {
-    # expect-error(type, "type.mismatch")
+    # expect-error(operator, "operator.ambiguous")
     return describe_result(other, describe<9>, xs)
 }
 # eval-run: compiler, 14 tests: baseline 2026-12-06

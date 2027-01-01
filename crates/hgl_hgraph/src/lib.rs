@@ -268,13 +268,13 @@ pub struct Application {
 }
 
 /// The header name relative to the modules directory.
-fn header_name(module: &str) -> String {
-    format!("{}.h", path_stem("mod-", module))
+fn header_name(module: &str, suffix: &str) -> String {
+    format!("{}{suffix}.h", path_stem("mod-", module))
 }
 
 /// The types header name relative to the modules directory.
-fn types_header_name(module: &str) -> String {
-    format!("{}.h", path_stem("type-", module))
+fn types_header_name(module: &str, suffix: &str) -> String {
+    format!("{}{suffix}.h", path_stem("type-", module))
 }
 
 /// The stem of what a build makes of module `module`'s provider.
@@ -290,13 +290,13 @@ fn provider_check_path(module: &str) -> String {
 
 /// The header of module `module`, such as `modules/mod-demo-calc.h`.
 pub fn header_path(module: &str) -> String {
-    format!("modules/{}", header_name(module))
+    format!("modules/{}", header_name(module, ""))
 }
 
 /// The types header of module `module`, which holds the enums and the
 /// structs it declares, such as `modules/type-demo-calc.h`.
 pub fn types_header_path(module: &str) -> String {
-    format!("modules/{}", types_header_name(module))
+    format!("modules/{}", types_header_name(module, ""))
 }
 
 /// The first unit of a single-file module or its unnamed file, such
@@ -306,7 +306,7 @@ pub fn unit_path(module: &str) -> String {
 }
 
 /// The file stem shared by a module's test entry unit, executable and results.
-fn test_stem(module: &str) -> String {
+pub fn test_stem(module: &str) -> String {
     path_stem("test-", module)
 }
 
@@ -542,51 +542,184 @@ fn transpile_with(
     library: &dyn Fn(Location) -> bool,
     diagnostics: &mut Diagnostics,
 ) -> Output {
-    let program = lowered.program;
-    let core = program.core();
-    let mut unwritten_in_core = Diagnostics::new();
-    let natives = emit::provider::Natives::of(program, providers);
-    let equality = emit::equality::Boxes::new(lowered);
-    // FN-3, UNIT-1: number specializations in emission order across all
-    // modules. File IDs and byte offsets stay out of the generated units.
-    let mut lift_numbers = std::collections::HashMap::new();
-    let mut written: Vec<emit::Written> = (0..program.modules.len())
-        .map(|index| {
-            let module_diagnostics = if Some(index) == core {
-                &mut unwritten_in_core
-            } else {
-                &mut *diagnostics
-            };
-            emit::module(
-                lowered,
-                index,
-                provides,
-                &natives,
-                &equality,
-                positions,
-                &mut lift_numbers,
-                module_diagnostics,
-            )
-        })
-        .collect();
-    emit::add_window_overloads(&mut written);
-    assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
-    let (output, blocking) = assemble::output(
-        program,
-        &written,
-        natives,
-        entries,
-        positions.debugger,
-        library,
-    );
-    // A piece of the program that reaches a piece of core's that is not
-    // written is reported with what that piece lacks, once.
-    for diagnostic in blocking {
-        if unwritten_in_core.as_slice().contains(&diagnostic)
-            && !diagnostics.as_slice().contains(&diagnostic)
-        {
-            diagnostics.emit(diagnostic);
+    // UNIT-14: units in one executable must agree on every type. Keep
+    // module headers and objects separate when a value can change a type.
+    let emit = |lowered: &Lowered, suffix: &str, diagnostics: &mut Diagnostics| {
+        let program = lowered.program;
+        let core = program.core();
+        let mut unwritten_in_core = Diagnostics::new();
+        let natives = emit::provider::Natives::of(program, providers);
+        let equality = emit::equality::Boxes::new(lowered);
+        // FN-3, UNIT-1: number specializations in emission order across all
+        // modules. File IDs and byte offsets stay out of the generated units.
+        let mut lift_numbers = std::collections::HashMap::new();
+        let mut written: Vec<emit::Written> = (0..program.modules.len())
+            .map(|index| {
+                let module_diagnostics = if Some(index) == core {
+                    &mut unwritten_in_core
+                } else {
+                    &mut *diagnostics
+                };
+                emit::module(
+                    lowered,
+                    index,
+                    provides,
+                    &natives,
+                    &equality,
+                    positions,
+                    &mut lift_numbers,
+                    module_diagnostics,
+                )
+            })
+            .collect();
+        emit::add_window_overloads(&mut written);
+        emit::register_struct_constants(program, &mut written);
+        assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
+        let (output, blocking) = assemble::output(
+            program,
+            suffix,
+            &written,
+            natives,
+            entries,
+            positions.debugger,
+            library,
+        );
+        // A piece of the program that reaches a piece of core's that is not
+        // written is reported with what that piece lacks, once.
+        for diagnostic in blocking {
+            if unwritten_in_core.as_slice().contains(&diagnostic)
+                && !diagnostics.as_slice().contains(&diagnostic)
+            {
+                diagnostics.emit(diagnostic);
+            }
+        }
+        output
+    };
+    let mut output = emit(lowered, "", diagnostics);
+    for (index, view) in lowered.other_applications.iter().enumerate() {
+        let mut local = Diagnostics::new();
+        let other = emit(view, &format!(".view{}", index + 1), &mut local);
+        output.append_view(other);
+        for report in local.as_slice() {
+            if !diagnostics.as_slice().contains(report) {
+                diagnostics.emit(report.clone());
+            }
         }
     }
+    if !lowered.other_applications.is_empty() {
+        output.order_modules();
+    }
     output
+}
+
+/// Stable sorting keeps declaration order. Return the new position of
+/// each old index so links to the reordered inventory still resolve.
+fn reorder<T>(items: &mut Vec<T>, compare: impl Fn(&T, &T) -> std::cmp::Ordering) -> Vec<usize> {
+    let mut positions = vec![0; items.len()];
+    let mut indexed: Vec<_> = items.drain(..).enumerate().collect();
+    indexed.sort_by(|(_, a), (_, b)| compare(a, b));
+    for (old, item) in indexed {
+        positions[old] = items.len();
+        items.push(item);
+    }
+    positions
+}
+
+impl Output {
+    /// UNIT-14, TST-1: restore the program's module order across views.
+    fn order_modules(&mut self) {
+        let units = reorder(&mut self.units, |a, b| {
+            (&a.module, a.test_only).cmp(&(&b.module, b.test_only))
+        });
+        let providers = reorder(&mut self.providers, |a, b| {
+            a.provider.module.cmp(&b.provider.module)
+        });
+        let entries = reorder(&mut self.executables, |a, b| a.module.cmp(&b.module));
+        self.tests.sort_by(|a, b| a.module.cmp(&b.module));
+        for test in &mut self.tests {
+            test.executable = test.executable.map(|old| entries[old]);
+        }
+        let remap = |linked: &mut [usize], native: &mut [usize]| {
+            for index in linked {
+                *index = units[*index];
+            }
+            for index in native {
+                *index = providers[*index];
+            }
+        };
+        for entry in &mut self.executables {
+            remap(&mut entry.units, &mut entry.providers);
+        }
+        for app in &mut self.applications {
+            remap(&mut app.units, &mut app.providers);
+        }
+    }
+
+    /// UNIT-14, TST-1: append an independent application, keeping shared
+    /// providers and each module's test entry just once.
+    fn append_view(&mut self, other: Output) {
+        let units = self.units.len();
+        let providers: Vec<_> = other
+            .providers
+            .into_iter()
+            .map(|native| {
+                if let Some(index) = self
+                    .providers
+                    .iter()
+                    .position(|known| known.stem == native.stem)
+                {
+                    index
+                } else {
+                    self.providers.push(native);
+                    self.providers.len() - 1
+                }
+            })
+            .collect();
+        self.units.extend(other.units);
+        let known: std::collections::HashSet<_> =
+            self.files.iter().map(|file| file.path.clone()).collect();
+        self.files.extend(
+            other
+                .files
+                .into_iter()
+                .filter(|file| !known.contains(&file.path)),
+        );
+        for mut app in other.applications {
+            for index in &mut app.units {
+                *index += units;
+            }
+            for index in &mut app.providers {
+                *index = providers[*index];
+            }
+            self.applications.push(app);
+        }
+        let mut entries = Vec::new();
+        for mut entry in other.executables {
+            let index = self
+                .executables
+                .iter()
+                .position(|known| known.module == entry.module)
+                .unwrap_or_else(|| {
+                    for index in &mut entry.units {
+                        *index += units;
+                    }
+                    for index in &mut entry.providers {
+                        *index = providers[*index];
+                    }
+                    self.executables.push(entry);
+                    self.executables.len() - 1
+                });
+            entries.push(index);
+        }
+        for mut test in other.tests {
+            if !self
+                .tests
+                .iter()
+                .any(|known| known.name == test.name && known.module == test.module)
+            {
+                test.executable = test.executable.map(|index| entries[index]);
+                self.tests.push(test);
+            }
+        }
+    }
 }

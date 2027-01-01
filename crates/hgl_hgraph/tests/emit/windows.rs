@@ -6,6 +6,26 @@ use std::sync::LazyLock;
 
 use super::*;
 
+/// OPS-17, FN-12: core converts the connection and the lifted reader
+/// receives a list once the default minimum of three is reached.
+#[test]
+fn core_converts_a_connection_to_a_window() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn first(prices: list<f64>) -> f64 => prices[0]\n",
+                "fn oldest(price: f64) -> f64 => first(convert<rolling_window<f64, 3>>(price))\n",
+                "test converted { assert eval oldest([1.0, 2.0, 3.0, 4.0]) == [_, _, 1.0, 2.0] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("converted"), None);
+}
+
 /// The windows' family (TYPE-11; core's END-9): a window of a tick count
 /// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
 /// value, its delta and `removed_value` are read through the runtime
@@ -231,11 +251,9 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
     }
 }
 
-/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
-/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
-/// no child of the endpoint (#899).
+/// TYPE-11, EXPR-7, ERR-14: index the checked samples without copying the history.
 #[test]
-fn a_direct_window_value_index_reads_the_held_list() {
+fn a_direct_window_value_index_borrows_the_samples() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -266,7 +284,7 @@ fn a_direct_window_value_index_reads_the_held_list() {
         .text;
     assert!(
         unit.contains(
-            "::hglrt::publish(out_, ::hglrt::item(::hglrt::checked_whole(readings_hgl), 0));"
+            "::hglrt::publish(out_, ::hglrt::item(::hglrt::borrow_window(readings_hgl), 0));"
         ),
         "{unit}"
     );
@@ -423,11 +441,11 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
     // TIME-9: read before the handlers run, so that no write moves it.
     let before = "const auto last_modified_ = ::hglrt::fn_last_modified(out_);\n";
     assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
-    assert!(
-        unit.find(before)
-            < unit.find("arrival_.hold(::hglrt::checked_whole(reading_hgl));\n                if"),
-        "{unit}"
-    );
+    let snapshot = unit.find(before).expect("timestamp snapshot");
+    let hold = unit
+        .find("arrival_.hold(::hglrt::checked_whole(reading_hgl));\n                if")
+        .expect("arrival held before reading the timestamp");
+    assert!(snapshot < hold, "{unit}");
     assert!(!unit.contains("arrival_.observe()"), "{unit}");
     // A handler's header that names the window result, whose guard is
     // tested where the evaluation may hold a write of it.
@@ -437,4 +455,25 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
             "m.hgl:44:5 the hgraph target does not write a handler that selects on a node's own window result yet"
         )
     );
+}
+
+/// TIME-9, END-6: a window handler can select on the previous timestamp.
+#[test]
+fn a_window_guard_reads_the_previous_timestamp() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn first(reading: i64) -> rolling_window<i64, 2> {\n",
+                "    inject out\n",
+                "    when last_modified(out) == null { out = reading }\n",
+                "}\n",
+                "test first_arrival { assert eval first(reading: [1, 2]) == [1, _] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("first_arrival"), None);
 }

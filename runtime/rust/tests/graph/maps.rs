@@ -10,7 +10,7 @@ use crate::common::keyed::{Load, checked, every_key, mapped, one_key};
 use crate::common::members::Act::{Clear, Remove, Set};
 use crate::common::members::{
     Both, Clears, Count, Finds, INNER, MAP, OUTER, SMALL, Sampled, Shown, Silent, cells, desc,
-    dict, gives, random, random_nested, rows, said, value,
+    dict, gives, maybe, random, random_nested, rows, said, value,
 };
 use crate::common::{Step, keyed};
 
@@ -351,9 +351,10 @@ fn plan_of(inner: impl FnOnce(&mut Wiring, Wire<i64>, Wire<i64>) -> Wire<i64>) -
     wiring.plan()
 }
 
-/// FN-3: a connection from outside that no used node of a member reads is none.
+/// TIME-2.3, FN-3: the host depends on an argument that no used node of a member reads
+/// too, so its producer stays. The node of the member that reads it goes.
 #[test]
-fn what_members_do_not_use_is_left_out() {
+fn an_argument_that_no_member_reads_keeps_its_producer() {
     let used = plan_of(|inner, base, v| {
         let base = inner.outer(base);
         inner.node::<Told>((), (base, v))
@@ -364,7 +365,7 @@ fn what_members_do_not_use_is_left_out() {
         inner.node::<Step>(1, (base,));
         inner.node::<Step>(1, (v,))
     });
-    assert_eq!(unused.nodes(), 2);
+    assert_eq!(unused.nodes(), 3);
 }
 
 node! {
@@ -428,6 +429,45 @@ fn a_wire_of_the_wrong_wiring_is_refused() {
         wiring.outer(base)
     };
     assert_eq!(panic_of(alone), NO_OUTER);
+}
+
+/// MAP-10: a member can give on its own entry or a value that all of them share, and
+/// one that is a node of the member needs no copy. Its result follows the input, also
+/// where that loses its value.
+#[test]
+fn a_member_gives_on_what_it_reads() {
+    for shared in [false, true] {
+        let mut wiring = Wiring::new();
+        let entries = dict(
+            &mut wiring,
+            vec![
+                (1, vec![Set(1, 5)]),
+                (2, vec![Set(2, 6)]),
+                (3, vec![Remove(2)]),
+                (4, vec![Set(1, 7)]),
+            ],
+        );
+        let base = maybe(&mut wiring, vec![(1, Some(8)), (5, None), (6, Some(9))]);
+        let made = wiring.map(MAP, Join::Inner, (entries,), |inner, (own,)| {
+            let base = inner.outer(base);
+            let given = inner.owned(if shared { base } else { own });
+            assert!(inner.owned(given).node() == given.node());
+            given
+        });
+        wiring.result(made);
+        let expected: &[&str] = if shared {
+            &[
+                "1 {1: 8}",
+                "2 {2: 8}",
+                "3 {} -2",
+                "5 lost {} -1",
+                "6 {1: 9}",
+            ]
+        } else {
+            &["1 {1: 5}", "2 {2: 6}", "3 {} -2", "4 {1: 7}"]
+        };
+        gives::<Dict<i64, i64>>(wiring, expected);
+    }
 }
 
 /// Two runs share the plan, and nothing else.

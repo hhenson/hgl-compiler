@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 144 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469)
+# eval-run: compiler, 146 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469, #5358)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -532,6 +532,32 @@ fn or_alarm<T>(quote: T) -> i64 {
         return 0
     }
 }
+# CTRL-13, TIME-3, TIME-11, ERR-8 (#5358): the price has never published.
+# The unrelated failure at 1us leaves the 2us alarm its cycle.
+fn quiet_price(x: i64) -> i64 { when { return x } }
+fn empty_with_alarm(open: bool, x: i64, lots: i64) -> i64 {
+    let unrelated = capture(rate, lots)
+    let price = if open { quiet_price(x) } else { quiet_price(x) }
+    return report(or_alarm(price), unrelated.error)
+}
+test empty_forwarding_after_failure {
+    assert eval empty_with_alarm([true], [_, _, _, 7], [_, 0]) == [_, -1, -3, 1]
+}
+
+# CTRL-13, TIME-3, ERR-8 (#5358): the failure at 1us leaves the held
+# price alone. At 2us the empty inner selection withdraws it.
+fn read_with_loss(price: i64) -> i64 {
+    when valid([]) { return if valid(price) { price } else { -1 } }
+}
+fn nested_after_failure(x: i64, c: bool, lots: i64) -> i64 {
+    let unrelated = capture(rate, lots)
+    let price = if x > 3 { quiet_price(x) } else { if c { quiet_price(x) } }
+    return report(read_with_loss(price), unrelated.error)
+}
+test nested_loss_after_unrelated_failure {
+    assert eval nested_after_failure([6, _, 2, 6], [false], [_, 0]) == [6, -1, -1, 6]
+}
+
 fn choose_any<T>(other: bool, ref a: T, ref b: T) -> ref T {
     when modified(other) {
         if other { return b }

@@ -158,6 +158,75 @@ fn scalar(x: i64?) -> i64 => optional<i64>(x)
     assert_eq!(reads, [vec![], vec!["i64".to_owned()]]);
 }
 
+/// EXPR-34, TYPE-9, TYPE-14, GEN-7d, FN-12: a hook reads the payload
+/// of an optional atomic struct input. A binding of the stated parent
+/// type can be narrowed in the hook (EXPR-34, condition 5).
+#[test]
+fn a_hook_proves_the_struct_of_a_bounded_atomic_input() {
+    let checked = module(
+        "abstract struct Shape { id: str }
+struct Round : Shape { radius: f64 }
+fn omitted<T>(x: atomic<T>?) -> f64 requires T is Shape {
+    when valid(x) {
+        let shape: Shape? = x
+        if shape is Round { return shape.radius }
+        return 0.0
+    }
+}
+fn nullable<T>(x: atomic<T?>?) -> f64 requires T is Shape {
+    when valid(x) {
+        let shape: Shape? = x
+        if shape is Round { return shape.radius }
+        return 0.0
+    }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// TYPE-18, ERR-12, ERR-14, TYPE-14, FN-12, GEN-7: replay sees the
+/// same payload as a direct query, including through a whole-input alias.
+/// GEN-14: the stamp takes a value of type Type.
+#[test]
+fn a_deferred_query_in_a_hook_captures_the_payload() {
+    let checked = module(
+        "struct Round { radius: f64 }
+struct Stamp<const Kind: Type> { id: i64 }
+const ROUND_KIND: Type = type(Round(radius: 0.0))
+const INT_KIND: Type = type(1)
+operator tag_of<K, X, R>(key: K, val: X) -> R
+impl const fn tag_of<K, X>(key: K, val: X) -> X => val
+impl const fn tag_of(key: i64, val: Round) -> i64 => 42
+operator only_int_stamp<S>(s: S) -> i64
+impl const fn only_int_stamp(s: Stamp<INT_KIND>) -> i64 => s.id
+fn hook_query<T, K>(const key: K, x: atomic<T?>?) -> i64
+    requires T in {Round} && K in {i64}
+{
+    when valid(x) {
+        if x != null {
+            let direct: Stamp<ROUND_KIND> = Stamp<type(x)>(id: 1)
+            let deferred = Stamp<type(tag_of(key, x))>(id: 2)
+            return direct.id + only_int_stamp(deferred)
+        }
+        return 0
+    }
+}
+fn alias_query<T, K>(const key: K, x: atomic<T>?) -> i64
+    requires T in {Round} && K in {i64}
+{
+    when valid(x) {
+        let seen = x
+        let direct: Stamp<ROUND_KIND> = Stamp<type(seen)>(id: 1)
+        let deferred = Stamp<type(tag_of(key, seen))>(id: 2)
+        return direct.id + only_int_stamp(deferred)
+    }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// ERR-12, TYPE-14, TYPE-18, GEN-7d: a direct query sees the guarded
 /// type and an instance-dependent query captures the same local type.
 #[test]
@@ -413,18 +482,22 @@ fn nullable(x: i64?) -> i64? => apply(fn(v) => v, x)
     assert_eq!(call_generics(&checked, "nullable", "apply"), [["i64?"]]);
 }
 
-/// GEN-5, ERR-12: a candidate that is tried with the payload of its bare `T`
-/// argument, as its `requires` refuses the nullable, has the payload for T.
+/// GEN-5d, ERR-12: a connection is not read for a candidate's bare `T`. One
+/// whose `requires` refuses the nullable is no candidate.
 #[test]
-fn an_atomic_result_follows_the_form_its_argument_is_tried_in() {
+fn a_requirement_that_refuses_a_nullable_connection_drops_the_candidate() {
     let checked = module(
         "operator take<P, R>(x: P) -> R
 impl fn take<T>(x: T) -> atomic<T> requires T in {i64} { when { return x } }
 fn placed(x: i64?) -> i64? => take(x)
 ",
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
-    assert_eq!(call_generics(&checked, "placed", "take"), [["i64"]]);
+    let summary = checked.summary();
+    assert!(
+        matches!(&summary[..], [one] if one.starts_with("m.hgl:4:") && one.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2b, GEN-3, GEN-10: a later argument can say how an earlier tuple splits.

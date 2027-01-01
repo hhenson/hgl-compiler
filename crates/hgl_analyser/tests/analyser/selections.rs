@@ -460,8 +460,8 @@ fn compose(x: i64) -> i64 => choose(x)
     assert_eq!(selected(&calls[1]).not_admitted, 0);
 }
 
-/// FN-17 diagnoses both failed templates as type mismatches. GEN-5
-/// distinguishes their completed decisions.
+/// FN-17, GEN-5: the diagnostics tell a tie from no match, as the reports
+/// of the completed decisions do.
 #[test]
 fn rejected_bare_callbacks() {
     let calls = check(
@@ -474,7 +474,7 @@ const fn bools(f: const fn(bool, bool) -> i64) -> i64 => f(true, true)
 const fn tie() -> i64 => ints(pick)
 const fn none() -> i64 => bools(pick)
 "#,
-        &[codes::TYPE_MISMATCH, codes::TYPE_MISMATCH],
+        &[codes::OPERATOR_AMBIGUOUS, codes::OPERATOR_NO_CANDIDATE],
     );
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|c| c.form == Form::Bare));
@@ -568,7 +568,7 @@ const fn configured(a: i64, b: i64) -> bool => ne_{abs: 0.25}(a, b)
 fn declared_defaults() {
     let calls = check(
         r#"module m
-operator pick{fallback: i64 = 1 + 2}(value: any) -> i64
+operator pick<T>{fallback: i64 = 1 + 2}(value: T) -> i64
 impl const fn pick{fallback: i64, extra: i64 = 3 + 4}(value: bool) -> i64 => fallback
 impl const fn pick{fallback: i64}(value: i64) -> i64 => fallback
 const fn a() -> i64 => pick(true)
@@ -1211,7 +1211,7 @@ const fn use_callback(f: const fn(i64) -> f64) -> f64 => f(1)
 const fn wrong_output() -> f64 => choose<bool>(1)
 const fn wrong_callback() -> f64 => use_callback(choose<bool>)
 "#,
-        &[codes::OPERATOR_NO_CANDIDATE, codes::TYPE_MISMATCH],
+        &[codes::OPERATOR_NO_CANDIDATE, codes::OPERATOR_NO_CANDIDATE],
     );
     assert_eq!(calls.len(), 2);
     for (call, form) in calls.iter().zip([Form::Named, Form::Bare]) {
@@ -1223,6 +1223,82 @@ const fn wrong_callback() -> f64 => use_callback(choose<bool>)
             call.requested,
             Some(Requested {
                 ty: Type::Scalar(Scalar::Bool),
+                written: true
+            })
+        );
+    }
+}
+
+/// GEN-8, FN-17 (#1854): a reference whose written result does not fit the
+/// receiver is rejected before a candidate is judged. The report has the
+/// result it writes, and not the `f64` that the receiver asks for, also where
+/// the count of its inputs rejects it first.
+#[test]
+fn mismatched_reference_keeps_written_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator choose<A, R>(x: i64) -> R requires R in {A, result<A, error>}
+impl const fn choose(x: i64) -> result<bool, error> => ok(true)
+operator listed<A, R>(x: i64) -> list<R>
+impl const fn listed(x: i64) -> list<bool> => [true]
+const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn direct() -> f64 => apply(choose<bool, result<bool, error>>)
+const fn nested() -> f64 => apply(listed<i64, bool>)
+const fn empty(f: const fn() -> f64) -> f64 => f()
+const fn counted() -> f64 => empty(choose<bool, result<bool, error>>)
+const fn counted_nested() -> f64 => empty(listed<i64, bool>)
+"#,
+        &[codes::TYPE_MISMATCH; 4],
+    );
+    assert_eq!(calls.len(), 4);
+    let truth = || Box::new(Type::Scalar(Scalar::Bool));
+    let results = [
+        Type::Result {
+            value: truth(),
+            error: Box::new(Type::Error),
+        },
+        Type::List {
+            element: truth(),
+            size: None,
+        },
+    ];
+    for (call, ty) in calls.iter().zip(results.iter().chain(&results)) {
+        let ty = ty.clone();
+        assert_eq!(call.form, Form::Bare);
+        assert!(matches!(call.outcome, Outcome::NotJudged { .. }));
+        assert_eq!(call.requested, Some(Requested { ty, written: true }));
+    }
+}
+
+/// GEN-8, GEN-10, FN-17: the types a reference writes for a positional pack
+/// are part of the result it writes, where the count of its inputs rejects it
+/// and where its result does.
+#[test]
+fn mismatched_reference_keeps_a_written_pack() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator e<...Ts>() -> list<tuple<...Ts>>
+impl const fn e<...Ts>() -> list<tuple<...Ts>> => []
+const fn one(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn none(f: const fn() -> f64) -> f64 => f()
+const fn counted() -> f64 => one(e<i64, str>)
+const fn given() -> f64 => none(e<i64, str>)
+"#,
+        &[codes::TYPE_MISMATCH; 2],
+    );
+    assert_eq!(calls.len(), 2);
+    let element = Type::Tuple([Scalar::I64, Scalar::Str].map(Type::Scalar).to_vec());
+    for call in &calls {
+        assert!(matches!(call.outcome, Outcome::NotJudged { .. }));
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::List {
+                    element: Box::new(element.clone()),
+                    size: None
+                },
                 written: true
             })
         );

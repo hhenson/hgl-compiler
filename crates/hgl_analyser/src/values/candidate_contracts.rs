@@ -3,7 +3,11 @@
 //! index read that no read selects (GEN-19). The signature pass runs these
 //! before bodies are typed.
 
-use super::candidates::{parameter_types, payload_fits};
+use super::candidates::{
+    Input, InputScope, ParameterTypes, Unpaired, compared_inputs, operator_types, parameter_types,
+    payload_fits,
+};
+use super::equal_types::{EqualTypes, Slots};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
@@ -17,10 +21,11 @@ use crate::declared::{
     MemberTypes, lone_parameter, mentions, result_types_differ, substitute_within,
     symbolic_argument,
 };
-use crate::program::{Declaration, OperatorRef, Program};
+use crate::hir::TypePackArgument;
+use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
-    Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, GenericKind, GenericParameter,
+    NamedKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -32,17 +37,13 @@ use super::tables::BareReaders;
 
 mod dispatch;
 mod ties;
-pub(crate) use ties::CoreTies;
 #[cfg(test)]
 pub(crate) use ties::take_core_searches;
+pub(crate) use ties::{CoreTies, warn_ties};
 
-/// Report contradictions and ties that follow from the candidates' declarations.
-pub(crate) fn check_candidate_contracts(
-    program: &Program,
-    diagnostics: &mut Diagnostics,
-    tests: bool,
-    core_ties: Option<&CoreTies>,
-) {
+/// Report contradictions that follow from the candidates' declarations.
+/// Their ties are [`warn_ties`]'s.
+pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Diagnostics) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
     // Index written types once per module, including imported operators.
@@ -94,28 +95,34 @@ pub(crate) fn check_candidate_contracts(
             if parents.is_some() {
                 key_structs.record(program, operator, candidate.at);
             }
-            if let Some(problem) = missing_modifier(public, signature) {
-                diagnostics.emit(problem);
-                continue;
-            }
-            if let Some(problem) =
-                core_read(program, (index, candidate, signature), operator, declared)
+            if let Some(problem) = modifier_problem(public, signature)
+                .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
                 continue;
             }
-            let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
-                Ok(parameters) => parameters,
-                Err(at) => {
-                    if let Some(choice) = choice {
-                        diagnostics.emit(
-                            choice.parameter_error(at, "inconsistent bindings for the parameters"),
-                        );
+            let payloads = output_payloads(public, signature);
+            let signature = payloads.as_ref().unwrap_or(signature);
+            let stated = stated_signature(choice, program, readers(index), (candidate, signature));
+            let signature = stated.as_ref().unwrap_or(signature);
+            let bound = bound_parameters(
+                choice,
+                (candidate, signature),
+                (declared, public),
+                role,
+                parents.as_ref(),
+            );
+            let (mut parameters, inputs) = match bound {
+                Ok(bound) => bound,
+                Err(problem) => {
+                    if let Some(problem) = problem {
+                        diagnostics.emit(*problem);
                     }
                     continue;
                 }
             };
             settle_absent_result(public, signature, &mut parameters.arguments);
+            settle_output(program, public, signature, &mut parameters);
             let bindings = parameters.bindings(public);
             if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
@@ -131,23 +138,27 @@ pub(crate) fn check_candidate_contracts(
                 diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
                 continue;
             }
+            let constraints = |parameters: &ParameterTypes<'_>| {
+                result_constraints(
+                    program,
+                    (readers(index), candidate, signature),
+                    (readers(operator.module), declared, public),
+                    (&parameters.bindings(public), &parameters.known_packs()),
+                )
+            };
+            let Ok(constraints) = compared_constraints(
+                (declared, public),
+                signature,
+                &inputs,
+                &mut parameters,
+                &constraints,
+            )
+            .map_err(|problem| diagnostics.emit(*problem)) else {
+                continue;
+            };
             let expected = parameters.projected_result(public, signature);
-            let (fixed, replacements) = result_constraints(
-                program,
-                (readers(index), candidate, signature),
-                (readers(operator.module), declared, public),
-                (&bindings, &parameters.captured),
-            );
-            if let Some(message) = result_error(&expected, &signature.result, &fixed, &replacements)
-            {
-                let at = candidate
-                    .source_root(program, crate::body::Slot::Result)
-                    .filter(|ty| ty.store.origin(ty.site()).is_written())
-                    .map_or(candidate.at, |ty| ty.at());
-                diagnostics.emit(
-                    error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
-                        .with_related(declared.at, "the operator's declaration"),
-                );
+            if let Some(message) = result_error(&expected, &signature.result, &constraints) {
+                diagnostics.emit(other_result(program, candidate, declared, message));
             } else if let Some(choice) = choice
                 && let Some(problem) = dispatch::replaces_block(
                     choice,
@@ -183,7 +194,22 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     key_structs.warn(program, diagnostics);
-    ties::check(program, diagnostics, tests, core_ties);
+}
+
+/// GEN-6: the problem of a candidate with another result than its operator's,
+/// at the written result where there is one.
+fn other_result(
+    program: &Program,
+    candidate: &Declaration,
+    declared: &Declaration,
+    message: String,
+) -> Diagnostic {
+    let at = candidate
+        .source_root(program, Slot::Result)
+        .filter(|ty| ty.store.origin(ty.site()).is_written())
+        .map_or(candidate.at, |ty| ty.at());
+    error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
+        .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read
@@ -211,6 +237,94 @@ fn core_read(
         error(Category::Operator, code, at, message, rule)
             .with_related(declared.at, "the operator's declaration"),
     )
+}
+
+/// TYPE-14: R? matching i64? permits both i64 and i64? for R.
+fn nullable_parameter(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Parameter { .. }))
+}
+
+/// Hide these positions during the first inference pass only.
+fn defer_nullable_outputs(ty: &mut Type) {
+    use crate::substitution::{TypePart, for_each_part};
+    if nullable_parameter(ty) {
+        *ty = Type::Unknown;
+        return;
+    }
+    for_each_part(ty, &mut |part| {
+        if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+            defer_nullable_outputs(inner);
+        }
+    });
+}
+
+/// GEN-1.2, GEN-6d.1: infer each output slot once before projecting
+/// the result. Every occurrence and the public condition use that binding.
+///
+/// GEN-6d.5, GEN-31: a pack that no input names has the types that the
+/// result gives where the operator spreads it, if its bounds admit as many.
+fn settle_output(
+    program: &Program,
+    public: &Signature,
+    signature: &Signature,
+    parameters: &mut ParameterTypes<'_>,
+) {
+    // GEN-6b: the implementation also supplies output-only parameters.
+    // Never use its result to overwrite a binding established by an input.
+    if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
+        let mut found = parameters.resolved_packs(public, signature, result);
+        let pattern = super::candidates::success_pattern(pattern, result);
+        // GEN-6d.1: prefer a bare occurrence even when its agreement
+        // with the nullable payload depends on candidate equalities.
+        // The full projection is checked under those equalities below.
+        if pattern.any_part(&nullable_parameter, &|_| false) {
+            let mut bare = pattern.clone();
+            defer_nullable_outputs(&mut bare);
+            super::unification::infer(&bare, result, &public.generics, &mut found);
+        }
+        super::unification::infer(pattern, result, &public.generics, &mut found);
+        let only_output = |generic: &GenericParameter| {
+            !public
+                .parameters
+                .iter()
+                .any(|input| mentions(&input.ty, &[generic.at]))
+        };
+        let reflected = |generic: &GenericParameter| {
+            public.parameters.iter().any(|input| {
+                matches!(&input.ty, Type::Function(template)
+                    if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+            })
+        };
+        let packs = super::unification::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &signature.generics,
+        );
+        for pack in packs {
+            let generic = &public.generics[pack.parameter];
+            if only_output(generic)
+                && !reflected(generic)
+                && !parameters.captures(pack.parameter)
+                && super::unification::tuple_pack_fits(&pack, generic, &signature.generics, program)
+            {
+                parameters.captured.push(pack);
+            }
+        }
+        for ((generic, argument), inferred) in public
+            .generics
+            .iter()
+            .zip(&mut parameters.arguments)
+            .zip(found)
+        {
+            if !matches!(generic.kind, GenericKind::Pack { .. })
+                && only_output(generic)
+                && matches!(argument, Argument::Type(Type::Unknown))
+                && let Some(inferred) = inferred
+            {
+                *argument = inferred;
+            }
+        }
+    }
 }
 
 /// GEN-6: the candidate's own result can settle an otherwise unbound
@@ -258,50 +372,41 @@ fn violates_requirement(
     operator: OperatorRef,
     public: &Signature,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
-    parameters: &super::candidates::ParameterTypes,
+    parameters: &ParameterTypes,
     constants: &Constants,
 ) -> bool {
-    let mut arguments = parameters.arguments.clone();
-    // GEN-6b: the implementation also supplies output-only parameters.
-    // Never use its result to overwrite a binding established by an input.
-    if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
-        let mut found = vec![None; public.generics.len()];
-        let pattern = super::candidates::success_pattern(pattern, result);
-        super::unification::infer(pattern, result, &public.generics, &mut found);
-        for ((generic, argument), inferred) in public.generics.iter().zip(&mut arguments).zip(found)
-        {
-            if !matches!(generic.kind, GenericKind::Pack { .. })
-                && !public
-                    .parameters
-                    .iter()
-                    .any(|input| mentions(&input.ty, &[generic.at]))
-                && matches!(argument, Argument::Type(Type::Unknown))
-                && let Some(inferred) = inferred
-            {
-                *argument = inferred;
-            }
-        }
-    }
+    let arguments = &parameters.arguments;
     let owner = (operator.module, operator.declaration);
     let declared = &program.modules[owner.0].declarations[owner.1];
     let Some(condition) = declared.written_condition(program) else {
         return false;
     };
-    let violates = |arguments: &[Argument]| {
-        let packs = &parameters.captured;
-        in_scope(
-            program,
-            owner,
-            public,
-            (arguments, packs),
-            constants,
-            |scope| {
-                declared_condition(scope, owner, (arguments, packs), &condition) == Some(false)
-                    || excluded_shape(program, &condition, scope.arguments)
-            },
-        )
+    let known = parameters.known_packs();
+    let keyed = parameters.keyed_packs();
+    let terms = member_terms(program, public, &condition, &known);
+    let violates = |arguments: &[Argument], map: &[(Location, &Argument)]| {
+        let placed = |packs: &[TypePackArgument]| {
+            let mut packs = packs.to_vec();
+            for pack in &mut packs {
+                pack.place_types(|ty| substitute_within(ty, map));
+            }
+            packs
+        };
+        let packs = placed(&keyed);
+        let given = (arguments, packs.as_slice());
+        in_scope(program, owner, public, given, constants, |scope| {
+            declared_condition(scope, owner, given, &condition) == Some(false)
+                || excluded_shape(program, &condition, scope.arguments)
+        }) || !terms.is_empty() && {
+            let packs = placed(&known);
+            let given = (arguments, packs.as_slice());
+            in_scope(program, owner, public, given, constants, |scope| {
+                let fails = |term| declared_condition(scope, owner, given, term) == Some(false);
+                terms.iter().any(fails)
+            })
+        }
     };
-    if violates(&arguments) {
+    if violates(arguments, &[]) {
         return true;
     }
     if signature.generics.is_empty() || candidate.written_condition(program).is_none() {
@@ -334,8 +439,50 @@ fn violates_requirement(
                 .iter()
                 .map(|arg| crate::substitution::placed(arg, &map))
                 .collect();
-            violates(&placed)
+            violates(&placed, &map)
         })
+}
+
+/// GEN-6b.5, GEN-17b: the conjuncts of an operator's condition that ask for no
+/// key of a pack. What they read of an input that a callback leaves unnamed is
+/// its type, under its position. A conjunct that spreads a pack of which only
+/// the first types are known is left out.
+fn member_terms(
+    program: &Program,
+    public: &Signature,
+    condition: &super::SourceUse,
+    packs: &[TypePackArgument],
+) -> Vec<super::SourceUse> {
+    let mut terms = Vec::new();
+    if packs.is_empty() {
+        return terms;
+    }
+    conjoined_terms(
+        condition,
+        &|term| term.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    let open: Vec<_> = packs
+        .iter()
+        .filter(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
+        .map(|pack| public.generics[pack.parameter].at)
+        .collect();
+    let spreads_open = |ty: &Type| {
+        ty.any_part(
+            &|part| open.iter().any(|at| crate::declared::spreads(part, *at)),
+            &|_| false,
+        )
+    };
+    terms.retain(|term| {
+        !term.operations().any(|node| {
+            program
+                .written_of(node.owner, node.used)
+                .is_some_and(|written| spreads_open(&written.ty))
+                || super::requirements::pack_view(node)
+                    .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys"))
+        })
+    });
+    terms
 }
 
 /// Read in the scope of the declaration `owner`, `arguments` given to its
@@ -344,7 +491,7 @@ fn in_scope<T>(
     program: &Program,
     owner: (usize, usize),
     signature: &Signature,
-    (arguments, captured): (&[Argument], &[crate::hir::TypePackArgument]),
+    (arguments, captured): (&[Argument], &[TypePackArgument]),
     constants: &Constants,
     read: impl FnOnce(&Scope<'_>) -> T,
 ) -> T {
@@ -489,22 +636,29 @@ fn language_members(ty: &Type) -> bool {
     }
 }
 
-/// GEN-6 and FN-15: a candidate preserves const. Only the candidate
-/// can mark a parameter var, so a public var has its own declaration error.
-fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
+/// GEN-6c: a candidate keeps each modifier its operator states, a `const`
+/// and a `var` (FN-15), and may state one that its operator does not. With an
+/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
+/// parameter that the operator marks (condition 5), and for another it would
+/// bind a generic parameter of the operator to the endpoint.
+fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
         .iter()
         .zip(public.candidate_parameters(candidate))
         .find_map(|(parameter, slot)| {
             let given = &candidate.parameters[slot?];
-            let mode = if parameter.constant && !given.constant {
-                "`const` modifier"
+            let problem = if parameter.constant && !given.constant {
+                "must keep the operator's `const` modifier"
+            } else if parameter.var && !given.var {
+                "must keep the operator's `var` modifier"
+            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
+                "takes an output, and the operator does not mark it `var`"
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value
             ) {
-                "`const fn` parameter mode"
+                "must keep the operator's `const fn` parameter mode"
             } else {
                 return None;
             };
@@ -514,12 +668,258 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                     Category::Operator,
                     codes::IMPL_PARAMETER,
                     given.at,
-                    format!("parameter `{}` must keep the operator's {mode}", given.name),
+                    format!("parameter `{}` {problem}", given.name),
                     "GEN-6",
                 )
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6c.5: "A native candidate may take a parameter its operator declares
+/// `var` of a type L as a `var` `endpoint<L>` ... L is then the payload's
+/// type, and no generic parameter is bound to an endpoint." The signature of
+/// such a candidate with each L in place of its endpoint. `None` where it
+/// takes none so. That it is native, `endpoint.position` says (TYPE-12).
+fn output_payloads(public: &Signature, candidate: &Signature) -> Option<Signature> {
+    let outputs: Vec<(usize, Type)> = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+        .filter_map(|(parameter, slot)| {
+            let given = &candidate.parameters[slot?];
+            match &given.ty {
+                Type::Endpoint(payload) if parameter.var && given.var => {
+                    Some((slot?, payload.as_ref().clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if outputs.is_empty() {
+        return None;
+    }
+    let mut payloads = candidate.clone();
+    for (slot, payload) in outputs {
+        payloads.parameters[slot].ty = payload;
+    }
+    Some(payloads)
+}
+
+/// What the inputs of a candidate bind of its operator's generic parameters.
+/// The inputs come with them for an ordinary operator, whose types
+/// [`other_input`] compares; a dispatch and a mesh have their own comparison
+/// in `bound_inputs`. An error without a diagnostic has been reported.
+fn bound_parameters<'a>(
+    choice: Option<dispatch::Choice>,
+    (candidate, signature): (&Declaration, &'a Signature),
+    (declared, public): (&Declaration, &'a Signature),
+    role: Role,
+    parents: Option<&(Location, Vec<Type>)>,
+) -> Result<(ParameterTypes<'a>, Vec<Input<'a>>), Option<Box<Diagnostic>>> {
+    if let Some(choice) = choice {
+        return parameter_types(public, signature, role, parents)
+            .map(|parameters| (parameters, Vec::new()))
+            .map_err(|at| {
+                let message = "inconsistent bindings for the parameters";
+                Some(Box::new(choice.parameter_error(at, message)))
+            });
+    }
+    operator_types(public, signature, role).map_err(|unpaired| {
+        let (at, message, parameter) = match unpaired {
+            // FN-18: `impl.configuration` reports a configuration left out.
+            Unpaired::Missing(parameter) if !parameter.configuration => (
+                candidate.at,
+                format!(
+                    "this candidate must take the operator's parameter `{}: {}`",
+                    parameter.name, parameter.ty
+                ),
+                parameter,
+            ),
+            // GEN-22 reports a fixed parameter in a pack's place.
+            Unpaired::Pack { parameter, given } if parameter.pack.is_none() => (
+                given.at,
+                format!(
+                    "parameter `{}` must be no pack, as the operator's `{}` is none",
+                    given.name, parameter.name
+                ),
+                parameter,
+            ),
+            _ => return None,
+        };
+        Some(Box::new(parameter_problem(
+            at,
+            message,
+            parameter.at,
+            declared,
+        )))
+    })
+}
+
+/// GEN-3c, GEN-7a.1: the signature of an operator's candidate with the entries
+/// that its own `requires` states for its type packs in place of them, as
+/// `tuple<...Qs> == tuple<str>` does. A member that counts from the end of a
+/// pack of one width counts from its start (GEN-10c, GEN-17a). `None` where
+/// there is neither.
+fn stated_signature(
+    choice: Option<dispatch::Choice>,
+    program: &Program,
+    module: &BareReaders,
+    (candidate, signature): (&Declaration, &Signature),
+) -> Option<Signature> {
+    let mut stated: Vec<(Location, Vec<Type>)> = Vec::new();
+    if choice.is_none() && candidate.written_condition(program).is_some() {
+        let mut diagnostics = Diagnostics::default();
+        let typer = module.signature_reader(candidate, signature, &mut diagnostics);
+        let packs = signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+        stated.extend(
+            packs.filter_map(|generic| Some((generic.at, typer.stated_entries(generic.at)?))),
+        );
+    }
+    let from_end = |ty: &Type| {
+        ty.any_part(
+            &|part| {
+                matches!(part, Type::PackMember { key, .. }
+                    if matches!(key.value, ConstantValue::Int(position) if position < 0))
+            },
+            &|_| false,
+        )
+    };
+    let mut types = signature.parameters.iter().map(|input| &input.ty);
+    if stated.is_empty() && !types.any(from_end) && !signature.result.as_ref().is_some_and(from_end)
+    {
+        return None;
+    }
+    let entries = |at: Location| {
+        let (_, types) = stated.iter().find(|(pack, _)| *pack == at)?;
+        Some(types)
+    };
+    // GEN-17a: the equality states no names, so a pack that can have them
+    // keeps its members open.
+    let member = |at: Location, _: &str, key: &Constant| {
+        let ConstantValue::Int(position) = key.value else {
+            return None;
+        };
+        let types = entries(at)?;
+        if super::pack_lengths::keyed_by_name(program, at) {
+            return None;
+        }
+        types
+            .get(crate::hir::resolve_index(position, types.len())?)
+            .cloned()
+    };
+    let weight = stated
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::substitution::weight)
+        .fold(1, usize::saturating_add);
+    let place = |ty: &Type| {
+        let sequence = |at| entries(at).cloned();
+        let mut ty = crate::declared::substitute_with_packs(ty, &[], &member, &sequence, weight);
+        if let Type::Function(function) = &mut ty
+            && let Some(types) = function.named_pack.as_ref().and_then(|own| entries(own.at))
+        {
+            let inputs = types.iter().map(|ty| FunctionParameter::Fixed {
+                name: None,
+                ty: ty.clone(),
+            });
+            function.parameters.extend(inputs);
+            function.named_pack = None;
+        }
+        super::pack_lengths::normalize_pack_members(program, &mut ty);
+        ty
+    };
+    let mut signature = signature.clone();
+    // The arguments of a value pack stay a pack of the call.
+    for parameter in signature
+        .parameters
+        .iter_mut()
+        .filter(|input| input.pack.is_none())
+    {
+        parameter.ty = place(&parameter.ty);
+    }
+    signature.result = signature.result.as_ref().map(place);
+    Some(signature)
+}
+
+/// GEN-6b, GEN-23: the first parameter that a candidate of an operator takes
+/// as another type than its operator gives it. Where there is none, the packs
+/// that the comparison settles are added to `parameters`, and the constraints
+/// are those that `read` gives with them.
+fn compared_constraints(
+    (declared, public): (&Declaration, &Signature),
+    signature: &Signature,
+    inputs: &[Input<'_>],
+    parameters: &mut ParameterTypes<'_>,
+    read: &dyn Fn(&ParameterTypes<'_>) -> Constraints,
+) -> Result<Constraints, Box<Diagnostic>> {
+    let (
+        Input {
+            parameter, given, ..
+        },
+        expected,
+    ) = loop {
+        let constraints = read(parameters);
+        parameters.limited.clone_from(&constraints.open);
+        // A pack of the candidate is a sequence of its own, and so is a size of
+        // the operator that no input decides, as a list without one leaves it.
+        let own_packs = signature.generics.iter().filter(|generic| {
+            matches!(generic.kind, GenericKind::Pack { .. })
+                && !constraints.open.contains(&generic.at)
+        });
+        let sizes = public
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)));
+        let fixed: Vec<_> = constraints
+            .fixed
+            .iter()
+            .copied()
+            .chain(own_packs.chain(sizes).map(|generic| generic.at))
+            .collect();
+        let scope = InputScope {
+            fixed: &fixed,
+            project: &|ty| constraints.equal.project(ty),
+        };
+        match compared_inputs(public, signature, inputs, parameters, &scope) {
+            Ok(settled) if settled.is_empty() => return Ok(constraints),
+            // GEN-17b: an input can name a member of a pack that is settled
+            // now. Each round settles one more pack, or it is the last.
+            Ok(settled) => parameters.captured.extend(settled),
+            Err(mismatch) => break *mismatch,
+        }
+    };
+    let message = format!(
+        "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
+        given.name, given.ty, parameter.name
+    );
+    Err(Box::new(parameter_problem(
+        given.at,
+        message,
+        parameter.at,
+        declared,
+    )))
+}
+
+/// GEN-23: a problem of a candidate's parameter, beside the operator's.
+fn parameter_problem(
+    at: Location,
+    message: String,
+    parameter: Location,
+    declared: &Declaration,
+) -> Diagnostic {
+    error(
+        Category::Operator,
+        codes::IMPL_PARAMETER,
+        at,
+        message,
+        "GEN-6",
+    )
+    .with_related(parameter, "the operator's parameter")
+    .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-6d: compare both sides in the candidate's scope. A public B in
@@ -555,19 +955,74 @@ fn projected_equality(
     } else {
         (slot(&right)?, left)
     };
-    // GEN-3c: a nested extent such as N in list<i64, N> can still be open.
+    // GEN-3c, GEN-6d.1: A == list<B> fixes the outer shape even
+    // while B is open. Leave the nested slots to their own constraints.
+    if let Argument::Type(ty) = &other
+        && super::fit::whole(ty)
+        && !mentions(ty, &[candidate.generics[index].at])
+        && matches!(
+            candidate.generics[index].kind,
+            GenericKind::Type | GenericKind::Plain
+        )
+    {
+        return Some((index, other));
+    }
     let known = super::requirements::all_known(std::slice::from_ref(&other));
     (known || slot(&other).is_some()).then_some((index, other))
 }
 
-/// GEN-3c, GEN-6d: apply singleton choices and equalities before comparing
-/// results. Two equated parameters retain a common symbolic identity.
+/// What the `requires` of a candidate and of its operator say of the
+/// candidate's generic parameters.
+struct Constraints {
+    /// Those that are a type or a value of their own.
+    fixed: Vec<Location>,
+    /// Those that the candidate's own condition limits in a way not read here.
+    open: Vec<Location>,
+    /// What those that are equal to something are read as.
+    equal: EqualForms,
+}
+
+/// GEN-3c, GEN-6d.1: how a type reads under the equalities of the `requires`,
+/// so that two types that they make one are written alike.
+struct EqualForms {
+    /// What each parameter that is equal to something is replaced with.
+    result_bindings: Vec<(Location, Argument)>,
+    /// See [`settle_result_forms`].
+    forms: Vec<Vec<Type>>,
+}
+
+impl EqualForms {
+    fn of(equal: &EqualTypes) -> Self {
+        let bindings = compose_result_constraints(equal.result_bindings());
+        let map: Vec<_> = bindings.iter().map(|(at, arg)| (*at, arg)).collect();
+        let mut forms = equal.result_forms(&map);
+        settle_result_forms(&mut forms);
+        Self {
+            result_bindings: bindings,
+            forms,
+        }
+    }
+
+    fn project(&self, ty: &Type) -> Type {
+        let map: Vec<_> = self
+            .result_bindings
+            .iter()
+            .map(|(at, arg)| (*at, arg))
+            .collect();
+        let mut projected = substitute_within(ty, &map);
+        normalize_result(&mut projected, &self.forms);
+        projected
+    }
+}
+
+/// GEN-3c, GEN-6b, GEN-6d: apply singleton choices and equalities before
+/// comparing inputs and results. Two equated parameters retain a common symbolic identity.
 fn result_constraints(
     program: &Program,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
     (owner, operator, contract): (&BareReaders, &Declaration, &Signature),
-    (bindings, captured): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
-) -> (Vec<Location>, Vec<(Location, Argument)>) {
+    (bindings, captured): (&[(Location, &Argument)], &[TypePackArgument]),
+) -> Constraints {
     let mut links = petgraph::unionfind::UnionFind::<usize>::new(signature.generics.len());
     let mut assigned = Vec::new();
     let mut nonzero = Vec::new();
@@ -663,8 +1118,7 @@ fn result_constraints(
         };
     let own = unresolved(module, candidate, signature, false);
     let public = unresolved(owner, operator, contract, true);
-    let in_pack =
-        |at, pack: &crate::hir::TypePackArgument| pack.types.iter().any(|ty| mentions(ty, &[at]));
+    let in_pack = |at, pack: &TypePackArgument| pack.types.iter().any(|ty| mentions(ty, &[at]));
     let made_public = |at: Location| {
         bindings
             .iter()
@@ -678,25 +1132,39 @@ fn result_constraints(
                 public.contains(&contract.generics[pack.parameter].at) && in_pack(at, pack)
             })
     };
-    // Resolve the whole class after both declarations have contributed
-    // their equalities. The concrete choice may come from either one.
-    let mut replacements = Vec::new();
-    let mut fixed = Vec::new();
-    for (index, generic) in signature.generics.iter().enumerate() {
-        let root = links.find(index);
-        let value = assigned
+    // GEN-3c, GEN-6d.1: use the same equality classes as generic
+    // bodies. Only invariant parts of equal shapes are themselves equal.
+    let generics = &signature.generics;
+    let slots = Slots {
+        parameters: generics
             .iter()
-            .find(|(slot, _)| links.find(*slot) == root)
-            .map(|(_, value)| value);
-        // GEN-3 condition 4, UNIT-13: equal parameters can hold opposite
-        // zeros. They are one constant only where no zero is admitted.
-        if let Some(value) = value.filter(|value| !either_zero(value)) {
-            replacements.push((generic.at, value.clone()));
-        } else if value.is_none()
-            && index != root
+            .filter(|g| !matches!(g.kind, GenericKind::Pack { .. }))
+            .map(|g| (g.at, symbolic_argument(g)))
+            .collect(),
+        is_pack: &|at| {
+            slot(at).is_some_and(|i| matches!(generics[i].kind, GenericKind::Pack { .. }))
+        },
+    };
+    let mut pairs = Vec::new();
+    let mut fixed = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        let root = links.find(index);
+        // UNIT-13: numeric equality alone does not identify the two zeros.
+        if index != root
             && (!holds_float(generic) || nonzero.iter().any(|slot| links.find(*slot) == root))
         {
-            replacements.push((generic.at, symbolic_argument(&signature.generics[root])));
+            pairs.push((
+                symbolic_argument(generic),
+                symbolic_argument(&generics[root]),
+            ));
+        }
+        for (_, value) in assigned
+            .iter()
+            .filter(|(i, _)| *i == index || (holds_float(generic) && links.find(*i) == root))
+        {
+            if !either_zero(value) {
+                pairs.push((symbolic_argument(generic), value.clone()));
+            }
         }
         if !own.contains(&generic.at)
             && !made_public(generic.at)
@@ -706,7 +1174,147 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
-    (fixed, replacements)
+    Constraints {
+        fixed,
+        open: own,
+        equal: EqualForms::of(&EqualTypes::of(pairs, &slots).unwrap_or_default()),
+    }
+}
+
+/// TYPE-14, GEN-6d.1: a class member is a lookup key. Normalize its
+/// children too, so list<B?>? and list<C?>? use the same key when
+/// B? == C?. Leave the member itself available for the lookup.
+fn settle_result_forms(forms: &mut Vec<Vec<Type>>) {
+    if forms.len() < 2 {
+        return;
+    }
+    // One round propagates at least one level of nesting. A merge
+    // can expose another equality. GEN-13d bounds the number of rounds.
+    for _ in 0..crate::instance_set::NESTING {
+        let previous = forms.clone();
+        for form in forms.iter_mut().flatten() {
+            normalize_result_parts(form, &previous);
+        }
+        // Substitution or normalizing a child can join two classes.
+        let mut index = 0;
+        while index < forms.len() {
+            if let Some(peer) = forms[..index]
+                .iter()
+                .position(|class| forms[index].iter().any(|form| class.contains(form)))
+            {
+                let joined = forms.remove(index);
+                forms[peer].extend(joined);
+            } else {
+                index += 1;
+            }
+        }
+        if *forms == previous {
+            break;
+        }
+    }
+}
+
+fn normalize_result_parts(ty: &mut Type, forms: &[Vec<Type>]) {
+    use crate::substitution::{TypePart, for_each_part};
+    for_each_part(ty, &mut |part| {
+        if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+            normalize_result(inner, forms);
+        }
+    });
+}
+
+/// TYPE-14, GEN-6d.1: normalize only complete equivalent wrappers.
+/// Choosing the smallest representative never expands the result.
+fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
+    if forms.is_empty() {
+        return;
+    }
+    normalize_result_parts(ty, forms);
+    if matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
+        && let Some(class) = forms.iter().find(|class| class.contains(ty))
+        && let Some(first) = class
+            .iter()
+            .min_by_key(|form| crate::substitution::weight(form))
+    {
+        *ty = first.clone();
+    }
+}
+
+/// GEN-3c, GEN-6d.1, TYPE-14: mutually nullable parameters can form a
+/// satisfiable cycle. Each nullable binding guarantees a wrapper even
+/// when its payload is unknown. Dependents keep that shape too.
+fn open_result_cycles(pending: &mut [(Location, Argument)]) {
+    let mut graph = petgraph::graph::DiGraph::new();
+    let nodes: Vec<_> = pending.iter().map(|_| graph.add_node(())).collect();
+    for (source, (_, argument)) in nodes.iter().zip(pending.iter()) {
+        let Argument::Type(ty) = argument else {
+            continue;
+        };
+        for (target, (at, _)) in nodes.iter().zip(pending.iter()) {
+            if mentions(ty, &[*at]) {
+                graph.add_edge(*source, *target, ());
+            }
+        }
+    }
+    for component in petgraph::algo::kosaraju_scc(&graph) {
+        if component.len() > 1 || graph.contains_edge(component[0], component[0]) {
+            for member in component {
+                match &mut pending[member.index()].1 {
+                    Argument::Type(Type::Nullable(payload)) => **payload = Type::Unknown,
+                    binding => *binding = Argument::Type(Type::Unknown),
+                }
+            }
+        }
+    }
+}
+
+/// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>
+/// give the same projection for A and list<B>. Each round removes at
+/// least one binding or opens the remaining cycles. GEN-13d bounds
+/// each expansion in substitute_within and the total expansion weight.
+fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Location, Argument)> {
+    if pending.len() < 2 {
+        return pending;
+    }
+    let mut resolved = Vec::new();
+    let mut remaining = crate::substitution::WEIGHT;
+    for _ in 0..crate::instance_set::NESTING {
+        let open: Vec<_> = pending.iter().map(|(at, _)| *at).collect();
+        let (mut ready, waiting): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|(_, arg)| !matches!(arg, Argument::Type(ty) if mentions(ty, &open)));
+        pending = waiting;
+        if ready.is_empty() {
+            open_result_cycles(&mut pending);
+            continue;
+        }
+        let map: Vec<_> = resolved.iter().map(|(at, arg)| (*at, arg)).collect();
+        for (_, arg) in &mut ready {
+            if let Argument::Type(ty) = arg
+                && !map.is_empty()
+                && crate::type_facts::mentions_any(ty)
+            {
+                let projected = substitute_within(ty, &map);
+                if let Some(left) = remaining.checked_sub(crate::substitution::weight(&projected)) {
+                    remaining = left;
+                    *ty = projected;
+                } else {
+                    *ty = Type::Unknown;
+                }
+            }
+        }
+        resolved.extend(ready);
+        if pending.is_empty() {
+            return resolved;
+        }
+    }
+    // Over-deep dependencies cannot prove a mismatch.
+    resolved.extend(
+        pending
+            .into_iter()
+            .map(|(at, _)| (at, Argument::Type(Type::Unknown))),
+    );
+    resolved
 }
 
 /// UNIT-13: a constant that `==` finds equal to a different constant.
@@ -749,19 +1357,11 @@ fn holds_float(generic: &GenericParameter) -> bool {
 fn result_error(
     expected: &Option<Type>,
     actual: &Option<Type>,
-    fixed: &[Location],
-    replacements: &[(Location, Argument)],
+    constraints: &Constraints,
 ) -> Option<String> {
     let differs = |left: &Type, right: &Type| {
-        if replacements.is_empty() {
-            return mismatched_result(left, right, fixed);
-        }
-        let map: Vec<_> = replacements.iter().map(|(at, arg)| (*at, arg)).collect();
-        mismatched_result(
-            &substitute_within(left, &map),
-            &substitute_within(right, &map),
-            fixed,
-        )
+        let project = |ty| constraints.equal.project(ty);
+        mismatched_result(&project(left), &project(right), &constraints.fixed)
     };
     match (expected, actual) {
         (Some(expected), Some(actual)) => differs(expected, actual).then(|| {

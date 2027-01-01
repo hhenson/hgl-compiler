@@ -3,7 +3,8 @@ module sheet.services
 export feed
 fee() -> i64
 export subscribe price(symbol: str) -> i64
-export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
+const fn approval_limit() -> duration => 1s
+export request approve{timeout: duration = approval_limit()}(cost: i64) -> response<i64, i64>
 channel wire(command: str) -> i64
 
 # SVC-41, TYPE-9. The i64 instance sends a nullable value.
@@ -55,6 +56,31 @@ test a_desk {
     assert eval fee() == [7]
 }
 
+const fn members(symbols: set<str>) -> i64 {
+    var number = 0
+    for symbol in symbols { number += 1 }
+    return number
+}
+const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+
+# SVC-9, FN-6. The function reads the keys, so the call it is given to is
+# a connection, and so is the `let` that holds it.
+adaptor busy{prices: dict<str, i64>} serves fee, price {
+    let number = applied(fn(base: i64) => base + members(price.keys), 10)
+    fee = number
+    price = prices
+}
+fn fee_beside(symbol: str) -> i64 {
+    let cost = price(symbol)
+    return fee()
+}
+
+test a_function_that_reads_the_keys {
+    bind busy{prices: {"VOD.L": 70}}
+    # SVC-23. The fee reads the keys one step after the client joins.
+    assert eval fee_beside(symbol: [_, "VOD.L"]) == [10, _, 11]
+}
+
 struct Event {
     who: str
     what: str
@@ -99,15 +125,23 @@ const fn size(arrivals: list<delta<i64>>) -> i64 {
 # SVC-13, CTRL-1. Call wire in the adaptor body itself. The ordinary
 # option chooses one call as the graph is built.
 adaptor chosen{fast: bool} serves seen {
+    # CTRL-15, SVC-13. No pass calls wire here.
+    while false { let skipped = wire("skip") }
     seen = if fast { wire("go") } else { wire("slow") }
 }
 # SVC-40. Both arms of a temporal choice count. Only one may call wire.
 adaptor each serves seen { seen = if later() { wire("go") } }
 adaptor newest serves seen { seen = if later() { conflate(wire("go")) } }
 adaptor all serves seen { seen = if later() { size(burst(wire("go"))) } }
-adaptor two serves seen { seen = if later() { size(burst{max_burst: 2}(wire("go"))) } }
+# SVC-16, SVC-43. Only wire is called as a channel.
+channel burst() -> i64
+adaptor two{burst: i64 = 2} serves seen {
+    seen = if later() { size(burst{max_burst: burst}(wire("go"))) }
+}
 adaptor watcher serves seen, link {
     seen = wire("go")
+    # SVC-13, SVC-40 take both members from the composed call.
+    let failure = wire.error
     link = wire.status
 }
 
@@ -151,6 +185,28 @@ test the_state_of_the_link {
     bind recorded
     bind watcher
     assert eval shown() == ["connected"]
+}
+
+# SVC-39, SVC-40. A temporal `if` is one node. The first sends a code made
+# outside it. The second reads what that send leads to.
+channel relay(code: i64) -> i64
+feed relayed() -> i64
+adaptor exchange serves relay, relayed {
+    relay = relay.code * 10
+    relayed = relay.code
+}
+fn ready() -> bool { yield 0s: true }
+fn code() -> i64 { yield 0s: 4 }
+adaptor parted serves seen {
+    let number = code()
+    let got = if ready() { relay(number) } else { 0 }
+    let sent = if ready() { relayed() } else { 0 }
+    seen = got + sent
+}
+test send_in_one_if_and_read_in_another {
+    bind exchange
+    bind parted
+    assert eval reader() == [_, 44]
 }
 
 struct Listing {

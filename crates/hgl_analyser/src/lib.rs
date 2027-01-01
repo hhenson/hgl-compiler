@@ -54,6 +54,7 @@
 //!   stages after this one;
 //! * `cycles` rejects a constant whose value depends on itself, read
 //!   from the typed program (UNIT-13);
+//! * `trace_order` checks constant keys in typed test traces (TST-7);
 //! * `store_keys` rejects a key of the global store used with two
 //!   types in one program, read from the typed program (TIME-12).
 //!
@@ -68,7 +69,8 @@
 //! declaration of the name, and a name nothing binds is rejected
 //! (UNIT-10, `name.unknown`). In a program given without core's module
 //! no prelude is known, and such a name is not reported: it is listed
-//! in [`Module::prelude_names`].
+//! in [`Module::prelude_names`]. [`CoreBase`] holds core's files parsed, for
+//! every program of a process.
 //!
 //! # Like every stage
 //!
@@ -100,12 +102,14 @@ use hgl_program::{
 
 #[cfg(test)]
 mod boundary;
+mod brackets;
 pub mod call_inputs;
 mod channel_sites;
 mod channels;
 mod const_inputs;
 mod constant;
 mod constant_terms;
+pub mod core_base;
 mod cycles;
 mod declared;
 pub mod denied;
@@ -117,6 +121,7 @@ mod instance;
 mod key_types;
 mod known_constants;
 pub use instance::InstanceInputs;
+pub use known_constants::is_private_collection_length;
 pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
 mod layout_applications;
@@ -131,6 +136,7 @@ mod phases;
 mod pipeline;
 mod pools;
 mod read;
+mod rejection_cases;
 mod service_instances;
 mod services;
 mod signatures;
@@ -139,6 +145,7 @@ mod substitution;
 pub use layout_applications::LayoutApplications;
 #[cfg(test)]
 mod tests;
+mod trace_order;
 mod type_parts;
 mod type_values;
 pub use type_values::TypeStorageLimit;
@@ -152,13 +159,15 @@ pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod values;
 mod warnings;
 pub mod written;
+mod written_use;
 
 // What later stages ask of a type of `hgl_program`, by trait: a method of its own
 // can only be written in its own crate.
 pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
 pub use constant::ConstantTypes;
-pub use instance::InstanceDefaults;
+pub use core_base::CoreBase;
+pub use instance::{DefaultInputs, InstanceDefaults};
 pub use layout_queries::LayoutChecks;
 pub use obligations::Obligations;
 pub use service_instances::ServiceInstances;
@@ -171,6 +180,7 @@ pub use values::dispatch::{
     dispatch_selector,
 };
 pub use values::part_equalities::{EqualityLookup, EqualityPath};
+pub use values::part_orders::{PartOrder, PartOrdering, compared_parent};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };

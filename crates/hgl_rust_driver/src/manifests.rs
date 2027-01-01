@@ -107,13 +107,13 @@ fn manifest<'a>(
         let _ = writeln!(text, "rust-version = {}", quoted(oldest));
     }
     text.push_str("publish = false\n\n[dependencies]\n");
-    let up = "../".repeat(place.split('/').count());
+    let up = vec![".."; place.split('/').count()].join("/");
     for used in uses {
         let at = directory(used);
         let _ = writeln!(
             text,
             "{used} = {{ path = {} }}",
-            quoted(&format!("{up}{at}"))
+            quoted(&format!("{up}/{at}"))
         );
     }
     File {

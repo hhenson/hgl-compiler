@@ -58,6 +58,29 @@ pub(super) fn type_pass(
     holds_with_packs(body, &here, Some(scope), &nested)
 }
 
+/// GEN-7c, GEN-10a: an unknown pack may supply an entry, but the
+/// conditions independent of that entry must still permit a witness.
+/// Test one symbolic entry, leaving only what needs it to the instance.
+pub(super) fn reflected_witness(
+    node: &SourceUse,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let bound = node.quantifier_name()?;
+    let at = Location::new(scope.file, bound.span);
+    let body = node.iteration_body()?;
+    let (view, _) = pack_view(node.iteration_domain()?)?;
+    if view.bare_name() == Some("arg_keys") {
+        return holds_with_packs(&body, of, Some(scope), keys);
+    }
+    let ty = Type::Parameter {
+        at,
+        name: bound.text.to_string(),
+    };
+    type_pass(&body, of, scope, keys, (bound, &ty), None)
+}
+
 /// GEN-10: test every selected type, with the quantifier's name bound
 /// to that member. One false test settles the verdict even where
 /// another is untold. An empty pack has no false or untold test.
@@ -114,14 +137,34 @@ pub(super) fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         return keys_hold(node, of, scope, keys, (pack_at, pack));
     }
-    for (position, ty) in pack.types.iter().enumerate() {
+    // GEN-17: reflection keeps the ordinary inputs after the template's
+    // fixed slots. A trial supplies only what comes after those inputs.
+    let reflected = pack.forwarded_from.is_some() && !pack.holds_its_source();
+    let suffix = scope
+        .suffixes
+        .iter()
+        .find(|trial| trial.parameter == pack.parameter);
+    let extra = suffix.into_iter().flat_map(|trial| &trial.types);
+    let fixed = PackScope {
+        // The unlisted type's trial answers apply only to the suffix.
+        deferred: &[],
+        ..*scope
+    };
+    for (position, ty) in pack.types.iter().chain(extra).enumerate() {
+        let scope = if suffix.is_some() && position < pack.types.len() {
+            &fixed
+        } else {
+            scope
+        };
         let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
         let entry = pack_at.map(|pack| (pack, position));
-        let optional = source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0);
+        let optional = source.is_some()
+            && bounds.is_none_or(|(minimum, _)| minimum == 0)
+            && !visiting(keys, pack_at, position);
         match after_unresolved(Some(scope), held.is_none() || optional, || {
             type_pass(&body, of, scope, keys, (bound, ty), entry)
         }) {
@@ -138,7 +181,26 @@ pub(super) fn each_holds(
             None => held = None,
         }
     }
-    held
+    // A fixed witness or counterexample returned above. Otherwise the
+    // result still depends on the untried suffix (GEN-10a).
+    held.filter(|_| {
+        !reflected
+            || suffix.is_some()
+            || pack
+                .forwarded_from
+                .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+    })
+}
+
+/// GEN-10a, GEN-17a: an enclosing pass over either view witnesses this
+/// entry on this pass only. A different splice in the pack may still be
+/// empty, and the witness tells us nothing about the spelling of its key.
+fn visiting(keys: &[ConstraintKey<'_>], pack: Option<Location>, position: usize) -> bool {
+    keys.iter().any(|key| {
+        key.entry
+            .as_ref()
+            .is_some_and(|entry| Some(entry.pack) == pack && entry.position == position)
+    })
 }
 
 /// GEN-10, GEN-17: the same over the keys of `pack`, the callee's at `pack_at`.
@@ -188,11 +250,14 @@ fn keys_hold(
         }
     }
     let mut nested = keys.to_vec();
+    let fixed = pack_keys::reflected_prefix(pack).len();
     for (position, key) in pack.keys.iter().enumerate() {
-        // The name of an entry that the call writes beside a pack is known.
+        // GEN-17a: fixed callback inputs keep their positions. A written
+        // argument beside a spread has a known key only if named.
         let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
-        let written =
-            source.is_none() && !pack.keys_from_arguments && matches!(key, hir::PackKey::Name(_));
+        let written = source.is_none()
+            && !pack.keys_from_arguments
+            && (matches!(key, hir::PackKey::Name(_)) || position < fixed);
         let value = match key {
             hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
             hir::PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
@@ -225,7 +290,18 @@ fn keys_hold(
             ..*of
         };
         let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
-        let optional = !pack.keys_from_arguments && source.is_some_and(empty);
+        // GEN-10a, GEN-17a: a length trial expands the type view but
+        // keeps a single symbolic key for the whole named source. Every
+        // type pass witnesses that key, including passes after the first.
+        let witnessed = visiting(keys, pack_at, position)
+            || pack.types.len() == 1
+                && pack.key_source.is_some()
+                && keys.iter().any(|key| {
+                    key.entry
+                        .as_ref()
+                        .is_some_and(|entry| Some(entry.pack) == pack_at && entry.key.is_none())
+                });
+        let optional = !pack.keys_from_arguments && source.is_some_and(empty) && !witnessed;
         let checked = after_unresolved(Some(scope), held.is_none() || optional, || {
             holds_with_packs(&body, &here, Some(scope), &nested)
         });

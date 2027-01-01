@@ -24,7 +24,7 @@ instantiate overload<Round, str>
 # expect-error(type, "key.unstable")
 instantiate overload<Round, i64>
 
-# TYPE-18: a retained type does not defer an independent call.
+# GEN-8a.3, TYPE-18: an independent call is checked once U is supplied.
 const fn known<T, U>(v: U, args: ...Point) -> i64 {
     let m = marker(1)
     for name in POINT {
@@ -33,5 +33,6 @@ const fn known<T, U>(v: U, args: ...Point) -> i64 {
     return 0
 }
 
-# expect-error(type, "key.unstable")
 instantiate known<Round>
+# expect-error(type, "key.unstable")
+instantiate known<Round, str>

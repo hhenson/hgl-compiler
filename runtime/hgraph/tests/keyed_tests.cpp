@@ -127,6 +127,89 @@ TEST_CASE("two deltas of a set in one evaluation are one change (TIME-2, END-5)"
           });
 }
 
+// ---- The work of a read (#5348) --------------------------------------------
+
+struct WideNumber {
+    using schema = hgraph::TS<i64>;
+    static constexpr auto name = "test::write_wide_numbers";
+    static i64 whole(i64 key) { return key; }
+    static i64 change() { return 7; }
+};
+
+std::size_t wide_reads = 0;
+
+struct ReadWide {
+    static constexpr auto name = "test::read_wide";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"book", Wide<WideNumber>> book) {
+        ++wide_reads;
+        const WideStep did{step.value()};
+        const i64 held = wide - static_cast<i64>(did.removed);
+
+        const auto delta = work_of([&] {
+            const auto change = hglrt::fn_delta_value(book);
+            CHECK(change.updated.size() == did.changed);
+            CHECK(change.removed.size() == did.removed);
+        });
+        // One walk takes the changes and one the removals. The slot of a removed
+        // key can still be marked as changed.
+        CHECK(delta.slots >= did.changed + did.removed);
+        CHECK(delta.slots <= did.changed + 2 * did.removed);
+        CHECK(delta.probes == 0);
+        CHECK(delta.copies == 0);
+
+        // hgraph has no count of the entries that hold a value: each slot is
+        // looked at, and no entry is copied.
+        const auto length =
+            work_of([&] { CHECK(hglrt::len_input(hglrt::readable_input(book)) == held); });
+        CHECK(length.slots >= static_cast<std::size_t>(held));
+        CHECK(length.probes == 0);
+        CHECK(length.copies == 0);
+
+        const auto lookup = work_of([&] {
+            CHECK(hglrt::has_input(hglrt::readable_input(book), 5));
+            CHECK_FALSE(hglrt::in_input(wide, hglrt::readable_input(book)));
+        });
+        // Each question is one lookup, and none walks the slots.
+        CHECK(lookup.probes == 2);
+        CHECK(lookup.slots == 0);
+        CHECK(lookup.copies == 0);
+
+        // The counts see a read of the whole.
+        const auto whole = work_of([&] { (void)hglrt::checked_whole(book); });
+        CHECK(whole.copies == static_cast<std::size_t>(held));
+    }
+};
+
+TEST_CASE("a read of a dictionary's change looks at the changed slots, and a question copies no entry "
+          "(END-3, COLL-1, COLL-2)") {
+    wide_reads = 0;
+    run_wide<ReadWide, WideNumber>();
+    CHECK(wide_reads == 4);
+}
+
+struct AskMembers {
+    static constexpr auto name = "test::ask_members";
+
+    static void eval(hgraph::In<"members", MembersSchema> members) {
+        const auto work = work_of([&] {
+            const auto asked = hglrt::readable_input(members);
+            CHECK(hglrt::len_input(asked) == 2);
+            CHECK(hglrt::has_input(asked, 2));
+            CHECK_FALSE(hglrt::in_input(3, asked));
+        });
+        CHECK(work.probes == 2);
+        CHECK(work.slots == 0);
+        CHECK(work.copies == 0);
+    }
+};
+
+TEST_CASE("a question about a set input copies no member (COLL-1, COLL-3, COLL-6)") {
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<AskMembers>(wiring, hgraph::wire<WriteMembers>(wiring, replayed(wiring, Dense<i64>{2})));
+    });
+}
+
 // ---- A dictionary ----------------------------------------------------------
 
 std::vector<Seen<Book, BookDelta>> book_seen;
@@ -607,11 +690,22 @@ TEST_CASE("a set, a dictionary and their deltas have their HGL names and text") 
     CHECK(hglrt::type_name<Members>() == "set<i64>");
     CHECK(hglrt::type_name<hglrt::list<std::tuple<datetime, BookDelta>>>() ==
           "list<tuple<datetime, delta<dict<str, i64>>>>");
-    CHECK(hglrt::testing::text_of(Members{2, 1}) == "[1, 2]");
-    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "[\"a\": 1, \"b\": 2]");
-    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: [3], removed: [1])");
+    CHECK(hglrt::testing::text_of(Members{2, 1}) == "{1, 2}");
+    // EXPR-9, FMT-5: one member keeps its comma, and an empty one says which it is.
+    CHECK(hglrt::testing::text_of(Members{3}) == "{3,}");
+    CHECK(hglrt::testing::text_of(Members{}) == "{,}");
+    CHECK(hglrt::testing::text_of(Book{}) == "{:}");
+    CHECK(hglrt::testing::text_of(hglrt::dict<str, Members>{{"a", Members{}}, {"b", Members{1}}}) ==
+          "{\"a\": {,}, \"b\": {1,}}");
+    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "{\"a\": 1, \"b\": 2}");
+    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: {3,}, removed: {1,})");
     CHECK(hglrt::testing::text_of(BookDelta{{{"a", 1}}, {"b"}}) ==
-          "delta<dict<str, i64>>(updated: [\"a\": 1], removed: [\"b\"])");
+          "delta<dict<str, i64>>(updated: {\"a\": 1}, removed: {\"b\",})");
+    // FMT-5: a property that is empty is left out.
+    CHECK(hglrt::testing::text_of(MembersDelta{{1, 2}, {}}) == "delta<set<i64>>(added: {1, 2})");
+    CHECK(hglrt::testing::text_of(MembersDelta{{}, {1}}) == "delta<set<i64>>(removed: {1,})");
+    CHECK(hglrt::testing::text_of(MembersDelta{}) == "delta<set<i64>>()");
+    CHECK(hglrt::testing::text_of(BookDelta{}) == "delta<dict<str, i64>>()");
 }
 
 } // namespace

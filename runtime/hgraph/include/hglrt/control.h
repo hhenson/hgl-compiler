@@ -30,6 +30,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -56,7 +57,12 @@ hgraph::Port<hgraph::REF<S>> selection_reference(const hgraph::Port<S>& source) 
 template <std::size_t I, class S>
 auto selection_field(const hgraph::Port<S>& bundle) {
     const auto field = field_port<I>(bundle);
-    return selection_reference(field).template as<typename decltype(field)::schema>();
+    if constexpr (detail::holds_abstract<S>) {
+        // CTRL-14: GivenBranches already sampled the concrete output.
+        return field;
+    } else {
+        return selection_reference(field).template as<typename decltype(field)::schema>();
+    }
 }
 
 // ---- A branch that never ticks (CTRL-3, CTRL-13) --------------------------
@@ -148,12 +154,266 @@ struct StructureGuard {
 };
 
 namespace detail {
+/// ERR-7, ERR-8.3, RED-2: a reused child cannot capture a port of
+/// its first host. Send a snapshot on each publication, with the changed
+/// fields marked so that subsequent deliveries preserve sibling silence.
+/// A fresh host samples every valid field. No endpoint escapes its graph.
+struct FieldSample;
+/// A sender gets a fresh identity on every activation (RED-5, ERR-8).
+struct FieldOrigin {};
+using SampleSource = std::shared_ptr<const FieldOrigin>;
+using SampleState = hgraph::State<configured<SampleSource>>;
+using SamplePtr = std::shared_ptr<const FieldSample>;
+using Delivery = hgraph::TS<configured<SamplePtr>>;
+
+/// TIME-7: crossing.cpp also handles partial collections and key changes.
+SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source, bool valid, bool modified);
+bool sample_valid(const FieldSample& sample);
+bool sample_modified(const FieldSample& sample);
+
+/// RED-5, SET-1: a packet may carry keys while its value is absent. A null
+/// beside one is a value (TYPE-15).
+template <class S, class E>
+bool crossing_valid(const E& input) {
+    if constexpr (std::same_as<S, Delivery>) {
+        return input.valid() && sample_valid(*endpoint_read<Delivery>::delta(input));
+    } else if constexpr (std::same_as<S, null_or<Delivery>>) {
+        return endpoint_read<S>::is_null(input) || crossing_valid<Delivery>(held_view(input));
+    } else {
+        return fn_valid(input);
+    }
+}
+
+/// ERR-8.3: only a publication of the original argument restarts a part.
+template <class S, class E>
+bool crossing_modified(const E& input) {
+    if constexpr (std::same_as<S, Delivery>) {
+        return fn_modified(input) && sample_modified(*endpoint_read<Delivery>::delta(input));
+    } else if constexpr (std::same_as<S, null_or<Delivery>>) {
+        return endpoint_read<S>::is_null(input) ? fn_modified(child<0>(input))
+                                                : crossing_modified<Delivery>(held_view(input));
+    } else {
+        return fn_modified(input);
+    }
+}
+
+void deliver_fields(const hgraph::TSOutputView& output, const FieldSample& sample, SampleSource& previous);
+
+/// Some SDK views are themselves the untyped input, others wrap it.
+inline decltype(auto) sample_input(const auto& input) {
+    if constexpr (requires { input.base(); }) {
+        return input.base();
+    } else {
+        return input;
+    }
+}
+
+template <class S>
+struct SendFields {
+    static constexpr auto name = "hgl.send_fields";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(SampleState state) { state.set(configured<SampleSource>{std::make_shared<FieldOrigin>()}); }
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     SampleState state, hgraph::Out<Delivery> out) {
+        const bool valid = fn_valid(fields);
+        if (valid || key_ticks::KeyTicks<S>::any) {
+            out.set(configured<SamplePtr>{sample_fields(sample_input(fields), state.get().held, valid,
+                                                        fn_modified(fields))});
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// SET-1: a key may enter or leave without a value tick.
+template <class S>
+struct SendKeyedFields : SendFields<S> {
+    static constexpr auto name = "hgl.send_keyed_fields";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     SampleState state, hgraph::Out<Delivery> out) {
+        SendFields<S>::eval(std::move(fields), std::move(state), std::move(out));
+    }
+};
+
+template <class S>
+struct ReceiveFields {
+    static constexpr auto name = "hgl.receive_fields";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(SampleState state) { state.set(configured<SampleSource>{}); }
+
+    static void eval(hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample,
+                     SampleState state, hgraph::Out<S> out) {
+        auto& previous = state.modify().held;
+        if (sample.valid()) {
+            const auto held = endpoint_read<Delivery>::delta(sample);
+            if (sample_input(sample).delta_is_sampled_rebind()) {
+                previous.reset();
+            }
+            deliver_fields(keyed_detail::output_view(out), *held, previous);
+            if constexpr (key_ticks::KeyTicks<S>::any) {
+                keyed_detail::pass_keys_on(keyed_detail::output_view(out));
+            }
+        } else {
+            previous.reset();
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
+        }
+    }
+};
+
+template <class S>
+hgraph::WiringPortRef send_fields(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    const hgraph::Port<S> fields{wiring, port};
+    if constexpr (key_ticks::KeyTicks<S>::any) {
+        return hgraph::wire<SendKeyedFields<S>>(wiring, fields, key_ticks::KeyTicks<S>::of(wiring, fields)).erased();
+    } else {
+        return hgraph::wire<SendFields<S>>(wiring, fields).erased();
+    }
+}
+
+template <class S>
+hgraph::WiringPortRef receive_fields(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    return hgraph::wire<ReceiveFields<S>>(wiring, hgraph::Port<Delivery>{wiring, port}).erased();
+}
+
+/// TYPE-9: a null mark and the samples beside it, as one output for a host to
+/// follow. CTRL-2: a selection can go from a null to a connection whose mark never
+/// ticks. Its delta does not say that the null is gone, so the mark is asked itself.
+struct GiveNullable {
+    static constexpr auto name = "hgl.give_nullable";
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample,
+                     hgraph::Out<null_or<Delivery>> out) {
+        const auto mark = child<0>(out);
+        const auto held = held_view(out);
+        if (null.valid()) {
+            if (held.valid()) {
+                fn_invalidate(held);
+            }
+            if (!mark.valid() || fn_modified(null)) {
+                mark.set(true);
+            }
+            return;
+        }
+        if (mark.valid()) {
+            fn_invalidate(mark);
+        }
+        if (!sample.valid()) {
+            if (held.valid()) {
+                fn_invalidate(held);
+            }
+        } else if (!held.valid() || fn_modified(sample)) {
+            held.set(configured<SamplePtr>{endpoint_read<Delivery>::delta(sample)});
+        }
+    }
+};
+
+/// Whether `S` is the form of a `Shape?`, `Shape` a plain abstract struct.
+template <class S>
+inline constexpr bool abstract_nullable = false;
+template <plain_abstract S>
+inline constexpr bool abstract_nullable<null_or<S>> = true;
+
+/// Whether a connection of `S` takes its struct through a capture or a fold.
+template <class S>
+concept crosses_given = plain_abstract<S> || abstract_nullable<S>;
+
+/// The form in which one crosses. TYPE-9: a `Shape?` has its null mark beside the
+/// samples of the struct that it holds.
+template <crosses_given S>
+using CrossingSlot = std::conditional_t<abstract_nullable<S>, null_or<Delivery>, Delivery>;
+
+/// TIME-9a.1: the schema travels at composition time. Only the samples
+/// cross as temporal inputs. A declared abstract source stays abstract.
+template <class S>
+struct Crossing {
+    /// The struct whose fields cross, and what is known beside it.
+    const SchemaMeta* own = declared();
+    GivenFactsRef facts;
+
+    /// Takes one more connection that crosses here. They have the struct that all
+    /// have, as those of a selection. Returns whether that changed what is known.
+    bool take(const GivenSource& given) {
+        taken_.take(given);
+        const auto* before = std::exchange(own, taken_.own());
+        // TIME-9a: these facts name no producer or lookup of the other host.
+        const auto known = std::exchange(facts, taken_.facts());
+        const auto says = [](const GivenFactsRef& held) {
+            return held ? std::pair{held->known, held->none} : std::pair<const SchemaMeta*, bool>{};
+        };
+        return before != own || says(known) != says(facts);
+    }
+    /// Whether fields beyond the declared ones cross.
+    [[nodiscard]] bool carries() const { return own != declared(); }
+
+    /// `port`, one of those taken, as it crosses.
+    hgraph::Port<Delivery> give(hgraph::Wiring& wiring, const hgraph::Port<S>& port) const {
+        const auto given = port.given();
+        check_crossing(given);
+        const auto source = given.source.schema == own
+                                ? given.source
+                                : SelectionShape{declared(), own, own, facts, {}}.pack(wiring, given);
+        const auto encode = carries() ? struct_wiring(own).send : send_fields<S>;
+        return {wiring, encode(wiring, source)};
+    }
+
+    hgraph::Port<Delivery> send(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+        take(port.given());
+        return give(wiring, port);
+    }
+
+    hgraph::Port<S> receive(hgraph::Wiring& wiring, const hgraph::Port<Delivery>& port) const {
+        const auto decode = carries() ? struct_wiring(own).receive : receive_fields<S>;
+        return {wiring, GivenSource{decode(wiring, port.erased()), facts}};
+    }
+
+  private:
+    static const SchemaMeta* declared() { return hgraph::schema_descriptor<S>::ts_meta(); }
+
+    CarriedStruct taken_{declared()};
+};
+
+/// TYPE-9, TIME-9a.1: the same of a `Shape?`, whose struct is that of what it holds.
+/// A null has none.
+template <plain_abstract S>
+struct Crossing<null_or<S>> {
+    using Slot = null_or<Delivery>;
+    Crossing<S> held;
+
+    bool take(const GivenSource& given) {
+        return held.take(given_child(given, 1, hgraph::schema_descriptor<null_or<S>>::ts_meta()));
+    }
+    [[nodiscard]] bool carries() const { return held.carries(); }
+
+    hgraph::Port<Slot> give(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) const {
+        return hgraph::wire<GiveNullable>(wiring, field_port<0>(port), held.give(wiring, field_port<1>(port)));
+    }
+
+    hgraph::Port<Slot> send(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) {
+        take(port.given());
+        return give(wiring, port);
+    }
+
+    hgraph::Port<null_or<S>> receive(hgraph::Wiring& wiring, const hgraph::Port<Slot>& port) const {
+        std::vector<GivenSource> parts{GivenSource{field_port<0>(port).erased()},
+                                       held.receive(wiring, field_port<1>(port)).given()};
+        return {wiring, structural_given(hgraph::schema_descriptor<null_or<S>>::ts_meta(), std::move(parts))};
+    }
+};
+
 template <class S>
 void register_given() {
     static const bool once = [] {
         register_struct_wiring(
             hgraph::schema_descriptor<S>::ts_meta(),
-            {[](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
+            {send_fields<S>, receive_fields<S>, [](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
              [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own, const std::type_info& as) {
                  hgraph::WiringPortRef whole;
                  using T = struct_of_schema_t<S>;
@@ -247,38 +507,41 @@ void check_structure_read(const E& state, std::source_location where) {
     }
 }
 
+/// FN-11, FN-12: wait for incomplete inputs, then read even a statically known match.
 /// The node of `struct_test`: `held is S` of each whole value (EXPR-34.8).
 template <class S, class V>
 struct TestStruct {
     static constexpr auto name = "hgl.struct_test";
 
-    static void eval(hgraph::In<"value", V> value, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        if (detail::readable(value)) {
-            out.set(::hglrt::is_struct<S>(detail::value_of(value)));
+    static void eval(hgraph::In<"value", V> value, hgraph::Scalar<"hgl.caller", Caller> caller,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (fn_admitted(value)) {
+            out.set(::hglrt::is_struct<S>(checked_whole(value, caller.value().where)));
         }
     }
 };
 
 /// The node of `struct_cast`: `held as S`, `R` the `S?` it gives (EXPR-34.9:
 /// "at each tick the value where it is an S, and else null").
-template <class R, class Form, class V>
+template <class S, class R, class Form, class V>
 struct CastStruct {
     static constexpr auto name = "hgl.struct_cast";
 
-    static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
-        if (detail::readable(value)) {
-            hglrt::publish(out, ::hglrt::as_struct<R>(detail::value_of(value)));
+    static void eval(hgraph::In<"value", V> value, hgraph::Scalar<"hgl.caller", Caller> caller,
+                     hgraph::Out<Form> out) {
+        if (fn_admitted(value)) {
+            hglrt::publish(out, ::hglrt::as_struct<S, R>(checked_whole(value, caller.value().where)));
         }
     }
 };
 
 template <class S, class V>
-auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
-    return hgraph::wire<TestStruct<S, V>>(wiring, value);
+auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value, std::source_location where) {
+    return hgraph::wire<TestStruct<S, V>>(wiring, value, Caller{where});
 }
-template <class R, class Form, class V>
-auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
-    return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
+template <class S, class R, class Form, class V>
+auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value, std::source_location where) {
+    return hgraph::wire<CastStruct<S, R, Form, V>>(wiring, value, Caller{where});
 }
 
 /// GEN-39e.4: the plan proves the selector's type for this child.
@@ -304,6 +567,13 @@ hgraph::Port<Taken> dispatch_input(hgraph::Wiring& wiring, const hgraph::Port<Gi
         return atomic_parent<Taken>(wiring, selector);
     }
     return hgraph::wire<DispatchInput<Taken, Given>>(wiring, selector).template as<Taken>();
+}
+
+/// TIME-9a.1, GEN-39a.4: a call of a dispatch has the struct that its declaration
+/// gives, whatever struct the candidate's `result` has.
+template <class S>
+hgraph::Port<S> declared_result(hgraph::Wiring& wiring, const hgraph::Port<S>& result) {
+    return {wiring, GivenSource{result.erased(), nullptr}};
 }
 
 /// GEN-6, GEN-39b: a plain success for a fallible public result.
@@ -434,13 +704,11 @@ auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector
 namespace detail {
 // GEN-39e.4: a child can return the selector itself. The source still
 // holds a polymorphic bundle, so the owned terminal must read its leaf
-// before publishing it in the concrete layout (also through TYPE-14).
+// before publishing it in the concrete layout.
 template <class S>
 inline constexpr bool reads_leaf = false;
 template <native_struct T>
 inline constexpr bool reads_leaf<hgraph::TS<T>> = true;
-template <native_struct T>
-inline constexpr bool reads_leaf<hgraph::TS<hgraph::Optional<T>>> = true;
 
 /// Publishes a child's result from a node of its own, for a result that passes
 /// a boundary input through, or a view of one, where hgraph needs a terminal of
@@ -492,7 +760,7 @@ bool has_own_part(const hgraph::WiringPortRef& result);
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     if constexpr (keyed_detail::is_dictionary_form<S>::value) {
-        return keyed_detail::dictionary_result(wiring, source);
+        return keyed_detail::dictionary_result<true>(wiring, source);
     } else if constexpr (key_ticks::KeyTicks<S>::any) {
         return keyed_detail::parts_result(wiring, source);
     } else {
@@ -526,9 +794,11 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
     // too, and no node drops the keys for a part of it alone.
     if (source.path().empty()) {
         const auto name = type->name();
+        // CTRL-13.5: keep the map's own window publications on the input of
+        // a selected terminal. The switch can sample them on a restart.
         if (type->output_schema != hgraph::schema_descriptor<S>::ts_meta() ||
-            name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name ||
-            name == keyed_detail::parts_result_name) {
+            (name == keyed_detail::published_map_entries_name && !type->output_schema->contains_window()) ||
+            name == keyed_detail::dictionary_result_name || name == keyed_detail::parts_result_name) {
             return source;
         }
     }
@@ -538,6 +808,17 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
 // ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
 
 namespace detail {
+/// CTRL-13.2, CTRL-13.3: notes on the link of `output`, which forwards, and on each
+/// that follows it, that it had its source before the cycle. Called before a sample
+/// of that source, after which hgraph's record is the one of a first source:
+/// `resample_current` (`target_link.cpp`) clears what the link held. A link that was
+/// given its source in the cycle is left as it is, and so is told apart
+/// (`shown_before`).
+void note_held(const hgraph::TSOutputView& output);
+
+/// [`round_window`] without the type of its ports.
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
+
 /// [`selected_result`] without the types of its ports: `result` is the
 /// connection `index` of those that `selection` gives, or a child of it.
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
@@ -547,6 +828,14 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 /// the designation of `result` on.
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
 } // namespace detail
+
+/// GEN-39g, TYPE-11: give a layout its own terminal while keeping a
+/// window's samples and departure schedule at their original endpoint. `S` is
+/// a window or has one in it, at any depth.
+template <class S>
+hgraph::Port<S> round_window(hgraph::Wiring& wiring, const hgraph::Port<S>& source) {
+    return hgraph::Port<S>{wiring, detail::round_window(wiring, source.erased())};
+}
 
 /// CTRL-13: "In that cycle the connection samples a result that holds a value.
 /// It ticks once with the value held and wakes its active readers, whether or

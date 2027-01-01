@@ -1,0 +1,503 @@
+//! What a selection holds of its branch's result (CTRL-13).
+//!
+//! ```text
+//! the branch's outputs --[retain, after each walk]--> the output of the host
+//! ```
+//!
+//! The host has a copy, so no reader looks into the branch, whose frame goes as it
+//! stops. In the walk in which a branch starts all of its result is copied, and what
+//! this does not hold is taken away: a reader finds the difference from what the
+//! connection held before, and nothing of the branch that was left. In a later walk
+//! only what the branch published or lost is copied.
+
+use super::*;
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
+use crate::memory::Spot;
+use crate::table::endpoint::Key;
+use crate::table::set::Set;
+use crate::types::{Member, Str};
+use crate::whole::Gave;
+use crate::wiring::{Connection, Sources};
+use crate::{CapturedError, Dict, In, Outcome};
+use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as TimeOfDay};
+
+/// What one walk changed in the host's output. It is `pub` only because
+/// [`BranchResult`] names it.
+pub struct Told {
+    pub(crate) news: News,
+    /// Where the parts lie that changed, for a graph that is walked again at this time
+    /// (TIME-3). Without `lists` nobody asks.
+    pub(crate) parts: Vec<u32>,
+    lists: bool,
+    /// Which leaves changed, by number. Only the host of a `capture` asks: see
+    /// [`touching`](Self::touching).
+    pub(crate) touched: Option<Touched>,
+    /// The number of the leaf that comes next, in the order of [`Placed`].
+    next: usize,
+    /// Whether a part was published, and not only lost.
+    ticked: bool,
+}
+
+impl Told {
+    pub(crate) fn new(lists: bool) -> Self {
+        Told {
+            news: News::None,
+            parts: Vec::new(),
+            lists,
+            touched: None,
+            next: 0,
+            ticked: false,
+        }
+    }
+
+    /// The same, and it collects the leaves that change.
+    pub(crate) fn touching(lists: bool) -> Self {
+        Told {
+            touched: Some(Touched::default()),
+            ..Told::new(lists)
+        }
+    }
+
+    /// The number of the leaf that is visited now. Each is visited once, in order.
+    fn leaf(&mut self) -> usize {
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn part(&mut self, leaf: usize, offset: u32, ticked: bool) {
+        if let Some(touched) = &mut self.touched {
+            touched.set(leaf, true);
+        }
+        self.news = News::Value;
+        self.ticked |= ticked;
+        if self.lists {
+            self.parts.push(offset);
+        }
+    }
+}
+
+/// The output by which a selection gives its branch's result: a scalar or a nullable
+/// one, an `atomic` composite, a set or a dictionary, or a composite with its parts in
+/// place. The engine alone implements it.
+pub trait BranchResult: Stored + Default {
+    /// Where the result lies in the branch.
+    #[doc(hidden)]
+    type Links: 'static + Send + Sync;
+    /// Whether readers hear of keys that come or go without a value (MAP-10).
+    #[doc(hidden)]
+    const KEYS: bool = false;
+    /// Whether its parts are published apart (TYPE-5).
+    #[doc(hidden)]
+    const PARTS: bool = false;
+
+    #[doc(hidden)]
+    fn link(from: &mut Sources<'_>) -> Self::Links;
+    /// Whether anything happened to the result on this walk, and whether it has a value.
+    /// A `capture` asks before it lets go of what it holds (ERR-8.5).
+    #[doc(hidden)]
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
+    /// Copies what the branch did in the walk that ended. `at` is where `out` lies.
+    #[doc(hidden)]
+    fn retain(
+        links: &Self::Links,
+        gave: &Gave<'_>,
+        at: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    );
+    /// Takes the value away, as no branch is selected (CTRL-2).
+    #[doc(hidden)]
+    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told);
+}
+
+/// A result that is one output of the branch, and that one node outside it gives.
+pub trait Single: Stored + Default {
+    /// See [`BranchResult::KEYS`].
+    #[doc(hidden)]
+    const HAS_KEYS: bool = false;
+    /// Copies what `input` published or lost, or all of it where the branch is `entering`.
+    /// Gives whether only keys changed.
+    #[doc(hidden)]
+    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool;
+    /// Takes the value away, and gives the same.
+    #[doc(hidden)]
+    fn lose(out: &mut Out<'_, Self>) -> bool {
+        out.invalidate();
+        false
+    }
+}
+
+/// What the readers of a [`Single`] hear, which changed only its keys if `keyed`.
+fn heard<V: Single>(out: &Out<'_, V>, keyed: bool) -> News {
+    if out.changed() {
+        News::Value
+    } else if keyed {
+        News::Keys
+    } else {
+        News::None
+    }
+}
+
+impl<V: Single> BranchResult for V {
+    type Links = Link<Self>;
+    const KEYS: bool = V::HAS_KEYS;
+
+    fn link(from: &mut Sources<'_>) -> Link<Self> {
+        from.next()
+    }
+
+    fn told(link: &Link<Self>, gave: &Gave<'_>) -> (bool, bool) {
+        let (input, news) = gave.of(*link);
+        (news != News::None, input.valid())
+    }
+
+    fn retain(
+        link: &Link<Self>,
+        gave: &Gave<'_>,
+        _: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    ) {
+        let (input, news) = gave.of(*link);
+        // Entry and a simultaneous publication are one tick.
+        if gave.first || news != News::None {
+            let keyed = V::copy(input, news == News::Value, gave.first, out);
+            told.news = heard(out, keyed);
+        }
+    }
+
+    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
+        let keyed = V::lose(out);
+        told.news = heard(out, keyed);
+    }
+}
+
+/// Implements [`Single`] for types that are published whole.
+macro_rules! wholes {
+    ($([$($of:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($of)*> Single for $ty {
+            fn copy(input: In<'_, Self>, _: bool, _: bool, out: &mut Out<'_, Self>) -> bool {
+                match input.value() {
+                    Some(value) => out.write(value.clone()),
+                    None => out.invalidate(),
+                }
+                false
+            }
+        }
+    )*};
+}
+macro_rules! scalars {
+    ($($ty:ty),*) => {
+        wholes!($([] $ty),*);
+        // TYPE-14, TYPE-15. A null is a value: a branch that publishes one gives it, and
+        // one that has published nothing gives nothing.
+        wholes!($([] Option<$ty>),*);
+    };
+}
+scalars!(
+    i64,
+    bool,
+    f64,
+    Str,
+    Member,
+    Date,
+    TimeOfDay,
+    DateTime,
+    CivilDateTime,
+    Duration
+);
+// TYPE-9. The last two are the value of an `atomic` composite.
+wholes!(
+    [] (),
+    [] CmpResult,
+    [] CapturedError,
+    [T: Stored + Clone] Outcome<T>,
+    [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,
+    [T: Stored + Default + Clone, const N: usize] Row<T, N>,
+);
+
+/// Implements [`Single`] for a dictionary, whose entries `$retain` copies.
+macro_rules! dictionaries {
+    ($([$($of:tt)*] $ty:ty, $retain:ident);* $(;)?) => {$(
+        impl<$($of)*> Single for $ty {
+            const HAS_KEYS: bool = true;
+
+            fn copy(
+                input: In<'_, Self>,
+                ticked: bool,
+                entering: bool,
+                out: &mut Out<'_, Self>,
+            ) -> bool {
+                out.$retain(input, ticked, entering) == News::Keys
+            }
+
+            fn lose(out: &mut Out<'_, Self>) -> bool {
+                out.lose_dict() == News::Keys
+            }
+        }
+    )*};
+}
+dictionaries!(
+    [K: Key, V: Stored + Clone] Dict<K, V>, retain_dict;
+    [K: Key, P: EntryParts] Dict<K, InPlace<P>>, retain_entries;
+);
+
+impl<K: Key> Single for Set<K> {
+    fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
+        out.retain_set(input, entering);
+        false
+    }
+}
+
+impl<P: Retained> BranchResult for InPlace<P> {
+    type Links = P::Links;
+    const PARTS: bool = true;
+
+    fn link(from: &mut Sources<'_>) -> P::Links {
+        P::link(from)
+    }
+
+    fn told(links: &P::Links, gave: &Gave<'_>) -> (bool, bool) {
+        P::told(links, gave)
+    }
+
+    fn retain(
+        links: &P::Links,
+        gave: &Gave<'_>,
+        at: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    ) {
+        told.next = 0;
+        let parts = out.editing_parts();
+        parts.retain(links, gave, at.inside().parts(), told);
+        settle(out, told);
+    }
+
+    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
+        told.next = 0;
+        let now = out.now();
+        out.editing_parts().vacate(now, at.inside().parts(), told);
+        settle(out, told);
+    }
+}
+
+/// TIME-9. The whole ticks where a part does, and has a value while one has.
+fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told) {
+    if told.ticked {
+        out.publish();
+    } else if told.news != News::None && !out.stored().0.holds() {
+        out.lose_value();
+    }
+}
+
+/// The parts of a composite that is copied part by part (TYPE-5). Each may come from
+/// another node of the branch, or from outside it.
+pub trait Retained: crate::composite::SnapshotParts {
+    /// [`BranchResult::told`] of the parts together.
+    #[doc(hidden)]
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool);
+    /// [`BranchResult::retain`] for the parts at `at`.
+    #[doc(hidden)]
+    fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told);
+    /// Takes the value of each away that has one.
+    #[doc(hidden)]
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told);
+    /// Whether any has a value.
+    #[doc(hidden)]
+    fn holds(&self) -> bool;
+}
+
+/// What holds of two parts together, where each says it of itself.
+fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
+    (one.0 || other.0, one.1 || other.1)
+}
+
+/// Takes the value of the leaf `number` away. END-5: one that had none has lost nothing.
+fn lose<T: Stored + Default + Clone>(
+    leaf: &mut Stamped<T>,
+    now: Time,
+    at: Spot<Stamped<T>>,
+    number: usize,
+    told: &mut Told,
+) {
+    if leaf.stamp() > NEVER {
+        *leaf.history_mut() = leaf.history().changed(-now);
+        told.part(number, at.link().offset(), false);
+    }
+}
+
+impl<T: Stored + Default + Clone> Retained for Stamped<T> {
+    fn told(link: &Link<T>, gave: &Gave<'_>) -> (bool, bool) {
+        let (input, news) = gave.of(*link);
+        (news != News::None, input.valid())
+    }
+
+    fn retain(&mut self, link: &Link<T>, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
+        let leaf = told.leaf();
+        let (input, news) = gave.of(*link);
+        if !gave.first && news != News::Value {
+            return;
+        }
+        let Some(value) = input.value() else {
+            return lose(self, gave.now, at, leaf, told);
+        };
+        self.inside_mut().clone_from(value);
+        *self.history_mut() = self.history().changed(gave.now);
+        told.part(leaf, at.link().offset(), true);
+    }
+
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
+        let leaf = told.leaf();
+        lose(self, now, at, leaf, told);
+    }
+
+    fn holds(&self) -> bool {
+        self.stamp() > NEVER
+    }
+}
+
+/// The end of the parts.
+impl Retained for () {
+    fn told((): &(), _: &Gave<'_>) -> (bool, bool) {
+        (false, false)
+    }
+
+    fn retain(&mut self, (): &(), _: &Gave<'_>, _: Spot<Self>, _: &mut Told) {}
+
+    fn vacate(&mut self, _: Time, _: Spot<Self>, _: &mut Told) {}
+
+    fn holds(&self) -> bool {
+        false
+    }
+}
+
+impl<A: Retained, B: Retained> Retained for Both<A, B> {
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
+        either(A::told(&links.first, gave), B::told(&links.rest, gave))
+    }
+
+    fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
+        self.first.retain(&links.first, gave, at.first(), told);
+        self.rest.retain(&links.rest, gave, at.rest(), told);
+    }
+
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
+        self.first.vacate(now, at.first(), told);
+        self.rest.vacate(now, at.rest(), told);
+    }
+
+    fn holds(&self) -> bool {
+        self.first.holds() || self.rest.holds()
+    }
+}
+
+impl<P: Retained, const N: usize> Retained for Row<P, N> {
+    fn told(links: &Self::Links, gave: &Gave<'_>) -> (bool, bool) {
+        let each = links.iter().map(|links| P::told(links, gave));
+        each.fold((false, false), either)
+    }
+
+    fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
+        for (nth, (part, links)) in self.0.iter_mut().zip(links).enumerate() {
+            part.retain(links, gave, at.nth(nth), told);
+        }
+    }
+
+    fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
+        for (nth, part) in self.0.iter_mut().enumerate() {
+            part.vacate(now, at.nth(nth), told);
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.0.iter().any(P::holds)
+    }
+}
+
+/// The connection or connections that a branch gives as one result (CTRL-13): a
+/// [`Wire`](crate::Wire), or that of each part of a composite. The selection gives
+/// the same to the graph around it.
+///
+/// The output of a node that gives a composite is taken apart first, with
+/// [`Wiring::parts`]. Its one wire is no result:
+///
+/// ```compile_fail,E0277
+/// use hgl_engine::composite::{Both, InPlace, Leaf};
+/// fn gives<W: hgl_engine::BranchWires>() {}
+/// gives::<hgl_engine::Wire<InPlace<Both<Leaf<i64>, ()>>>>();
+/// ```
+pub trait BranchWires: Connection + Copy {
+    /// What the host has for them.
+    #[doc(hidden)]
+    type Out: BranchResult;
+    /// Those of the host.
+    #[doc(hidden)]
+    fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
+}
+
+impl<V: Single> BranchWires for Wire<V> {
+    type Out = V;
+
+    fn of(whole: Self, _: &mut Wiring) -> Self {
+        whole
+    }
+}
+
+/// The wires of a composite are those of its parts, whichever form they have.
+macro_rules! composites {
+    ($([$($of:tt)*] $ty:ty),*) => {$(
+        impl<$($of)*> BranchWires for $ty {
+            type Out = InPlace<<Self as Apart>::Places>;
+
+            fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
+                wiring.parts(whole).follow(wiring)
+            }
+        }
+    )*};
+}
+composites!([A: Apart, B: Apart] Both<A, B>, [W: Apart, const N: usize] [W; N]);
+
+/// The connections of a composite's parts. The type of an output with those parts
+/// follows from theirs.
+pub trait Apart: Connection + Copy {
+    #[doc(hidden)]
+    type Places: Retained + Placed<Wires = Self>;
+    /// The same parts, each by a node that ticks as that part does.
+    #[doc(hidden)]
+    fn follow(self, wiring: &mut Wiring) -> Self;
+}
+
+impl<T: Stored + Default + Clone> Apart for Wire<T> {
+    type Places = Stamped<T>;
+
+    fn follow(self, wiring: &mut Wiring) -> Self {
+        wiring.follow_part(self)
+    }
+}
+
+impl Apart for () {
+    type Places = ();
+
+    fn follow(self, _: &mut Wiring) -> Self {}
+}
+
+impl<A: Apart, B: Apart> Apart for Both<A, B> {
+    type Places = Both<A::Places, B::Places>;
+
+    fn follow(self, wiring: &mut Wiring) -> Self {
+        Both {
+            first: self.first.follow(wiring),
+            rest: self.rest.follow(wiring),
+        }
+    }
+}
+
+impl<W: Apart, const N: usize> Apart for [W; N] {
+    type Places = Row<W::Places, N>;
+
+    fn follow(self, wiring: &mut Wiring) -> Self {
+        self.map(|wires| wires.follow(wiring))
+    }
+}

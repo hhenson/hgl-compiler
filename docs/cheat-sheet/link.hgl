@@ -5,7 +5,7 @@ module sheet.link
 
 # In C++ an offer may come with a token: examples/venue-link has one.
 channel venue(symbols: atomic<set<str>>) -> f64
-native
+export native
 adaptor
 socket{host: str} serves venue
 
@@ -13,30 +13,47 @@ socket{host: str} serves venue
 channel book(symbols: atomic<set<str>>) -> dict<str, f64>
 native adaptor feeder serves book
 
+# CSVC-6, TYPE-9, TYPE-14, SVC-30: the result crosses as a whole.
+struct Reply { last: request_id? }
+channel exchange(key: tuple<requestor_id, request_id>) -> atomic<Reply>
+native adaptor responder serves exchange
+
+# CSVC-20.7, TYPE-16a: a delta is itself a value.
+channel wire_changes(send: delta<set<i64>>) -> delta<set<i64>>
+native adaptor relay serves wire_changes
+
 native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
+const fn spelling(symbol: Symbol) -> str => symbol.text
 native const fn trim(value: str) -> str
+
+# NATIVE-2, GEN-8. The result is the first type in both files.
+native const fn pick<T, U>(a: T, b: U) -> T
 
 # NATIVE-2, GEN-3, GEN-8. The provider repeats the conjuncts by generic position.
 native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
+
+# NATIVE-2, GEN-36. The bid and ask must have different types.
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U
 
 export feed latest() -> f64
 
 fn again(status: channel_status) -> bool {
     when status == .failed { return true }
 }
-adaptor quoted{symbols: set<str>} serves latest {
+export adaptor quoted{symbols: set<str>} serves latest {
     latest = venue{reset: again(venue.status)}(symbols)
 }
 
-fn prices() -> f64 => latest()
+export fn prices() -> f64 => latest()
 
 # The limit stops only live. An interrupt of hgl test --target hgraph while
 # test executables run stops them all.
 @timeout(5s)
 integration_test live {
     bind quoted{symbols: {"VOD.L", "BT.L"}}
-    bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}
+    bind{max_pending: 500, max_status_pending: 50}
+        socket{host: "venue.example"}
     let seen = run{length: 500ms} prices()
 }
 
@@ -53,5 +70,29 @@ fn price_age(price: f64, trigger: bool) -> duration {
     when modified(trigger) && valid([]) {
         if valid(out) { return age(out) }
         return (fn() -> duration => age(price))()
+    }
+}
+
+# FN-15: a var endpoint is an output, which set_price may write.
+native const fn set_price<T>(var target: endpoint<T>, value: T)
+fn held_price(price: f64) -> f64 {
+    inject out
+    when {
+        set_price(out, price)
+        # expect-error(name, "binding.immutable")
+        set_price(price, 1.0)
+    }
+}
+
+# TIME-9: age borrows one field of out.
+struct AgedBid {
+    bid: f64
+    age: duration
+}
+fn aged_bid(bid: f64) -> AgedBid {
+    inject out
+    when {
+        if valid(out.bid) { out.age = age(out.bid) }
+        out.bid = bid
     }
 }

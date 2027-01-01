@@ -1593,6 +1593,22 @@ export const price: i64 = 1
     assert!(page.contains("href=\"mod-guide.types.html#decl-sell\"><code>types::Side.sell</code>"));
 }
 
+/// Checks how many names of a declaration's signature link to `target`.
+fn assert_signature_links(page: &str, name: &str, target: &str, count: usize) {
+    let signature = page
+        .split_once(&format!("id=\"decl-{name}\""))
+        .unwrap()
+        .1
+        .split_once("</pre>")
+        .unwrap()
+        .0;
+    assert_eq!(
+        signature.matches(&format!("href=\"{target}\"")).count(),
+        count,
+        "{signature}"
+    );
+}
+
 /// SDOC-4, UNIT-10, UNIT-12: only the uses within each binding's scope
 /// stay plain. SDOC-8 still sees the formal in the comment.
 #[test]
@@ -1656,24 +1672,214 @@ export const control: i64 = {
         (&types, "after_loop", "#decl-value", 1),
         (&types, "after_pack", "#decl-value", 1),
     ] {
-        let signature = page
-            .split_once(&format!("id=\"decl-{name}\""))
-            .unwrap()
-            .1
-            .split_once("</pre>")
-            .unwrap()
-            .0;
-        assert_eq!(
-            signature.matches(&format!("href=\"{target}\"")).count(),
-            count,
-            "{signature}"
-        );
+        assert_signature_links(page, name, target, count);
     }
     assert!(consumer.contains("<code>dep::Price</code>"));
     assert!(consumer.contains("copy_price(dep: <a "));
     assert!(consumer.contains("for dep in [1, 2] { acc += dep }"));
     assert!(types.contains("if value == value"));
     assert!(types.contains("let value = <a href=\"#decl-value\">value</a>\n    value"));
+}
+
+/// SDOC-4, UNIT-10: a parameter is not in scope in the signature's types,
+/// and is in an `expect` (FN-20) and in the law a default asks (GEN-18). A
+/// generic parameter is in scope in all of them.
+#[test]
+fn a_type_links_a_constant_that_a_parameter_shares_its_name_with() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+errors {
+    "sample.bad"
+}
+export const width: i64 = 4
+export const fn copy_row(width: i64, row: list<i64, width>) -> list<i64, width>
+    expect width > 0 raises "sample.bad"
+    => row
+export const fn configured{const width: i64 = 1}(row: list<i64, width>) -> list<i64, width> => row
+export const fn twice(row: list<i64, width>) -> list<i64, width> => row
+export const fn generic<const width: i64>(row: list<i64, width>) -> list<i64, width> => row
+export const fn f(a: i64, b: i64) -> i64 => a + b
+export const fn law<const known: bool = associative(f)>(f: const fn(i64, i64) -> i64) -> bool => known
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    for (name, target, count) in [
+        ("copy_row", "#decl-width", 2),
+        ("configured", "#decl-width", 2),
+        ("twice", "#decl-width", 2),
+        ("generic", "#decl-width", 0),
+        ("law", "#decl-f", 0),
+    ] {
+        assert_signature_links(&page, name, target, count);
+    }
+    assert!(page.contains("copy_row(width: i64"));
+    assert!(page.contains("expect width &gt; 0"));
+}
+
+/// SDOC-3, SDOC-7: an entry that no table row shows keeps its text, its
+/// links and its fence, in a service, whose `path` no declaration writes
+/// (SVC-3). An application has no parameters, so its example is prose.
+#[test]
+fn an_entry_without_a_table_row_keeps_its_example() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let args = r#"Args:
+    path: The `feed_path`, see [guide][ref].
+
+        ~~~hgl no-run
+        let x: i64 = 1
+        ~~~
+
+    [Ref]: https://example.com/guide
+"#;
+    fs::write(
+        source.join("sample.hgl"),
+        format!(
+            "module sample\n\nexport const feed_path: str = \"a\"\n\n\
+             /** Streams ticks.\n\n{args}    Prose after.\n*/\nexport feed tick() -> i64\n\n\
+             /** Streams one.\n\n{args}    key: The key, see [guide][ref].\n*/\nexport subscribe one(key: i64) -> i64\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        source.join("app.hgl"),
+        r#"/** Runs.
+
+The `feed_path`, see [guide][ref].
+
+~~~hgl no-run
+let x: i64 = 1
+~~~
+
+[Ref]: https://example.com/guide
+*/
+application sample.app
+
+use sample::{feed_path}
+
+fn idle() { when {} }
+
+run idle()
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let read = |name: &str| fs::read_to_string(site.join("modules").join(name)).unwrap();
+    let page = read("mod-sample.html");
+    let article = |name: &str| {
+        page.split_once(&format!("id=\"decl-{name}\""))
+            .unwrap()
+            .1
+            .split_once("</article>")
+            .unwrap()
+            .0
+    };
+    let application = read("mod-sample.app.html");
+    for text in [article("tick"), article("one")] {
+        assert_eq!(
+            text.matches("<dt><code>path</code></dt>").count(),
+            1,
+            "{text}"
+        );
+    }
+    for text in [article("tick"), article("one"), &application] {
+        assert!(
+            text.contains("decl-feed_path\"><code>feed_path</code></a>"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("<figure data-example=\"shown\">").count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("<span class=\"keyword\">let</span>"),
+            "{text}"
+        );
+        assert!(!text.contains("~~~"), "{text}");
+        assert!(!text.contains("[guide]"), "{text}");
+    }
+    let tick = article("tick");
+    assert!(tick.find("</dl>").unwrap() < tick.find("Prose after.").unwrap());
+    // A key with a row stays in the table alone.
+    assert!(!article("one").contains("<dt><code>key</code>"));
+    assert_eq!(article("one").matches("The key, ").count(), 1);
+    // The definition is in the prose, and holds for the list and the table.
+    let link = "<a href=\"https://example.com/guide\">guide</a>";
+    for (name, count) in [("tick", 1), ("one", 2)] {
+        assert_eq!(article(name).matches(link).count(), count);
+    }
+}
+
+/// SDOC-7: the first link reference definition of a section in source order
+/// holds in all of it, also over a later one beside the link, and keeps the
+/// destination and title it has inside a quote.
+#[test]
+fn the_first_reference_definition_of_a_section_holds() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+/** Prose first.
+
+Args:
+    [ref]: https://example.com/first
+
+    path: See [guide][ref].
+
+        [ref]: https://example.com/second
+*/
+export feed prose_first() -> i64
+
+/** Entry first.
+
+Args:
+    path: See [guide][ref].
+
+        [ref]: https://example.com/first
+
+    Also [guide][REF].
+
+    [ref]: https://example.com/second
+*/
+export feed entry_first() -> i64
+
+/** Quoted.
+
+Args:
+    > [ref]:
+    > https://example.com/first
+    > "Two
+    > lines"
+
+    path: See [guide][ref].
+*/
+export feed quoted() -> i64
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    assert_eq!(
+        page.matches("<a href=\"https://example.com/first\">guide</a>")
+            .count(),
+        3,
+        "{page}"
+    );
+    assert!(
+        page.contains("<a href=\"https://example.com/first\" title=\"Two\nlines\">guide</a>"),
+        "{page}"
+    );
+    assert!(!page.contains("https://example.com/second"), "{page}");
 }
 
 /// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.
@@ -1727,4 +1933,48 @@ export const fn compute(x: i64) -> i64 => x
         assert!(!page.contains(&format!("<h4>{heading}</h4>")), "{page}");
     }
     assert!(page.contains("<h4>Notes for display</h4>"), "{page}");
+}
+
+/// SDOC-3, SDOC-7: the first definition wins even inside a quote.
+/// Repeated definitions stay in the prose and the displayed example survives.
+#[test]
+fn requirement_entries_keep_links_and_fenced_prose() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+/** Read.
+Requires:
+    N == 3: See [rule].
+
+    > [rule]: /details
+
+    [rule]: /other
+
+    [rule]: /other-again
+
+    - [rule]: /other-listed
+
+    ~~~hgl no-run
+    let value: i64 = 3
+    ~~~
+*/
+export const fn read<const N: i64 = 3>() -> i64 requires N == 3 => N
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    assert_eq!(page.matches("<dt><code>N == 3</code></dt>").count(), 1);
+    // The site displays relative destinations as text (SDOC-7).
+    assert!(page.contains("rule (<code>/details</code>)"), "{page}");
+    assert!(!page.contains("/other"), "{page}");
+    assert_eq!(page.matches("<figure data-example=\"shown\">").count(), 1);
+    assert!(
+        page.contains("<span class=\"keyword\">let</span>"),
+        "{page}"
+    );
+    assert!(!page.contains("[rule]"), "{page}");
 }

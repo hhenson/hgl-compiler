@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-lists.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::lists_hgl::m_
@@ -1018,7 +1019,7 @@ struct impl_
     {
         // when, line 210 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(values_hgl));
+            ::hglrt::pass_on(out_, values_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -1100,7 +1101,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(rows_hgl) && ::hglrt::ticked(rows_hgl)))) return;
         // when, line 280 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(rows_hgl));
+            ::hglrt::pass_on(out_, rows_hgl, ::std::source_location::current());
             return;
         }
     }

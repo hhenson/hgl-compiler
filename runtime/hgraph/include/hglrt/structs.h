@@ -220,6 +220,12 @@ template <class... F>
 struct bundle_schema<hgraph::UnNamedTSB<F...>> : std::true_type {
     using fields = std::tuple<F...>;
 };
+// A `V?`'s form is hgraph's bundle of a mark and a V, and no tuple of HGL's.
+// Its two parts are reached as a bundle's are.
+template <class S>
+struct bundle_schema<null_or<S>> : std::false_type {
+    using fields = std::tuple<hgraph::Field<"null", hgraph::TS<hgraph::Bool>>, hgraph::Field<"held", S>>;
+};
 
 template <class S>
 inline constexpr bool tuple_schema = false;
@@ -245,6 +251,42 @@ inline constexpr auto& members_of = fields<T>::members;
 template <class T>
 inline constexpr auto& delta_members_of = fields<delta_t<T>>::members;
 
+/// Whether the bundle schema `S` of a field is one of a field that may be left
+/// out (`omitted_value`).
+template <class S>
+inline constexpr bool is_omitted_value = false;
+template <class S>
+inline constexpr bool is_omitted_value<omitted_value<S>> = true;
+
+/// The schema of the `I`-th field of a struct's nominal bundle.
+template <std::size_t I, class S>
+struct nominal_field;
+template <std::size_t I, hgraph::fixed_string Namespace, hgraph::fixed_string Name, bool Abstract, class Parents,
+          class Arguments, class... F>
+struct nominal_field<I, hgraph::NominalBundle<Namespace, Name, Abstract, Parents, Arguments, F...>> {
+    using type = typename std::tuple_element_t<I, std::tuple<F...>>::schema;
+};
+
+/// Whether the `I`-th field of the struct `T` is a `V?` of a V that is no
+/// ordinary value type, an atomic or a window (TYPE-5, TYPE-14): its child has
+/// the form of V, and a null in the struct says that it was left out. Its C++
+/// type does not say so: that of `atomic<W?>?` is `atomic<W?>`'s.
+template <class T, std::size_t I>
+consteval bool may_be_left_out() {
+    if constexpr (requires { typename hgraph::native_bundle<T>::schema; }) {
+        return is_omitted_value<typename nominal_field<I, typename hgraph::native_bundle<T>::schema>::type>;
+    } else {
+        return false;
+    }
+}
+
+/// Whether the `I`-th field of the struct `T`, of the schema `S`, is optional
+/// (TYPE-4: "a nullable type, `atomic<T?>`"), and so null in the whole value
+/// where its child is not valid (TIME-1, TIME-9).
+template <class T, std::size_t I, class S>
+inline constexpr bool optional_field =
+    nullable_schema<S>::value || whole_optional_schema<S>::value || may_be_left_out<T, I>();
+
 /// Whether `all_valid` asks the child endpoint `view` (TIME-9: "one level
 /// deep, an optional child aside: one whose type is `T?` ... is not
 /// asked"): whether it is valid, or true for an optional one.
@@ -252,12 +294,6 @@ template <class E>
 bool asked_valid(const E& view) {
     return nullable_schema<schema_of<E>>::value || fn_valid(view);
 }
-
-/// Whether the child endpoint `view` can be read whole: a struct or a tuple
-/// whose every part can, a nullable always (null where it is not valid), and
-/// any other as its own form reads it whole (`whole`).
-template <class E>
-bool readable(const E& view);
 
 /// The whole value of the child endpoint `view`, which can be read so.
 template <class E>
@@ -306,6 +342,52 @@ auto& part_of(D& change) {
         return change.*std::get<I>(members_of<std::remove_const_t<D>>);
     }
 }
+
+/// What `delta_check` asks of the field `I`, of the form `F`, of what an evaluation
+/// holds: nothing where no size in it matters.
+template <std::size_t I, class F, class E>
+auto checked_field(const E& at) {
+    if constexpr (std::is_same_v<E, not_held> || !can_resize<F>) {
+        return not_held{};
+    } else {
+        return at.template own_child<I>();
+    }
+}
+
+/// A struct's or a tuple's own parts, and then what the delta of each names.
+template <class S>
+    requires bundle<S>
+struct delta_check<S> {
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
+        if constexpr (field_count<S> != 0) {
+            check_removed(delta, where);
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (
+                    [&] {
+                        if (const auto& part = part_of<I>(delta); part.has_value()) {
+                            using F = typename field_of<I, S>::schema;
+                            delta_check<F>::of(checked_field<I, F>(at), *part, where);
+                        }
+                    }(),
+                    ...);
+            }(std::make_index_sequence<field_count<S>>{});
+        } else if constexpr (!std::is_same_v<D, schema_value_t<S>>) {
+            check_removed(delta, where);
+        }
+    }
+};
+
+/// A nullable's V: a null names no part.
+template <class S>
+struct delta_check<null_or<S>> {
+    template <class E, class D>
+    static void of(const E& at, const D& delta, std::source_location where) {
+        if (delta.value.has_value()) {
+            delta_check<S>::of(checked_field<1, S>(at), *delta.value, where);
+        }
+    }
+};
 
 /// Whether `change` removes its `I`-th part (TYPE-16i).
 template <std::size_t I, class D>
@@ -390,13 +472,22 @@ struct schema_value<hgraph::UnNamedTSB<F...>> {
 /// endpoint whether or not it is valid"): hgraph's view of that child, of
 /// the field's schema, which the natives of endpoints.h take as they take
 /// any endpoint. A writer takes a part of its output here before it writes to
-/// it, so this is where a scalar part with no value is noted as such (END-3).
+/// it, so this is where a part with no value is noted as such (END-3,
+/// CTRL-13.2). A struct, a tuple and a fixed list answer by their own parts, and
+/// a growing list is noted by its writer.
 template <std::size_t I, class E>
 auto child(const E& view) {
     using S = schema_of<E>;
-    static_assert(detail::bundle<S>, "hglrt::child: a field of a struct or a position of a tuple");
+    static_assert(detail::bundle<S> || detail::null_or_schema<S>::value,
+                  "hglrt::child: a field of a struct, a position of a tuple or a part of a nullable");
     constexpr auto name = detail::field_of<I, S>::name_sv;
-    if constexpr (detail::is_child<E>::value) {
+    if constexpr (requires { view.template own_child<I>(); }) {
+        // TIME-7: a part of what an evaluation holds (part_writes.h).
+        return view.template own_child<I>();
+    } else if constexpr (requires { view.view().template own_child<I>(); }) {
+        using V = decltype(view.view().template own_child<I>());
+        return view.present() ? Child<V>{view.view().template own_child<I>()} : Child<V>{};
+    } else if constexpr (detail::is_child<E>::value) {
         using V = decltype(view.view().template field<name>());
         if (!view.present()) {
             return Child<V>{};
@@ -404,9 +495,16 @@ auto child(const E& view) {
         return Child<V>{view.view().template field<name>()};
     } else {
         auto part = view.template field<name>();
-        if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
-            if (!part.valid()) {
-                detail::remember_vacant(part);
+        using Part = typename detail::field_of<I, S>::schema;
+        if constexpr (!detail::bundle<Part> && !detail::list_schema<Part>::value) {
+            if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
+                detail::remember_first_value(part);
+            } else if constexpr (requires { part.base(); }) {
+                // The typed output of a set, a dictionary or a window holds hgraph's view.
+                using Held = std::remove_cvref_t<decltype(part.base())>;
+                if constexpr (std::is_base_of<hgraph::TSOutputView, Held>::value) {
+                    detail::remember_first_value(part.base());
+                }
             }
         }
         return part;
@@ -455,6 +553,35 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
     return hgraph::Port<Field>{
         port.wiring(),
         detail::projected_child(port.erased(), I, schema, "hglrt::field_port: the connection is not bound")};
+}
+
+/// A held result read as its nullable (ERR-15). A node, a source or a lifted
+/// call publishes a result as a bundle, the outcome whole at position 0 and as
+/// its nullable at the last one, and `Forms` is a `std::tuple` of the bundles
+/// that such a producer of this result has. Where `whole` is that first field,
+/// the read is the last one, as a call that takes the nullable is given, so
+/// that a consumer of either has equal inputs (FN-3). Of any other connection
+/// the read is the node `Reader`.
+template <class Reader, class Forms, class S>
+auto result_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& whole) {
+    using Read = decltype(::hglrt::shared_node<Reader>(wiring, whole));
+    std::optional<Read> published;
+    const auto take = [&]<class Form>(std::type_identity<Form>) {
+        constexpr std::size_t last = detail::field_count<Form> - 1;
+        if constexpr (std::is_same_v<typename detail::field_of<last, Form>::schema, typename Read::schema>) {
+            const auto* type = whole.node()->builder.type().schema();
+            if (type != nullptr && type->output_schema == hgraph::schema_descriptor<Form>::ts_meta()) {
+                published = field_port<last>(hgraph::Port<Form>{wiring, whole.node(), std::vector<std::size_t>{}});
+            }
+        }
+    };
+    if (whole.node() != nullptr && whole.path() == std::vector<std::size_t>{0} &&
+        whole.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
+        [&]<class... Form>(std::type_identity<std::tuple<Form...>>) {
+            (take(std::type_identity<Form>{}), ...);
+        }(std::type_identity<Forms>{});
+    }
+    return published ? *std::move(published) : ::hglrt::shared_node<Reader>(wiring, whole);
 }
 
 /// `whole` with its `I`-th field from `part`, a new connection of a struct
@@ -507,6 +634,62 @@ bool bundle_only_departures(const E& view) {
         return (parts.take(child<I>(view)) && ...);
     }(std::make_index_sequence<field_count<schema_of<E>>>{}) && parts.some();
 }
+
+/// `names_change` of a struct or a tuple: a part keeps the update, or was lost.
+template <class E>
+bool bundle_names_change(const E& view) {
+    const auto changed = [&](const auto& part, std::size_t index) {
+        return keeps_update(part) || lost(view, part, index);
+    };
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return (changed(child<I>(view), I) || ...);
+    }(std::make_index_sequence<field_count<schema_of<E>>>{});
+}
+
+/// Adds `name`, the field or the position `I`, to what `change` removes.
+template <std::size_t I, class D>
+void part_removed(D& change) {
+    if constexpr (is_tuple_delta<D>::value) {
+        change.removed.insert(static_cast<i64>(I));
+    } else {
+        change.removed_.emplace(field_name<I, D>);
+    }
+}
+
+/// The delta of a struct or a tuple in a list that the reader was given in this cycle
+/// (`mode` is not `kept`, TIME-10): each part that holds a value has an update,
+/// quiet or shared with the list left as it may be (CTRL-13.1), and one that the
+/// reader held in that list and that has no value here is removed (CTRL-13.2). A
+/// reader that held no list lost nothing (CTRL-13.6).
+template <class D, class E>
+D bundle_delta_taken(const E& view, taking mode) {
+    using S = schema_of<E>;
+    D change{};
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                const auto part = child<I>(view);
+                if (auto update = update_taken<typename field_of<I, S>::schema>(part, mode)) {
+                    part_of<I>(change) = std::move(*update);
+                } else if (mode == taking::switched && lost(view, part, I)) {
+                    part_removed<I>(change);
+                }
+            }(),
+            ...);
+    }(std::make_index_sequence<field_count<S>>{});
+    return change;
+}
+
+/// Whether `change`, made by `bundle_delta_taken` of the form `S`, names a change, or
+/// a window in it was sampled (TYPE-16c).
+template <class S, class D>
+bool bundle_taken_names_change(const D& change) {
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return ((is_window<typename field_of<I, S>::schema>::value || part_of<I>(change).has_value() ||
+                 removes_part<I>(change)) ||
+                ...);
+    }(std::make_index_sequence<field_count<S>>{});
+}
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
@@ -537,7 +720,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     template <class E>
     static bool all_valid(const E& view) {
         return valid(view) && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (detail::asked_valid(child<I>(view)) && ...);
+            return ((detail::optional_field<value_type, I, typename F::schema> || fn_valid(child<I>(view))) && ...);
         }(std::index_sequence_for<F...>{});
     }
 
@@ -550,7 +733,15 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
             return false;
         } else {
             return valid(view) && [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return (detail::readable(child<I>(view)) && ...);
+                return ([&] {
+                    const auto part = child<I>(view);
+                    if constexpr (detail::optional_field<value_type, I, typename F::schema>) {
+                        if (!fn_valid(part)) {
+                            return true;
+                        }
+                    }
+                    return detail::readable(part);
+                }() && ...);
             }(std::index_sequence_for<F...>{});
         }
     }
@@ -567,7 +758,17 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     static value_type value(const E& view) {
         value_type whole{};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            ((whole.*std::get<I>(detail::members_of<value_type>) = detail::value_of(child<I>(view))), ...);
+            (
+                [&] {
+                    const auto part = child<I>(view);
+                    if constexpr (detail::optional_field<value_type, I, typename F::schema>) {
+                        if (!fn_valid(part)) {
+                            return;
+                        }
+                    }
+                    whole.*std::get<I>(detail::members_of<value_type>) = detail::value_of(part);
+                }(),
+                ...);
         }(std::index_sequence_for<F...>{});
         return whole;
     }
@@ -597,10 +798,25 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
         return change;
     }
 
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
+    }
+
     /// TIME-7: the struct ticks for what left a window in it alone.
     template <class E>
     static bool only_departures(const E& view) {
         return detail::bundle_only_departures(view);
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
     }
 
     /// The whole value the struct holds, where it can be read whole, and
@@ -679,10 +895,25 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
         return change;
     }
 
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
+    }
+
     /// TIME-7: the tuple ticks for what left a window in it alone.
     template <class E>
     static bool only_departures(const E& view) {
         return detail::bundle_only_departures(view);
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
     }
 
     /// The whole value the tuple holds, or none where a part is not valid.
@@ -733,11 +964,14 @@ struct parts<S> {
     /// END-7: with no valid part left it has lost its value, which hgraph tells
     /// what holds it of the whole alone (END-4). That would clear the size that
     /// a list in it keeps (TYPE-16), so one with such a list is left as where
-    /// the list lost its last value (#2026).
+    /// the list lost its last value (#2026). What an evaluation holds is settled
+    /// when it ends (part_writes.h).
     template <class E>
     static void emptied(const E& view) {
-        if (!keeps_size(view.base())) {
-            fn_invalidate(view);
+        if constexpr (!staged_place<E>) {
+            if (!keeps_size(view.base())) {
+                fn_invalidate(view);
+            }
         }
     }
 };
@@ -745,6 +979,26 @@ struct parts<S> {
 } // namespace detail
 
 namespace detail {
+
+/// Publishes `part`, the `I`-th field of a whole struct `T`, to `out`. Where the
+/// field may be left out (`may_be_left_out`) and `part` is null, the struct holds
+/// none, and `out` keeps no value (TYPE-5, TIME-7).
+template <class T, std::size_t I, class O, class M>
+void publish_field(const O& out, const M& part, std::source_location where) {
+    if constexpr (may_be_left_out<T, I>()) {
+        if (!part.has_value()) {
+            if (fn_valid(out)) {
+                invalidated(out);
+            }
+        } else if constexpr (whole_optional_schema<schema_of<O>>::value) {
+            hglrt::publish(out, part, where);
+        } else {
+            hglrt::publish(out, *part, where);
+        }
+    } else {
+        hglrt::publish(out, part, where);
+    }
+}
 
 /// `return value` and `out = value` of a struct or a tuple (TIME-7): "take
 /// a complete value of the result's type T, published whole, or a
@@ -773,9 +1027,7 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
         if constexpr (!std::is_same_v<V, Whole>) {
             detail::check_removed(value, where);
         }
-        if (!out.valid()) {
-            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
-        }
+        detail::give_empty(out);
     } else if constexpr (std::is_same_v<V, Whole>) {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             if constexpr (detail::is_tuple<Whole>::value) {
@@ -787,8 +1039,7 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
                                 where),
                  ...);
             } else {
-                (hglrt::publish(child<I>(out), value.*std::get<I>(detail::members_of<Whole>), where),
-                 ...);
+                (publish_field<Whole, I>(child<I>(out), value.*std::get<I>(detail::members_of<Whole>), where), ...);
             }
         }(std::make_index_sequence<count>{});
     } else {
@@ -823,20 +1074,66 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
-/// `return shape` in a node, of an endpoint whose type has a plain abstract
-/// struct in it (TIME-9a.3): what it published in the cycle, "the delta of the
-/// declared fields" (TIME-7), and nothing where it has none.
+/// `out.tags = value` of a field `V?` whose `?` says only that it may be left out
+/// (TYPE-5, TYPE-14). Its child has the form of V, so `give` gets what a `value`
+/// that is not null holds, or the delta that `value` is, and a null, which is no
+/// value of the child, runs `withdraw` instead (TIME-7).
+template <class V, class Give, class Withdraw>
+void give_or_withdraw(const V& value, Give&& give, Withdraw&& withdraw) {
+    if constexpr (std::is_same_v<V, std::nullopt_t>) {
+        withdraw();
+    } else if constexpr (detail::is_optional<V>::value || detail::is_recursive<V>::value) {
+        if (value.has_value()) {
+            give(*value);
+        } else {
+            withdraw();
+        }
+    } else {
+        give(value);
+    }
+}
+
+/// The part of `root` at `path`, a field left out by a null, loses its value as
+/// one that `invalidate` names does. `root` is `out` or an entry of a dictionary
+/// in it, which an evaluation that holds its writes reaches by `within`.
+template <class O>
+void withdraw_part(const O& root, std::initializer_list<i64> path,
+                   std::source_location where = std::source_location::current()) {
+    if constexpr (requires { root.within([](const auto&) {}); }) {
+        root.within([&](const auto& part) { invalidate_part(part, path, where); }, where);
+    } else {
+        invalidate_part(root, path, where);
+    }
+}
+
+/// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
+/// this cycle, and does nothing where it received none. No value is read. For an
+/// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is
+/// the reader's standing to the list that the endpoint is, or is a position of.
+template <class E, class F>
+void passed_on(const E& endpoint, detail::taking mode, F&& write) {
+    using S = schema_of<E>;
+    // TIME-10: a new designation is sampled even if its producer is quiet.
+    const bool changed = mode == detail::taking::kept ? detail::has_update(endpoint)
+                                                      : detail::has_delta_taking<S>(endpoint, mode);
+    if (changed) {
+        const auto& delta = detail::delta_taken<S>(endpoint, mode);
+        write(delta);
+    }
+}
+
+/// The same to `out`, the node's result or what an evaluation holds of it, whose
+/// type is that of `endpoint` or the nullable of it.
 template <class O, class E>
-void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current(),
-             const Invalidation* invalidated = nullptr) {
-    if (detail::has_update(endpoint)) {
-        const auto& delta = endpoint_read<schema_of<E>>::delta(endpoint);
+void pass_on(O&& out, const E& endpoint, std::source_location where = std::source_location::current(),
+             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+    passed_on(endpoint, mode, [&](const auto& delta) {
         // TIME-7, END-4, END-11: only the parts supplied by this delta are writes.
         if (invalidated) {
             invalidated->admit(out, delta, where);
         }
-        publisher<schema_of<O>>::change(out, delta, where);
-    }
+        hglrt::publish(out, delta, where);
+    });
 }
 
 /// A struct or a tuple read whole as a part of another form, a list's
@@ -927,199 +1224,86 @@ struct gives_value<S> {
                 } else if constexpr (detail::is_tuple<V>::value) {
                     return given(std::get<I>(value), at);
                 } else {
-                    return given(value.*std::get<I>(detail::members_of<V>), at);
+                    const auto& part = value.*std::get<I>(detail::members_of<V>);
+                    if constexpr (detail::may_be_left_out<V, I>()) {
+                        return part.has_value() && given(part, at);
+                    } else {
+                        return given(part, at);
+                    }
                 }
             }() || ...);
         }(std::make_index_sequence<count>{});
     }
 };
 
-// ---- A nullable struct or tuple, `Quote?`, `tuple<i64, i64>?` (TYPE-14, TYPE-15)
+// ---- A nullable struct or tuple, `Quote?`, `tuple<i64, i64>?` (TYPE-9, TYPE-14)
 //
-// A nullable of a struct or of a tuple is held whole at one endpoint,
-// `TS<Optional<S>>`, as a nullable scalar is: valid, and modified at each
-// publication, a published null among them. Its delta
-// (`nullable_delta<S, delta_t<S>>`) is a publication's whole value told as
-// the value's delta with every field or position, and a delta published to
-// it is applied to what it held (a field or a position a delta leaves null
-// stays as it was, TYPE-16).
+// The form is V's own with a null mark beside it (`null_or`, endpoints.h). The
+// mark is set by a published null, which first invalidates each valid child of V
+// (TIME-9), and goes once V has a value again, and only then: `delta<Quote>()`
+// after a null changes no validity, and the null stays (TIME-7). A delta after a
+// null, or where nothing was published, makes only the parts it names valid.
 
 namespace detail {
 /// Whether `T` is a struct the compiler writes, whose fields `fields` names.
 template <class T>
 concept native_struct = requires { hgraph::native_bundle<T>::members; };
 
-/// Whether `T?` is held whole at one endpoint, its delta applied part by
-/// part: a struct the compiler writes, or a tuple (TYPE-14, TYPE-16).
+/// Whether `T` is a struct the compiler writes, an abstract one among them, or a
+/// tuple, whose delta names its parts (TYPE-16).
 template <class T>
-concept nullable_whole = native_struct<T> || is_tuple<T>::value;
-
-template <class T>
-    requires nullable_whole<T>
-void apply_whole_delta(T& value, const delta_t<T>& delta, bool held = true,
-                       std::source_location where = std::source_location::current());
-
-/// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
-/// nullable struct: scalars, enums and atomics assign directly; optionals
-/// reset on null or apply to their payload; nested structs apply recursively.
-/// A payload's delta that sets no part of it leaves a null null (TIME-7), as
-/// it does at an endpoint (`publisher`). `held` is `apply_whole_delta`'s.
-template <class F, class P>
-void apply_part(F& field, const P& property, bool held, std::source_location where) {
-    if constexpr (std::is_same_v<F, P>) {
-        field = property;
-    } else if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        using Payload = typename F::value_type;
-        using Delta = typename P::delta_type;
-        static_assert(std::is_same_v<Payload, typename P::payload_type>,
-                      "hglrt: nullable field delta payload must match the field's payload type");
-        if (!property.value.has_value()) {
-            field.reset();
-        } else if constexpr (std::is_same_v<Payload, Delta>) {
-            field = *property.value;
-        } else {
-            if (field.has_value()) {
-                apply_part(*field, *property.value, held, where);
-            } else if (sets_part<Payload>(*property.value)) {
-                Payload made{};
-                apply_part(made, *property.value, false, where);
-                field = std::move(made);
-            }
-        }
-    } else if constexpr (nullable_whole<F> && std::is_same_v<P, delta_t<F>>) {
-        apply_whole_delta(field, property, held, where);
-    } else {
-        static_assert(std::is_same_v<F, P>, "hglrt: a field of a nullable struct or a position of a "
-                                            "nullable tuple must be a scalar, enum, optional, struct, "
-                                            "tuple or atomic");
-    }
-}
+concept value_with_parts = native_struct<T> || abstract_value<T> || is_tuple<T>::value;
 
 /// The `I`-th part of `value`, a struct's field or a tuple's position.
 template <std::size_t I, class T>
 auto& held_part(T& value) {
-    if constexpr (is_tuple<T>::value) {
+    using Value = std::remove_cv_t<T>;
+    if constexpr (is_tuple<Value>::value) {
         return std::get<I>(value);
     } else {
-        return value.*std::get<I>(members_of<T>);
+        return value.*std::get<I>(members_of<Value>);
     }
 }
+
+/// The type of the `I`-th part of a `T`. An abstract struct gives its fields
+/// through functions, and lists their types.
+template <std::size_t I, class T>
+struct part_type {
+    using type = std::remove_cvref_t<decltype(held_part<I>(std::declval<T&>()))>;
+};
+template <std::size_t I, abstract_value T>
+struct part_type<I, T> {
+    using type = std::tuple_element_t<I, typename abstract_fields<T>::types>;
+};
 
 /// How many fields or positions the struct or tuple `T` has.
 template <class T>
 inline constexpr std::size_t part_count = [] {
     if constexpr (is_tuple<T>::value) {
         return std::tuple_size_v<T>;
+    } else if constexpr (abstract_value<T>) {
+        return std::tuple_size_v<typename abstract_fields<T>::types>;
     } else {
         return std::tuple_size_v<std::remove_cvref_t<decltype(members_of<T>)>>;
     }
 }();
 
-/// Visits struct and tuple deltas within a delta of `F`, stopping when the
-/// visitor returns true. A nullable payload is visited even if its target is null
-/// (TYPE-16i.4–5).
-template <class F, class P, class Visit>
-bool any_removed_part(const P& property, const Visit& visit) {
-    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return property.value.has_value() && any_removed_part<typename F::value_type>(*property.value, visit);
-    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        return visit(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
-                const auto& given = part_of<I>(property);
-                return given.has_value() && any_removed_part<Part>(*given, visit);
-            }() || ...);
-        }(std::make_index_sequence<part_count<F>>{});
-    } else {
-        return false;
-    }
-}
-
-/// Reports an unknown removed part at any depth, including from a null (TYPE-16i.4–5).
+/// Whether `property`, a delta of a value of `F`, removes a part of it at any
+/// depth (TYPE-16i).
 template <class F, class P>
-void check_every_removed(const P& property, std::source_location where) {
-    any_removed_part<F>(property, [&](const auto& change) {
-        check_removed(change, where);
-        return false;
-    });
-}
-
-/// Whether `property`, a delta of a value of `F` that has a value, removes a part
-/// that a value of it always holds, its own or one of a struct or a tuple in it. A
-/// nullable in it may hold none, and is looked into only for `in_nullables`.
-template <class F, class P>
-bool removes_held(const P& property, bool in_nullables = false) {
+bool removes_part_within(const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return in_nullables && property.value.has_value() &&
-               removes_held<typename F::value_type>(*property.value, true);
-    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+        return property.value.has_value() && removes_part_within<typename F::value_type>(*property.value);
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
-                return given.has_value() && removes_held<Part>(*given, in_nullables);
+                return given.has_value() && removes_part_within<Part>(*given);
             }() || ...);
         }(std::make_index_sequence<part_count<F>>{});
     } else {
         return false;
-    }
-}
-
-/// How much of a value a delta of it gives (TYPE-16): no part, every part
-/// at every depth, or some parts alone.
-enum class delta_extent { none, whole, part };
-
-/// The extents of a value's parts, gathered into the value's.
-struct extent_tally {
-    bool none = false;
-    bool whole = false;
-    bool part = false;
-
-    void add(delta_extent extent) {
-        none = none || extent == delta_extent::none;
-        whole = whole || extent == delta_extent::whole;
-        part = part || extent == delta_extent::part;
-    }
-
-    [[nodiscard]] delta_extent extent() const {
-        if (part || (none && whole)) {
-            return delta_extent::part;
-        }
-        return whole ? delta_extent::whole : delta_extent::none;
-    }
-};
-
-/// The extent of `property`, a delta of a value of `F` that a struct's field
-/// or a tuple's position holds: a value that publishes whole, and an
-/// optional set or cleared, are given whole; a struct and a tuple as their
-/// parts are, and a struct with no field, which has no part to leave out, as
-/// given whole.
-template <class F, class P>
-delta_extent extent_of(const P& property) {
-    if constexpr (std::is_same_v<F, P>) {
-        return delta_extent::whole;
-    } else if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        using Payload = typename F::value_type;
-        if constexpr (std::is_same_v<Payload, typename P::delta_type>) {
-            return delta_extent::whole;
-        } else {
-            return property.value.has_value() ? extent_of<Payload>(*property.value) : delta_extent::whole;
-        }
-    } else if constexpr (nullable_whole<F> && std::is_same_v<P, delta_t<F>>) {
-        extent_tally tally;
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    const auto& given = part_of<I>(property);
-                    using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
-                    tally.add(given.has_value() ? extent_of<Part>(*given) : delta_extent::none);
-                }(),
-                ...);
-        }(std::make_index_sequence<part_count<F>>{});
-        tally.part = tally.part || removes_any(property);
-        return part_count<F> == 0 ? delta_extent::whole : tally.extent();
-    } else {
-        static_assert(std::is_same_v<F, P>, "hglrt: no extent of this delta");
     }
 }
 
@@ -1130,10 +1314,10 @@ template <class F, class P>
 bool sets_part(const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
         return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
-    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
         return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
-                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                using Part = typename part_type<I, F>::type;
                 const auto& given = part_of<I>(property);
                 return given.has_value() && sets_part<Part>(*given);
             }() || ...);
@@ -1142,166 +1326,289 @@ bool sets_part(const P& property) {
         return true;
     }
 }
-
-/// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
-/// holds updates the part. One that it removes (TYPE-16i) fails: `value` is held
-/// whole at one endpoint, which keeps no part's validity (TYPE-9). There an optional
-/// one that is not valid could not be told from one that holds a null, which is
-/// valid. Not `held`, `value` is one just made, whose parts have no value to lose
-/// (TYPE-16h.6).
-template <class T>
-    requires nullable_whole<T>
-void apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source_location where) {
-    if constexpr (part_count<T> != 0) {
-        check_removed(delta, where);
-        // TYPE-16: omitted parts retain their values. Without a held value,
-        // a partial delta cannot form a whole value at this endpoint.
-        if (!held && sets_part<T>(delta) && extent_of<T>(delta) != delta_extent::whole) {
-            fail_uncoded("a delta that gives only some parts of an absent nullable value is not written yet", where);
-        }
-        if (held && removes_any(delta)) {
-            fail_uncoded("a delta that removes a field or a position of a nullable, which is held whole, is not "
-                         "written yet",
-                         where);
-        }
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    if (const auto& property = part_of<I>(delta); property.has_value()) {
-                        apply_part(held_part<I>(value), *property, held, where);
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<part_count<T>>{});
-    }
-}
-
 } // namespace detail
 
-template <class T>
-    requires detail::nullable_whole<T>
-struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
-    using delta_type = delta_t<std::optional<T>>;
+/// The endpoint of the V in `view`, the endpoint of a `V?` with parts: its
+/// children are the `V?`'s own (TIME-9). It has no value while a null is held.
+template <class E>
+auto held_view(const E& view) {
+    static_assert(detail::null_or_schema<schema_of<E>>::value, "hglrt::held_view: a nullable with parts");
+    return child<1>(view);
+}
 
-    /// The struct or tuple the endpoint holds, none for a published null.
+/// The connection of the V in `port`, a connection of a `V?` with parts. It is
+/// a selection, as `field_port` is: no node is made and nothing is read.
+template <class S>
+hgraph::Port<typename detail::null_or_schema<S>::held> held_port(const hgraph::Port<S>& port) {
+    return field_port<1>(port);
+}
+
+/// The endpoint of a `V?` with parts, `null_or<S>`.
+template <class S>
+struct endpoint_read<null_or<S>> {
+    using payload_type = schema_value_t<S>;
+    using value_type = std::optional<payload_type>;
+    using delta_type = nullable_delta<payload_type, typename endpoint_read<S>::delta_type>;
+
+    /// Whether it holds a published null. It asks the mark alone.
     template <class E>
-    static std::optional<T> value(const E& endpoint) {
-        const hgraph::OptionalView held = endpoint.value().as_optional();
-        if (!held.has_value()) {
-            return std::nullopt;
-        }
-        if constexpr (detail::native_struct<T>) {
-            // GEN-39e.4: widening a selector preserves its underlying bundle.
-            return held.value().concrete().template checked_as<T>();
-        } else {
-            return held.value().template checked_as<T>();
-        }
+    static bool is_null(const E& view) {
+        return child<0>(view).valid();
     }
 
+    /// TYPE-15, TIME-9: a null is a value, and otherwise V says.
     template <class E>
-    static delta_type delta(const E& endpoint) {
-        const std::optional<T> held = value(endpoint);
-        if (!held.has_value()) {
+    static bool valid(const E& view) {
+        return is_null(view) || fn_valid(held_view(view));
+    }
+
+    /// TIME-9: a published null is all valid, with no child valid.
+    template <class E>
+        requires requires(const E& view) { fn_all_valid(held_view(view)); }
+    static bool all_valid(const E& view) {
+        return is_null(view) || fn_all_valid(held_view(view));
+    }
+
+    /// END-3, TYPE-16: the null published, or what V's own children published.
+    template <class E>
+    static delta_type delta(const E& view) {
+        if (is_null(view)) {
             return delta_type{};
         }
-        return delta_type{testing::detail::whole_delta(*held, 0)};
+        return delta_type{endpoint_read<S>::delta(held_view(view))};
     }
-};
 
-template <class T>
-    requires detail::nullable_whole<T>
-struct publisher<hgraph::TS<hgraph::Optional<T>>> {
-    template <class O>
-    static void whole(const O& out, const std::optional<T>& value, std::source_location) {
-        if (value.has_value()) {
-            // Box the aggregate or tuple through `hgraph::Value` so nested
-            // bundles and `std::optional` members use hgraph's layout rather
-            // than the raw C++ bytes (`static_node_core.h`).
-            out.set(hgraph::Value{*value}.view());
-        } else {
-            out.set(hgraph::Null);
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        if (is_null(view)) {
+            return delta_type{};
         }
+        return delta_type{detail::delta_taken<S>(held_view(view), mode)};
     }
-    template <class O>
-    static void change(const O& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
-        if (!delta.value.has_value()) {
-            whole(out, std::nullopt, where);
-            return;
-        }
-        detail::check_every_removed<T>(*delta.value, where);
-        // What the output holds: none where it is null or has not published.
-        std::optional<T> held;
-        if (out.valid()) {
-            held = endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(out);
-        }
-        const bool sets = detail::sets_part<T>(*delta.value);
-        // TYPE-16h: a part that is not valid has nothing to lose, so one that
-        // sets none changes nothing here.
-        if (!sets && !held.has_value()) {
-            return;
-        }
-        if constexpr (detail::is_tuple<T>::value) {
-            // TYPE-9, TYPE-16: a nullable tuple is one endpoint, which keeps
-            // neither a position's validity nor the positions a cycle
-            // changed: a delta that gives every position is the whole value,
-            // one that gives none publishes nothing (TIME-7), and one that
-            // gives some is not written (the compiler declines them).
-            switch (detail::extent_of<T>(*delta.value)) {
-            case detail::delta_extent::none:
-                return;
-            case detail::delta_extent::part:
-                fail_uncoded("a delta that changes some positions of a nullable tuple is not written yet",
-                             where);
-            case detail::delta_extent::whole:
-                break;
-            }
-            T made{};
-            detail::apply_whole_delta(made, *delta.value, true, where);
-            whole(out, std::optional<T>{std::move(made)}, where);
-        } else {
-            // The struct the output holds, or a new one, takes the delta's fields.
-            const bool present = held.has_value();
-            T made = present ? *std::move(held) : T{};
-            detail::apply_whole_delta(made, *delta.value, present, where);
-            // TIME-7: one that sets no field publishes nothing, as of a struct
-            // that is not nullable.
-            if (!sets) {
-                return;
-            }
-            whole(out, std::optional<T>{std::move(made)}, where);
-        }
-    }
-};
-
-/// The delta of a nullable struct or tuple that sets no part of it publishes
-/// nothing (`publisher`), and so gives it no value (TIME-7). One that holds no
-/// delta publishes a null, which is a value (TYPE-16g).
-template <class T>
-    requires detail::nullable_whole<T>
-struct gives_value<hgraph::TS<hgraph::Optional<T>>> {
-    template <class E, class V>
-    static bool of(const E& endpoint, const V& value) {
-        if constexpr (std::is_same_v<V, delta_t<std::optional<T>>>) {
-            return !value.value.has_value() || of(endpoint, *value.value);
-        } else if constexpr (std::is_same_v<V, delta_t<T>>) {
-            return detail::sets_part<T>(value);
+    static bool taken_names_change(const delta_type& change) {
+        if constexpr (requires { endpoint_read<S>::taken_names_change(*change.value); }) {
+            return !change.value.has_value() || endpoint_read<S>::taken_names_change(*change.value);
         } else {
             return true;
         }
     }
+
+    /// TIME-7: it ticks for what left a window in V alone.
+    template <class E>
+        requires requires(const E& view) { endpoint_read<S>::only_departures(held_view(view)); }
+    static bool only_departures(const E& view) {
+        return !is_null(view) && !detail::cleared_in_cycle(child<0>(view)) &&
+               endpoint_read<S>::only_departures(held_view(view));
+    }
 };
 
+/// TIME-1: a null, or V where it can be read whole.
+template <class S>
+struct whole<null_or<S>> {
+    template <class E>
+    static const char* read_error(const E& view) {
+        if constexpr (requires { whole<S>::read_error(held_view(view)); }) {
+            if (fn_valid(view)) {
+                return whole<S>::read_error(held_view(view));
+            }
+        }
+        return "the nullable read is not valid";
+    }
+
+    template <class E>
+    static std::optional<schema_value_t<null_or<S>>> read(const E& view) {
+        using Value = schema_value_t<null_or<S>>;
+        if (endpoint_read<null_or<S>>::is_null(view)) {
+            return std::optional<Value>{std::in_place, std::nullopt};
+        }
+        auto held = detail::read_whole(held_view(view));
+        if (!held.has_value()) {
+            return std::nullopt;
+        }
+        return std::optional<Value>{std::in_place, *std::move(held)};
+    }
+};
+
+/// Takes the null mark off `out`, the output of a `V?` with parts, where V has a
+/// value. Each write to a part of V, or to V, is followed by this.
+template <class O>
+void settle_null(const O& out) {
+    if constexpr (requires { out.within([](const auto&) {}); }) {
+        // A place below an entry reaches what is held through the evaluation.
+        out.within([](const auto& part) { settle_null(part); });
+    } else if (const auto mark = child<0>(out); mark.valid() && fn_valid(held_view(out))) {
+        fn_invalidate(mark);
+    }
+}
+
+template <class S>
+struct publisher<null_or<S>> {
+    template <class O>
+    static void whole(const O& out, const schema_value_t<null_or<S>>& value, std::source_location where) {
+        const auto held = held_view(out);
+        if (value.has_value()) {
+            detail::publisher_of<std::remove_cvref_t<decltype(held)>, S>::type::whole(held, *value, where);
+            settle_null(out);
+        } else {
+            // TIME-3, TIME-9: each valid child loses its value, which wakes what
+            // reads it, once. A second null has none to clear.
+            detail::cleared_child(held);
+            child<0>(out).set(true);
+        }
+    }
+
+    template <class O>
+    static void change(const O& out, const typename endpoint_read<null_or<S>>::delta_type& delta,
+                       std::source_location where) {
+        if (!delta.value.has_value()) {
+            whole(out, std::nullopt, where);
+            return;
+        }
+        const bool had = fn_valid(out);
+        const auto held = held_view(out);
+        detail::publisher_of<std::remove_cvref_t<decltype(held)>, S>::type::change(held, *delta.value, where);
+        settle_null(out);
+        if constexpr (detail::has_parts<S>) {
+            if (had && !fn_valid(out)) {
+                detail::parts<null_or<S>>::emptied(out);
+            }
+        }
+    }
+};
+
+/// A null is a value (TYPE-16g), and what V's delta gives is V's to say (TIME-7).
+template <class S>
+struct gives_value<null_or<S>> {
+    template <class E, class V>
+    static bool of(const E& endpoint, const V& value) {
+        return payload(endpoint, value, true,
+                       [](const auto& held, const auto& given) { return gives_value<S>::of(held, given); });
+    }
+
+    /// The parts are V's: a null gives none of them a value.
+    template <class E, class V>
+    static bool part(const E& endpoint, const V& value, std::span<const i64> place) {
+        return payload(endpoint, value, false, [&](const auto& held, const auto& given) {
+            return detail::supplies<S>(held, given, place);
+        });
+    }
+
+  private:
+    /// `ask` of V's endpoint and what `value` publishes to it, or `null` where
+    /// that is a null.
+    template <class E, class V, class F>
+    static bool payload(const E& endpoint, const V& value, bool null, const F& ask) {
+        if constexpr (std::is_same_v<V, std::nullopt_t>) {
+            return null;
+        } else if constexpr (std::is_same_v<V, schema_value_t<null_or<S>>>) {
+            return value.has_value() ? payload(endpoint, *value, null, ask) : null;
+        } else if constexpr (std::is_same_v<V, typename endpoint_read<null_or<S>>::delta_type>) {
+            return value.value.has_value() ? payload(endpoint, *value.value, null, ask) : null;
+        } else if constexpr (std::is_same_v<E, not_held>) {
+            return ask(endpoint, value);
+        } else {
+            return ask(held_view(endpoint), value);
+        }
+    }
+};
+
+/// `quote == null` of the endpoint `view` of a `V?` with parts, in a hook
+/// (ERR-12): whether it holds a null, whatever parts of V are valid. As a read of
+/// it does, it needs `view` valid (TIME-1), or one its parent's `all_valid`
+/// admits, which is null where it is not valid (TIME-9, `read_as`).
+template <read_as As = read_as::value, class E>
+bool fn_is_null(const E& view, std::source_location where = std::source_location::current()) {
+    if (!fn_valid(view)) {
+        if constexpr (As == read_as::admitted_value) {
+            if (detail::present(view) && !detail::entry(view)) {
+                return true;
+            }
+        }
+        unset_read("a nullable that is not valid is compared with null", where);
+    }
+    return endpoint_read<schema_of<E>>::is_null(view);
+}
+
+/// The endpoint of V where a value of it is read through `view`, a `V?` with
+/// parts, `quote.bid` in a hook (TIME-9, ERR-12): a held null raises
+/// `value.null`. The part itself says whether it is valid.
+template <class E>
+auto non_null_view(const E& view, std::source_location where = std::source_location::current()) {
+    if (endpoint_read<schema_of<E>>::is_null(view)) {
+        fail(codes::null_read, "a null value was read", where);
+    }
+    return held_view(view);
+}
+
+/// The same where the read returns its failure (ERR-5).
+template <class E>
+auto propagate_non_null_view(const E& view) {
+    if (endpoint_read<schema_of<E>>::is_null(view)) {
+        throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
+    }
+    return held_view(view);
+}
+
+/// The endpoint of V on the way to a child that a binding holds (END-8, ERR-14):
+/// where the use `reads` a value a null fails it, and is no matter to another.
+/// `Returns` is true where the failure is returned.
+template <bool Returns, class E>
+auto used_view(const E& view, bool reads, std::source_location where) {
+    if (!reads) {
+        return held_view(view);
+    }
+    if constexpr (Returns) {
+        return propagate_non_null_view(view);
+    } else {
+        return non_null_view(view, where);
+    }
+}
+
 namespace detail {
+
+/// The parts of a `V?` are V's, by the same places.
+template <class S>
+    requires has_parts<S>
+struct parts<null_or<S>> {
+    static constexpr bool by_position = true;
+
+    template <class E, class F>
+    static void at(const E& view, i64 index, std::source_location where, F act) {
+        parts<S>::at(held_view(view), index, where, std::move(act));
+    }
+
+    template <class F>
+    static void vacant(i64 index, std::source_location where, F act) {
+        parts<S>::vacant(index, where, std::move(act));
+    }
+
+    /// END-7: as a struct's or a tuple's.
+    template <class E>
+    static void emptied(const E& view) {
+        if constexpr (!staged_place<E>) {
+            if (!keeps_size(view.base())) {
+                fn_invalidate(view);
+            }
+        }
+    }
+};
 
 template <class E>
 bool readable(const E& view) {
     using S = schema_of<E>;
     if constexpr (bundle<S>) {
         return endpoint_read<S>::complete(view);
+    } else if constexpr (null_or_schema<S>::value) {
+        // TIME-9: one with no value reads as null, and a partly valid one has none.
+        return !fn_valid(view) || endpoint_read<S>::is_null(view) || readable(held_view(view));
     } else if constexpr (nullable_schema<S>::value) {
         return true;
+    } else if constexpr (requires { view.staged_whole(); }) {
+        // TIME-7: the writes that the evaluation holds say what it is.
+        return read_whole(view).has_value();
     } else {
-        return ::hglrt::whole<S>::read(view).has_value();
+        return whole<S>::can_read(view);
     }
 }
 
@@ -1312,14 +1619,13 @@ auto value_of(const E& view) {
         return endpoint_read<S>::value(view);
     } else if constexpr (nullable_schema<S>::value) {
         // TIME-1: "In the value it reads, an optional child (TIME-9) that is
-        // not valid is null". Its delta (`nullable_delta`) holds the value
-        // it holds.
-        using Value = std::optional<typename endpoint_delta_t<E>::payload_type>;
-        return view.valid() ? Value{endpoint_read<S>::value(view)} : Value{};
+        // not valid is null".
+        using Value = schema_value_t<S>;
+        return fn_valid(view) ? Value{*read_whole(view)} : Value{};
     } else {
         // A scalar's, an enum's and a list's whole value, as its form reads
         // it (`whole`), which `readable` has said it can.
-        return *::hglrt::whole<S>::read(view);
+        return *read_whole(view);
     }
 }
 
@@ -1330,11 +1636,12 @@ auto value_of(const E& view) {
 /// publishes a whole value (TYPE-9: "`atomic<V>` stops expansion at a
 /// complete ordinary V", so the struct has no child, and the field follows
 /// "each whole-struct publication", the same value again included).
-template <class S, std::size_t I, class Field>
+template <class Stored, std::size_t I, class Field>
 struct AtomicField {
+    using S = schema_value_t<hgraph::TS<Stored>>;
     static constexpr auto name = "hgl.atomic_field";
 
-    static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
+    static void eval(hgraph::In<"whole", hgraph::TS<Stored>> whole, hgraph::Out<Field> out) {
         const S value = checked_whole(whole);
         if constexpr (detail::is_tuple<S>::value) {
             hglrt::publish(out, std::get<I>(value), std::source_location::current());
@@ -1342,7 +1649,8 @@ struct AtomicField {
             hglrt::publish(out, std::invoke(std::get<I>(abstract_fields<S>::members), value),
                                  std::source_location::current());
         } else {
-            hglrt::publish(out, value.*std::get<I>(detail::members_of<S>), std::source_location::current());
+            detail::publish_field<S, I>(out, value.*std::get<I>(detail::members_of<S>),
+                                        std::source_location::current());
         }
     }
 };
@@ -1436,7 +1744,7 @@ template <class Part, class Path, class D, class Key>
 hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<D>>& whole,
                                 const hgraph::Port<Key>& key,
                                 std::source_location where = std::source_location::current()) {
-    return hgraph::wire<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
+    return ::hglrt::shared_node<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and
@@ -1512,9 +1820,9 @@ struct delta_of<atomic_trace<S>> {
 };
 
 /// An `atomic<W?>`'s delta is an optional of the whole W (TYPE-16).
-template <class W>
-struct delta_of<atomic_trace<std::optional<W>>> {
-    using type = nullable_delta<W, W>;
+template <detail::whole_optional N>
+struct delta_of<atomic_trace<N>> {
+    using type = nullable_delta<typename N::value_type, typename N::value_type>;
 };
 
 } // namespace hglrt
@@ -1528,10 +1836,10 @@ struct whole_publication<atomic_trace<S>> {
 };
 
 /// Of an `atomic<W?>`, the delta that holds the W or the null.
-template <class W>
-struct whole_publication<atomic_trace<std::optional<W>>> {
-    static nullable_delta<W, W> delta(const atomic_trace<std::optional<W>>& value) {
-        return nullable_delta<W, W>::of(value.value);
+template <hglrt::detail::whole_optional N>
+struct whole_publication<atomic_trace<N>> {
+    static delta_t<atomic_trace<N>> delta(const atomic_trace<N>& value) {
+        return delta_t<atomic_trace<N>>::of(value.value);
     }
 };
 
@@ -1621,6 +1929,27 @@ class StructWriter {
     template <std::size_t I>
     static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
 
+    /// TYPE-5: the member is an optional only because the field may be left out,
+    /// and the property is the delta of what it holds.
+    template <std::size_t I>
+    static constexpr bool left_out_payload =
+        hglrt::detail::may_be_left_out<T, I>() && !hglrt::detail::is_nullable_delta<property_t<I>>::value;
+
+    template <std::size_t I, class M = member_t<I>>
+    struct written {
+        using type = Writer<M, property_t<I>>;
+    };
+    template <std::size_t I, class M>
+        requires left_out_payload<I>
+    struct written<I, std::optional<M>> {
+        using type = Writer<M, property_t<I>>;
+    };
+    template <std::size_t I, class M>
+        requires left_out_payload<I>
+    struct written<I, recursive<M>> {
+        using type = Writer<M, property_t<I>>;
+    };
+
     /// What is kept of a field that publishes whole: whether it has a value.
     struct Given {
         bool given = false;
@@ -1633,7 +1962,7 @@ class StructWriter {
     template <std::size_t... I>
     struct parts_for<std::index_sequence<I...>> {
         using type =
-            std::tuple<std::conditional_t<whole_property<I>, Given, Writer<member_t<I>, property_t<I>>>...>;
+            std::tuple<typename std::conditional_t<whole_property<I>, std::type_identity<Given>, written<I>>::type...>;
     };
 
   public:
@@ -1652,10 +1981,23 @@ class StructWriter {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
+                    if constexpr (hglrt::detail::may_be_left_out<T, I>()) {
+                        // TYPE-5: a null leaves the field out, and what it held goes.
+                        if (!(value.*std::get<I>(hglrt::detail::members_of<T>)).has_value()) {
+                            if (std::get<I>(parts_).valid()) {
+                                change.removed_.emplace(hglrt::detail::field_name<I, D>);
+                            }
+                            lose(std::get<I>(parts_));
+                            return;
+                        }
+                    }
                     if constexpr (whole_property<I>) {
                         std::get<I>(parts_).given = true;
                         change.*std::get<I>(hglrt::detail::members_of<D>) =
                             value.*std::get<I>(hglrt::detail::members_of<T>);
+                    } else if constexpr (left_out_payload<I>) {
+                        change.*std::get<I>(hglrt::detail::members_of<D>) =
+                            std::get<I>(parts_).whole(*(value.*std::get<I>(hglrt::detail::members_of<T>)));
                     } else {
                         change.*std::get<I>(hglrt::detail::members_of<D>) =
                             std::get<I>(parts_).whole(value.*std::get<I>(hglrt::detail::members_of<T>));
@@ -2195,6 +2537,9 @@ struct hgraph::scalar_descriptor<hglrt::whole_value<V>> {
     [[nodiscard]] static const ValueTypeMetaData* value_meta() { return scalar_descriptor<V>::value_meta(); }
 };
 
+template <class S>
+struct hgraph::scalar_descriptor<hglrt::omitted_value<S>> : hgraph::scalar_descriptor<S> {};
+
 namespace hglrt::detail {
 
 /// The name of the position `I` of a tuple's bundle, `"0"`, `"1"`, as the
@@ -2234,6 +2579,38 @@ struct hgraph::scalar_descriptor<hglrt::tuple_value<E...>>
 template <class V, class D>
     requires hgraph::NativeBundleValue<V>
 struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {};
+
+namespace hglrt::detail {
+/// The name of `parted`'s bundle: the struct's own in hgraph, in a namespace
+/// apart. A generic struct applied to an atomic shares its ordinary bundle, and
+/// has other forms.
+template <class T>
+struct parted_name {
+    static constexpr std::string_view suffix{};
+};
+template <class V, class D>
+struct parted_name<applied<V, D>> {
+    static constexpr std::string_view suffix{".applied"};
+};
+} // namespace hglrt::detail
+
+/// TYPE-3, TIME-9a: it inherits from the bundles of its parents' connections, and
+/// is abstract where its struct is, as the ordinary bundle does and is.
+template <class T, class Parents, class... F>
+struct hgraph::value_schema_descriptor<hglrt::parted<T, Parents, F...>> {
+    using parents = static_schema_detail::held_nominal_parents<Parents>;
+    [[nodiscard]] static constexpr bool is_concrete() noexcept {
+        return parents::is_concrete() && (ts_field_descriptor<F>::is_concrete() && ...);
+    }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        const ValueTypeMetaData* own = scalar_descriptor<T>::value_meta();
+        return TypeRegistry::instance().bundle(
+            "hgl.parted." + std::string{own->bundle_namespace()},
+            std::string{own->bundle_local_name()} + std::string{hglrt::detail::parted_name<T>::suffix},
+            {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...},
+            parents::meta(), own->is_abstract_bundle());
+    }
+};
 
 // ---- Collection fields across hgraph's whole-value boundary ---------------
 //
@@ -2395,7 +2772,7 @@ hgraph::Value tuple_member_value(const std::tuple<T...>& value, hgraph::ValueTyp
 /// into its C++ value.
 template <class T>
 T tuple_member_unpack(const hgraph::ValueView& view) {
-    const hgraph::BundleView bundle = view.as_bundle();
+    const auto bundle = view.as_indexed_view();
     return [&]<std::size_t... I>(std::index_sequence<I...>) {
         return T{list_member_read<std::tuple_element_t<I, T>>(bundle.at(I))...};
     }(std::make_index_sequence<std::tuple_size_v<T>>{});
@@ -2480,6 +2857,12 @@ template <class V>
 inline constexpr bool native_field_matches<::hglrt::list<V>, ::hglrt::sample_list<V>> = true;
 template <class V>
 inline constexpr bool native_field_matches<V, ::hglrt::whole_value<V>> = true;
+/// TYPE-5: a field that may be left out is an optional of what its schema holds,
+/// or a `recursive` of a struct that holds itself (TYPE-6).
+template <class V, class S>
+inline constexpr bool native_field_matches<std::optional<V>, ::hglrt::omitted_value<S>> = true;
+template <class V, class S>
+inline constexpr bool native_field_matches<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> = true;
 
 // hgraph matches a `native_bundle` member to its declared field by one
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
@@ -2537,10 +2920,27 @@ template <class V>
 struct native_ts_field<::hglrt::list<V>, ::hglrt::sample_list<V>> {
     using type = TSL<TS<V>>;
 };
+/// TYPE-6: a recursive atomic child uses its opaque storage on the wire too.
+template <class V>
+struct native_ts_field<V, ::hglrt::configured<V>> {
+    using type = TS<::hglrt::configured<V>>;
+};
 template <class V>
 struct native_ts_field<V, ::hglrt::whole_value<V>> {
     using type = TS<V>;
 };
+template <class V>
+struct native_ts_field<std::optional<V>, ::hglrt::omitted_value<::hglrt::whole_value<std::optional<V>>>> {
+    using type = TS<std::optional<V>>;
+};
+template <class V, class S>
+struct native_ts_field<std::optional<V>, ::hglrt::omitted_value<S>> : native_ts_field<V, S> {};
+template <class V>
+struct native_ts_field<::hglrt::recursive<V>, ::hglrt::omitted_value<::hglrt::whole_value<::hglrt::recursive<V>>>> {
+    using type = TS<::hglrt::recursive<V>>;
+};
+template <class V, class S>
+struct native_ts_field<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> : native_ts_field<V, S> {};
 
 /// A list field's temporal form: the `lists` family's `TSL` of the element's
 /// own form.
@@ -2628,6 +3028,37 @@ struct field_access<V, ::hglrt::whole_value<V>> {
     static V unbox(const ValueView& value) { return value.template checked_as<V>(); }
 };
 
+/// TYPE-5: a field that may be left out has no value in the bundle where it is
+/// null, and is packed as its schema `S` otherwise. `N` is the member's nullable.
+template <class N, class S>
+struct omitted_access {
+    static constexpr bool whole_optional = std::is_same_v<S, ::hglrt::whole_value<N>>;
+    using Held = field_access<std::conditional_t<whole_optional, N, typename N::value_type>, S>;
+
+    static void pack(BundleBuilder& builder, std::size_t index, const N& value) {
+        if (!value.has_value()) {
+            return;
+        }
+        if constexpr (whole_optional) {
+            Held::pack(builder, index, value);
+        } else {
+            Held::pack(builder, index, *value);
+        }
+    }
+
+    static N unbox(const ValueView& value) {
+        if (!value.has_value()) {
+            return std::nullopt;
+        }
+        return Held::unbox(value);
+    }
+};
+template <class V, class S>
+struct field_access<std::optional<V>, ::hglrt::omitted_value<S>> : omitted_access<std::optional<V>, S> {};
+/// TYPE-6: the member of an `atomic<Node>?` whose `Node` holds itself.
+template <class V, class S>
+struct field_access<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> : omitted_access<::hglrt::recursive<V>, S> {};
+
 /// A keyed field across the whole-value boundary. The authored C++
 /// containers are converted by member, using the bundle field's schema.
 template <class Member, class Schema>
@@ -2680,6 +3111,12 @@ struct field_access<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
 
     static Member unbox(const ValueView& value) { return ::hglrt::detail::list_member_read<Member>(value); }
 };
+
+/// TYPE-9: a tuple field with a struct in it that has a held form of its own,
+/// `tuple<i64, Box<atomic<Order>>>`. hgraph projects the tuple's `UnNamedTSB`
+/// from a `Tuple` of its positions (`TypeRegistry::projected_bundle`).
+template <class... T, class... E>
+struct field_access<std::tuple<T...>, FixedTuple<E...>> : field_access<std::tuple<T...>, ::hglrt::tuple_value<E...>> {};
 
 /// A growing list field's member across hgraph's whole-value boundary.
 template <class T, class E>

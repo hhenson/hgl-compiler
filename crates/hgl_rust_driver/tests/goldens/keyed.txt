@@ -8,9 +8,9 @@ ended
 passed
 test demo.keyed_parts::by_key
 eval 31
-cell 0 delta<dict<str, f64>>(updated: ["VOD": 1.0], removed: []), holding ["VOD": 1.0]
-cell 1 delta<dict<str, f64>>(updated: ["BP": 2.0], removed: []), holding ["BP": 2.0, "VOD": 1.0]
-cell 2 delta<dict<str, f64>>(updated: ["VOD": 3.0], removed: []), holding ["BP": 2.0, "VOD": 3.0]
+cell 0 delta<dict<str, f64>>(updated: {"VOD": 1.0}), holding {"VOD": 1.0}
+cell 1 delta<dict<str, f64>>(updated: {"BP": 2.0}), holding {"BP": 2.0, "VOD": 1.0}
+cell 2 delta<dict<str, f64>>(updated: {"VOD": 3.0}), holding {"BP": 2.0, "VOD": 3.0}
 ended
 passed
 test demo.keyed_parts::counted
@@ -21,8 +21,8 @@ ended
 passed
 test demo.keyed_parts::joined
 eval 41
-cell 0 delta<set<str>>(added: ["a"], removed: []), holding ["a"]
-cell 1 delta<set<str>>(added: ["b"], removed: []), holding ["a", "b"]
+cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
+cell 1 delta<set<str>>(added: {"b",}), holding {"a", "b"}
 ended
 passed
 test demo.keyed_parts::one_entry
@@ -33,15 +33,15 @@ ended
 passed
 test demo.keyed_parts::a_key_leaves
 eval 61
-cell 0 delta<dict<str, f64>>(updated: ["a": 1.0], removed: []), holding ["a": 1.0]
-cell 1 delta<dict<str, f64>>(updated: ["b": 2.0], removed: []), holding ["a": 1.0, "b": 2.0]
-cell 2 delta<dict<str, f64>>(updated: [], removed: ["a"]), holding ["b": 2.0]
+cell 0 delta<dict<str, f64>>(updated: {"a": 1.0}), holding {"a": 1.0}
+cell 1 delta<dict<str, f64>>(updated: {"b": 2.0}), holding {"a": 1.0, "b": 2.0}
+cell 2 delta<dict<str, f64>>(removed: {"a",}), holding {"b": 2.0}
 ended
 passed
 test demo.keyed_parts::a_whole_set
 eval 71
-cell 0 delta<set<str>>(added: ["a"], removed: []), holding ["a"]
-cell 2 delta<set<str>>(added: ["b"], removed: ["a"]), holding ["b"]
+cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
+cell 2 delta<set<str>>(added: {"b",}, removed: {"a",}), holding {"b",}
 ended
 passed
 test demo.keyed_parts::other_keys

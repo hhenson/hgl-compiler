@@ -3,9 +3,25 @@
 
 use crate::grammar::{can_start_expression, can_start_type};
 use crate::kind::SyntaxKind::*;
-use crate::parser::{AngleList, Bracket, Choice, Context, Parser, Verdict};
+use crate::parser::{
+    AngleList, Bracket, Choice, Comparing, Context, Parser, Snapshot, Verdict, WrittenName,
+};
 
 use super::expressions::ADDITIVE;
+
+/// GEN-14c: the most names of one argument list that a trial takes to
+/// compare because an application would leave the list without its `>`. More
+/// of them are found from the tokens ([`Parser::list_closer`]).
+const COMPARING_NAMES: usize = 16;
+
+/// The most lists read inside one another, each in a later argument of the
+/// one before, to find where the first ends. Each name of `COMPARING_NAMES`
+/// takes one. A list whose `<` has a `>` of its own is nested as written,
+/// and is read whatever the number.
+const PENDING_LISTS: usize = COMPARING_NAMES + 1;
+
+/// The most readings of one argument list tried to find its `>`.
+const COMPARING_READINGS: usize = 16;
 
 impl Parser<'_> {
     // ---- Parameters ----
@@ -21,7 +37,7 @@ impl Parser<'_> {
         // LEX-27: `fn f<T>`, not `fn f <T>`.
         self.attached(Bracket::Generics);
         self.start(GenericParams);
-        self.angle_list("a generic parameter", true, false, |parser| {
+        self.angle_list("a generic parameter", true, false, None, None, |parser| {
             if parser.at(Ellipsis) {
                 parser.start(GenericParam);
                 parser.bump();
@@ -52,7 +68,6 @@ impl Parser<'_> {
             } else if parser.at(Ident) {
                 parser.leaf(GenericParam);
             }
-            false
         });
         self.finish();
     }
@@ -86,72 +101,314 @@ impl Parser<'_> {
     /// generic_argument = type | const_expression | type_expansion ;
     /// ```
     ///
-    /// The cursor is on the `<`. The answer describes the list, for the
-    /// caller that has to judge it (GEN-14).
-    pub(crate) fn generic_args(&mut self) -> AngleList {
+    /// The cursor is on the `<`.
+    pub(crate) fn generic_args(&mut self) {
         // LEX-27: `Box<i64>`, not `Box <i64>`.
         self.attached(Bracket::Generics);
-        self.generic_args_unchecked()
+        self.generic_args_unchecked(false);
+    }
+
+    /// As [`Parser::generic_args`], for a list that a call follows.
+    pub(crate) fn called_generic_args(&mut self) {
+        self.attached(Bracket::Generics);
+        self.generic_args_unchecked(true);
     }
 
     /// As [`Parser::generic_args`], without the report of a `<` that
     /// stands apart from its name. The probe that weighs a constructor
-    /// against comparisons judges that gap itself.
-    pub(crate) fn generic_args_unchecked(&mut self) -> AngleList {
+    /// against comparisons judges that gap itself. `called` says that the
+    /// list is wanted only where a call follows it. The answer describes
+    /// the list, for the caller that has to judge it (GEN-14).
+    pub(crate) fn generic_args_unchecked(&mut self, called: bool) -> AngleList {
         self.start(GenericArgs);
-        let shape = self.angle_list("a type or a value", true, true, |parser| {
-            // GEN-10, GEN-29: an expansion is always a type argument.
-            // GEN-8 materialization arguments omit this alternative.
-            if parser.at(Ellipsis) {
-                parser.type_expansion();
-                true
-            } else {
-                parser.type_or_value_argument()
-            }
-        });
+        let shape = self.argument_list(called, Self::generic_entry);
         self.finish();
         shape
     }
 
+    /// GEN-10, GEN-14: one argument under either choice of closer.
+    pub(super) fn generic_entry(&mut self) {
+        // GEN-10, GEN-29: an expansion is always a type argument.
+        // GEN-8 materialization arguments omit this alternative.
+        if self.at(Ellipsis) {
+            self.type_expansion();
+        } else {
+            self.type_or_value_argument();
+        }
+    }
+
+    /// Reads the arguments of a list, with the cursor on its `<`.
+    ///
+    /// GEN-14c: the first `>` closes a list, and GEN-14 opens another list
+    /// inside it only after a generic name. The parser does not know which
+    /// names are generic. It takes each attached `<` in the list for an
+    /// opening one. Where the list then has no `>` left, or no call after
+    /// it though one is wanted (`called`), one of those names was a value:
+    /// `limit` in `flagged<limit<3>()`. Its `<` compares, its `>` closes
+    /// this list, and its arguments are arguments of this list.
+    ///
+    /// Where a call directly follows (LEX-27), the tokens tell which names
+    /// those are ([`Parser::list_closer`]). The rest is read by trial
+    /// first: a type, whose list nothing has to follow, and a call whose
+    /// `(` stands apart, which is reported if nothing else reads. A type's
+    /// list that no trial reads is then asked of the tokens too.
+    pub(crate) fn argument_list(&mut self, called: bool, entry: fn(&mut Self)) -> AngleList {
+        let open = self.position;
+        let applications = self.applications.len();
+        // A comma can follow the call in a list of expressions, and in the
+        // argument list around it.
+        let separates = self.context.comma_list || self.context.no_gt;
+        if called && let Some(closer) = self.list_closer(true, separates, entry) {
+            let shape = self.arguments_up_to(closer, entry);
+            self.applications.truncate(applications);
+            return shape;
+        }
+        let key = (open, called, separates);
+        let before = self.snapshot();
+        let errors = self.errors;
+        let kept = self.argument_lists.get(&key).copied();
+        let known = kept.and_then(|kept| self.still_holds(kept));
+        let limited = self.limited;
+        if self.probing > 0 && self.pending_lists > PENDING_LISTS && !self.at_paired_angle() {
+            self.limited += 1;
+            self.expected("`>`");
+            return AngleList::default();
+        }
+        let mut shape = self.arguments(known.flatten(), entry);
+        let mut unclosed_after = None;
+        let mut names: Vec<usize> = self
+            .applications
+            .drain(applications..)
+            .filter(|&(list, _)| list == open)
+            .map(|(_, name)| name)
+            .collect();
+        if known.is_none() {
+            let mut compares = None;
+            if !self.list_reads(&shape, errors, called) && !names.is_empty() {
+                names.sort_unstable();
+                names.dedup();
+                if !separates {
+                    // The list ends in its last entry: no comma may follow.
+                    let last = shape.commas.last().copied().unwrap_or(0);
+                    names.sort_by_key(|&name| (name < last, name));
+                }
+                self.probing += 1;
+                self.last_error_at = None;
+                compares = self.comparing_names(&before, &names, called, entry);
+                self.probing -= 1;
+                self.rollback(&before);
+                let own = self.name_at(self.name_start(open));
+                if names.iter().any(|&name| self.applies_in(name, own, called)) {
+                    unclosed_after = Some(own);
+                }
+                shape = self.arguments(compares, entry);
+                self.applications.truncate(applications);
+            }
+            let kept = self.keep(compares, limited);
+            self.argument_lists.insert(key, kept);
+        }
+        if !called && !self.list_reads(&shape, errors, false) {
+            let end = std::mem::replace(&mut self.position, open);
+            let closer = self.list_closer(false, separates, entry);
+            self.position = end;
+            if let Some(closer) = closer {
+                self.rollback(&before);
+                let shape = self.arguments_up_to(closer, entry);
+                self.applications.truncate(applications);
+                return shape;
+            }
+        }
+        // Where the bound stopped it, nothing is known of what follows.
+        if !shape.closed && self.limited == limited {
+            let starts = shape.starts.iter().map(|&start| (start, unclosed_after));
+            self.unclosed_from.extend(starts);
+        }
+        shape
+    }
+
+    /// One reading of the list at the cursor, in which the names of
+    /// `compares` open no list.
+    fn arguments(&mut self, compares: Option<usize>, entry: fn(&mut Self)) -> AngleList {
+        self.angle_list("a type or a value", true, true, compares, None, entry)
+    }
+
+    /// The reading of the list at the cursor that the `>` at `closer`
+    /// closes ([`Context::closes`]).
+    pub(super) fn arguments_up_to(&mut self, closer: usize, entry: fn(&mut Self)) -> AngleList {
+        self.angle_list("a type or a value", true, true, None, Some(closer), entry)
+    }
+
+    /// True when a list that has just been read is whole, and a call
+    /// follows it where one is wanted.
+    fn list_reads(&self, shape: &AngleList, errors: usize, called: bool) -> bool {
+        shape.closed
+            && self.errors == errors
+            && (!called || self.at(LParen) && !self.nl() || self.call_configuration_at(0))
+    }
+
+    /// GEN-14c: the names of the list at `before` that have to compare for
+    /// it to be read whole. `names` are those applied in it, in the order
+    /// to try them: the first one whose `>` can close the list does.
+    fn comparing_names(
+        &mut self,
+        before: &Snapshot,
+        names: &[usize],
+        called: bool,
+        entry: fn(&mut Self),
+    ) -> Option<usize> {
+        self.rollback(before);
+        let open = self.position;
+        let errors = self.errors;
+        let mut readings = 0;
+        for &name in names {
+            let Some(compares) = self.comparing_from(name, open, called) else {
+                continue;
+            };
+            // `count<i64>(3)` cannot compare: `i64` is no expression. This
+            // reads one argument only, so that a long list of applications
+            // is not read once for each.
+            self.position = name;
+            let context = Context {
+                angle: Some(open),
+                compares: Some(compares),
+                ..Context::ANGLE
+            };
+            self.nested(context, Self::expression);
+            let ends = self.errors == errors && (self.at(Comma) || self.at(Gt));
+            self.rollback(before);
+            if !ends {
+                continue;
+            }
+            let shape = self.arguments(Some(compares), entry);
+            let reads = self.list_reads(&shape, errors, called);
+            self.rollback(before);
+            if reads {
+                return Some(compares);
+            }
+            readings += 1;
+            if readings == COMPARING_READINGS {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The names that compare in the list at `open` when `name` does: it,
+    /// and those that compare in the list it would have opened, whose
+    /// arguments this list takes over. None where one of them is the name
+    /// before `open`, which is a generic one if this is a list at all, and
+    /// where they are too many.
+    fn comparing_from(&mut self, name: usize, open: usize, called: bool) -> Option<usize> {
+        let own = self.name_at(self.name_start(open));
+        if self.applies_in(name, own, called) {
+            return None;
+        }
+        let rest = self.comparing_after(name, called);
+        if self.comparing_names_from(rest).count() >= COMPARING_NAMES {
+            return None;
+        }
+        let entry = Comparing { name, rest };
+        let next = self.comparing.len();
+        let index = *self.comparing_index.entry(entry).or_insert(next);
+        if index == next {
+            self.comparing.push(entry);
+        }
+        Some(index)
+    }
+
+    /// The names that compare in the list that `name` opens.
+    fn comparing_after(&self, name: usize, called: bool) -> Option<usize> {
+        let list = self.name_end(name);
+        [called, !called]
+            .into_iter()
+            .find_map(|called| self.argument_lists.get(&(list, called, true)))
+            .and_then(|kept| kept.answer)
+    }
+
+    /// True when `name`, or one that compares with it, is written as `own`.
+    fn applies_in(&self, name: usize, own: WrittenName<'_>, called: bool) -> bool {
+        self.name_at(name) == own
+            || self
+                .comparing_names_from(self.comparing_after(name, called))
+                .any(|name| self.name_at(name) == own)
+    }
+
+    /// The names of the list `first` of [`Parser::comparing`].
+    fn comparing_names_from(&self, first: Option<usize>) -> impl Iterator<Item = usize> {
+        std::iter::successors(first, |&index| self.comparing[index].rest)
+            .map(|index| self.comparing[index].name)
+    }
+
+    /// The part of [`Context::compares`] from the cursor on.
+    pub(crate) fn comparing_from_here(&self) -> Option<usize> {
+        std::iter::successors(self.context.compares, |&index| self.comparing[index].rest)
+            .find(|&index| self.comparing[index].name >= self.position)
+    }
+
+    /// GEN-14c: true when the `<` after the name that starts at `name`
+    /// compares in the argument list being read.
+    pub(crate) fn compares_at(&self, name: usize) -> bool {
+        self.compares_before_closer(name)
+            || self
+                .comparing_names_from(self.context.compares)
+                .any(|compares| compares == name)
+    }
+
+    /// Notes that the name at `name` was applied, for the argument list
+    /// that it stands directly in ([`Parser::argument_list`]).
+    pub(crate) fn note_application(&mut self, name: usize) {
+        if let Some(list) = self.context.angle {
+            self.applications.push((list, name));
+        }
+    }
+
     /// The `type | const_expression` alternatives shared with `instantiate`.
     ///
-    /// True when the argument was parsed as a type. Parses nothing when
-    /// neither can start at the cursor.
-    fn type_or_value_argument(&mut self) -> bool {
+    /// Parses nothing when neither can start at the cursor.
+    fn type_or_value_argument(&mut self) {
         let kind = self.current();
         if !(can_start_type(kind) || can_start_expression(kind)) {
-            return false;
+            return;
         }
         if self.at_bare_pack_member() {
             self.expression();
-            return false;
+            return;
         }
         let verdict = self.choose(Choice::GenericArgument, |parser| {
             let snapshot = parser.snapshot();
             let errors = parser.errors;
             let ends_argument = |parser: &Self| parser.at(Comma) || parser.at(Gt);
 
+            // LEX-10, GEN-3d, GEN-14a: outside requires, prefer a complete
+            // call over the contextual type reading of strip_null(name).
+            let prefer_call = !parser.context.in_requires
+                && parser.at_word("strip_null")
+                && parser.nth(1) == LParen;
             parser.key_type();
             let type_clean = parser.errors == errors;
             let type_end = parser.position;
-            if type_clean && ends_argument(parser) {
+            if type_clean && ends_argument(parser) && !prefer_call {
                 return Verdict::Yes;
             }
             parser.rollback(&snapshot);
 
             parser.expression();
             let expression_clean = parser.errors == errors;
+            let expression_end = parser.position;
             if expression_clean && ends_argument(parser) {
                 // `Size<N + 1>`, and `Size<N >= 3>`, where `N` alone is a
                 // type that the list does not end after.
                 return Verdict::No;
             }
-            // Neither reading ends the argument. A clean type goes first:
+            // No complete expression. Fall back to a clean type:
             // in `x: list<i64>= value` it leaves the `>=` to be reported
-            // as what it is (LEX-17).
-            if type_clean {
+            // as what it is (LEX-17). A clean expression that goes on where
+            // the type stops goes before it: `g<i64>(3) + limit<3>()`, whose
+            // last `<` may have to compare (`argument_list`).
+            let goes_on = expression_end > type_end;
+            if type_clean && !(expression_clean && goes_on) {
                 Verdict::Yes
-            } else if expression_clean || parser.position >= type_end {
+            } else if expression_clean || expression_end >= type_end {
                 Verdict::No
             } else {
                 Verdict::Yes
@@ -159,10 +416,8 @@ impl Parser<'_> {
         });
         if verdict == Verdict::Yes {
             self.key_type();
-            true
         } else {
             self.expression();
-            false
         }
     }
 
@@ -170,12 +425,11 @@ impl Parser<'_> {
     ///
     /// GEN-8: in an `instantiate` declaration, `_` keeps a generic
     /// parameter open.
-    pub(crate) fn materialization_argument(&mut self) -> bool {
+    pub(crate) fn materialization_argument(&mut self) {
         if self.at(Placeholder) {
             self.leaf(Hole);
-            false
         } else {
-            self.type_or_value_argument()
+            self.type_or_value_argument();
         }
     }
 
@@ -186,7 +440,11 @@ impl Parser<'_> {
         self.start(RequiresClause);
         self.bump();
         if self.goes_on("a constraint") {
-            self.constraint();
+            let context = Context {
+                in_requires: true,
+                ..self.context
+            };
+            self.nested(context, Self::constraint);
         }
         self.finish();
     }
@@ -399,9 +657,12 @@ impl Parser<'_> {
             self.attached(Bracket::Call);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a type or a value", false, |parser| {
-                    parser.constraint_operand();
-                });
+                parser.list(
+                    RParen,
+                    "a type or a value",
+                    false,
+                    Self::constraint_argument,
+                );
             });
         } else {
             self.expected("`==`, `in`, `is` or `(`");
@@ -410,6 +671,29 @@ impl Parser<'_> {
         if self.at(Arrow) && !self.nl() {
             self.return_type();
         }
+        self.finish();
+    }
+
+    /// ```text
+    /// constraint_argument = [ "var" | "const" ], constraint_operand ;
+    /// ```
+    ///
+    /// GEN-16g: a modifier asks how the candidate takes the argument. Only
+    /// an argument with one has a node of its own, around its operand.
+    fn constraint_argument(&mut self) {
+        // LEX-9: `const` is a modifier only before an operand. In
+        // `f(const)`, `f(const + 1)` and `f(const(x))` it is a name.
+        let next = self.nth(1);
+        let constant = self.at_word("const")
+            && (can_start_type(next) || can_start_expression(next))
+            && !matches!(next, LParen | LBracket | Dot | Minus | KwFn);
+        if !self.at(KwVar) && !constant {
+            self.constraint_operand();
+            return;
+        }
+        self.start(ConstraintArg);
+        self.bump();
+        self.constraint_operand();
         self.finish();
     }
 

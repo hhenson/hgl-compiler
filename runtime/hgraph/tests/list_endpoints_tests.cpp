@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -245,11 +246,69 @@ struct ShrinkTupleRows {
     }
 };
 
-TEST_CASE("shrinking past an already vacant tuple loses only the live row (TIME-7, TYPE-16, #2907)") {
+TEST_CASE("a shrink names each row it drops, an already vacant tuple too (TYPE-16e.6)") {
     const auto& changes = changes_of<TupleRows, ShrinkTupleRows>(Dense<i64>{0, 1, 2});
     REQUIRE(changes.size() == 2);
     CHECK(changes.front().removed.empty());
-    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {1}, .size_modified = 0});
+    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {0, 1}, .size_modified = 0});
+}
+
+/// Gives position 1 of a growing list of scalars a value and takes it in one
+/// evaluation: as the list grows by it, and where it is there with no value.
+struct TransientPosition {
+    static constexpr auto name = "test::transient_position";
+    using Delta = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Growing> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, list<i64>{1});
+            break;
+        case 1:
+            hglrt::publish(out, Delta{.updated = {{0, 2}, {1, 3}}});
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 2:
+            hglrt::publish(out, Delta{.updated = {{1, 4}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+            break;
+        case 3:
+            hglrt::publish(out, Delta{.updated = {{1, 5}}});
+            break;
+        default:
+            hglrt::publish(out, Delta{.updated = {{1, 6}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+        }
+    }
+};
+
+std::vector<std::optional<list_delta<list<i64>>>> transient_seen;
+
+struct TransientSeen {
+    static constexpr auto name = "test::transient_seen";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"values", Growing, hgraph::InputActivity::Passive> values) {
+        transient_seen.push_back(hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)}
+                                                            : std::nullopt);
+    }
+};
+
+TEST_CASE("a scalar position that held nothing before the cycle loses nothing (TIME-7, TYPE-16e.1)") {
+    using Delta = TransientPosition::Delta;
+    transient_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4});
+        hgraph::wire<TransientSeen>(wiring, steps, hgraph::wire<TransientPosition>(wiring, steps));
+    });
+    CHECK(transient_seen == std::vector<std::optional<Delta>>{
+                                Delta{.updated = {{0, 1}}, .size_modified = 1},
+                                Delta{.updated = {{0, 2}}, .size_modified = 2},
+                                // Nothing changed: no tick.
+                                std::nullopt,
+                                Delta{.updated = {{1, 5}}},
+                                Delta{.removed = {1}},
+                            });
 }
 
 using SingleRow = hgraph::TSL<Growing, 1>;
@@ -525,7 +584,16 @@ struct FixedRefused {
     }
 };
 
-/// TYPE-16: a fixed list keeps its size. A size change alone has no code.
+/// TYPE-16e.3, TYPE-16f.3,7, END-3: slot 1 is outside the resulting size.
+struct FixedContradiction {
+    static constexpr auto name = "test::fixed_contradiction";
+
+    static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<Pair> out_) {
+        hglrt::publish(out_, list_delta<std::array<i64, 2>>{.updated = {{1, 9}}, .size_modified = size.value()});
+    }
+};
+
+/// TYPE-16e, ERR-18: a fixed list keeps its size even with no positions named.
 struct FixedResize {
     static constexpr auto name = "test::fixed_resize";
 
@@ -559,6 +627,14 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                   });
               }) == "value.index_out_of_range");
     }
+    for (const i64 written : {i64{1}, i64{-1}, i64{-3}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto size = replayed(wiring, Dense<i64>{written});
+                      hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedContradiction>(wiring, size));
+                  });
+              }) == "value.index_out_of_range");
+    }
     try {
         (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
             hgraph::wire<Sink<Pair>>(
@@ -568,7 +644,7 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
     } catch (const std::exception& failure) {
         const auto error = hglrt::carried_error(failure);
         REQUIRE(error.has_value());
-        CHECK_FALSE(error->code.has_value());
+        CHECK(error->code == "value.size_mismatch");
         CHECK(error->message == "a list of 2 keeps its size, which the delta moves");
     }
 }
@@ -846,15 +922,30 @@ TEST_CASE("a dropped dictionary position clears its entries and key set (TIME-10
 using ListBook = hgraph::TSD<i64, Growing>;
 using ListBooks = hgraph::TSL<ListBook>;
 
+/// What gives the book's entry `inner`: the list itself, or a list of tuples
+/// whose first tuple holds it.
+template <class Rows>
+typename hglrt::endpoint_read<Rows>::delta_type entry_change(const list_delta<list<i64>>& inner) {
+    if constexpr (std::is_same_v<Rows, Growing>) {
+        return inner;
+    } else {
+        return {.updated = {{0, {{inner}}}}};
+    }
+}
+
+template <class Rows>
 struct DropSilentBook {
     static constexpr auto name = "test::drop_silent_book";
+    using Books = hgraph::TSL<hgraph::TSD<i64, Rows>>;
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<ListBooks> out) {
-        using Delta = hglrt::endpoint_read<ListBooks>::delta_type;
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out) {
+        using Delta = typename hglrt::endpoint_read<Books>::delta_type;
         if (step.value() == 0) {
-            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.updated = {{0, 7}}}}}}}}});
+            const auto full = entry_change<Rows>({.updated = {{0, 7}}});
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, full}}}}}});
         } else if (step.value() == 1) {
-            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.removed = {0}}}}}}}});
+            const auto emptied = entry_change<Rows>({.removed = {0}});
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, emptied}}}}}});
             // The mapped dictionary loses its last value but keeps the key.
             hglrt::keyed_detail::withdraw_value(out[0].base());
         } else {
@@ -886,31 +977,49 @@ struct WatchSilentBook {
     }
 };
 
+template <class Rows>
 struct ReadVacantList {
     static constexpr auto name = "test::read_vacant_list";
     static inline std::vector<std::size_t> sizes;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>>,
-                     hgraph::In<"xs", Growing, hgraph::InputValidity::Unchecked> xs) {
+                     hgraph::In<"xs", Rows, hgraph::InputValidity::Unchecked> xs) {
         sizes.push_back(xs.size());
     }
 };
 
+/// The sizes a saved entry of a silent book shows as the book empties and is
+/// dropped. `watch` wires what else reads the books.
+template <class Rows, class Watch>
+const std::vector<std::size_t>& sizes_as_book_drops(Watch watch) {
+    ReadVacantList<Rows>::sizes.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
+        const auto books = hgraph::wire<DropSilentBook<Rows>>(wiring, steps);
+        const auto once = replayed(wiring, Dense<i64>{1});
+        const auto saved = hgraph::wire<SaveEntry<Rows>>(wiring, once, books).template as<Rows>();
+        watch(wiring, once, books);
+        hgraph::wire<ReadVacantList<Rows>>(wiring, steps, saved);
+    });
+    return ReadVacantList<Rows>::sizes;
+}
+
 TEST_CASE("a saved list loses its vacant extent without waking its silent book "
           "(TIME-7, END-5, TIME-10, END-10, TYPE-16, EXPR-7)") {
-    ReadVacantList::sizes.clear();
     WatchSilentBook::seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
-        const auto books = hgraph::wire<DropSilentBook>(wiring, steps);
-        const auto once = replayed(wiring, Dense<i64>{1});
-        const auto saved = hgraph::wire<SaveEntry<Growing>>(wiring, once, books).as<Growing>();
-        const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).as<ListBook>();
-        hgraph::wire<WatchSilentBook>(wiring, book);
-        hgraph::wire<ReadVacantList>(wiring, steps, saved);
-    });
-    CHECK(ReadVacantList::sizes == std::vector<std::size_t>{1, 1, 0});
+    const auto& sizes =
+        sizes_as_book_drops<Growing>([](hgraph::Wiring& wiring, const auto& once, const auto& books) {
+            const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).template as<ListBook>();
+            hgraph::wire<WatchSilentBook>(wiring, book);
+        });
+    CHECK(sizes == std::vector<std::size_t>{1, 1, 0});
     CHECK(WatchSilentBook::seen == std::vector<bool>{true, false});
+}
+
+TEST_CASE("a saved list of tuples with no value loses its extent with its silent book "
+          "(TIME-7, END-7, TIME-10, END-10, TYPE-16, #4388)") {
+    const auto& sizes = sizes_as_book_drops<TupleRows>([](const auto&...) {});
+    CHECK(sizes == std::vector<std::size_t>{1, 1, 0});
 }
 
 using Warming = hgraph::TSW<i64, 3, 2>;

@@ -54,7 +54,7 @@ const fn fill_compound(xs: list<i64>?) -> list<i64>? {
 }
 
 test collection_places {
-    assert add_entry(["old": 1])["new"] == 3
+    assert add_entry({"old": 1})["new"] == 3
     assert raises("value.null") { let lost = add_entry(null) }
     assert change_pair((1, 2))[0] == 5
     assert raises("value.null") { let lost = change_pair(null) }

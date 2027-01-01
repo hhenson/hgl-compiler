@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+use crate::types::{FunctionParameter, FunctionType};
 use crate::{Argument as GenericArgument, ConstantValue, Program, Type};
 
 /// A type as text that no other type is written as: part of the key of
@@ -14,7 +15,8 @@ use crate::{Argument as GenericArgument, ConstantValue, Program, Type};
 /// whose values TYPE-3 tells apart by "complete canonical arguments". A named
 /// type includes its module's path and, for a test-local type, its
 /// test's name (TST-1). `None` for a type that is not whole as the module is
-/// written: one that names a generic parameter, or is not known.
+/// written: one that names a generic parameter, or is not known. A function
+/// type (FN-17) stands in a type pack beside the entry it is the type of.
 pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
     let mut out = String::new();
     write_canonical(program, ty, &mut out)?;
@@ -146,12 +148,12 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             write_canonical(program, inner, out)?;
             out.push_str(&key_suffix(program, inner, parts));
         }
+        Type::Function(function) => write_function(program, function, out)?,
         Type::Error => out.push_str("error"),
         Type::ErrorContext => out.push_str("error context"),
         Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Trace { .. }
-        | Type::Function(_)
         // GEN-3: resolved before it can reach a transpiler; a surviving
         // wrapper is not whole as the module is written.
         | Type::StripNull(_)
@@ -169,6 +171,49 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
     }
     for suffix in suffixes.into_iter().rev() {
         out.push_str(&suffix);
+    }
+    Some(())
+}
+
+/// Writes a function type (FN-17) with what reflection reads of it (GEN-17):
+/// each input's name, modes, pack bounds and type, and what it gives.
+fn write_function(program: &Program, function: &FunctionType, out: &mut String) -> Option<()> {
+    use std::fmt::Write;
+    // The inputs that a pack reflects are not told by its name.
+    if function.named_pack.is_some() {
+        return None;
+    }
+    out.push_str(if function.value { "const fn(" } else { "fn(" });
+    write_separated(&function.parameters, out, |input, out| {
+        if let FunctionParameter::Declared(parameter) = input {
+            for (marked, word) in [
+                (parameter.configuration, "option "),
+                (parameter.constant, "const "),
+                (parameter.var, "var "),
+                (parameter.reference, "ref "),
+                (parameter.has_default, "default "),
+            ] {
+                if marked {
+                    out.push_str(word);
+                }
+            }
+            if let Some(pack) = parameter.pack {
+                write!(out, "{pack:?} {:?} ", parameter.pack_bounds).ok()?;
+            }
+        }
+        if let Some(name) = input.name() {
+            write!(out, "{name}: ").ok()?;
+        }
+        write_canonical(program, input.ty(), out)
+    })?;
+    out.push(')');
+    if let Some(result) = &function.result {
+        out.push_str(if function.reference {
+            " -> ref "
+        } else {
+            " -> "
+        });
+        write_canonical(program, result, out)?;
     }
     Some(())
 }
@@ -290,7 +335,7 @@ pub fn key_path(
 /// A type discriminator has no member indices, so it sorts first.
 /// The analyser supplies the indices after specializing every member.
 /// A type printed before validation can still use its declared fields.
-fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
+pub(crate) fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
     let mut ordered = parts.to_vec();
     let identity = base.identity();
     ordered.sort_by_cached_key(|path| {

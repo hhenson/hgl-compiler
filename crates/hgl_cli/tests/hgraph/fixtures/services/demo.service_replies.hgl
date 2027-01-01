@@ -33,6 +33,19 @@ fn size(requests: dict<tuple<requestor_id, request_id>, i64>) -> i64 {
 }
 adaptor silent serves doubled { doubled = unanswered(doubled.requests) }
 
+# SVC-9 items 3 and 5. Each reply names a real request of the other client.
+fn crossed(xs: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(xs) {
+        var replies: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+        for a, x in xs {
+            for b, y in xs {
+                if a[0] != b[0] { replies[(a[0], b[1])] = ok(x) }
+            }
+        }
+        return replies
+    }
+}
+adaptor mixed serves doubled { doubled = crossed(doubled.requests) }
 
 # Answers all it holds once it holds `many`, whatever is due then.
 fn together(requests: dict<tuple<requestor_id, request_id>, i64>, const many: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
@@ -81,6 +94,7 @@ const fn code_of(outcome: result<i64, error>) -> str {
 fn code(outcome: result<i64, error>) -> str { when { return code_of(outcome) } }
 fn asked(value: i64) -> str => code(doubled(value).outcome)
 fn short(value: i64) -> str => code(doubled{timeout: 3us}(value).outcome)
+fn both_short(value: i64) -> str => short(value) + short(value)
 fn guarded(open: bool, value: i64) -> str {
     if open { return short(value) }
     return "-"
@@ -135,6 +149,11 @@ test timed_out {
     assert eval soonest(value: [4]) == [_, _, "request.timeout"]
     assert eval{length: 2s} sent(value: [0s: 1]) == [1s1us: 1]
 }
+# SVC-9, CSVC-6. Both wrong keys are dropped and both requests time out.
+test wrong_owner {
+    bind mixed
+    assert eval both_short(value: [4]) == [_, _, _, _, "request.timeoutrequest.timeout"]
+}
 # CSVC-17, CSVC-27: three replies of one cycle, one response in each.
 test waits {
     bind batch{many: 3}
@@ -159,4 +178,4 @@ test removed {
     bind slow{after: 2us}
     assert eval guarded(open: [true, _, _, false, _, _, true], value: [4]) == [_, _, _, "-", _, _, _, _, _, _, "8"]
 }
-# eval-run: compiler, 11 tests: Replies, time-outs and responses that wait, including direct request evals (SVC-7, SVC-8, #1999, #3919)
+# eval-run: compiler, 12 tests: Replies, time-outs and responses that wait, including direct request evals (SVC-7, SVC-8, #1999, #3919)

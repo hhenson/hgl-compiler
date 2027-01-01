@@ -1,0 +1,68 @@
+target hgraph
+test demo.reductions::members_arrive_one_by_one
+eval 10
+cell 1 2
+cell 2 12
+cell 3 124
+ended
+passed
+test demo.reductions::an_identity_gives_way_to_a_member
+eval 16
+cell 0 10
+cell 1 1
+cell 3 3
+ended
+passed
+test demo.reductions::members_leave_and_come_back
+eval 30
+cell 0 123
+cell 1 23
+cell 2 3
+cell 3 53
+cell 4 9
+ended
+passed
+test demo.reductions::a_captured_connection
+eval 37
+cell 0 21
+cell 1 201
+ended
+passed
+test demo.reductions::the_ordered_form
+eval 43
+cell 1 91
+cell 2 912
+cell 3 91
+ended
+passed
+test demo.reductions::another_type_of_member
+eval 55
+cell 0 1
+cell 1 2
+ended
+passed
+test demo.reductions::a_step_has_state
+eval 69
+cell 0 106
+cell 1 207
+cell 2 2
+cell 3 108
+ended
+passed
+test demo.reductions::a_step_without_a_result
+eval 82
+cell 0 1
+cell 2 2
+ended
+passed
+test demo.reductions::a_step_fails
+eval 89
+cell 0 2
+broke numeric.division_by_zero
+passed
+test demo.reductions::one_position
+eval 97
+cell 0 3
+cell 1 4
+ended
+passed

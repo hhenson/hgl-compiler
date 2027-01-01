@@ -1,0 +1,221 @@
+/** Which fields of an amount changed, and the audit rows that record it. */
+module examples.generic_stats.amount_audit
+
+use examples.generic_stats::{Money}
+
+/** The names of the fields whose values differ, in the struct's order. */
+export const fn changed_fields<S>(before: S, after: S) -> str
+    requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
+{
+    var names = ""
+    for name in before {
+        if getattr_(before, name) != getattr_(after, name) {
+            names += name + ";"
+        }
+    }
+    return names
+}
+
+# GEN-10, TYPE-12. Audit the whole list of fees as one field.
+struct Fees { amounts: atomic<list<i64>> }
+
+test audit_fees {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert changed_fields(before, after) == "amounts;"
+}
+
+/** Read the changed field names from an audit row with any trailing values. */
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
+
+# EXPR-35, GEN-8c: the first cell holds the changed field names.
+const fn audit_header_width() -> i64 => 1
+
+/** Read the trailing values of an audit row, without the changed field names. */
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
+
+/** Whether one cell of an audit row holds a value. */
+operator cell_filled<T>(cell: T) -> bool
+impl const fn cell_filled(cell: str) -> bool => cell != ""
+impl const fn cell_filled(cell: i64) -> bool => cell != 0
+
+# GEN-16, GEN-17b: position zero in Ts follows the changed field names.
+const FIRST_CELL: i64 = 0
+
+/** Whether the first cell after the changed field names holds a value. */
+export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
+    requires cell_filled(Ts[FIRST_CELL]) -> bool
+{
+    let cells = audit_cells(row)
+    return cell_filled(cells[0])
+}
+
+/** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
+
+/** An audit row held as a value: the changed field names, then the cells. */
+export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+
+/** The changed field names of an audit row, whatever cells follow them. */
+export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
+    audit_names<...Ts>(row.cells)
+
+/** The audit row of a change to an amount: its changed fields, currency and minor units. */
+export const fn audit_row(before: Money, after: Money) -> AuditRow<str, i64> =>
+    AuditRow<str, i64>(cells: (changed_fields(before, after), after.currency, after.minor))
+
+# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
+const fn columns<T>(record: T) -> i64
+    requires each F in field_types(T) { F != bytes }
+{
+    var count = 0
+    for name in record { count += 1 }
+    return count
+}
+
+const fn audit_columns<S>(rows: S) -> i64
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+{
+    var count = 0
+    for name, record in rows { count += columns(record) }
+    return count
+}
+
+struct AuditPair {
+    opening: Money
+    closing: Money
+}
+
+test changed_fields_compares_each_field_by_name {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
+    assert changed_fields(before, before) == ""
+    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
+}
+
+test an_audit_row_is_held_in_a_struct {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let row = AuditRow<str, i64>(
+        cells: (changed_fields(before, after), after.currency, after.minor),
+    )
+    assert audit_names(row.cells) == "minor;"
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
+    assert audit_row_names(row) == "minor;"
+    assert audit_cells(row.cells) == ("GBP", 250)
+    assert first_cell_filled(row.cells)
+    assert first_cell_filled(("minor;", 250, true))
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
+}
+
+test audit_rows_are_published_for_each_change {
+    let opening = Money(currency: "GBP", minor: 150)
+    let raised = Money(currency: "GBP", minor: 250)
+    let moved = Money(currency: "EUR", minor: 250)
+    assert eval audit_row(before: [opening, raised], after: [raised, moved]) == [
+        AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
+        AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
+    ]
+}
+
+/** Publish a named field as soon as it becomes valid. */
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+# GEN-19b, TIME-9. An invoice has two Money fields.
+struct Invoice {
+    net: Money
+    tax: Money
+}
+fn invoice_minor<const name: str>(bill: Invoice) -> i64 {
+    when valid(getattr_(bill, name).minor) && valid([]) { return getattr_(bill, name).minor }
+}
+fn tax_minor(bill: Invoice) -> i64 => invoice_minor<"tax">(bill)
+
+# CTRL-15, CTRL-16: select the numeric field of the whole amount.
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+
+test compares_the_published_amount {
+    assert eval minor_change(sample: [Money(currency: "GBP", minor: 150)], previous: [120]) == [30]
+}
+
+test publishes_the_named_field {
+    let bill = Invoice(net: Money(currency: "GBP", minor: 750), tax: Money(currency: "GBP", minor: 150))
+    assert eval tax_minor(bill: [bill]) == [150]
+    assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
+}
+
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+
+test audits_only_the_chosen_amount_field {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert amount_field_changed<"minor">(before, after)
+    assert !amount_field_changed<"currency">(before, after)
+}
+
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
+
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+
+# GEN-10, FN-17c. Keep the warnings beside the cells a check returns.
+const fn check_cells<...Ts, ...Us>(
+    cells: tuple<...Ts>,
+    check: const fn(tuple<...Ts>) -> tuple<list<str>, ...Us>,
+) -> tuple<list<str>, ...Us> => check(cells)
+
+test missing_currency_keeps_the_amount {
+    let checked = check_cells(("", 250), fn(row) {
+        if row[0] == "" {
+            return if row[1] == 0 { ([], 0) } else { (["missing currency"], row[1]) }
+        }
+        return ([], row[1])
+    })
+    assert checked[0] == ["missing currency"]
+    assert checked[1] == 250
+}

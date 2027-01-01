@@ -16,7 +16,23 @@ pub(crate) fn resolve(
     context: LinkContext<'_>,
     name: &str,
 ) -> Option<Vec<Location>> {
-    lookup_site(program, context, name, true)
+    lookup_site(program, context, name, Site::Comment)
+}
+
+/// Where a name is written, which decides what of its own declaration can
+/// hide an outer name (UNIT-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Site {
+    /// The documentation comment: a parameter hides a name and an alias.
+    Comment,
+    /// A `requires` or `expect` of the signature, whose names can be
+    /// parameters (FN-20), or a default. A default that names a parameter
+    /// rejects (UNIT-7), except where a predicate reads the declared law of a
+    /// function parameter (GEN-18).
+    Clause,
+    /// The rest of the signature, its types among it. Only a generic
+    /// parameter is in scope there.
+    Header,
 }
 
 /// SDOC-4: the analyser already classified the name in its written scope.
@@ -24,9 +40,10 @@ pub(crate) fn signature(
     program: &Program,
     context: LinkContext<'_>,
     name: &str,
+    site: Site,
 ) -> Option<Location> {
     crate::probe::resolved();
-    let targets = lookup_site(program, context, name, false)?;
+    let targets = lookup_site(program, context, name, site)?;
     let [target] = targets.as_slice() else {
         return None;
     };
@@ -37,7 +54,7 @@ fn lookup_site(
     program: &Program,
     context: LinkContext<'_>,
     name: &str,
-    comment: bool,
+    site: Site,
 ) -> Option<Vec<Location>> {
     let module = program
         .modules
@@ -60,12 +77,11 @@ fn lookup_site(
         });
     let head = name.split(['.', ':']).next()?;
     // UNIT-10: a formal can hide an alias in the comment, but the
-    // signature's types see the enclosing scope. Keep generic and
-    // parameter shadowing for unqualified names.
-    if (comment || !name.contains("::"))
+    // signature's types see the enclosing scope and the generic parameters.
+    if (site == Site::Comment || !name.contains("::"))
         && enclosing
             .and_then(|(index, _)| module.details.get(index))
-            .is_some_and(|detail| parameter_name(detail, head))
+            .is_some_and(|detail| hides(detail, head, site))
     {
         return None;
     }
@@ -128,13 +144,15 @@ fn lookup_site(
     None
 }
 
-fn parameter_name(detail: &Detail, name: &str) -> bool {
+/// Whether a parameter in scope at `site` has this name (UNIT-10).
+fn hides(detail: &Detail, name: &str, site: Site) -> bool {
     match detail {
         Detail::Callable(signature) => {
-            signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.name == name)
+            site != Site::Header
+                && signature
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == name)
                 || signature
                     .generics
                     .iter()

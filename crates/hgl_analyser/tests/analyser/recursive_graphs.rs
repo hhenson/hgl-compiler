@@ -90,6 +90,23 @@ fn an_ordinary_choice_can_end_the_calls() {
     }
 }
 
+/// FN-3, EXPR-2. An argument can return before the call. An earlier
+/// argument is still wired, and reports keep the outer call first.
+#[test]
+fn arguments_precede_the_call() {
+    assert_eq!(
+        found(
+            "fn f(x: i64, const done: bool) -> i64 => f(if done { return x } else { x }, true)\nfn g(x: i64) -> i64 => f(x, false)"
+        ),
+        NONE
+    );
+    rejects("fn f(x: i64) -> i64 => f(f(x))", "2:24");
+    rejects(
+        "fn f(x: i64, y: i64) -> i64 => f(f(x, y), if true { return x } else { y })",
+        "2:34",
+    );
+}
+
 /// What a loop iterates is evaluated even with no pass.
 #[test]
 fn a_loops_sequence_is_always_evaluated() {

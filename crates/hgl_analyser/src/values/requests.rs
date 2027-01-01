@@ -13,7 +13,8 @@ use super::fit::{
 use super::forms::Taken;
 use super::held::held_type;
 use super::inference::{
-    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions, widening_input,
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions,
+    settle_argument_tuples, widen_inputs,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
@@ -34,7 +35,7 @@ use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::substitution::Specialization;
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
@@ -257,7 +258,11 @@ pub(super) fn from_place(
                 infer(&parameter.ty, actual, &public.generics, &mut said);
             }
         }
-        settle_public_tuples(public, supplied, &mut said);
+        settle_tuple_inputs(
+            &public_tuples(public, supplied),
+            &public.generics,
+            &mut said,
+        );
         found[index] = said.swap_remove(index);
         settle_atomic_result(public, expected, index, found);
         return;
@@ -267,19 +272,17 @@ pub(super) fn from_place(
 
 /// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
 /// could not split.
-fn settle_public_tuples(
-    public: &Signature,
-    supplied: &[Option<&Type>],
-    found: &mut [Option<Argument>],
-) {
-    let tuples: Vec<(&Type, &Type)> = public
+fn public_tuples<'a>(
+    public: &'a Signature,
+    supplied: &[Option<&'a Type>],
+) -> Vec<(&'a Type, &'a Type)> {
+    public
         .parameters
         .iter()
         .zip(supplied)
         .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
         .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-        .collect();
-    settle_tuple_inputs(&tuples, &public.generics, found);
+        .collect()
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -291,6 +294,47 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
         }
     }
     inputs
+}
+
+/// The parameters of `public` with a homogeneous pack written out, one for
+/// each entry the call gives it, and what `type_of` says each is given, in
+/// declaration order (GEN-2b, FN-8). The first entry of `xs: ...T` then says
+/// what T is, as an argument of a fixed parameter does, whether it is written
+/// or a spread gives it (FN-19).
+pub(super) fn each_public_input<'a>(
+    public: &Signature,
+    given: &'a [Given],
+    type_of: impl Fn(usize, &'a Given) -> &'a Type,
+) -> (Signature, Vec<Option<&'a Type>>) {
+    let pack = public.parameters.iter().position(|parameter| {
+        parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
+    });
+    let input = |key: &Key| match key {
+        Key::ForwardedPosition(None) => pack,
+        key => key.input_parameter(public),
+    };
+    let mut parameters = Vec::new();
+    let mut supplied = Vec::new();
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let before = parameters.len();
+        for (position, argument) in given.iter().enumerate() {
+            if input(&argument.key) == Some(index) {
+                parameters.push(parameter.clone());
+                supplied.push(Some(type_of(position, argument)));
+            }
+        }
+        if parameters.len() == before {
+            parameters.push(parameter.clone());
+            supplied.push(None);
+        }
+    }
+    let inputs = Signature {
+        generics: public.generics.clone(),
+        parameters,
+        result: public.result.clone(),
+        reference: public.reference,
+    };
+    (inputs, supplied)
 }
 
 /// GEN-8: the same destination can occur directly or as a fallible
@@ -328,14 +372,13 @@ impl<'a> Typer<'a> {
             let Some(actual) = *actual else {
                 continue;
             };
-            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
-                && by_argument[generic]
-                && let Some(Argument::Type(decided)) = &found[generic]
-                && self.widens(decided, actual)
-            {
-                found[generic] = Some(Argument::Type(actual.clone()));
-                continue;
-            }
+            widen_inputs(
+                &[(&parameter.ty, actual)],
+                generics,
+                &by_argument,
+                found,
+                &|a, b| self.widens(a, b),
+            );
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
             // GEN-2b.8: one argument leaves the parts of a key open for another.
             let pattern = &parameter.ty;
@@ -345,7 +388,11 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        settle_public_tuples(public, supplied, found);
+        let tuples = public_tuples(public, supplied);
+        settle_argument_tuples(&tuples, generics, found, &mut by_argument);
+        widen_inputs(&tuples, generics, &by_argument, found, &|a, b| {
+            self.widens(a, b)
+        });
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
@@ -385,7 +432,7 @@ impl<'a> Typer<'a> {
 
     /// Whether a result of type `result` meets a request for `expected`, the
     /// call giving it as `form` says.
-    fn result_meets(&self, expected: &Type, result: &Type, form: OutputForm) -> bool {
+    pub(super) fn result_meets(&self, expected: &Type, result: &Type, form: OutputForm) -> bool {
         self.admits(expected, result)
             || match form {
                 OutputForm::Written => false,
@@ -512,6 +559,7 @@ impl<'a> Typer<'a> {
         own: &[Location],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
+        law: impl Fn(&SourceUse) -> Option<crate::types::Constant>,
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
         self.bind_by_requirement(declaration, &public.generics, packs, found);
@@ -523,8 +571,10 @@ impl<'a> Typer<'a> {
                     return None;
                 };
                 let default = generic_default(self.env.program, declaration, generic)?;
-                let read = self.read_default(&default, ty, (own, found));
-                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                // GEN-18a: settle predicates before reading dependent defaults.
+                let constant = law(&default)
+                    .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
+                let value = defaulted_argument(self, constant, index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },
@@ -572,6 +622,7 @@ impl<'a> Typer<'a> {
             &own_generics,
             packs,
             &mut found,
+            |_| None,
         );
         let mut reflected_bindings = Vec::new();
         let mut asked = said;

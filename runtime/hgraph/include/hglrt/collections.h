@@ -210,6 +210,14 @@ HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_iden
     return found->second;
 }
 
+/// EXPR-7, ERR-6, TIME-7: a temporary book dies before a held right-hand
+/// side is published. Copy just the selected entry, including for const books.
+template <class K, class V>
+V entry_at(const dict<K, V>&& book, const std::type_identity_t<K>& key,
+           std::source_location where = std::source_location::current()) {
+    return entry_at(book, key, where);
+}
+
 /// `book[key]` as a place that a compound assignment reads first, or that is
 /// part of a larger place (EXPR-3, TYPE-1, ERR-1): the key must be stable and
 /// present.
@@ -388,10 +396,27 @@ void no_strangers(const std::set<i64>& removed, std::size_t positions, std::sour
 const i64* first_stranger(const std::set<i64>& removed, std::size_t positions);
 } // namespace detail
 
+/// How a program compares two values of one type, where that is not core's
+/// `compare_` or C++'s `==` of it (core's OPS-14, OPS-2). Made in
+/// parent_order.h.
+struct declared_order {
+    /// The type compared.
+    const std::type_info* type;
+    /// The `compare_` the program declares for it, or null for none.
+    std::partial_ordering (*order)(const void* lhs, const void* rhs);
+    /// Its `==`, where it has no `compare_` and a part of it, or it, has one
+    /// that the program declares; null otherwise.
+    bool (*equal)(const void* lhs, const void* rhs);
+};
+
+/// What a program declares for the types that one comparison of an abstract
+/// struct can reach: none where core's order is the whole of it.
+using declared_orders = std::span<const declared_order>;
+
 /// The order of two values of the struct `S`, each held by a value of one
 /// abstract struct (core's OPS-14). Defined in parent_order.h.
 template <class S>
-std::partial_ordering held_order(const S& lhs, const S& rhs);
+std::partial_ordering held_order(const S& lhs, const S& rhs, declared_orders declared = {});
 
 /// The part of a value of an abstract struct (TYPE-3) that every one has,
 /// whatever struct it holds: HGL's `==` of two, their order (core's
@@ -412,8 +437,10 @@ struct held_value {
     /// the same generic arguments ... and each field is equal".
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
     /// `<=>` (OPS-14): `unordered` where the two hold different structs, or
-    /// one generic struct with different arguments; otherwise `held_order`.
-    [[nodiscard]] virtual std::partial_ordering order_(const held_value& other) const = 0;
+    /// one generic struct with different arguments; otherwise `held_order`,
+    /// with what the program declares for the types it reaches.
+    [[nodiscard]] virtual std::partial_ordering order_(const held_value& other,
+                                                       declared_orders declared) const = 0;
     /// The hash of the struct held, alike where `equal_` holds.
     [[nodiscard]] virtual std::size_t hash_() const = 0;
     /// A copy of the struct held, which no other value shares. The compiler's
@@ -429,6 +456,9 @@ struct held_value {
     /// (EXPR-34, condition 1). `made`, where given, is a `std::optional` of
     /// that struct, and then holds the struct held as one.
     [[nodiscard]] virtual bool parent_(const std::type_info& wanted, void* made) const = 0;
+    /// The type of the struct held, and where it is (TIME-9a.1).
+    [[nodiscard]] virtual const std::type_info& struct_type_() const = 0;
+    [[nodiscard]] virtual const void* struct_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -452,9 +482,11 @@ struct held_as : Interface {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of != nullptr && held_ == of->held_;
     }
-    [[nodiscard]] std::partial_ordering order_(const held_value& other) const final {
+    [[nodiscard]] std::partial_ordering order_(const held_value& other,
+                                               declared_orders declared) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
-        return of == nullptr ? std::partial_ordering::unordered : ::hglrt::held_order(held_, of->held_);
+        return of == nullptr ? std::partial_ordering::unordered
+                             : ::hglrt::held_order(held_, of->held_, declared);
     }
     [[nodiscard]] std::size_t hash_() const final {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
@@ -492,6 +524,8 @@ struct held_as : Interface {
             return detail::without_text("a value");
         }
     }
+    [[nodiscard]] const std::type_info& struct_type_() const final { return typeid(S); }
+    [[nodiscard]] const void* struct_() const final { return std::addressof(held_); }
     [[nodiscard]] bool parent_(const std::type_info& wanted, void* made) const final {
         const auto as = [&]<class P>(std::type_identity<P>) {
             if (typeid(P) != wanted) {
@@ -611,27 +645,22 @@ std::size_t fields_hash(const T& value) {
     return seed;
 }
 
-/// The members of `members` as the language writes each, in the order of
-/// their text: a set promises no order, and a failure says the same thing
-/// each time.
+/// The text that `text` gives each of `members`, in the order of those texts:
+/// a set promises no order, and a failure says the same thing each time.
 template <class Members, class Text>
-std::string sorted_text(const Members& members, Text text) {
+std::vector<std::string> sorted_texts(const Members& members, Text text) {
     std::vector<std::string> parts;
     for (const auto& member : members) {
         parts.push_back(text(member));
     }
     std::ranges::sort(parts);
-    std::string joined;
-    for (const std::string& part : parts) {
-        joined += (joined.empty() ? "" : ", ") + part;
-    }
-    return "[" + joined + "]";
+    return parts;
 }
 
-/// A set's members as the language writes them.
+/// A set as the language writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
 template <class K>
 std::string set_text(const set<K>& members) {
-    return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
+    return set_literal(sorted_texts(members, [](const K& member) { return hglrt::text_of(member); }));
 }
 
 /// Fails with `value.no_field` where `removed`, of a struct's delta that is
@@ -641,16 +670,16 @@ void no_strangers(const set<str>& removed, std::span<const std::string_view> fie
 /// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
 const str* first_stranger(const set<str>& removed, std::span<const std::string_view> fields);
 
-/// A dictionary's entries as the language writes them.
+/// A dictionary as the language writes it: `{"a": 1}` or `{:}` (EXPR-9).
 template <class K, class V>
 std::string dict_text(const dict<K, V>& entries) {
-    return sorted_text(entries, [](const auto& entry) {
+    return dict_literal(sorted_texts(entries, [](const auto& entry) {
         return hglrt::text_of(entry.first) + ": " + hglrt::text_of(entry.second);
-    });
+    }));
 }
 } // namespace detail
 
-/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `[1, 2]`.
+/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `{1, 2}`.
 template <class K>
 struct value_form<set<K>> {
     static std::string name() { return "set<" + type_name<K>() + ">"; }
@@ -664,7 +693,7 @@ struct value_form<set<K>> {
     static std::string text(const set<K>& value) { return detail::set_text(value); }
 };
 
-/// A dictionary's: `dict<str, i64>`, `["a": 1]`.
+/// A dictionary's: `dict<str, i64>`, `{"a": 1}`.
 template <class K, class V>
 struct value_form<dict<K, V>> {
     static std::string name() { return "dict<" + type_name<K>() + ", " + type_name<V>() + ">"; }
@@ -684,8 +713,8 @@ struct value_form<set_delta<K>> {
     static std::string name() { return "delta<" + type_name<set<K>>() + ">"; }
     static std::size_t hash(const set_delta<K>& value) { return detail::fields_hash(value); }
     static std::string text(const set_delta<K>& value) {
-        return name() + "(added: " + detail::set_text(value.added) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"added", detail::set_text(value.added)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 
@@ -699,8 +728,8 @@ struct value_form<dict_delta<K, V, D>> {
     }
     static std::size_t hash(const dict_delta<K, V, D>& value) { return detail::fields_hash(value); }
     static std::string text(const dict_delta<K, V, D>& value) {
-        return name() + "(updated: " + detail::dict_text(value.updated) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"updated", detail::dict_text(value.updated)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 

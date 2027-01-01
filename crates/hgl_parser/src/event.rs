@@ -363,7 +363,8 @@ impl TreeBuilder<'_> {
     /// Reports each documentation comment that documents nothing (SDOC-1).
     fn report_documentation(&self, file: FileId, reports: &mut Vec<Diagnostic>) {
         for (raw, token) in self.input.raw_tokens().iter().enumerate() {
-            if token.kind != TokenKind::DocComment {
+            // LEX-2: an unclosed comment already has its lexer diagnostic.
+            if token.kind != TokenKind::DocComment || token.malformed {
                 continue;
             }
             let location = Location::new(file, token.span);

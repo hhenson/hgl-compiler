@@ -381,7 +381,8 @@ impl Parser<'_> {
             }
         });
         if assignment == Verdict::Yes {
-            // `assignment = place, assignment_operator, expression ;`
+            // `assignment = place, ( "=" | compound_operator,
+            //  [ operator_configuration ] ), expression ;`
             let mark = self.mark();
             let mut kind = AssignStmt;
             if let Place::Slice(colon) = self.place() {
@@ -390,7 +391,11 @@ impl Parser<'_> {
                 self.expected_behind(colon, "`]`", "EXPR-35", SLICE_IS_NO_PLACE);
                 kind = Error;
             }
+            let compound = !self.at(Eq);
             self.bump();
+            if compound {
+                self.operator_config();
+            }
             self.expression();
             self.wrap(mark, kind);
         } else {
@@ -531,7 +536,7 @@ impl Parser<'_> {
                 parser.lines(
                     "a statement",
                     "LEX-6",
-                    |parser| parser.at_switch_label(),
+                    |parser| parser.ends_switch_arm(),
                     |parser| parser.statement_in(true),
                 );
                 parser.finish();
@@ -550,6 +555,22 @@ impl Parser<'_> {
     /// switch body starts.
     fn at_switch_label(&self) -> bool {
         self.at_word("case") || (self.at_word("default") && self.nth(1) == Colon)
+    }
+
+    /// CTRL-6, LEX-10: recover a missing colon when a value on the same
+    /// line cannot continue the name `case`. Leave suffixes, subtraction,
+    /// pack membership and a following label to the statement reader.
+    fn ends_switch_arm(&mut self) -> bool {
+        if self.complete_switch_label() {
+            return true;
+        }
+        self.at_word("case")
+            && !self.nl_at(1)
+            && can_start_expression(self.nth(1))
+            && !matches!(self.nth(1), Dot | LParen | LBracket | LBrace | Minus)
+            && !self.nth_word(1, "in")
+            && !self.nth_word(1, "case")
+            && !self.nth_word(1, "default")
     }
 
     /// LEX-6, LEX-10: a label may follow a bare return on the same line.

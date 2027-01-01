@@ -1,0 +1,56 @@
+module examples.venue_requests
+
+struct Query {
+    key: tuple<requestor_id, request_id>
+}
+struct Receipt {
+    client: requestor_id
+    request: request_id
+    last: request_id?
+}
+channel venue_requests(send: atomic<list<Query>>) -> atomic<Receipt>
+export native adaptor simulated_receipts serves venue_requests
+
+# SVC-7: allow one second for each receipt.
+request submit{timeout: duration = 1s}(to: atomic<i64>) -> response<atomic<i64>, i64>
+
+fn queries(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic<list<Query>> {
+    when modified(requests) {
+        var pending: list<Query> = []
+        for key, to in delta_value(requests).updated { append(pending, Query(key: key)) }
+        return pending
+    }
+}
+
+# CSVC-6, TYPE-9, TYPE-14, SVC-30. The first receipt has no predecessor.
+fn receipts(receipt: atomic<Receipt>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(receipt) {
+        let status = if receipt.last == null { 1 } else { 2 }
+        let reply: result<i64, error> = ok(status)
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
+            updated: {(receipt.client, receipt.request): reply},
+        )
+    }
+}
+
+adaptor submitted serves submit {
+    submit = receipts(venue_requests(queries(submit.requests)))
+}
+
+feed receipt_sequence() -> i64
+
+adaptor submit_twice serves receipt_sequence {
+    let first = ok_value(submit(0).outcome)
+    let second = ok_value(submit(first).outcome)
+    receipt_sequence = first * 10 + second
+}
+
+const fn values(seen: list<tuple<datetime, i64>>) -> list<i64> => [for cell in seen: cell[1]]
+
+integration_test the_second_receipt_has_a_predecessor {
+    bind submitted
+    bind simulated_receipts
+    bind submit_twice
+    let seen = run{length: 500ms} receipt_sequence()
+    assert values(seen) == [12]
+}

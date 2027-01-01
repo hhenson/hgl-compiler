@@ -17,8 +17,11 @@ nightly = []
 [dependencies]
 blake3.workspace = true
 hgl_driver.workspace = true
+hgl_parser.workspace = true
+hgl_source.workspace = true
 hgl_release_notes = { path = "../hgl_release_notes" }
 hgl_runner.workspace = true
+hgl_stamp_and_path.workspace = true
 hgl_test_paths.workspace = true
 clap.workspace = true
 regex.workspace = true
@@ -31,12 +34,17 @@ walkdir.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 ctrlc.workspace = true
+hgl_hgraph.workspace = true
+nix = { version = "0.32", features = ["resource"] }
 proc-macro2.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+shlex.workspace = true
 
 # The engine's record is compared with hgraph's (tests/baseline.rs). The tool
 # itself does not use the engine.

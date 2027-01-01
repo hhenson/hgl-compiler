@@ -1,4 +1,3 @@
 # For a correction to existing release notes, add a new line with the version,
 # a space, and a reason for the correction.
 2026.12.18 The channel warning overstates the ordinary value requirement for `Ts[k]`. A symbolic key requires a nonempty pack (GEN-17b.5). Only for a nullable input does the declaration give `channel.type` if no selection makes the payload ordinary (SVC-41).
-2026.12.3 `accepted` gives a connection of a `result<i64, error>` where an `i64` is expected, which ERR-15 rejects. Its handler reads the value and raises the failure.

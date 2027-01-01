@@ -6,6 +6,7 @@ inject run_config{length: 2s}
 
 bind
 venue::quoted{symbols: {"VOD.L",}}
-bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
+bind
+{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
 
 run venue::mids()

@@ -15,7 +15,7 @@ pub(super) fn forwarded<'a>(
     }
     let generic = type_pack(parameter, &signature.generics)?;
     packs.iter().find(|pack| {
-        pack.parameter == generic && pack.keys_forwarded && pack.forwarded_from.is_some()
+        pack.parameter == generic && pack.key_source.is_some() && pack.forwarded_from.is_some()
     })
 }
 
@@ -82,7 +82,7 @@ pub(super) fn bind_tuple_pack(
             {
                 return None;
             }
-            pack.keys_forwarded = true;
+            pack.key_source = Some(source);
         } else {
             if low != count || high != Some(count) {
                 return None;

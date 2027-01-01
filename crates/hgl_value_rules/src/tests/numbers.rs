@@ -28,8 +28,15 @@ fn flag(text: &str) -> bool {
 
 fn checked_float(operation: &str, left: &str, right: &str) -> Result<f64, Fault> {
     let (operation, types) = operation.split_once('_').unwrap();
-    // NUM-1: only true division of two integers computes with both integers
-    // before its single rounding. Mixed arithmetic widens its integer operand.
+    // NUM-2, NUM-9: checked division uses the same exact quotient.
+    if operation == "div" && types == "if" {
+        let (n, x) = (whole(left), real(right));
+        return convert::checked_division(x == 0.0, || crate::mixed::divide(n, x));
+    }
+    if operation == "div" && types == "fi" {
+        let (x, n) = (real(left), whole(right));
+        return convert::checked_division(n == 0, || crate::mixed::divide_by(x, n));
+    }
     if types == "ii" {
         let (left, right) = (whole(left), whole(right));
         return convert::checked_division(right == 0, || divide(left, right));
@@ -185,5 +192,68 @@ fn shared_conversion_cases() {
             _ => panic!("unknown conversion case {line}"),
         };
         assert_eq!(found, *expected, "{line}");
+    }
+}
+
+/// NUM-2 oracle for the bounded random ratios below. Scale the exact
+/// fraction into [2^52, 2^53), then compare distances to adjacent integers.
+/// With divisors below 2^72 and products below 2^116 both sides fit i128.
+fn nearest(a: i128, b: i128) -> f64 {
+    if a == 0 {
+        return 0.0;
+    }
+    let (mut top, mut bottom) = (a.abs(), b.abs());
+    let mut power = 0;
+    while top < bottom << 52 {
+        top *= 2;
+        power -= 1;
+    }
+    while top >= bottom << 53 {
+        bottom *= 2;
+        power += 1;
+    }
+    let lower = top / bottom;
+    let down = top - lower * bottom;
+    let up = (lower + 1) * bottom - top;
+    let closest = if up < down || (up == down && lower % 2 != 0) {
+        lower + 1
+    } else {
+        lower
+    };
+    let value = closest as f64 * 2.0_f64.powi(power);
+    if (a < 0) != (b < 0) { -value } else { value }
+}
+
+/// NUM-1, NUM-2: reproducible random signed integers and binary fractions.
+/// Core calls the same native for both orders of addition and multiplication.
+#[test]
+fn mixed_operations_match_exact_rationals() {
+    use crate::mixed;
+    let mut state = 5131_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as i64
+    };
+    for _ in 0..10_000 {
+        let n = next() | 1;
+        let m = (next() >> 11) | 1;
+        let x = m as f64 / 256.0;
+        let (a, b) = (i128::from(n), i128::from(m));
+        for (actual, top, bottom) in [
+            (mixed::add(n, x), a * 256 + b, 256),
+            (mixed::subtract(n, x), a * 256 - b, 256),
+            (mixed::subtract_from(x, n), b - a * 256, 256),
+            (mixed::multiply(n, x), a * b, 256),
+            (mixed::divide(n, x), a * 256, b),
+            (mixed::divide_by(x, n), b, a * 256),
+        ] {
+            assert_eq!(
+                actual.to_bits(),
+                nearest(top, bottom).to_bits(),
+                "{top}/{bottom}"
+            );
+        }
     }
 }

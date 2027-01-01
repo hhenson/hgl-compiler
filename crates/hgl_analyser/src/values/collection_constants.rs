@@ -11,11 +11,11 @@ use crate::body::terms::Operand;
 use crate::declared::MemberTypes;
 use crate::hir::{DefaultExpr, Expr, ExprKind};
 use crate::types::{Argument, FieldRef};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Location};
 use std::rc::Rc;
 
 use super::Typer;
-use crate::constant::{Keyed, box_value, non_null};
+use crate::constant::{CompareConstants, ConstantSubstitution, Keyed, box_value, non_null};
 use crate::types::{ConstantValue, Detail, Scalar, StructWidths, Type};
 use crate::values::operands::SourceOperands;
 
@@ -36,12 +36,48 @@ enum KeyValue {
 /// A record's identity contains only the IDs of its child records. Equal
 /// records get the same ID even if separately constructed or visited in
 /// a different order. Each read caches IDs only for this pool.
-#[derive(Default)]
 pub(super) struct KeyPool {
+    /// Scoped selection supplied by the expression or node reader (GEN-7l).
+    select: CompareConstants,
     records: HashMap<String, i64>,
     /// The defaults read for a key, by the struct applied (TYPE-5). A module
     /// has none of its own before its bodies are read.
     defaults: HashMap<(FieldRef, String), Option<Rc<DefaultExpr>>>,
+    /// CTRL-16: what each loop name over `arg_keys(Ps)` is in the pass that
+    /// the key was read in. The source names the same binding in each pass.
+    pass: Vec<(Location, ConstantValue)>,
+}
+
+impl KeyPool {
+    /// Start one comparison domain with the caller's equality selector.
+    pub(super) fn new(select: CompareConstants) -> Self {
+        Self {
+            select,
+            records: HashMap::new(),
+            defaults: HashMap::new(),
+            pass: Vec::new(),
+        }
+    }
+
+    /// Read the keys that follow in the pass with these names.
+    pub(super) fn enter_pass(&mut self, pass: Vec<(Location, ConstantValue)>) {
+        self.pass = pass;
+    }
+
+    /// `value` in the current pass. A projection keeps no name of the source,
+    /// so each of its leaves is placed before it is projected (TYPE-16).
+    fn in_pass(&self, value: ConstantValue) -> Option<ConstantValue> {
+        if self.pass.is_empty() {
+            return Some(value);
+        }
+        let value = value.substituted(&|at| {
+            self.pass
+                .iter()
+                .find(|(name, _)| *name == at)
+                .map(|(_, key)| key.clone())
+        });
+        (!matches!(value, ConstantValue::Unevaluated)).then_some(value)
+    }
 }
 
 // A declaration may be referenced twice at every level. Keep the graph
@@ -502,10 +538,25 @@ impl Typer<'_> {
     }
 
     /// TYPE-8: fitting records the contained type in the constant itself.
-    fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
-        let expected = super::fit::whole(ty).then_some(ty);
-        let read = self.typed_value(node, expected).ok()?;
-        crate::constant::fit(read, expected, self.env.program).ok()
+    fn plain_key(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+        select: CompareConstants,
+    ) -> Option<ConstantValue> {
+        // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
+        let value = match self.checked_value(node, Some(ty)) {
+            Err(crate::constant::Fault::NotConstant) => self.computed_instance_key(node, ty)?,
+            read => read.ok()?,
+        };
+        // GEN-7l: on replay a named struct can now decide a key's
+        // conditional. Use the instance's candidates before checking repeats.
+        Some(crate::constant::fold_instance_operation(
+            value,
+            self.env.program,
+            &self.constants,
+            Some(select),
+        ))
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {
@@ -531,7 +582,8 @@ impl Typer<'_> {
         state: &KeyRead<'_>,
     ) -> Option<ConstantValue> {
         let Some((field, applied, widths)) = &state.initializer else {
-            return self.plain_key(source, ty);
+            let value = self.plain_key(source, ty, state.pool.select)?;
+            return state.pool.in_pass(value);
         };
         let program = self.env.program;
         let Detail::Struct(origin) = program.modules[field.module]
@@ -573,6 +625,9 @@ impl Typer<'_> {
         if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map)
             && let Ok(value) = crate::constant::fit(read, Some(expected), program)
             && crate::constant::worked_out(&value)
+            // TYPE-25: nested constructors must use the same record
+            // identities as their explicitly supplied counterparts.
+            && !crate::constant::contains_record(&value)
             && !value.is_box_projection()
         {
             return Some(Rc::new(KeyValue::Leaf(value)));
@@ -619,7 +674,8 @@ impl Typer<'_> {
         pool: &mut KeyPool,
     ) -> Option<ConstantValue> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            return self.plain_key(node, ty);
+            let value = self.plain_key(node, ty, pool.select)?;
+            return pool.in_pass(value);
         }
         let expr = expr?;
         let mut state = KeyRead {
@@ -647,18 +703,20 @@ impl Typer<'_> {
         projected
     }
 
+    /// Report repeated constant keys and members in a literal (EXPR-9).
     pub(super) fn check_collection_constants<'a, 'e>(
         &mut self,
         nodes: impl Iterator<Item = Written<'a>>,
         expressions: impl Iterator<Item = &'e Expr>,
         collection: &Type,
+        select: CompareConstants,
     ) {
         let (ty, kind) = match collection {
             Type::Dict { key, .. } => (key.as_ref(), Keyed::Key),
             Type::Set(element) => (element.as_ref(), Keyed::Member),
             _ => return,
         };
-        let mut pool = KeyPool::default();
+        let mut pool = KeyPool::new(select);
         let mut written = crate::constant::Written::default();
         for (node, expr) in nodes.zip(expressions) {
             let Some(value) = self.constant_key(node, ty, Some(expr), &mut pool) else {
@@ -668,7 +726,9 @@ impl Typer<'_> {
             // decides may repeat another in the instance.
             self.defer_value_check(&value, node);
             let at = node.at();
-            if let Some(first) = written.repeats(None, &value, at) {
+            if let Some(first) = written.repeats(None, &value, at)
+                && !self.modes.skipped(at)
+            {
                 let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported
                 // this pair of occurrences before the expression read.

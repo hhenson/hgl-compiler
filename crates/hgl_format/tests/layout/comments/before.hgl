@@ -1,0 +1,32 @@
+# At the head of the file.
+module layout.comments
+
+fn total(quote: f64) -> f64 {
+state sum: i64 = 0 # over the day
+state seen: i64 = 0    # quotes
+  # On its own line it stands with what follows.
+    when { return sum } # after a block
+      # At the end of the block.
+}
+
+fn lists(a: i64, # the first
+    b: i64 # the last
+    ) -> i64 => g(a, /* within */ b)
+
+const fn moves() -> i64 {
+        /* A block comment moves
+           with its first line. */
+        let a = 1 /* one */ + 2 /* two */
+        let b = (first
+            # Above an operand.
+            + second) # beside one
+        let c = 3 # longer than the width, which is no reason to break the line: nothing breaks for a comment, and a comment is never wrapped
+        return a
+}
+
+const fn narrow() -> i64 {
+    let a = 1 # This comment reaches the end of the line when the two spaces follow the short name and the value.
+    let longer_name = 2 # short
+    return a
+}
+# At the end of the file.

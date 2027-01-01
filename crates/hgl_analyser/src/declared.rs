@@ -34,7 +34,8 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::substitution::{
-    fixed_pack_position, place_pack_keys, project_pack_member, substitute, tests_a_pack_key,
+    Agreement, TypePart, agree_as, constants_agree_as, fixed_pack_position, for_each_part, opened,
+    place_pack_keys, project_pack_member, tests_a_pack_key,
 };
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
@@ -46,9 +47,9 @@ use crate::{codes, error};
 #[cfg(test)]
 pub(crate) use crate::substitution::MENTION_SCANS;
 pub(crate) use crate::substitution::{
-    WEIGHT, argument_weight, bind_result, expand_pattern, placed, size_failures, spreads,
-    substitute_storage, substitute_storage_members, substitute_with_members, substitute_with_packs,
-    substitute_within, weight, with_inner_expansions,
+    WEIGHT, argument_weight, bind_result, expand_pattern, placed, same_type, size_failures,
+    spreads, substitute_storage, substitute_storage_members, substitute_with_members,
+    substitute_with_packs, substitute_within, weight,
 };
 use crate::type_facts::mentions_any;
 pub(crate) use crate::type_facts::{mentions, names_one_of, names_parameter};
@@ -66,8 +67,14 @@ type Id = (usize, usize);
 /// [`Module::details`]: crate::Module::details
 pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
-    let mut details = Vec::with_capacity(program.modules.len());
-    for module in &program.modules {
+    // TYPE-7, NUM-12: a module constant used as a division policy needs
+    // Core's enum members while numbering, including for implicit successors.
+    let core = program.core();
+    // Keep other modules independent of their order in the program.
+    let mut pending = Vec::new();
+    let others = (0..program.modules.len()).filter(|&index| Some(index) != core);
+    for index in core.into_iter().chain(others) {
+        let module = &program.modules[index];
         let numbered: Vec<Detail> = module
             .declarations
             .iter()
@@ -96,10 +103,14 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 ))
             })
             .collect();
-        details.push(numbered);
+        if Some(index) == core {
+            program.modules[index].details = numbered;
+        } else {
+            pending.push((index, numbered));
+        }
     }
-    for (module, details) in program.modules.iter_mut().zip(details) {
-        module.details = details;
+    for (index, numbered) in pending {
+        program.modules[index].details = numbered;
     }
 }
 
@@ -400,7 +411,8 @@ fn left_out_number(
     }
 }
 
-fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
+/// TYPE-7: reject a non-integer during numbering or after call selection.
+pub(crate) fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
     diagnostics.emit(error(
         Category::Type,
         codes::ENUM_VALUE,
@@ -1776,6 +1788,15 @@ pub(crate) fn is_optional(ty: &Type) -> Option<bool> {
     }
 }
 
+/// The type read for a recursive field's collection default, inside any
+/// atomic and nullable wrappers.
+fn recursive_default_payload(mut ty: &Type) -> &Type {
+    while let Type::Atomic(inner) | Type::Nullable(inner) = ty {
+        ty = inner;
+    }
+    ty
+}
+
 impl Structs<'_> {
     // ---- Reading the program ----
 
@@ -1807,10 +1828,7 @@ impl Structs<'_> {
         else {
             return false;
         };
-        let mut payload = &field.ty;
-        while let Type::Atomic(inner) | Type::Nullable(inner) = payload {
-            payload = inner;
-        }
+        let payload = recursive_default_payload(&field.ty);
         let value = walk::ungrouped(body, initializer);
         if let Term::Apply {
             head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
@@ -2624,6 +2642,15 @@ impl Structs<'_> {
                 }
                 path.pop();
             }
+            // TYPE-6, GEN-17: the parent can select a type supplied after
+            // an expansion. Keep its recursive edges while the key is open.
+            Type::PackMember {
+                sequence: Some(_), ..
+            } => {
+                for element in field_choices(self.program, ty) {
+                    self.walk(element, in_collection, may_be_empty, found, path, budget);
+                }
+            }
             Type::Tuple(elements) => {
                 for element in elements {
                     self.walk(element, in_collection, may_be_empty, found, path, budget);
@@ -2717,23 +2744,43 @@ impl Structs<'_> {
                 continue;
             };
             for field in &fields.all {
-                let mut named = self.holds(&field.ty);
-                named.retain(|held| judged.contains(&held.id));
-                if !named.is_empty() {
-                    edges.push(FieldEdge {
-                        owner: id,
-                        name: field.name.clone(),
-                        origin: field.origin,
-                        at: field.at,
-                        via: field.via,
-                        ty: field.ty.clone(),
-                        // TYPE-6: optional, so that the recursion can
-                        // end. The type is the one this struct has the
-                        // field with, its parents' arguments in place.
-                        in_form: is_optional(&field.ty) != Some(false),
-                        kept: !field.declared_null || field.null_default,
-                        named,
-                    });
+                // TYPE-6, TYPE-9: atomic<Ts[k]> can become atomic<Link?>.
+                // Rebuild the wrapper before checking the exit and the edges.
+                let atomic = match &field.ty {
+                    Type::Atomic(inner)
+                        if matches!(
+                            **inner,
+                            Type::PackMember {
+                                sequence: Some(_),
+                                ..
+                            }
+                        ) =>
+                    {
+                        Some(inner.as_ref())
+                    }
+                    _ => None,
+                };
+                for selected in field_choices(self.program, atomic.unwrap_or(&field.ty)) {
+                    let wrapped = atomic.map(|_| Type::atomic(selected.clone()));
+                    let choice = wrapped.as_ref().unwrap_or(selected);
+                    let mut named = self.holds(choice);
+                    named.retain(|held| judged.contains(&held.id));
+                    if !named.is_empty() {
+                        edges.push(FieldEdge {
+                            owner: id,
+                            name: field.name.clone(),
+                            origin: field.origin,
+                            at: field.at,
+                            via: field.via,
+                            ty: choice.clone(),
+                            // TYPE-6: optional, so that the recursion can
+                            // end. The type is the one this struct has the
+                            // field with, its parents' arguments in place.
+                            in_form: is_optional(choice) != Some(false),
+                            kept: !field.declared_null || field.null_default,
+                            named,
+                        });
+                    }
                 }
             }
         }
@@ -2817,9 +2864,9 @@ impl Structs<'_> {
                     edge,
                     ": a struct between has removed its null default".to_string(),
                 ));
-            } else if let Some(grown) =
-                grown(&edge.ty, &own, &|id| group_of.get(&id) == Some(&group))
-            {
+            } else if let Some(grown) = grown(self.program, &edge.ty, &own, &|id| {
+                group_of.get(&id) == Some(&group)
+            }) {
                 // "Such a field gives a struct of its cycle each
                 // generic parameter whole ... and no type built from
                 // one."
@@ -2950,11 +2997,17 @@ impl Structs<'_> {
                 if let Some(at) = field.default_from
                     && !reports.iter().any(|(reported, _)| *reported == at)
                 {
+                    // EXPR-9: each collection kind has its own empty literal.
+                    let empty = match recursive_default_payload(&field.ty) {
+                        Type::Set(_) => "{,}",
+                        Type::Dict { .. } => "{:}",
+                        _ => "[]",
+                    };
                     reports.push((
                         at,
                         format!(
                             "`{}` is a recursive field, and its default is `null` or the \
-                             empty collection `[]`",
+                             empty collection `{empty}`",
                             field.name
                         ),
                     ));
@@ -3254,6 +3307,75 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
     may_be(earlier, &argument, &mut both)
 }
 
+/// GEN-10d, GEN-17, TYPE-6: the prefix before an entry must end
+/// at or before the index, and adding the entry must take it past
+/// the index. Both sums use one length per pack, even across repeats.
+fn field_choices<'t>(program: &Program, ty: &'t Type) -> Vec<&'t Type> {
+    use crate::read::lengths::{Stretch, Tries, some_lengths_fit};
+
+    let Type::PackMember {
+        sequence: Some(types),
+        key,
+        ..
+    } = ty
+    else {
+        return vec![ty];
+    };
+    let ConstantValue::Int(index) = key.value else {
+        return types.iter().collect();
+    };
+    // A negative key counts from the last entry, starting at -1.
+    let offset = if index < 0 {
+        index.unsigned_abs() - 1
+    } else {
+        index as u64
+    };
+    let mut slots = HashMap::new();
+    let mut lengths = Vec::new();
+    for entry in types {
+        if let Type::Expansion { pack, .. } = entry {
+            slots.entry(*pack).or_insert_with(|| {
+                lengths.push(type_pack_bounds(program, *pack).unwrap_or((0, None)));
+                lengths.len() - 1
+            });
+        }
+    }
+    let mut before = Stretch {
+        single: 0,
+        times: vec![0; lengths.len()],
+        takes: (0, Some(offset)),
+    };
+    let mut choices = Vec::new();
+    let mut tries = Tries::default();
+    let mut remaining = types.iter();
+    while before.single <= offset {
+        let entry = if index < 0 {
+            remaining.next_back()
+        } else {
+            remaining.next()
+        };
+        let Some(entry) = entry else { break };
+        let mut through = before.clone();
+        let selected = if let Type::Expansion { pack, pattern } = entry {
+            through.times[slots[pack]] += 1;
+            pattern.as_ref()
+        } else {
+            through.single += 1;
+            entry
+        };
+        through.takes = (offset + 1, None);
+        let stretches = [before, through];
+        // GEN-13: a search that exhausted its budget cannot exclude an edge.
+        if tries.past() || some_lengths_fit(&lengths, &stretches, &mut tries).unwrap_or(true) {
+            choices.push(selected);
+        }
+        let [_, mut next] = stretches;
+        next.takes = (0, Some(offset));
+        before = next;
+    }
+    choices
+}
+
 /// The first type inside `ty` that gives a struct of the group an
 /// argument built from a generic parameter of the struct that has the
 /// field, as HGL writes it: `Node<list<T>>`, `Link<N + 1>`. A parameter
@@ -3262,7 +3384,12 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
 /// struct that has the field declares its generic parameters: after the
 /// parents' arguments stand in place, those are the only parameters the
 /// field's type names.
-pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<String> {
+pub(crate) fn grown(
+    program: &Program,
+    ty: &Type,
+    own: &[Location],
+    in_group: &dyn Fn(Id) -> bool,
+) -> Option<String> {
     match ty {
         Type::Named {
             module,
@@ -3287,14 +3414,20 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
                 return Some(ty.to_string());
             }
             arguments.iter().find_map(|argument| match argument {
-                Argument::Type(argument) => grown(argument, own, in_group),
+                Argument::Type(argument) => grown(program, argument, own, in_group),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
         }
+        // TYPE-6: follow the same inherited types as Structs::walk.
+        Type::PackMember {
+            sequence: Some(_), ..
+        } => field_choices(program, ty)
+            .into_iter()
+            .find_map(|element| grown(program, element, own, in_group)),
         Type::Tuple(elements) => elements
             .iter()
-            .find_map(|element| grown(element, own, in_group)),
-        Type::List { element, .. } => grown(element, own, in_group),
+            .find_map(|element| grown(program, element, own, in_group)),
+        Type::List { element, .. } => grown(program, element, own, in_group),
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
@@ -3303,13 +3436,13 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
         | Type::Nullable(inner)
         | Type::Keyed(inner, _)
         | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. } => grown(inner, own, in_group),
+        | Type::Expansion { pattern: inner, .. } => grown(program, inner, own, in_group),
         Type::Dict { key, value } => {
-            grown(key, own, in_group).or_else(|| grown(value, own, in_group))
+            grown(program, key, own, in_group).or_else(|| grown(program, value, own, in_group))
         }
-        Type::RollingWindow { value, .. } => grown(value, own, in_group),
+        Type::RollingWindow { value, .. } => grown(program, value, own, in_group),
         Type::Result { value, error } => {
-            grown(value, own, in_group).or_else(|| grown(error, own, in_group))
+            grown(program, value, own, in_group).or_else(|| grown(program, error, own, in_group))
         }
         Type::Function(_)
         | Type::TypeValue
@@ -3337,6 +3470,61 @@ pub(crate) fn has_pack_projection(ty: &Type) -> bool {
         },
         &|_| false,
     )
+}
+
+/// GEN-17a: whether `ty` keeps a lookup of a pack whose entries are all
+/// known and which has none at the key.
+fn misses_pack_member(ty: &Type) -> bool {
+    ty.any_part_within(
+        &|part| {
+            matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
+                if crate::substitution::missing_pack_position(&key.value, sequence))
+        },
+        &|_| false,
+        &|part| !matches!(part, Type::PackMember { .. }),
+    )
+}
+
+/// GEN-17: whether a field of the struct `read` selects a member of a pack,
+/// which an application can leave without one.
+pub(crate) fn selects_pack_members(read: &StructType) -> bool {
+    read.members
+        .iter()
+        .any(|field| selects_pack_member(&field.ty))
+}
+
+fn selects_pack_member(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+}
+
+/// GEN-17a, GEN-17b: check that a concrete struct application supplies the
+/// entry that each indexed field selects. A pack whose length is still open
+/// waits for its expansion.
+pub(crate) fn instance_pack_members(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    diagnostics: &mut Diagnostics,
+) {
+    let indexed = |field: &&Member| selects_pack_member(&field.ty);
+    for field in read.members.iter().filter(indexed) {
+        let Some(ty) = program.placed_in(read, arguments, widths, &field.ty) else {
+            continue;
+        };
+        if misses_pack_member(&ty) {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_NAME,
+                field.at,
+                format!(
+                    "the expanded pack has no member for `{ty}` in field `{}`",
+                    field.name
+                ),
+                "GEN-17",
+            ));
+        }
+    }
 }
 
 /// TYPE-4: check deferred field agreement on a concrete struct application.
@@ -3373,19 +3561,9 @@ pub(crate) fn instance_field_agreements(
         }
         // GEN-17a: a retained lookup with a concrete out-of-range key
         // cannot agree with another declaration of the field.
-        let missing = |ty: &Type| {
-            ty.any_part_within(
-                &|part| {
-                    matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
-                if crate::substitution::missing_pack_position(&key.value, sequence))
-                },
-                &|_| false,
-                &|part| !matches!(part, Type::PackMember { .. }),
-            )
-        };
         if let Some((at, ty)) = [(*first_at, &first), (*second_at, &second)]
             .into_iter()
-            .find(|(_, ty)| missing(ty))
+            .find(|(_, ty)| misses_pack_member(ty))
         {
             diagnostics.emit(error(
                 Category::Type,
@@ -3430,6 +3608,18 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
 }
 
+/// NATIVE-2, GEN-8: after positional renaming the parameters are fixed.
+/// Only unknown types and unresolved constant comparisons remain open.
+pub(crate) fn agree_with_fixed_parameters(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::FixedParameters)
+}
+
+/// NATIVE-2, GEN-8: a bare value slot in a served channel has the same
+/// identity as it does inside a parameter or result type.
+pub(crate) fn fixed_constants_agree(left: &Constant, right: &Constant) -> bool {
+    constants_agree_as(left, right, Agreement::FixedParameters)
+}
+
 /// True when two types are one but for what of either is not read: a
 /// type not known, or a constant not valued, which is the same as
 /// nothing, itself included ([`ConstantValue::same`]). A generic
@@ -3449,25 +3639,6 @@ pub(crate) fn agree_with_input_pattern(given: &Type, pattern: &Type) -> bool {
 /// while a public `any` within a collection leaves that position open.
 pub(crate) fn agrees_with_brace_schema(candidate: &Type, public: &Type) -> bool {
     agree_as(candidate, public, Agreement::BraceInput)
-}
-
-/// Whether two types are one: `Some(true)` where they are known to be,
-/// `Some(false)` where they are known to differ, and `None` where a
-/// constant in either is not known, `FBox<X>` beside `FBox<2.0>` with `X`
-/// still to be given. GEN-3: "under negation/disjunction it only tests
-/// already-resolved data", so a type equality has the three answers a
-/// constant's has ([`ConstantValue::same`]). A generic type parameter
-/// not yet given is such data too: `U` may be any type, so `U` beside
-/// `i64` is not known to be it or to differ from it, while `list<U>`
-/// beside `set<i64>` is known to differ whatever `U` is.
-pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
-    if agree_as(left, right, Agreement::Known) {
-        Some(true)
-    } else if !agree_as(&opened(left, &[]), &opened(right, &[]), Agreement::Possible) {
-        Some(false)
-    } else {
-        None
-    }
 }
 
 /// The type a generic value parameter may have that no value given to it
@@ -3515,8 +3686,32 @@ pub(crate) fn forward_match(
     *expected == Type::Scalar(Scalar::Any) || forward_part(ty, expected, own, allow_unresolved)
 }
 
-// TYPE-3: the element types of an existing list or tuple are fixed.
-fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: bool) -> bool {
+/// TYPE-10: a growing list cannot promise a known extent. An extent
+/// still to be inferred by the callee can take the supplied size.
+pub(crate) fn forward_extent(
+    size: Option<&Constant>,
+    other_size: Option<&Constant>,
+    own: &[Location],
+    allow_unresolved: bool,
+) -> bool {
+    match (size, other_size) {
+        (_, None) => true,
+        (Some(size), Some(other)) => size.value.same(&other.value).unwrap_or(allow_unresolved),
+        (None, Some(other)) => match &other.value {
+            ConstantValue::Int(_) => false,
+            ConstantValue::Parameter { at, .. } => !own.contains(at),
+            _ => true,
+        },
+    }
+}
+
+/// TYPE-3: the element types of an existing list or tuple are fixed.
+pub(crate) fn forward_part(
+    ty: &Type,
+    expected: &Type,
+    own: &[Location],
+    allow_unresolved: bool,
+) -> bool {
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
@@ -3530,18 +3725,8 @@ fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: 
                 size: other_size,
             },
         ) => {
-            let sizes = match (size, other_size) {
-                (_, None) => true,
-                (Some(size), Some(other)) => {
-                    size.value.same(&other.value).unwrap_or(allow_unresolved)
-                }
-                (None, Some(other)) => match &other.value {
-                    ConstantValue::Int(_) => false,
-                    ConstantValue::Parameter { at, .. } => !own.contains(at),
-                    _ => true,
-                },
-            };
-            sizes && part(element, other)
+            forward_extent(size.as_ref(), other_size.as_ref(), own, allow_unresolved)
+                && part(element, other)
         }
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len() && left.iter().zip(right).all(|(a, b)| part(a, b))
@@ -3559,16 +3744,8 @@ pub(crate) fn result_types_differ(expected: &Type, actual: &Type, fixed: &[Locat
     !agree_as(
         &opened(expected, fixed),
         &opened(actual, fixed),
-        Agreement::CandidateResult(fixed),
+        Agreement::CandidateResult(fixed, open_result_form),
     )
-}
-
-/// GEN-6d: whether one constant is a parameter in `fixed` and the other
-/// is another of them or a known value, two that no call makes one.
-fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) -> bool {
-    let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
-    let known = |value: &ConstantValue| own(value) || value.key().is_some();
-    (own(left) && known(right)) || (known(left) && own(right))
 }
 
 /// Where the generic parameter is declared that `argument` names alone.
@@ -3607,7 +3784,7 @@ pub(crate) fn types_may_meet(
     right: &Type,
     is_pack: &dyn Fn(Location) -> bool,
 ) -> bool {
-    types_meet_under(left, right, is_pack, &|_| false)
+    types_meet_where(left, right, is_pack, &|_, _| None)
 }
 
 /// GEN-7c.2: a caller type left unrestricted after admission must fit
@@ -3619,26 +3796,38 @@ pub(crate) fn types_meet_under(
     is_pack: &dyn Fn(Location) -> bool,
     unrestricted: &dyn Fn(Location) -> bool,
 ) -> bool {
-    let meet = |left: &Type, right: &Type| types_meet_under(left, right, is_pack, unrestricted);
-    for (parameter, other) in [(left, right), (right, left)] {
+    types_meet_where(left, right, is_pack, &|parameter, other| {
         // GEN-3d: stripping null still admits every non-null type of
         // an unrestricted input. It cannot guarantee a struct either.
         let mut input = parameter;
         while let Type::StripNull(inner) = input {
             input = inner;
         }
-        if let Type::Parameter { at, .. } = input
-            && unrestricted(*at)
-        {
-            if parameter == other {
-                return true;
-            }
-            return match other {
-                Type::Parameter { at: second, .. } => !unrestricted(*second),
-                Type::Unknown | Type::PackMember { .. } => true,
-                _ => false,
-            };
-        }
+        let Type::Parameter { at, .. } = input else {
+            return None;
+        };
+        unrestricted(*at).then(|| {
+            parameter == other
+                || match other {
+                    Type::Parameter { at: second, .. } => !unrestricted(*second),
+                    Type::Unknown | Type::PackMember { .. } => true,
+                    _ => false,
+                }
+        })
+    })
+}
+
+/// [`types_may_meet`], where `told` can settle a pair first, at any depth. It
+/// is asked of each pair in both orders, and gives `None` where it says nothing.
+pub(crate) fn types_meet_where(
+    left: &Type,
+    right: &Type,
+    is_pack: &dyn Fn(Location) -> bool,
+    told: &dyn Fn(&Type, &Type) -> Option<bool>,
+) -> bool {
+    let meet = |left: &Type, right: &Type| types_meet_where(left, right, is_pack, told);
+    if let Some(known) = told(left, right).or_else(|| told(right, left)) {
+        return known;
     }
     let delta_can_change_shape = |ty: &Type| match ty {
         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_) => {
@@ -3894,6 +4083,114 @@ fn delta_may_normalize(of: &Type) -> bool {
     }
 }
 
+/// GEN-2b, TYPE-16: `ty` with each delta that waits for a type not known
+/// replaced by a type not known. A plain value fits a `delta<T>` for some T,
+/// `delta<i64>` is `i64`, but does not say which. A delta that keeps its
+/// identity whatever T is, `delta<list<T>>`, stays. So does a
+/// `delta<atomic<T>>`: each value that fits one says what T is, so one still
+/// open was given a value that does not fit.
+pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
+    fn open(ty: &mut Type) {
+        match ty {
+            Type::Delta(of)
+                if !matches!(**of, Type::Atomic(_))
+                    && delta_may_normalize(of)
+                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+            {
+                *ty = Type::Unknown;
+            }
+            // A trace's cell names what its endpoint publishes (TST-5), and
+            // a callback's slots are matched on their own (FN-17).
+            Type::Trace { .. } | Type::Endpoint(_) | Type::Function(_) => {}
+            _ => for_each_part(ty, &mut |part| {
+                if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+                    open(inner);
+                }
+            }),
+        }
+    }
+    open(&mut ty);
+    ty
+}
+
+/// TYPE-16a: whether a part of `actual` fits its open `delta<delta<T>>` in
+/// `expected` for no T. The inner delta is a scalar, a delta of its own or,
+/// by an atomic, a composite whole. The delta of that is the scalar, that
+/// delta or the composite's delta: never a composite whole. A tuple whose
+/// every element is nullable can be what the `updated` of a tuple's delta
+/// holds, which that delta admits (TYPE-16c, TYPE-16d), so it is not refused.
+/// [`with_open_deltas`] keeps no trace of this limit. `actual` is the type of
+/// a held value: `Typer::open_delta_refuses` reads one written out.
+pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
+    let under_null = |ty: &Type| match ty {
+        Type::Nullable(inner) => (**inner).clone(),
+        other => other.clone(),
+    };
+    let all = |expected: &[Type], actual: &[Type]| {
+        expected.len() == actual.len()
+            && (expected.iter().zip(actual)).any(|(left, right)| nested_delta_refuses(left, right))
+    };
+    match (expected, actual) {
+        (Type::Delta(of), _) => {
+            matches!(under_null(of), Type::Delta(_))
+                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && match under_null(actual) {
+                    Type::Tuple(elements) => {
+                        (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
+                    }
+                    Type::List { .. } | Type::Set(_) | Type::Dict { .. } => true,
+                    Type::Named { kind, .. } => kind == NamedKind::Struct,
+                    _ => false,
+                }
+        }
+        (Type::Nullable(expected), _) => nested_delta_refuses(expected, &under_null(actual)),
+        (Type::Tuple(expected), Type::Tuple(actual)) => all(expected, actual),
+        (
+            Type::List { element, .. },
+            Type::List {
+                element: actual, ..
+            },
+        )
+        | (Type::Set(element), Type::Set(actual)) => nested_delta_refuses(element, actual),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => nested_delta_refuses(key, actual_key) || nested_delta_refuses(value, actual_value),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: actual_value,
+                error: actual_error,
+            },
+        ) => nested_delta_refuses(value, actual_value) || nested_delta_refuses(error, actual_error),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: actual_arguments,
+                ..
+            },
+        ) => {
+            (module, declaration) == (actual_module, actual_declaration)
+                && arguments.len() == actual_arguments.len()
+                && arguments.iter().zip(actual_arguments).any(|pair| {
+                    matches!(pair, (Argument::Type(left), Argument::Type(right))
+                        if nested_delta_refuses(left, right))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// These forms cannot be judged by outer shape alone. An atomic or a
 /// delta can normalize when its payload is known (TYPE-9, TYPE-16), and
 /// structural equality does not compare an open callback slot on its own.
@@ -3912,212 +4209,4 @@ fn open_result_form(ty: &Type, other: &Type) -> bool {
             },
             &|constant| constant.value.key().is_none(),
         )
-}
-
-/// `ty` with each generic type parameter it names, but one in `fixed`,
-/// replaced by a type that is not known, which agrees with any
-/// ([`agree_as`]).
-fn opened(ty: &Type, fixed: &[Location]) -> Type {
-    // `any_part` takes a closure that cannot change what it captures,
-    // so the parameters found are kept in a `RefCell`, whose contents
-    // may change behind a shared reference.
-    let found = std::cell::RefCell::new(Vec::new());
-    ty.any_part(
-        &|part| {
-            if let Type::Parameter { at, .. } = part
-                && !fixed.contains(at)
-            {
-                found.borrow_mut().push(*at);
-            }
-            false
-        },
-        &|_| false,
-    );
-    let unknown = Argument::Type(Type::Unknown);
-    let map: Vec<(Location, &Argument)> = found
-        .into_inner()
-        .into_iter()
-        .map(|at| (at, &unknown))
-        .collect();
-    if map.is_empty() {
-        return ty.clone();
-    }
-    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
-}
-
-#[derive(Clone, Copy)]
-enum Agreement<'a> {
-    Known,
-    InputPattern,
-    BraceInput,
-    Possible,
-    CandidateResult(&'a [Location]),
-    AsRead,
-}
-
-/// True for a constant that is not valued: it is not even known to be
-/// the same as itself.
-fn unread(constant: &Constant) -> bool {
-    constant.value.same(&constant.value) != Some(true)
-}
-
-// A constant not known agrees with any, as a type not known does:
-// what is wrong with it has been reported, or it is still to be
-// said (ERR-9).
-fn constants_agree_as(left: &Constant, right: &Constant, agreement: Agreement<'_>) -> bool {
-    matches!(left.value, ConstantValue::Unknown)
-        || matches!(right.value, ConstantValue::Unknown)
-        || left
-            .value
-            .same(&right.value)
-            .unwrap_or_else(|| match agreement {
-                Agreement::Possible => true,
-                Agreement::CandidateResult(fixed) => !known_apart(&left.value, &right.value, fixed),
-                Agreement::AsRead => unread(left) || unread(right),
-                _ => false,
-            })
-}
-
-/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
-/// once its unknown payload is resolved.
-fn unread_form(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(_) | Type::Delta(_))
-        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
-}
-
-/// Compare the known parts, deciding whether an unresolved constant
-/// can agree according to the kind of comparison.
-fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
-    let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
-    let constants_agree =
-        |left: &Constant, right: &Constant| constants_agree_as(left, right, agreement);
-    // Two lists of types agree when they are as long as each other and
-    // agree place by place.
-    let all = |left: &[Type], right: &[Type]| {
-        left.len() == right.len()
-            && left
-                .iter()
-                .zip(right)
-                .all(|(left, right)| agree(left, right))
-    };
-    match (left, right) {
-        (Type::Unknown, _) | (_, Type::Unknown) => true,
-        (Type::PackMember { sequence: Some(_), .. }, _)
-        | (_, Type::PackMember { sequence: Some(_), .. })
-            if matches!(agreement, Agreement::Possible) => true,
-        (_, Type::Scalar(Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
-        (
-            Type::Named {
-                module,
-                declaration,
-                arguments,
-                widths,
-                ..
-            },
-            Type::Named {
-                module: other_module,
-                declaration: other_declaration,
-                arguments: other_arguments,
-                widths: other_widths,
-                ..
-            },
-        ) => {
-            module == other_module
-                && declaration == other_declaration
-                && widths == other_widths
-                && arguments.len() == other_arguments.len()
-                && arguments
-                    .iter()
-                    .zip(other_arguments)
-                    .all(|pair| match pair {
-                        (Argument::Type(left), Argument::Type(right)) => {
-                            // A known nominal schema has invariant generic arguments.
-                            if matches!(agreement, Agreement::BraceInput) {
-                                agree_with_input_pattern(left, right)
-                            } else {
-                                agree(left, right)
-                            }
-                        }
-                        (Argument::Constant(left), Argument::Constant(right)) => {
-                            constants_agree(left, right)
-                        }
-                        (left, right) => left == right,
-                    })
-        }
-        (Type::Tuple(left), Type::Tuple(right)) => all(left, right),
-        (
-            Type::List { element, size },
-            Type::List {
-                element: other_element,
-                size: other_size,
-            },
-        ) => {
-            let sizes = match (size, other_size) {
-                (Some(size), Some(other_size)) => {
-                    constants_agree(size, other_size)
-                        || size.value.same_extent(&other_size.value)
-                        || other_size.value.same_extent(&size.value)
-                }
-                (Some(size), None) if matches!(agreement, Agreement::CandidateResult(_)) => {
-                    size.value.key().is_none() && !matches!((&size.value, agreement),
-                        (ConstantValue::Parameter { at, .. }, Agreement::CandidateResult(fixed)) if fixed.contains(at))
-                }
-                (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
-                    !matches!(size.value, ConstantValue::Unbounded)
-                }
-                (size, other_size) => size == other_size,
-            };
-            sizes && agree(element, other_element)
-        }
-        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
-        (Type::Set(left), Type::Set(right))
-        | (Type::Endpoint(left), Type::Endpoint(right))
-        | (Type::Atomic(left), Type::Atomic(right))
-        | (Type::Delta(left), Type::Delta(right))
-        | (Type::Nullable(left), Type::Nullable(right))
-        // A trace's style is judged where two traces meet (TST-7), and
-        // is no part of what the trace is of.
-        | (Type::Trace { cell: left, .. }, Type::Trace { cell: right, .. }) => agree(left, right),
-        (
-            Type::Dict { key, value },
-            Type::Dict {
-                key: other_key,
-                value: other_value,
-            },
-        ) => agree(key, other_key) && agree(value, other_value),
-        (
-            Type::RollingWindow {
-                value,
-                maximum,
-                minimum,
-            },
-            Type::RollingWindow {
-                value: other_value,
-                maximum: other_maximum,
-                minimum: other_minimum,
-            },
-        ) => {
-            // TYPE-11: "Omitted minimum equals maximum." A window with
-            // none written has its maximum for one.
-            let minimum = minimum.as_ref().unwrap_or(maximum);
-            let other_minimum = other_minimum.as_ref().unwrap_or(other_maximum);
-            constants_agree(maximum, other_maximum)
-                && constants_agree(minimum, other_minimum)
-                && agree(value, other_value)
-        }
-        (
-            Type::Result { value, error },
-            Type::Result {
-                value: other_value,
-                error: other_error,
-            },
-        ) => agree(value, other_value) && agree(error, other_error),
-        (left, right) => {
-            left == right
-                || (matches!(agreement, Agreement::CandidateResult(_))
-                    && (open_result_form(left, right) || open_result_form(right, left)))
-                || (matches!(agreement, Agreement::AsRead)
-                    && (unread_form(left) || unread_form(right)))
-        }
-    }
 }

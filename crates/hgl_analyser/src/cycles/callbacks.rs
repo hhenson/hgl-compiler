@@ -11,11 +11,13 @@
 //! body's set by producing another runtime instance.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
+use crate::expected_calls::instance_of;
 use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
-use crate::instance_set::GenericArg;
+use crate::instance_set::{GenericArg, Instance, InstanceKey};
 use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{Argument as Generic, Detail, Type};
 
@@ -29,6 +31,50 @@ struct Invocation {
     supplied: Vec<usize>,
 }
 
+/// A body whose invocations are summarised.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Body {
+    /// As it is declared.
+    Written(Declared),
+    /// That of one instance.
+    Made(InstanceKey),
+}
+
+/// Walks each of `count` bodies in order, and again in the next round where a
+/// summary it read has grown since: in this round when it comes after the one
+/// that grew. `walk` says whether the summary of the body, which `body` names,
+/// has grown, and which it read.
+fn settle(
+    count: usize,
+    body: impl Fn(usize) -> Body,
+    mut walk: impl FnMut(usize) -> (bool, HashSet<Body>),
+) {
+    let mut readers: HashMap<Body, BTreeSet<usize>> = HashMap::new();
+    let mut pending: BTreeSet<usize> = (0..count).collect();
+    let mut next: BTreeSet<usize> = BTreeSet::new();
+    loop {
+        while let Some(position) = pending.pop_first() {
+            let (changed, consulted) = walk(position);
+            for called in consulted {
+                readers.entry(called).or_default().insert(position);
+            }
+            if changed && let Some(readers) = readers.get(&body(position)) {
+                for &reader in readers {
+                    if reader > position {
+                        pending.insert(reader);
+                    } else {
+                        next.insert(reader);
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            return;
+        }
+        std::mem::swap(&mut pending, &mut next);
+    }
+}
+
 /// What one declaration's walk has found: the invocations, and the
 /// directly invoked anonymous functions already expanded. Every kept
 /// reading of one is expanded once, so nested readings, one for each
@@ -39,9 +85,9 @@ struct Gathered {
     found: BTreeSet<Invocation>,
     required: Vec<Required>,
     expanded: HashSet<Location>,
-    /// The declarations whose summaries were read: when one of them grows,
+    /// The bodies whose summaries were read: when one of them grows,
     /// this walk can find more.
-    consulted: HashSet<Declared>,
+    consulted: HashSet<Body>,
 }
 
 /// The invoking default parameter, if any, and the invocation (UNIT-8).
@@ -110,7 +156,9 @@ struct Origin {
 /// Calls of the function parameters of each value declaration.
 #[derive(Default)]
 pub(super) struct CallbackUses {
-    bodies: HashMap<Declared, BTreeSet<Invocation>>,
+    bodies: HashMap<Body, BTreeSet<Invocation>>,
+    /// Whether `bodies` has those of instances.
+    instances: bool,
     /// GEN-16: a requirement invoked by the body (None) or by a
     /// parameter default (Some(slot)), which only an omission selects.
     required: HashMap<Declared, RequirementUses>,
@@ -122,9 +170,9 @@ pub(super) struct CallbackUses {
     /// walk's bound.
     #[cfg(test)]
     pub(super) direct_walks: std::cell::Cell<usize>,
-    /// How many times a declaration was walked, for a test of the bound.
+    /// How many times a body was walked, for a test of the bound.
     #[cfg(test)]
-    walks: usize,
+    pub(super) walks: usize,
     /// How many arguments calls were asked for a target, for a test of the
     /// bound.
     #[cfg(test)]
@@ -179,20 +227,11 @@ impl CallbackUses {
                     .push((module, index));
             }
         }
-        // Each declaration is walked in order, and again in the next round
-        // where a summary it read has grown since: in this round when it
-        // comes after the one that grew.
-        let mut readers: HashMap<Declared, BTreeSet<usize>> = HashMap::new();
-        let mut pending: BTreeSet<usize> = (0..declarations.len()).collect();
-        let mut next: BTreeSet<usize> = BTreeSet::new();
-        loop {
-            while let Some(position) = pending.pop_first() {
+        settle(
+            declarations.len(),
+            |position| Body::Written(declarations[position].0),
+            |position| {
                 let (declaration, statements, conditions) = declarations[position];
-                #[cfg(test)]
-                {
-                    calls.walks += 1;
-                }
-                let mut changed = false;
                 let mut gathered = Gathered::default();
                 calls.gather(program, statements, &mut gathered);
                 for line in conditions {
@@ -200,10 +239,7 @@ impl CallbackUses {
                         calls.gather_call(program, expression, &mut gathered)
                     });
                 }
-                let known = calls.bodies.entry(declaration).or_default();
-                let before = known.len();
-                known.extend(gathered.found);
-                changed |= known.len() != before;
+                let mut changed = calls.record_found(Body::Written(declaration), gathered.found);
                 changed |= calls.record_required(program, declaration, None, gathered.required);
                 let mut consulted = gathered.consulted;
 
@@ -224,24 +260,56 @@ impl CallbackUses {
                         calls.record_required(program, declaration, Some(slot), used.required);
                     consulted.extend(used.consulted);
                 }
-                for called in consulted {
-                    readers.entry(called).or_default().insert(position);
+                (changed, consulted)
+            },
+        );
+        calls
+    }
+
+    /// These uses, and those of each of `instances`, read from its own body:
+    /// a test's view selects other candidates than the written body does
+    /// (TST-1), and each instance of a generic function its own (GEN-7).
+    /// Requirements are left out, since an instance has its answers in place.
+    pub(super) fn in_instances(&self, program: &Program, instances: &[Arc<Instance>]) -> Self {
+        let mut calls = Self {
+            bodies: self.bodies.clone(),
+            instances: true,
+            direct: self.direct.clone(),
+            ..Self::default()
+        };
+        // One that is not among them is read as it is written, so each of
+        // them is known from the start.
+        let made = |instance: &Arc<Instance>| Body::Made(instance.key().clone());
+        calls
+            .bodies
+            .extend(instances.iter().map(|one| (made(one), BTreeSet::new())));
+        settle(
+            instances.len(),
+            |position| made(&instances[position]),
+            |position| {
+                let instance = &instances[position];
+                let mut gathered = Gathered::default();
+                calls.gather(program, &instance.body().statements, &mut gathered);
+                if let Some(lines) = instance.expectations() {
+                    calls.gather(program, &lines.as_body().statements, &mut gathered);
                 }
-                if changed && let Some(readers) = readers.get(&declaration) {
-                    for &reader in readers {
-                        if reader > position {
-                            pending.insert(reader);
-                        } else {
-                            next.insert(reader);
-                        }
-                    }
-                }
-            }
-            if next.is_empty() {
-                return calls;
-            }
-            std::mem::swap(&mut pending, &mut next);
+                let changed = calls.record_found(made(instance), gathered.found);
+                (changed, gathered.consulted)
+            },
+        );
+        calls
+    }
+
+    /// Adds `found` to the invocations of `body`. True where one is new.
+    fn record_found(&mut self, body: Body, found: BTreeSet<Invocation>) -> bool {
+        #[cfg(test)]
+        {
+            self.walks += 1;
         }
+        let known = self.bodies.entry(body).or_default();
+        let before = known.len();
+        known.extend(found);
+        known.len() != before
     }
 
     fn record_required(
@@ -327,7 +395,55 @@ impl CallbackUses {
         called: Declared,
         arguments: &'a [Argument],
     ) -> impl Iterator<Item = (&'a Callee, &'a [usize])> + 'a {
-        let uses = self.bodies.get(&called).filter(|uses| !uses.is_empty());
+        self.of_body(&Body::Written(called), arguments)
+            .map(|(target, _, supplied)| (target, supplied))
+    }
+
+    /// Those that `call`, of `called` with `arguments`, has invoked by the
+    /// body of its own instance, where that is known. Each comes with the
+    /// argument it is written as.
+    pub(super) fn of_made_call<'a>(
+        &'a self,
+        program: &Program,
+        call: &Expr,
+        called: Declared,
+        arguments: &'a [Argument],
+    ) -> impl Iterator<Item = (&'a Callee, &'a Expr, &'a [usize])> + 'a {
+        self.of_body(&self.body_of(program, call, called, arguments), arguments)
+    }
+
+    /// The body whose invocations count for `call`: that of the instance it
+    /// makes in a tests' view, where [`Self::in_instances`] has it.
+    fn body_of(
+        &self,
+        program: &Program,
+        call: &Expr,
+        called: Declared,
+        arguments: &[Argument],
+    ) -> Body {
+        let given =
+            |argument: &Argument| matches!(argument.value.kind, ExprKind::StaticCallable(_));
+        let in_tests = matches!(&call.kind, ExprKind::Call { callee, .. }
+            if callee.test_candidates().is_some());
+        if in_tests
+            && self.instances
+            && arguments.iter().any(given)
+            && let Some((key, _)) = instance_of(program, call)
+        {
+            let made = Body::Made(key);
+            if self.bodies.contains_key(&made) {
+                return made;
+            }
+        }
+        Body::Written(called)
+    }
+
+    fn of_body<'a>(
+        &'a self,
+        body: &Body,
+        arguments: &'a [Argument],
+    ) -> impl Iterator<Item = (&'a Callee, &'a Expr, &'a [usize])> + use<'a> {
+        let uses = self.bodies.get(body).filter(|uses| !uses.is_empty());
         let targets = match uses {
             Some(_) => {
                 #[cfg(test)]
@@ -337,9 +453,10 @@ impl CallbackUses {
             }
             None => HashMap::new(),
         };
-        uses.into_iter()
-            .flatten()
-            .filter_map(move |used| Some((*targets.get(&used.slot)?, used.supplied.as_slice())))
+        uses.into_iter().flatten().filter_map(move |used| {
+            let &(target, value) = targets.get(&used.slot)?;
+            Some((target, value, used.supplied.as_slice()))
+        })
     }
 
     /// Answers invoked by the body or a selected default, with the slots supplied.
@@ -383,7 +500,7 @@ impl CallbackUses {
         given: &[usize],
         gathered: &mut Gathered,
     ) {
-        gathered.consulted.insert(called);
+        gathered.consulted.insert(Body::Written(called));
         for (answer, used) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
@@ -474,8 +591,9 @@ impl CallbackUses {
                         gathered,
                     );
                 }
-                gathered.consulted.insert(called);
-                for (target, supplied) in self.of_call(called, arguments) {
+                let body = self.body_of(program, expression, called, arguments);
+                gathered.consulted.insert(body.clone());
+                for (target, _, supplied) in self.of_body(&body, arguments) {
                     match target {
                         Callee::Parameter {
                             parameter,
@@ -541,13 +659,15 @@ pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
 
 /// The callable known where it is written that each parameter is given: the
 /// first, where a pack is given several.
-fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, &Callee> {
+fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, (&Callee, &Expr)> {
     let mut targets = HashMap::new();
     for argument in arguments {
         if let ExprKind::StaticCallable(target) = &argument.value.kind
             && let Some(slot) = argument.parameter
         {
-            targets.entry(slot).or_insert(target.as_ref());
+            targets
+                .entry(slot)
+                .or_insert((target.as_ref(), &argument.value));
         }
     }
     targets
@@ -556,7 +676,7 @@ fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, &Callee> {
 /// The typed program of `text`, module `m`, and the position of that module.
 /// `text` has no errors; it can have warnings.
 #[cfg(test)]
-fn typed(text: &str) -> (Program, usize) {
+pub(super) fn typed(text: &str) -> (Program, usize) {
     use hgl_diagnostics::Diagnostics;
     use hgl_source::SourceMap;
 
@@ -594,7 +714,11 @@ fn a_chain_of_relays_is_walked_a_fixed_number_of_times() {
         let calls = CallbackUses::of(&program);
         for relay in 0..=relays {
             let declared = program.modules[module].scope[&format!("r{relay}")][0];
-            assert_eq!(calls.bodies[&(module, declared)].len(), 1, "r{relay}");
+            assert_eq!(
+                calls.bodies[&Body::Written((module, declared))].len(),
+                1,
+                "r{relay}"
+            );
         }
         calls.walks
     };

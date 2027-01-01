@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-audit-raise_temporal_branch.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::audit_hgl::raise_temporal_branch_hgl::m_

@@ -32,7 +32,21 @@ fn literal(offset: i64) -> list<i64, 2> => [for item in [10, 20]: item + offset]
 fn named(offset: i64) -> list<i64, 2> => [for item in L: item + offset]
 fn ordinary(x: i64) -> i64 => scaled(x, [for item in fixed_items(): item * 2])
 
+# GEN-8c.3, EXPR-17 count the constant result of an unsized call.
+const fn items() -> list<i64> => [1, 2]
+# FN-18, GEN-8c.3 include the configuration in the constant call.
+const fn configured_items{n: i64}() -> list<i64> => [n, 2]
+fn plus_configured(x: i64) -> list<i64, 2> => [for v in configured_items{n: 1}(): x + v]
+const FROM_CALL: list<i64> = items()
+const fn copy() -> list<i64, 2> => [for n in items(): n]
+fn plus_named(x: i64) -> list<i64, 2> => [for n in FROM_CALL: x + n]
+fn plus(x: i64) -> list<i64, 2> => [for n in items(): x + n]
+
 test ordinary_lists_compose_in_order {
+    assert copy() == [1, 2]
+    assert eval plus_named([3]) == [[4, 5]]
+    assert eval plus([3]) == [[4, 5]]
+    assert eval plus_configured([3]) == [[4, 5]]
     assert eval shifted([1, 2]) == [[11, 21], [12, 22]]
     assert eval first_shifted([1, 2]) == [11, 12]
     assert eval literal([1]) == [[11, 21]]

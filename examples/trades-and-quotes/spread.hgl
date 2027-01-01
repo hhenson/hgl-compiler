@@ -1,0 +1,6 @@
+module examples.spread
+
+export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
+
+# NATIVE-2, GEN-36. The bid and ask must have different types.
+export native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U

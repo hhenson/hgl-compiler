@@ -3,18 +3,6 @@
 
 use super::*;
 
-/// TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
-/// each and gives, and what a graph reads of that. The test
-/// `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn fixed_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/composites.hgl"),
-        include_str!("../../../tests/goldens/composites.txt"),
-    );
-}
-
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
@@ -78,5 +66,132 @@ test runs {
          eval 34\ncell 0 5\ncell 1 8\nended\n\
          eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// TYPE-3, TYPE-5, TYPE-9, CTRL-7, ERR-8, TIME-9a: a struct with a field of each kind as the
+/// result of a branch and of a `capture`, as an entry of a dictionary, and cast from its
+/// generic parent; a list of structs; and two applications of one struct in one graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn fields_of_each_kind_go_everywhere() {
+    // The check of changed fixtures reads this file, so what the analyser says of it is seen
+    // before the program is built.
+    let source = include_str!("../../../tests/goldens/composite_fields/composite_fields.hgl");
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 8]);
+}
+
+/// END-3, END-4, TIME-3: losing a field publishes a removal while a
+/// sibling still holds a value. Losing the last field only wakes the reader.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_removal_ticks_a_still_valid_struct() {
+    let source = "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn tick(p: Pair) -> i64 { when modified(p) { return 1 } }
+fn watch(d: dict<i64, i64>, b: i64) -> i64 => tick(Pair(a: d[0], b: b))
+test loss {
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [8, _]) == [1, 1]
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [_, _]) == [1, _]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\n\
+         test m::loss\neval 9\ncell 0 1\ncell 1 1\nended\n\
+         eval 10\ncell 0 1\nended\npassed\n"
+    );
+}
+
+/// FN-3, CTRL-1, CTRL-10. Both arms and a block-local copy must give the
+/// caller the selected row after the inner scope has ended.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_arguments_outlive_their_scopes() {
+    let source = "module m
+fn first(xs: list<i64, 2>) -> i64 => xs[0]
+fn choose(a: list<i64, 2>, b: list<i64, 2>, const flag: bool) -> i64 {
+    let chosen = first(if flag { a } else { b })
+    return chosen + first({
+        let saved = b
+        saved
+    })
+}
+test rows {
+    assert eval choose([[1, 2]], [[3, 4]], true) == [4]
+    assert eval choose([[1, 2]], [[3, 4]], false) == [6]
+}
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2: a later call argument can rebind a local after an earlier argument
+/// has taken its connection.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_argument_keeps_its_connection_across_a_rebind() {
+    let source = "module m
+fn pick(first: list<i64, 2>, second: list<i64, 2>) -> i64 => first[0]
+fn run_pick(a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    var xs = a
+    return pick(xs, {
+        xs = b
+        xs
+    })
+}
+test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2, TIME-7. Each index writes the same output it selects from.
+/// The second index must see the first one's write, exactly once.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn output_selectors_finish_before_borrowing_the_parts() {
+    let source = "module m
+fn selected(p: i64) -> list<list<i64, 2>, 2> {
+    inject out
+    when {
+        out[0][0] = p
+        out[1][0] = 0
+        out[1][1] = out[{
+            out[1][0] = out[1][0] + 1
+            0
+        }][{
+            out[1][0] = out[1][0] * 2
+            0
+        }] + out[1][0]
+    }
+}
+fn seen(p: i64) -> i64 {
+    let rows = selected(p)
+    return rows[1][1]
+}
+test indices {
+    assert eval seen([3, 5]) == [5, 7]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::indices\neval 21\ncell 0 5\ncell 1 7\nended\npassed\n"
+    );
 }

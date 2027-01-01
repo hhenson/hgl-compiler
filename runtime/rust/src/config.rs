@@ -30,12 +30,18 @@ pub struct Bounds {
     pub end: Time,
 }
 
+/// TYPE-2, CRUN-3: a start is a datetime after never. The cycle ceiling
+/// limits evaluation, including when a graph starts later than that.
+pub(crate) fn valid_start(start: Time) -> bool {
+    start > NEVER && hgl_value_rules::temporal::DateTime::from_micros(start).is_some()
+}
+
 impl RunConfig {
     /// The bounds of a run that is given `given`, or the failure of the configuration or clock.
     ///
     /// Without a start it has the earliest there is, and in real time the present one, for
-    /// which this reads the clock. The start lies after `never`, and both lie before
-    /// `forever`. An end that is given may lie before the start.
+    /// which this reads the clock. CRUN-3 bounds the start from below and a supplied
+    /// end from above. A start at or after the cycle ceiling admits no cycles.
     pub fn bounds(self, given: &Given) -> Result<Bounds, Failure> {
         const RUN: &NodeDesc = &NodeDesc {
             name: "run",
@@ -55,7 +61,7 @@ impl RunConfig {
             Some(start) => start,
             None => given.default_start()?,
         };
-        if start <= NEVER || start >= FOREVER {
+        if !valid_start(start) {
             return Err(bounds());
         }
         let end = match self.length {

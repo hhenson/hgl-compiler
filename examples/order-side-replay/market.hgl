@@ -2,6 +2,29 @@ module examples.order_side_replay.market
 
 export enum Side { buy, sell }
 
-export fn replay<T>(const value: T) -> T {
-    yield 1s: value
+export fn replay<const delay: duration, T>(const value: T) -> T {
+    yield delay: value
+}
+
+# The side that the signal had before, each time it turns.
+export fn turned_from(side: Side) -> Side {
+    state last: Side? = null
+    when {
+        let before = last
+        last = side
+        if before != null {
+            if before != side { return before }
+        }
+    }
+}
+
+test a_repeated_side_is_no_turn {
+    assert eval turned_from([Side.buy, Side.buy, Side.sell, Side.buy]) == [_, _, Side.buy, Side.sell]
+}
+
+# The turns of one run are kept, and are the signal of the next.
+test a_kept_run_is_replayed {
+    let turns = eval turned_from([Side.buy, Side.sell, Side.buy])
+    assert turns == [_, Side.buy, Side.sell]
+    assert eval turned_from(turns) == [_, _, Side.buy]
 }

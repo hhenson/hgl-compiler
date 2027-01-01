@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -88,6 +88,47 @@ pub fn inventory(
         }
     }
     cases
+}
+
+/// A rejection declaration or file before analysis, for indexing source comments.
+pub struct RejectionSource {
+    /// The file containing the owner.
+    pub file: FileId,
+    /// From the first non-trivia byte through the end of the owner.
+    pub span: hgl_source::Span,
+    /// Bare declaration name, if present.
+    pub name: Option<String>,
+    /// Description beginning with the declaration keyword.
+    pub label: String,
+    /// Whether the rejected test belongs to the integration tier (TST-17).
+    pub integration: bool,
+}
+
+/// TST-12, TST-18: expose the runner's rejection boundaries to source checks.
+/// An unowned annotation would make the index incomplete.
+pub fn rejection_sources(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Result<Vec<RejectionSource>, Vec<Problem>> {
+    let found = Discovery::of(sources, files, diagnostics);
+    if !found.problems.is_empty() {
+        return Err(found.problems);
+    }
+    Ok(found
+        .owning
+        .iter()
+        .map(|&index| {
+            let owner = &found.candidates[index];
+            RejectionSource {
+                file: owner.file,
+                span: hgl_source::Span::new(owner.start, owner.span.end),
+                name: owner.name.clone(),
+                label: owner.label.clone(),
+                integration: owner.integration,
+            }
+        })
+        .collect())
 }
 
 /// TST-15: the identity a run prints for each rejection case.
@@ -411,9 +452,7 @@ impl Discovery {
     }
 
     /// Step 4 of TST-13: each case of `chosen`, positions in `candidates`
-    /// of owners, put back alone beside the surviving source. Gives the
-    /// outcome of each and the errors its annotations met, in the order
-    /// `chosen` gives them.
+    /// of owners, put back alone beside the surviving source.
     ///
     /// `checks` is the whole surviving source analysed in the tests'
     /// view, which every case is checked beside: a case meets what the
@@ -429,21 +468,64 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
-    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+    ) -> CheckedCases {
+        #[cfg(test)]
+        OWNERS_SENT.set(chosen.len());
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        // The places the baseline warns of are its own to report: a case's
+        // copy of one is not kept.
+        let known: HashSet<Location> = (brackets(baseline)).map(|found| found.primary).collect();
+        let judge = |owner, case: &Restored<'_>, mut reported| {
+            case.errors(&mut reported);
+            let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
+            let new: Vec<Diagnostic> = (brackets(&reported))
+                .filter(|found| !known.contains(&found.primary))
+                .cloned()
+                .collect();
+            (owner, outcome, expected, new)
+        };
+        let mut outcomes = self.each_case(files, chosen, checks, threads.min(8), &judge);
+        // Back in the order asked for.
+        outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
+        // One place warns once, whichever cases met it.
+        let mut warnings = Vec::new();
+        let mut met = HashSet::new();
+        let outcomes = (outcomes.into_iter())
+            .map(|(owner, outcome, expected, found)| {
+                for warning in found {
+                    if met.insert(warning.primary) {
+                        warnings.push(warning);
+                    }
+                }
+                (owner, outcome, expected)
+            })
+            .collect();
+        CheckedCases { outcomes, warnings }
+    }
+
+    /// Puts each case of `chosen` back alone and gives it to `read`, with
+    /// its owner and the owner's front-end diagnostics: an analysis needs
+    /// those errors before it starts, to suppress what follows from them
+    /// (ERR-9). Uses up to `threads` threads; the results are in no order.
+    fn each_case<T: Send>(
+        &self,
+        files: &[ParsedFile],
+        chosen: &[usize],
+        checks: &RejectionChecks<'_>,
+        threads: usize,
+        read: &(impl Fn(usize, &Restored<'_>, Diagnostics) -> T + Sync),
+    ) -> Vec<T> {
         // A file owner is analysed afresh with its file put back, from
         // parsed files, which stay on this thread (TST-18). Every other
         // case restores its item in `checks`, which the threads share.
         let (whole_files, items): (Vec<usize>, Vec<usize>) = chosen
             .iter()
             .partition(|&&owner| self.candidates[owner].whole_file);
-        // ERR-9: both analysis paths need the owner's front-end errors
-        // before checking, so they can suppress follow-on diagnostics.
-        let mut outcomes = Vec::new();
+        let front_end = |owner: usize| self.front_end_of[owner].clone();
+        let mut results = Vec::new();
         for owner in whole_files {
-            let mut reported = self.front_end_of[owner].clone();
-            analyse(&self.without(files, Some(owner)), &mut reported);
-            let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            outcomes.push((owner, outcome, expected));
+            let case = Restored::File(checks, self.without(files, Some(owner)));
+            results.push(read(owner, &case, front_end(owner)));
         }
         let next = AtomicUsize::new(0);
         // Each worker takes the next case not yet taken, so a slow case
@@ -456,20 +538,12 @@ impl Discovery {
                     return done;
                 };
                 let candidate = &self.candidates[owner];
-                let mut reported = self.front_end_of[owner].clone();
-                checks.check(Location::new(candidate.file, candidate.span), &mut reported);
-                let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-                done.push((owner, outcome, expected));
+                let at = Location::new(candidate.file, candidate.span);
+                done.push(read(owner, &Restored::Item(checks, at), front_end(owner)));
             }
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(8)
-            .min(items.len());
-        outcomes.extend(on_threads(threads, self.stack, &work));
-        // Back in the order asked for.
-        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
-        outcomes
+        results.extend(on_threads(threads.min(items.len()), self.stack, &work));
+        results
     }
 
     /// The outcome of `owner`'s case, from what checking it `reported`:
@@ -531,6 +605,48 @@ impl Discovery {
             }
         };
         (outcome, expected)
+    }
+}
+
+/// The warnings `reported` that brackets are read as a set or a dictionary
+/// (EXPR-9).
+fn brackets(reported: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
+    (reported.as_slice().iter())
+        .filter(|found| found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED)
+}
+
+/// What [`Discovery::check_cases`] finds.
+pub struct CheckedCases {
+    /// Each owner with its case's outcome and the errors its annotations
+    /// met, in the order the owners were given.
+    pub outcomes: Vec<(usize, Outcome, Vec<Diagnostic>)>,
+    /// The warnings that brackets are read as a set or a dictionary (EXPR-9)
+    /// which the baseline does not have, each place once: those in the cases'
+    /// own source, and those at a default that only a case's call makes one.
+    /// A case is asked for its errors alone, and its author is still to be
+    /// told what will be refused (#4064).
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// A case put back beside the surviving source, not yet analysed.
+enum Restored<'a> {
+    /// The analysed surviving source, and the same source with the file that
+    /// is the case (TST-18).
+    File(&'a RejectionChecks<'a>, Vec<ParsedFile>),
+    /// The analysed surviving source, and the item that is the case.
+    Item(&'a RejectionChecks<'a>, Location),
+}
+
+impl Restored<'_> {
+    /// Adds the case's errors to `reported`. A case is judged by its errors
+    /// (TST-13), so no ties between candidates are looked for, which only
+    /// warn (GEN-6h). The warnings of brackets (EXPR-9) are still among what
+    /// it adds. Gives whether the analyser read the case whole.
+    fn errors(&self, reported: &mut Diagnostics) -> bool {
+        match self {
+            Restored::File(checks, files) => checks.check_file_errors(files, reported),
+            Restored::Item(checks, at) => checks.check_errors(*at, reported),
+        }
     }
 }
 
@@ -601,6 +717,15 @@ fn stack(files: &[ParsedFile]) -> usize {
         tree_depth: deepest.max(hgl_parser::Limits::DEFAULT.tree_depth),
     };
     hgl_analyser::stack_size(limits).max(limits.stack_size())
+}
+
+#[cfg(test)]
+mod error_tests;
+
+#[cfg(test)]
+thread_local! {
+    // This records the input to judging on the caller's thread, before workers start.
+    pub(crate) static OWNERS_SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

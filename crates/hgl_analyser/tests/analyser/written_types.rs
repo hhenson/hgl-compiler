@@ -85,6 +85,7 @@ fn the_type_and_constant_readers_keep_their_order() {
             "24:21 generic.argument_kind GEN-14",
             // The constants' own checks, after the types are read.
             "7:18 constant.failure UNIT-13",
+            "15:13 function.value FN-17",
             "21:29 type.mismatch EXPR-5",
             "5:7 constant.cycle UNIT-13",
             "6:7 constant.cycle UNIT-13",

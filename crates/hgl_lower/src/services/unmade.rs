@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_statement_nodes_at};
+use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
 use hgl_analyser::monomorphise::Missing;
 use hgl_analyser::{CallableLimit, Phase, Program};
 use hgl_diagnostics::Location;
@@ -260,20 +260,72 @@ impl Search<'_> {
         self.found |= !self.in_core;
     }
 
-    /// Reads `statements`, up to the first call of a service.
+    /// SVC-11, CTRL-5, CTRL-6: follow the same reachable statements as
+    /// the service plan, including inside a selected block or switch.
     fn nodes(&mut self, statements: &[Stmt]) {
-        // The error ends the walk: `found` says all there is to say.
-        let _: Result<(), ()> = walk_statement_nodes_at(statements, 1, &mut |node, _| {
+        self.block(statements, None);
+    }
+
+    fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>) {
+        let returns = statements
+            .iter()
+            .position(|statement| crate::graphs::always_returns(std::slice::from_ref(statement)));
+        let (statements, tail) = match returns {
+            Some(last) => (&statements[..=last], None),
+            None => (statements, tail),
+        };
+        walk_block_nodes_if(statements, tail, &mut |node| {
+            if self.found {
+                return false;
+            }
             match node {
                 Node::Statement(statement) => {
                     note(Work::SearchedStatement);
-                    if matches!(statement, Stmt::Unread { .. }) {
-                        self.unread();
+                    match statement {
+                        Stmt::Unread { .. } => self.unread(),
+                        Stmt::Switch {
+                            selector,
+                            cases,
+                            default,
+                            ..
+                        } => {
+                            self.block(&[], Some(selector));
+                            for case in cases {
+                                self.block(&[], Some(&case.label));
+                                self.nodes(&case.body);
+                            }
+                            if let Some(body) = default {
+                                self.nodes(body);
+                            }
+                            return false;
+                        }
+                        Stmt::For { sequence, body, .. } => {
+                            self.block(&[], Some(sequence));
+                            self.nodes(body);
+                            return false;
+                        }
+                        Stmt::While {
+                            condition, body, ..
+                        } => {
+                            self.block(&[], condition.as_ref());
+                            self.nodes(body);
+                            return false;
+                        }
+                        _ => {}
                     }
                 }
-                Node::Expression(value) => self.value(value),
+                Node::Expression(value) => {
+                    if let ExprKind::Block {
+                        statements, value, ..
+                    } = &value.kind
+                    {
+                        self.block(statements, value.as_deref());
+                        return false;
+                    }
+                    self.value(value);
+                }
             }
-            if self.found { Err(()) } else { Ok(()) }
+            !self.found
         });
     }
 

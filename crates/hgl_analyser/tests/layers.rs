@@ -204,10 +204,10 @@ fn the_analyser_matches_its_layer_table() {
     let (report, _) = real();
     assert!(
         report.problems.is_empty(),
-        "crates/hgl_analyser/layers.toml is not what the source is ({} differences). \
+        "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
          Lower a dependency, or write the fall down; a rise needs the owner. \
          `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture` \
-         prints the sections to write.\n{}",
+         prints the sections to write.",
         report.problems.len(),
         report.problems.join("\n")
     );

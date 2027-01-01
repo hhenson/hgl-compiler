@@ -1,6 +1,10 @@
-//! Hand-wired reductions. The host runs its steps in dependency order within
-//! one node. The dictionary already holds the leaves, including their validity.
-//! Only inner results and the state of live steps need space here.
+//! Reductions by a function of ordinary values. The host runs its steps in
+//! dependency order within one node. The dictionary already holds the leaves,
+//! including their validity. Only inner results and the state of live steps need
+//! space here.
+//!
+//! A step that is a graph has a host of its own (`crate::fold`), and a list of a
+//! fixed size is folded by nodes of the graph around (`folds`).
 
 use std::marker::PhantomData;
 
@@ -28,7 +32,9 @@ pub trait ReduceStep: Default + Send + Sync + 'static {
     /// The type of a member.
     type Member: Stored;
     /// The type of the accumulator, also the member type in a tree.
-    type Acc: Stored + Copy + Default;
+    type Acc: Stored + Clone + Default;
+    /// The `reduce` itself, for reports.
+    const DESC: &'static NodeDesc = REDUCE;
 
     /// Called on fresh state when both inputs first have values.
     fn start(&mut self) {}
@@ -49,7 +55,7 @@ impl Wiring {
     /// Tree reduction over dictionary values (RED-1, RED-3, RED-4). The
     /// caller supplies an associative, commutative function. Its optional
     /// identity is read only with no valid members (RED-2, RED-6).
-    pub fn reduce<F: ReduceStep<Member = T, Acc = T>, T: Stored + Copy + Default>(
+    pub fn reduce<F: ReduceStep<Member = T, Acc = T>, T: Stored + Clone + Default>(
         &mut self,
         items: Wire<Dict<impl Key, T>>,
         zero: Option<Wire<T>>,
@@ -59,7 +65,7 @@ impl Wiring {
     }
 
     /// Names the type of the keys, which the caller of `reduce` need not.
-    fn tree<F: ReduceStep<Member = T, Acc = T>, T: Stored + Copy + Default, K: Key>(
+    fn tree<F: ReduceStep<Member = T, Acc = T>, T: Stored + Clone + Default, K: Key>(
         &mut self,
         items: Wire<Dict<K, T>>,
         zero: Wire<T>,
@@ -80,7 +86,7 @@ impl Wiring {
     }
 }
 
-const REDUCE: &NodeDesc = &NodeDesc {
+pub(super) const REDUCE: &NodeDesc = &NodeDesc {
     name: "reduce",
     at: Place {
         file: file!(),
@@ -196,7 +202,7 @@ impl<F: ReduceStep> Level<F> {
         if i >= self.pairs.len() {
             return (Mark::Empty, F::Acc::default());
         }
-        (self.pairs[i].mark, self.values[i])
+        (self.pairs[i].mark, self.values[i].clone())
     }
 
     fn queue(&mut self, child: u32) -> bool {
@@ -209,15 +215,15 @@ impl<F: ReduceStep> Level<F> {
 
 /// RED-1. A slot may be vacant, invalid, or beyond the current dictionary
 /// after a replacement. In particular a stopped map member has no frame.
-fn leaf<T: Stored + Copy + Default>(dict: &Dict<impl Key, T>, i: usize) -> (Mark, T) {
+fn leaf<T: Stored + Clone + Default>(dict: &Dict<impl Key, T>, i: usize) -> (Mark, T) {
     let value = dict.value(i as u32);
     value.map_or_else(
         || (Mark::Empty, T::default()),
-        |value| (Mark::Value, *value),
+        |value| (Mark::Value, value.clone()),
     )
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
+impl<T: Stored + Clone + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
     /// RED-2. A step lives while both inputs have values. The step
     /// itself may give none, which stops its parent alone.
     fn pair(&mut self, i: usize, (a, x): (Mark, T), (b, y): (Mark, T)) -> Result<bool, Fault> {
@@ -261,7 +267,7 @@ registered! {
     [F: ReduceStep, K: Key] Tree<F, K> { Self { seen, levels, due, of } }
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Tree<F, K> {
+impl<T: Stored + Clone + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Tree<F, K> {
     fn clear(&mut self) {
         for level in &mut self.levels {
             for (i, pair) in level.pairs.iter_mut().enumerate() {
@@ -350,8 +356,8 @@ fn publish<T: Stored>(out: &mut Out<'_, T>, result: Option<T>) {
     }
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Piece for Tree<F, K> {
-    const DESC: &'static NodeDesc = REDUCE;
+impl<T: Stored + Clone + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Piece for Tree<F, K> {
+    const DESC: &'static NodeDesc = F::DESC;
     const STOPS: bool = true;
     type Consts = ();
     type In = (Dict<K, T>, T);
@@ -377,7 +383,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
             if self.seen.take().is_some() {
                 self.clear();
             }
-            publish(out, zero.value().copied());
+            publish(out, zero.value().cloned());
             return Ok(());
         };
         let first = self.seen.is_none();
@@ -415,7 +421,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
             .last()
             .map_or_else(|| leaf(dict, 0), |l| l.get(0));
         match mark {
-            Mark::Empty => publish(out, zero.value().copied()),
+            Mark::Empty => publish(out, zero.value().cloned()),
             Mark::Value if changed => out.write(value),
             Mark::Value => (),
             Mark::Waits | Mark::GaveNone => out.invalidate(),
@@ -453,7 +459,7 @@ registered! {
     [T: Stored] Seed<T> { Self { value, walk } }
 }
 
-impl<T: Stored + Copy + Default> Piece for WatchSeed<T> {
+impl<T: Stored + Clone + Default> Piece for WatchSeed<T> {
     const DESC: &'static NodeDesc = REDUCE;
     type Consts = ();
     type In = (T,);
@@ -471,7 +477,7 @@ impl<T: Stored + Copy + Default> Piece for WatchSeed<T> {
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         out.write(Seed {
-            value: zero.value().copied(),
+            value: zero.value().cloned(),
             walk: cx.walk,
         });
         Ok(())
@@ -501,11 +507,11 @@ impl<F: ReduceStep> Chain<F> {
         self.last.clear();
     }
 
-    fn acc(&self, last: u32, seed: Option<F::Acc>) -> Option<F::Acc> {
+    fn acc(&self, last: u32, seed: Option<&F::Acc>) -> Option<F::Acc> {
         match last {
-            SEED => seed,
+            SEED => seed.cloned(),
             BLOCKED => None,
-            i => Some(self.values[i as usize]),
+            i => Some(self.values[i as usize].clone()),
         }
     }
 
@@ -514,7 +520,7 @@ impl<F: ReduceStep> Chain<F> {
     fn fold(
         &mut self,
         items: In<'_, Dict<i64, F::Member>>,
-        seed: Option<F::Acc>,
+        seed: Option<&F::Acc>,
         from: usize,
     ) -> Result<Option<F::Acc>, Fault> {
         let mut last = if from == 0 { SEED } else { self.last[from - 1] };
@@ -540,7 +546,7 @@ impl<F: ReduceStep> Chain<F> {
 }
 
 impl<F: ReduceStep> Piece for Chain<F> {
-    const DESC: &'static NodeDesc = REDUCE;
+    const DESC: &'static NodeDesc = F::DESC;
     const STOPS: bool = true;
     type Consts = ();
     type In = (Dict<i64, F::Member>, Seed<F::Acc>);
@@ -562,13 +568,13 @@ impl<F: ReduceStep> Piece for Chain<F> {
         out: &mut Out<'_, F::Acc>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let seed = zero.value().and_then(|input| input.value);
+        let seed = zero.value().and_then(|input| input.value.as_ref());
         let seeded = zero.modified() && zero.value().is_some_and(|input| input.walk == cx.walk);
         let Some(dict) = items.delta_source() else {
             if self.seen.take().is_some() {
                 self.clear();
             }
-            publish(out, seed);
+            publish(out, seed.cloned());
             return Ok(());
         };
         let keys = dict.slots();

@@ -563,7 +563,14 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
         "const fn entry_first() -> i64 => deep_list([[], {\"a\": {1, 2}}])\n",
         "const fn entry_last() -> i64 => deep_list([{\"a\": {1, 2}}, []])\n",
     ));
-    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    // Each empty literal is the dictionary of its siblings, and warns (#4062).
+    assert_eq!(
+        checked.summary(),
+        ["4:47", "5:69", "6:45", "7:59"]
+            .map(|at| format!("m.hgl:{at} local:warning/sequence.braces_expected EXPR-9")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2, EXPR-9: the empty brace forms take nested collection types from
@@ -791,4 +798,152 @@ const fn literal<...Us>(tag: tuple<...Us>) -> bool {
 const fn concrete() -> bool => literal((1.0,))
 "#,
     )]);
+}
+
+/// GEN-1a, TYPE-14, TYPE-16a, FN-17: the `?` of a temporal callback's input
+/// marks omission as that of a declaration's own does, and a `delta<V?>` of a
+/// V that is no ordinary value type is a `delta<V>`. A `?` deeper in either
+/// asks an ordinary value type.
+#[test]
+fn a_nullable_callback_input_or_delta_may_be_of_a_temporal_type() {
+    let declared = "struct Quote { bid: f64 }
+fn relay<T>(f: fn(T?) -> i64, x: T) -> i64 => f(x)
+fn watch<T>(x: T, d: delta<T?>) -> i64 { when { return 1 } }
+fn sink(w: rolling_window<f64, 3>? = null) -> i64 { when { return 1 } }
+fn listed<T>(x: T, d: delta<list<T?>>? = null) -> i64 { when { return 1 } }
+fn inner<T>(x: T, d: delta<atomic<T>>? = null) -> i64 { when { return 1 } }
+";
+    let accepted = module(&format!(
+        "{declared}fn caller(w: rolling_window<f64, 3>) -> i64 => relay(sink, w) + watch(w, 1.0)
+fn whole(q: atomic<Quote>) -> i64 => watch(q, Quote(bid: 1.0))"
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+    let refused = module(&format!(
+        "{declared}fn caller(w: rolling_window<f64, 3>) -> i64 => listed(w) + inner(w)"
+    ));
+    let rules: Vec<_> = (refused.judging())
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("type/type.not_ordinary", "GEN-1a, TYPE-14"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+        ],
+        "{}",
+        refused.report
+    );
+}
+
+/// GEN-1a, TYPE-12: a struct with a window in a field is no ordinary value
+/// type, though the type a call binds names no window itself.
+#[test]
+fn a_struct_with_a_window_is_refused_in_ordinary_positions() {
+    let checked = module(
+        "struct Win { w: rolling_window<f64, 3> }
+fn configured<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
+fn wrapped<T>(x: T, y: atomic<T>? = null) -> i64 { when { return 1 } }
+fn passed<T>(x: T, y: T? = null) -> i64 { when { return 1 } }
+fn caller(x: Win) -> i64 => configured(x) + wrapped(x) + passed(x)",
+    );
+    let rules: Vec<_> = (checked.judging())
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-1a, FN-1, FN-17: a value callback in a temporal signature
+/// needs ordinary types for both its input and its result.
+#[test]
+fn nested_value_callbacks_require_ordinary_arguments() {
+    for (template, callback) in [
+        ("const fn(T) -> i64", "fn(v) => 1"),
+        ("const fn(i64) -> list<T>", "fn(v) => []"),
+    ] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: i64 }}
+fn apply<T>(x: T, f: {template}) -> T => x
+fn caller(x: atomic<Quote>) {{ let ignored = apply(x, {callback}) }}"
+        ));
+        assert!(
+            checked
+                .judging()
+                .any(|f| f.code == "type/type.not_ordinary"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-1a, TYPE-12, TYPE-16: only the first pack position is ordinary.
+#[test]
+fn a_pack_member_can_stand_only_inside_a_delta() {
+    let checked = module(
+        "const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> { first: Ts[FIRST]
+    change: delta<Ts[SECOND]> }
+const fn read_change<T>(x: Changes<i64, T>?) -> i64 => 1
+const OK: i64 = read_change<rolling_window<f64, 5>>(null)",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-9, GEN-2: a complete sibling supplies the nested collection type.
+#[test]
+fn an_empty_collection_inside_an_entry_can_take_a_sibling_type() {
+    for (ty, empty, full) in [
+        ("dict<str, set<T>>", r#"["a": []]"#, r#"["b": [1, 2]]"#),
+        ("tuple<i64, set<T>>", "(1, [])", "(2, [1, 2])"),
+        ("list<set<T>>", "[[]]", "[[1, 2]]"),
+    ] {
+        let checked = module(&format!(
+            "const fn deep<T>(values: list<{ty}>) -> i64 => 1
+const A: i64 = deep([{empty}, {full}])
+const B: i64 = deep([{full}, {empty}])"
+        ));
+        // EXPR-9: brackets used for a set or dictionary can warn.
+        assert!(!checked.rejected, "{}", checked.report);
+        assert!(
+            checked
+                .judging()
+                .all(|finding| finding.code == "local:warning/sequence.braces_expected"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9: an inner entry can settle its own empty sibling before the
+/// resulting list supplies the outer element type.
+#[test]
+fn an_internally_typed_sequence_supplies_an_outer_empty_sibling() {
+    let checked = module(
+        "const fn nested() -> list<list<list<i64>>> {
+    let xs = [[], [[], [1]]]
+    return xs
+}",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-9, GEN-2, CTRL-10: neither empty arm supplies an element type.
+/// A complete sibling can supply it in either order, as can one full arm.
+#[test]
+fn nested_empty_arms_take_the_outer_sibling_type() {
+    let checked = module(
+        "const fn deep<T>(xs: list<list<list<T>>>) -> i64 => 1
+const fn first(c: bool) -> i64 => deep([[[], if c { [] } else { [] }], [[1]]])
+const fn last(c: bool) -> i64 => deep([[[1]], [[], if c { [] } else { [] }]])
+const fn inside(c: bool) -> i64 => deep([[], [[], if c { [] } else { [1] }]])",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }

@@ -11,7 +11,7 @@
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::publish(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::checked_whole(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::checked_whole<::hglrt::read_as::result>(view)` |
-//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::checked_whole(view), 0)`: the ordinary `list<V>` the read gives, indexed as any ordinary list's is; the lists' family declines it, and the ordinary element read asks this family's read of the base |
+//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::borrow_window(view), 0)` for a direct input, owning just the selected sample |
 //! | `invalidate(out)` (END-4) | discard its pending arrival and retained samples, then withdraw the window |
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
@@ -27,7 +27,7 @@
 //! composites and native types, of `any` and of unbundled
 //! structs, a tuple, a list or a dictionary in a struct's field that holds a window
 //! of a nullable, a collection or a tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
-//! select on their own window result, a native call borrowing that window in a
+//! need their own window's pending arrival in a guard, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,8 +82,8 @@ struct Window {
 /// did. hgraph replaces the samples of a window it is given whole, all at
 /// the present time: no arrival is in its delta, and a window of a duration
 /// is not all valid after it. What changed, `delta_value(book)`, is
-/// published as the arrival it is. Passing an input on will be that change
-/// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
+/// published as the arrival it is. A direct input of the result type passes
+/// on that change (#5171). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
     refuse_window(
@@ -338,6 +338,29 @@ pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
 }
 
 impl Emitter<'_> {
+    /// TYPE-11, EXPR-7: direct inputs are stable through index evaluation.
+    /// Other operands, including writable outputs, retain ordinary reads.
+    pub(super) fn index_operand(
+        &mut self,
+        scope: &mut Scope,
+        base: &hgl_lower::code::Value,
+    ) -> String {
+        let locals = &scope.body.locals;
+        if reads_endpoints(self.kind())
+            && let Some(local) = base.local()
+            && self.role(local) == Role::Input
+            && self.input_reader(local).is_none()
+            && let Some(ty) = window_type(self, locals, local)
+            && window(self, &ty).is_some()
+            && let Some(view) = self.observation_view(locals, local)
+        {
+            scope.read = true;
+            scope.acted = true;
+            return format!("{}({view})", library("borrow_window"));
+        }
+        self.code_value(scope, base)
+    }
+
     /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer
     /// still binds and sequences each argument in the usual order.
     pub(super) fn borrowed_arguments(
@@ -543,8 +566,8 @@ impl Emitter<'_> {
     }
 }
 
-/// True where the header of `handler` names `out`, the local of the
-/// node's result: it requires it or tests it.
+/// END-6, END-9: true where the header needs the window's current state.
+/// `last_modified(out)` uses the timestamp from before the evaluation.
 fn selects(handler: &When, out: usize) -> bool {
     if handler.header.required().any(|id| id == out) {
         return true;
@@ -554,7 +577,11 @@ fn selects(handler: &When, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    super::nodes::reads_out(&tested, |id| id == out)
+    super::nodes::reads_out(
+        &tested,
+        |id| id == out,
+        |operation| operation != EndpointOperation::LastModified,
+    )
 }
 
 /// True where the delta of `ty`, the V of a window, is by parts and no whole
@@ -839,7 +866,9 @@ impl Family for Windows {
                         }
                         emitter.observation_view(locals, *local)?
                     }
-                    ExprKind::ChildEndpointOf(child) => emitter.read_endpoint_view(scope, child)?,
+                    ExprKind::ChildEndpointOf(child) => {
+                        emitter.asked_endpoint_view(scope, child)?
+                    }
                     _ => return Some(emitter.missing(value.at, "this `removed_value`")),
                 };
                 scope.acted = true;

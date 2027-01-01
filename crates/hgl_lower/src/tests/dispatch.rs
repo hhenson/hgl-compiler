@@ -108,6 +108,27 @@ fn selector(dispatched: &Dispatched, arm: &Arm) -> String {
     arm.inputs[dispatched.selector].ty.to_string()
 }
 
+/// GEN-39a.4, GEN-39d: no implementation is needed to type this call.
+#[test]
+fn an_empty_plan_keeps_the_public_inputs() {
+    with_lowered(
+        r#"
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+fn read(tick: i64, x: atomic<Item>) -> i64 => amount(tick: tick, x: x)
+test quiet { assert eval read(tick: [1], x: [_]) == [] }
+"#,
+        |lowered| {
+            let call = dispatched(lowered, graph(lowered, "read"));
+            assert_eq!(call.inputs[0].to_string(), "atomic<Item>");
+            assert_eq!(call.inputs[1].to_string(), "i64");
+            let plan = call.plan((unit(lowered.program), Some(0))).expect("a plan");
+            assert!(plan.arms.is_empty());
+            assert_eq!(plan.otherwise, None);
+        },
+    );
+}
+
 const RUNS: &str = r#"
 dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
     state count: i64 = 0
@@ -734,6 +755,45 @@ test with_one {
     });
 }
 
+/// ERR-10, FN-3, GEN-39e: a dropped call of a dispatch has an effect where its
+/// block or a candidate that it can choose holds a sink, and none where
+/// neither does (#4168).
+#[test]
+fn a_dropped_dispatch_call_warns_only_without_a_sink() {
+    let source = |block: &str, candidate: &str| {
+        format!(
+            r#"{TYPES}fn receipt(id: str) {{ when {{ debug_print("{{}}", id) }} }}
+dispatch record(what: atomic<Instrument>) -> str {block}
+impl fn record(what: atomic<Share>) -> str {{
+    {candidate}
+    return what.id
+}}
+fn handle(what: atomic<Instrument>) -> str {{
+    record(what)
+    return "ok"
+}}
+test one {{ assert eval handle(what: [Share(id: "a")]) == ["ok"] }}
+"#
+        )
+    };
+    let silent = "{ return what.id }";
+    let sends = "{\n    receipt(what.id)\n    return what.id\n}";
+    for (block, candidate, warns) in [
+        (silent, "", true),
+        (sends, "", false),
+        (silent, "receipt(what.id)", false),
+    ] {
+        let text = source(block, candidate);
+        let program = program(&[("m.hgl", &text)]);
+        let mut diagnostics = Diagnostics::new();
+        crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        let codes: Vec<_> = reports.map(|report| report.code.as_str()).collect();
+        let expected: &[&str] = if warns { &["statement.no_effect"] } else { &[] };
+        assert_eq!(codes, expected, "{text}\n{diagnostics:?}");
+    }
+}
+
 /// GEN-39a.2, ERR-7: with no block a dispatch has no instance to say what
 /// crosses a capture, and each entry of its pack crosses by itself.
 #[test]
@@ -947,4 +1007,76 @@ fn a_number_without_an_arm_is_found() {
         let found = check::graph(&broken, scope).expect_err("a broken plan");
         assert!(found.iter().any(|broken| broken.rule == Rule::Dispatched));
     });
+}
+
+/// GEN-39c,e: one candidate with a distinct binding for each child.
+#[test]
+fn many_generic_dispatch_bindings_keep_first_use_order() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    use hgl_analyser::{DispatchArm, DispatchTarget};
+
+    let mut source =
+        String::from("module m\nabstract struct Item {}\nabstract struct Group : Item {}\n");
+    for i in 0..200 {
+        source.push_str(&format!("struct Child{i} : Group {{}}\n"));
+    }
+    source.push_str(
+        "dispatch tag(x: atomic<Item>) -> i64
+impl fn tag<T>(x: atomic<T>) -> i64 requires T is Group => 1
+fn apply(x: atomic<Item>) -> i64 => tag(x)
+test one { assert eval apply(x: [Child0()]) == [1] }
+",
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let table = &program.dispatch_tables[0];
+    DispatchTarget::take_comparisons();
+    let implementations = table.implementations();
+    assert_eq!(DispatchTarget::take_comparisons(), 0);
+    assert_eq!(implementations.len(), 200);
+    for (target, (_, choice)) in implementations.iter().zip(&table.choices) {
+        assert_eq!(*target, choice);
+    }
+
+    // GEN-39c,e: calibrate the counter on the former prefix search for
+    // distinct targets, then the full membership search up to each hit.
+    DispatchTarget::take_comparisons();
+    for (i, target) in implementations.iter().enumerate() {
+        assert!(!implementations[..i].contains(target));
+    }
+    assert_eq!(DispatchTarget::take_comparisons(), 19_900);
+    for target in &implementations {
+        assert!(implementations.contains(target));
+    }
+    assert_eq!(DispatchTarget::take_comparisons(), 20_100);
+
+    let instances = super::typed(&program, LIMITS);
+    let mut plans = Vec::new();
+    walk_statements(
+        &super::body(&program, "m", "apply").statements,
+        &mut |expr| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &expr.kind
+            {
+                DispatchTarget::take_comparisons();
+                let chosen = instances.chosen(&program, callee, arguments);
+                assert_eq!(DispatchTarget::take_comparisons(), 0);
+                assert_eq!(chosen.len(), 1);
+                assert_eq!(chosen[0].bodies.len(), 200);
+
+                DispatchArm::take_comparisons();
+                plans.extend(hgl_analyser::dispatch_choices(&program, callee, arguments));
+                assert_eq!(DispatchArm::take_comparisons(), 0);
+            }
+        },
+    );
+    assert_eq!(plans.len(), 1);
+    let plan = &plans[0];
+    assert_eq!(plan.arms.len(), 200);
+    assert!(plan.structs.iter().map(|(_, slot)| *slot).eq(0..200));
+    // The former arm numbering searched all earlier arms for each binding.
+    for (i, arm) in plan.arms.iter().enumerate() {
+        assert!(!plan.arms[..i].contains(arm));
+    }
+    assert_eq!(DispatchArm::take_comparisons(), 19_900);
 }

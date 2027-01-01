@@ -147,20 +147,46 @@ fn option_kinds_are_held_within_one_application() {
     assert_eq!(both, ["p.hgl:4:20 operator/impl.option_kind GEN-6"]);
 }
 
-/// UNIT-13, UNIT-8: a module's constant or default has one value for the
-/// program here, so one that differs between applications is reported.
+/// UNIT-13, UNIT-14, GEN-5: the call through via determines a signature
+/// before either application's run is lowered. Input order is immaterial.
 #[test]
-fn a_modules_value_that_differs_between_applications_is_reported() {
+fn a_modules_list_size_belongs_to_each_application() {
     let lib = format!(
-        "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nconst plain: i64 = 3 + 4\nexport const fn h(x: i64 = o(4)) -> i64 => x + base\n"
+        "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nexport const fn first_item(xs: list<i64, base>) -> i64 => xs[0]\n"
     );
-    assert_eq!(
-        found(&lib, &times(1), &times(7)),
-        [
-            "lib.hgl:4:19 local:module/application.value UNIT-14",
-            "lib.hgl:6:28 local:module/application.value UNIT-14",
-        ]
+    let caller = |name: &str, by: i64, size: usize| {
+        let items = vec!["1"; size].join(", ");
+        format!(
+            "application {name}\nuse lib::{{o, first_item}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => first_item([{items}])\neval g()\n"
+        )
+    };
+    let (p, q) = (caller("p", 1, 3), caller("q", 7, 21));
+    let checked = check(&[("q.hgl", &q), ("lib.hgl", &lib), ("p.hgl", &p)]);
+    assert_eq!(checked.summary(), NONE);
+    check_sizes(&checked.program, "first_item", [3, 21]);
+    // TYPE-10: the first application's size must still fail in the second.
+    let wrong = caller("q", 7, 3);
+    let rejected = check(&[("p.hgl", &p), ("lib.hgl", &lib), ("q.hgl", &wrong)]);
+    let reports = rejected.summary();
+    assert!(
+        !reports.is_empty() && reports.iter().all(|line| line.starts_with("q.hgl:")),
+        "{reports:?}"
     );
+}
+
+/// UNIT-8, UNIT-14, TYPE-5: either default alone requires its own view.
+#[test]
+fn defaults_select_for_each_application() {
+    for item in [
+        "export const fn h(x: i64 = o(4)) -> i64 => x",
+        "export struct S { b: i64 = o(5) }",
+    ] {
+        let lib = format!("{LIB}{item}\n");
+        let (p, q) = (application("p", &times(7)), application("q", &times(1)));
+        let checked = check(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]);
+        assert_eq!(checked.summary(), NONE);
+        assert_eq!(checked.program.application_views.len(), 2);
+    }
 }
 
 /// The same operator with a candidate for a module's own type leaves the
@@ -185,4 +211,68 @@ fn a_modules_tests_see_no_applications_candidate() {
         check(&[("lib.hgl", &lib), ("p.hgl", &p)]).summary(),
         ["lib.hgl:4:12 operator/operator.no_candidate GEN-5"]
     );
+}
+
+/// GEN-6g, UNIT-13, TYPE-10: a nullable implementation inherits the
+/// operator's default in the operator's module before falling back to null.
+#[test]
+fn an_inherited_argument_sets_the_list_size() {
+    let lib = "module lib\nconst seed: i64 = 3\nexport operator o(x: i64? = seed) -> i64\nconst base: i64 = o()\nexport const fn head_of(xs: list<i64, base>) -> i64 => xs[0]\n";
+    let candidate = |n| {
+        format!(
+            "use lib::{{o}}\nimpl const fn o(x: i64?) -> i64 => if x == null {{ 1 }} else {{ {n} }}"
+        )
+    };
+    let (p, q) = (
+        application("p", &candidate(7)),
+        application("q", &candidate(9)),
+    );
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE);
+    check_sizes(&checked.program, "head_of", [7, 9]);
+}
+
+/// GEN-4, GEN-6a, GEN-6g, UNIT-13: an operator call names the public
+/// input and supplies an option. The other option is inherited by name
+/// or overridden by the application's candidate.
+#[test]
+fn a_configured_operator_sets_the_list_size() {
+    let lib = "module lib
+const seed: i64 = 3
+export operator o{by: i64 = seed, offset: i64 = 0}(x: i64) -> i64
+const base: i64 = o{offset: 1}(x: 2)
+export const fn head_of(xs: list<i64, base>) -> i64 => xs[0]
+";
+    let candidate = |name, default: &str| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o{{offset: i64, by: i64{default}}}(v: i64) -> i64 => v * by + offset"
+            ),
+        )
+    };
+    let (p, q) = (candidate("p", ""), candidate("q", " = 4"));
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    check_sizes(&checked.program, "head_of", [7, 9]);
+}
+
+/// TYPE-10: inspect the first parameter of each application's signature.
+fn check_sizes(program: &hgl_analyser::Program, name: &str, sizes: [i64; 2]) {
+    use hgl_analyser::{ConstantValue, Detail, Type};
+
+    assert_eq!(program.application_views.len(), sizes.len());
+    for (view, expected) in program.application_views.iter().zip(sizes) {
+        let unit = view.module("lib").unwrap();
+        let Detail::Callable(signature) = &unit.details[unit.scope[name][0]] else {
+            panic!("expected a function");
+        };
+        let Type::List {
+            size: Some(size), ..
+        } = &signature.parameters[0].ty
+        else {
+            panic!("expected a fixed list");
+        };
+        assert!(matches!(size.value, ConstantValue::Int(n) if n == expected));
+    }
 }

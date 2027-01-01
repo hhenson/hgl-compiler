@@ -3,6 +3,7 @@
 // is around it, so a node that copies a connection watches them beside it.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/structs.h>
@@ -40,7 +41,7 @@ struct KeyTicks {
 inline hgraph::Port<void> all_key_ticks(hgraph::Wiring& wiring, const std::vector<hgraph::Port<void>>& parts) {
     hgraph::Port<void> all = parts.front();
     for (std::size_t i = 1; i < parts.size(); ++i) {
-        all = hgraph::Port<void>{wiring, hgraph::wire<EitherTicks>(wiring, all, parts[i]).erased()};
+        all = hgraph::Port<void>{wiring, ::hglrt::shared_node<EitherTicks>(wiring, all, parts[i]).erased()};
     }
     return all;
 }
@@ -52,9 +53,22 @@ struct RowKeyTicks {
 
     static hgraph::Port<hgraph::TS<hgraph::DateTime>> compose(hgraph::Wiring& wiring, hgraph::Port<V> row) {
         const hgraph::Port<void> ticks = KeyTicks<V>::of(wiring, row);
-        return hgraph::wire<EitherTicks>(wiring, ticks, ticks);
+        return ::hglrt::shared_node<EitherTicks>(wiring, ticks, ticks);
     }
 };
+
+/// The key ticks inside the values `V` of `rows`, a dictionary or a growing
+/// list. One map for equal sources in a graph (FN-3). Its child is a graph of
+/// its own, with its own table of calls.
+template <class V>
+hgraph::WiringPortRef row_key_ticks(hgraph::Wiring& wiring, const hgraph::WiringPortRef& rows) {
+    return Calls::lookup<RowKeyTicks<V>>(
+        [&] {
+            return hgraph::compiled::map_(wiring, rows, {},
+                                          ::hglrt::compile_child<RowKeyTicks<V>>(wiring, Calls::Inputs{}));
+        },
+        rows);
+}
 
 template <class K, class V>
 struct KeyTicks<hgraph::TSD<K, V>> {
@@ -63,8 +77,7 @@ struct KeyTicks<hgraph::TSD<K, V>> {
     static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSD<K, V>>& dictionary) {
         std::vector<hgraph::Port<void>> parts{{wiring, key_sets_detail::dictionary_keys(dictionary.erased())}};
         if constexpr (KeyTicks<V>::any) {
-            parts.emplace_back(wiring, hgraph::compiled::map_(wiring, dictionary.erased(), {},
-                                                              hgraph::compile_subgraph<RowKeyTicks<V>>(wiring)));
+            parts.emplace_back(wiring, row_key_ticks<V>(wiring, dictionary.erased()));
         }
         return all_key_ticks(wiring, parts);
     }
@@ -103,8 +116,7 @@ struct KeyTicks<hgraph::TSL<V, N>> {
         requires any
     {
         if constexpr (hglrt::detail::list_schema<hgraph::TSL<V, N>>::growing) {
-            return {wiring, hgraph::compiled::map_(wiring, list.erased(), {},
-                                                   hgraph::compile_subgraph<RowKeyTicks<V>>(wiring))};
+            return {wiring, row_key_ticks<V>(wiring, list.erased())};
         } else {
             // One with no position never changes.
             std::vector<hgraph::Port<void>> parts;

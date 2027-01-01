@@ -22,8 +22,8 @@
 //!   ([`example_sections`]);
 //! * `examples/README.md` links each example once, under a feature-area
 //!   heading ([`index`]);
-//! * the code each table row of the cheat sheet begins with is in its
-//!   sources, and a row says "not yet" where it is only in what the
+//! * the code each table row of the cheat sheet's pages begins with is in
+//!   its sources, and a row says "not yet" where it is only in what the
 //!   release refuses ([`table_code`]).
 //!
 //! Every check gives the problems it found, each as `path:line: what`;
@@ -101,6 +101,22 @@ pub fn checked_documents() -> Vec<Checked> {
 /// The cheat sheet, with the sources its tables take their code from.
 pub fn cheat_sheet() -> Checked {
     Checked::new("docs/cheat-sheet.md", "docs/cheat-sheet")
+}
+
+/// The pages of the cheat sheet: its index, and the page of each topic.
+/// [`checked_documents`] has the index alone, so that the sources, which
+/// all pages share, run once.
+pub fn cheat_sheet_pages() -> Vec<Checked> {
+    pages(&cheat_sheet())
+}
+
+/// The document of `checked` and each `.md` in the directory of its
+/// sources, in name order, each paired with those sources.
+pub fn pages(checked: &Checked) -> Vec<Checked> {
+    let topics = markdown_in(&checked.sources)
+        .into_iter()
+        .map(|page| Checked::new(page, &checked.sources));
+    std::iter::once(checked.clone()).chain(topics).collect()
 }
 
 /// Each release note, `docs/releases/VERSION.md`, with its programs in
@@ -1192,30 +1208,28 @@ fn check_doc_links(
     problems
 }
 
-/// Checks that `architecture_index` links every `.md` stage document in
-/// `stage_dir`, so no split stage file is left unlinked.
-pub fn architecture_stage_links(architecture_index: &Path, stage_dir: &Path) -> Vec<String> {
-    let dir = architecture_index
-        .parent()
-        .expect("architecture index is in a directory");
-    let doc = Document::read(&Checked::new(architecture_index, dir));
+/// Checks that `index` links every `.md` in `parts`, the directory of the
+/// pages it was split into, so that none is left unlinked.
+pub fn part_links(index: &Path, parts: &Path) -> Vec<String> {
+    let dir = index.parent().expect("an index is in a directory");
+    let doc = Document::read(&Checked::new(index, dir));
     let linked: BTreeSet<PathBuf> = doc
         .links
         .iter()
         .filter_map(|link| local_path(&link.destination))
         .filter_map(|path| dir.join(path).canonicalize().ok())
         .collect();
-    markdown_in(stage_dir)
+    markdown_in(parts)
         .into_iter()
-        .filter_map(|stage| {
-            let canonical = stage.canonicalize().unwrap_or_else(|_| stage.clone());
+        .filter_map(|part| {
+            let canonical = part.canonicalize().unwrap_or_else(|_| part.clone());
             (!linked.contains(&canonical)).then(|| {
                 doc.at(
                     1,
                     format!(
                         "{} is not linked from {}",
-                        relative_name(&stage),
-                        relative_name(architecture_index)
+                        relative_name(&part),
+                        relative_name(index)
                     ),
                 )
             })

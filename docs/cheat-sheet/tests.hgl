@@ -1,6 +1,7 @@
 module sheet.tests
 
 use sheet.nodes::{costed}
+use curves.points::{basis_points, flat, points_of}
 
 fn doubled(value: i64) -> i64 => value * 2
 fn positive(value: i64) -> i64 {
@@ -9,6 +10,17 @@ fn positive(value: i64) -> i64 {
 fn pulse(beat: signal) -> i64 {
     when { return 1 }
 }
+# TST-5, UNIT-8: null omits an optional signal.
+fn present_at_start<T>(beat: T?) -> bool {
+    when valid([]) { return valid(beat) }
+}
+# TIME-3: a tick of `price` wakes the handler.
+fn present_with_price<T>(price: i64, beat: T?) -> bool {
+    when valid([]) { return valid(beat) }
+}
+# FN-8, TST-5: the callback supplies the tick type of the forwarded trace.
+fn relay_ticks<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+
 export fn beats() -> i64 {
     yield 1s: 1
     yield 1s: 2
@@ -22,6 +34,28 @@ impl const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 
 # The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
+
+# TST-3, EXPR-3: ordinary statements work out what the test compares.
+test worked_out {
+    var lots: list<i64> = [1, 2]
+    lots[0] += 4
+    var total = 0
+    for size in lots { total += size }
+    let double = if total > 5 { total * 2 } else { 0 }
+    assert double == 14
+    assert eval doubled(value: [total]) == [double]
+    var order = Order(item: "tea", size: 1)
+    order.size = 3
+    order.size += 1
+    assert order == Order(item: "tea", size: 4)
+    var bounds = (1, 2)
+    bounds[1] = total
+    assert bounds == (1, 7)
+}
+struct Order {
+    item: str
+    size: i64
+}
 
 const fn whole_lot(items: i64) -> bool {
     # TST-3: only a test's own statements assert.
@@ -71,6 +105,22 @@ test documented_lots {
     assert lots(7) == whole_lots
 }
 
+operator lot_size<T>(item: T) -> i64
+impl const fn lot_size<T>(item: T) -> i64 => 100
+
+const fn filled(lots: i64, size: i64 = lot_size("tea")) -> i64 => lots * size
+
+const TEA_LOT: i64 = lot_size("tea")
+
+test omitted_argument {
+    # TST-1, UNIT-8: the default of `size` uses this test's candidate.
+    impl const fn lot_size(item: str) -> i64 => 10
+    assert filled(3) == 30
+    assert filled(3, 5) == 15
+    # UNIT-13: a module constant is no part of what the test calls.
+    assert TEA_LOT == 100
+}
+
 test private_type {
     # expect-error(module, "test.export")
     export struct Sample { value: i64 }
@@ -80,30 +130,81 @@ test private_type {
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 
+# TST-7
+const fn keep<T>(x: T) -> T => x
+test repeated_key {
+    # expect-error(type, "trace.key_order")
+    eval doubled([keep(1us): 7, 1us: 9])
+}
+
+# EXPR-13, RUN-6, FN-15, TST-7: the zero offset uses the start updated by length.
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 2s
+}
+
 test scalar_traces {
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
+    # TST-4, TST-7: separate runs can write the first tick either way.
+    assert eval doubled([7]) == eval doubled([0s: 7])
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
+    assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]
+    var t = @2026-01-01T00:00:00Z
+    assert eval{length: delay_start(t), start: t} doubled([0s: 7]) == [@2026-01-01T00:00:01Z: 14]
+    # TST-7, ERR-19: the default start is one microsecond after the epoch.
+    assert raises("trace.before_start") { eval doubled(value: [@1970-01-01T00:00Z: 7]) }
     # TST-4, TST-7: both values are 14, and the expected key is 1us earlier.
     assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
 }
 
+# TST-5, TST-16, CEVAL-2: a cell is any ordinary value, and a kept run is an input.
+test computed_cells_and_a_kept_run {
+    let lots = 7
+    assert eval doubled(value: [lots, _, lots + 2]) == [14, _, 18]
+    let kept = eval doubled(value: [lots])
+    assert eval doubled(value: kept) == [28]
+}
+
 struct Share { id: str }
 struct Basket { legs: dict<str, atomic<Share>> }
+struct Crate<T> { legs: dict<str, T> }
+fn crate_seen(what: Crate<atomic<Share>>) -> bool {
+    when { return true }
+}
 
 fn basket_seen(basket: atomic<Basket>) -> bool => true
 
 # TYPE-9, TST-5: a whole trace cell supplies ordinary dictionary values.
 test basket_trace {
+    assert eval crate_seen(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "A")})]) == [true]
     assert eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})]) == [true]
+}
+
+fn quoted(level: i64) -> atomic<list<i64>> {
+    when { return [level] }
+}
+fn level_count(levels: list<i64>?) -> i64 {
+    when { return if levels == null { 0 } else { len(levels) } }
+}
+
+# TYPE-9, TYPE-14: an atomic list is no list as an input, nor is its trace.
+test atomic_trace {
+    let quotes = eval quoted(level: [7])
+    # expect-error(type, "type.mismatch")
+    let counted = eval level_count(levels: quotes)
 }
 
 test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]
+    # TIME-3: with no input connected, nothing wakes the handler.
+    assert eval present_at_start<signal>(null) == [_]
+    assert eval present_with_price<signal>(price: [_, 1], beat: null) == [_, false]
+    assert eval relay_ticks(pulse, [true, _, true]) == [1, _, 1]
     let seen = eval doubled(value: [7, _, 9])
     # TST-3, TST-16: the trace uses `let`; its publication count is ordinary data.
     var count = ticks(seen)
@@ -128,8 +229,57 @@ test failures {
     assert raises("numeric.division_by_zero") { let bad = 1 // 0 }
 }
 
+# TST-10: the code must be a literal, even if the block yields one.
+test code_literal {
+    # expect-error(type, "test.raises_code")
+    assert raises({ "value.missing_key" }) { assert true }
+}
+
+abstract struct Item { id: i64 }
+struct Stock : Item {}
+fn item_seen(item: Item) -> Item => item
+
+# TST-5, CTRL-10: a block still expects the abstract result's delta.
+test abstract_result {
+    let stock = Stock(id: 1)
+    # expect-error(type, "type.mismatch")
+    assert eval item_seen([stock]) == { [stock] }
+}
+
+# TST-4, CTRL-10: each branch gives a recorded trace.
+test a_trace_chosen_by_an_if {
+    # TST-4, TST-16 compare publication instants across runs.
+    let morning = eval{start: @2026-01-01T00:00:00Z} doubled(value: [7])
+    let tomorrow = eval{start: @2026-01-02T00:00:00Z} doubled(value: [7])
+    assert morning != tomorrow
+    let first = true
+    let seen = eval doubled(value: [7, _])
+    let other = eval doubled(value: [8, _])
+    assert (if first { seen } else { other }) == [14, _]
+    # TST-5, CEVAL-2: replay the selected recording.
+    let picked = if first { seen } else { other }
+    assert eval doubled(value: picked) == [28, _]
+}
+
 test trace_storage {
     let seen = eval doubled(value: [7])
     # expect-error(type, "trace.escape")
     let stored = [seen]
+}
+
+# LIB-7, LIB-16: from the library `curves`, which hgl.toml names.
+test of_a_library { assert basis_points(2) == 200 }
+# LIB-12: `flat` gives a struct of the library `units`, which only the
+# manifest of `curves` names.
+test of_a_librarys_library {
+    assert points_of(flat()) == 300
+    assert flat().percent == 3
+}
+
+# TST-5, TYPE-14, TYPE-16. Null publishes. A whole pair includes the held price.
+fn price(value: i64?) -> i64? => value
+fn pair(x: i64, y: i64) -> tuple<i64, i64> => (x, y)
+test result_cells {
+    assert eval price([null, _, 7]) == [null, _, 7]
+    assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]
 }

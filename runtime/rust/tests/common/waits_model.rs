@@ -261,7 +261,10 @@ impl Pending {
             (After(after, tag) | AtTime(after, tag), _)
             | (AfterClock(after, tag) | AtClock(after, tag), None) => (now + after, tag),
             (AfterClock(after, tag), Some(clock)) => (now.max(clock) + after, tag),
-            (AtClock(after, tag), Some(clock)) => ((now + after).max(clock).max(first), tag),
+            (AtClock(after, tag), Some(clock)) => {
+                let at = now + after;
+                (if at < first { at } else { at.max(clock) }, tag)
+            }
             (Cancel(Some(tag)), _) => {
                 self.tagged.remove(tag);
                 return None;

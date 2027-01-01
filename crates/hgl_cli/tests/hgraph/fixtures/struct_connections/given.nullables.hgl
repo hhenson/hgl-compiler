@@ -1,0 +1,179 @@
+module given.nullables
+
+# TYPE-9, TIME-9a: a connection of `Flat?` has the fields that `Flat` declares,
+# each valid on its own, and a graph keeps the struct it was given for one.
+
+use given.shapes::{Shape, Flat, Round, Square, Tile}
+
+fn name_there(shape: Shape?) -> bool { when modified(shape) { return valid(shape.name) } }
+
+fn asked(round: Round) -> bool => name_there(round as Shape)
+
+fn given(round: Round) -> bool => name_there(round)
+
+fn sides_there(flat: Flat?) -> bool { when modified(flat) { return valid(flat.sides) } }
+
+fn sides_asked(tile: Tile) -> bool => sides_there(tile as Flat)
+
+fn complete(flat: Flat?) -> bool { when modified(flat) { return all_valid(flat) } }
+
+fn complete_tile(tile: Tile) -> bool => complete(tile as Flat)
+
+fn passed(flat: Flat?) -> Flat? { when { return flat } }
+
+fn passed_tile(tile: Tile) -> Flat? => passed(tile as Flat)
+
+test each_field_is_valid_alone {
+    assert eval asked(round: [delta<Round>(name: "a")]) == [true]
+    assert eval given(round: [delta<Round>(name: "a")]) == [true]
+    # A field that `Shape` does not declare wakes no reader of one.
+    assert eval asked(round: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, true]
+    assert eval sides_asked(tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [false, _, true]
+    assert eval complete_tile(tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [false, _, true]
+    assert eval passed_tile(tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [delta<Flat>(name: "a"), _, delta<Flat>(sides: 4)]
+}
+
+# TYPE-3, TYPE-14: a `Round` is a `Shape?` with no cast, as an argument and as a
+# graph's result. Its own field neither holds the reader back nor wakes it.
+fn first_name(shape: Shape?) -> str {
+    when valid(shape.name) { return shape.name }
+}
+
+fn early_name(round: Round) -> str => first_name(round)
+
+fn as_shape(round: Round) -> Shape? => round
+
+fn early_result(round: Round) -> str => first_name(as_shape(round))
+
+test a_child_is_given_before_it_is_whole {
+    let name_first = delta<Round>(name: "a")
+    let radius_only = delta<Round>(radius: 1.0)
+    assert eval early_name(round: [name_first, radius_only]) == ["a", _]
+    assert eval early_name(round: [radius_only, name_first]) == [_, "a"]
+    assert eval early_result(round: [name_first, radius_only]) == ["a", _]
+}
+
+fn told(flat: Flat?) -> str {
+    when {
+        if flat == null { return "none" }
+        if valid(flat.name) { return flat.name }
+    }
+}
+
+fn fixed(const flat: Flat?) -> str => told(flat)
+
+test a_null_and_a_value {
+    let tile = Tile(name: "t", sides: 4, edge: 1.0)
+    # TYPE-9: after the null only what the delta names is valid.
+    assert eval told(flat: [tile, null, delta<Flat>(sides: 5)]) == ["t", "none", _]
+    assert eval passed(flat: [tile, null, delta<Flat>(sides: 5)]) == [delta<Flat>(name: "t", sides: 4), null, delta<Flat>(sides: 5)]
+    assert eval fixed(flat: tile) == ["t"]
+    assert eval fixed(flat: null) == ["none"]
+}
+
+# ERR-12, EXPR-34.9: in a graph a null test proves the connection of the struct.
+fn as_flat(shape: Shape) -> Flat? => shape as Flat
+
+fn named(flat: Flat?) -> str => if flat != null { flat.name } else { "none" }
+
+fn named_tile(tile: Tile) -> str => named(as_flat(tile))
+
+fn named_square(square: Square) -> str => named(as_flat(square))
+
+test a_field_in_a_graph {
+    assert eval named_tile(tile: [delta<Tile>(name: "a"), delta<Tile>(name: "b")]) == ["a", "b"]
+    assert eval named_square(square: [Square(name: "s", side: 1.0)]) == ["none"]
+}
+
+# TIME-9a.2, FN-11: a lifted call takes the whole value of what was given.
+const fn edge_of(flat: Flat?) -> f64 {
+    if flat == null { return -1.0 }
+    if flat is Tile { return flat.edge }
+    return 0.0
+}
+
+fn edge_of_tile(tile: Tile) -> f64 => edge_of(as_flat(tile))
+
+fn edge_of_square(square: Square) -> f64 => edge_of(as_flat(square))
+
+fn chosen(side: bool, tile: Tile, square: Square) -> f64 {
+    let first = as_flat(tile)
+    let second = as_flat(square)
+    return edge_of(if side { first } else { second })
+}
+
+fn edge_declared(flat: Flat?) -> f64 => edge_of(flat)
+
+fn is_tile(flat: Flat?) -> bool => flat is Tile
+
+fn tested(shape: Shape) -> bool => is_tile(shape as Flat)
+
+fn tested_tile(tile: Tile) -> bool => tested(tile)
+
+fn tested_square(square: Square) -> bool => tested(square)
+
+fn same(a: Tile, b: Tile) -> bool => as_flat(a) == as_flat(b)
+
+# TIME-1: a field of `Flat?` that has no value is null in the whole.
+struct Labelled {
+    label: str
+    flat: Flat?
+}
+
+const fn edge_in(row: Labelled) -> f64 => edge_of(row.flat)
+
+fn labelled(label: str, tile: Tile) -> f64 => edge_in(Labelled(label: label, flat: as_flat(tile)))
+
+# END-7: with no other field the whole has no value before the first tick, nor
+# after the last loss.
+struct Alone { flat: Flat? }
+
+const fn edge_alone(row: Alone) -> f64 => edge_of(row.flat)
+
+fn alone(tile: Tile) -> f64 => edge_alone(Alone(flat: as_flat(tile)))
+
+fn alone_null(square: Square) -> f64 => edge_alone(Alone(flat: as_flat(square)))
+
+# TIME-1: so is a position of a list.
+const fn edges(row: list<Flat?>) -> f64 => edge_of(row[0]) + 10.0 * edge_of(row[1])
+
+const fn edges_of_two(row: list<Flat?, 2>) -> f64 => edge_of(row[0]) + 10.0 * edge_of(row[1])
+
+fn listed(a: Tile, b: Tile) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(b)]
+    return edges(row)
+}
+
+fn listed_two(a: Tile, b: Tile) -> f64 {
+    let row: list<Flat?, 2> = [as_flat(a), as_flat(b)]
+    return edges_of_two(row)
+}
+
+test the_whole_value {
+    let tile = Tile(name: "t", sides: 4, edge: 2.0)
+    let square = Square(name: "s", side: 1.0)
+    assert eval edge_of_tile(
+        tile: [delta<Tile>(name: "t", sides: 4), delta<Tile>(edge: 2.0), delta<Tile>(edge: 3.0)]
+    ) == [_, 2.0, 3.0]
+    assert eval edge_of_square(square: [square]) == [-1.0]
+    assert eval chosen(side: [true, false, true], tile: [tile], square: [square]) == [2.0, -1.0, 2.0]
+    assert eval tested_tile(tile: [tile]) == [true]
+    assert eval tested_square(square: [square]) == [false]
+    assert eval same(a: [tile], b: [delta<Tile>(name: "t", sides: 4), delta<Tile>(edge: 2.0)]) == [_, true]
+    assert eval labelled(label: ["a"], tile: [_]) == [-1.0]
+    assert eval labelled(label: ["a"], tile: [tile]) == [2.0]
+    assert eval labelled(
+        label: ["a"], tile: [delta<Tile>(name: "t", sides: 4), delta<Tile>(edge: 2.0)]
+    ) == [_, 2.0]
+    assert eval alone(tile: [_]) == [_]
+    assert eval alone(
+        tile: [_, tile, delta<Tile>(removed: {"name", "sides", "edge"}), tile]
+    ) == [_, 2.0, _, 2.0]
+    assert eval alone_null(square: [square]) == [-1.0]
+    assert eval listed(a: [tile], b: [_, tile]) == [-8.0, 22.0]
+    assert eval listed_two(a: [tile], b: [_, tile]) == [-8.0, 22.0]
+    # What an eval is given has the declared type alone.
+    assert raises("struct.unknown") { eval edge_declared(flat: [tile]) }
+}
+
+# eval-run: compiler, 5 tests: the nullable of a plain abstract struct held as its declared fields beside a null mark #5243

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_analyser::{DeclarationKind, Role};
+use hgl_analyser::{DeclarationKind, Phase, Program, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 
@@ -33,6 +33,7 @@ const WRITTEN: &[&str] = &[
     "FILE",
     "Failures",
     "Fault",
+    "HELD",
     "In",
     "NodeDesc",
     "None",
@@ -45,8 +46,21 @@ const WRITTEN: &[&str] = &[
     "TestResult",
     "Wire",
     "Wiring",
+    "_activity",
+    "_called",
+    "_graph",
+    "_input_woke",
+    "_left",
+    "_right",
+    "_run",
+    "_seen",
+    "_started",
+    "_timer_woke",
     "at",
+    "cases",
+    "cycle_now",
     "failed",
+    "given_results",
     "settings_value",
     "settings_key",
     "stored",
@@ -86,7 +100,18 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let numbered = [TEMPORARY, "default_arg_"].iter().any(|prefix| {
+    let numbered = [
+        TEMPORARY,
+        INPUT,
+        CELL,
+        MEMBER,
+        ANONYMOUS,
+        "default_arg_",
+        "positions_",
+        PASSES,
+    ]
+    .iter()
+    .any(|prefix| {
         name.strip_prefix(*prefix).is_some_and(|suffix| {
             !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
         })
@@ -97,16 +122,54 @@ fn kept(name: &str) -> bool {
 /// What the name of a temporary begins with. Its number follows.
 const TEMPORARY: &str = "temp";
 
+/// What the name of an argument of an `eval` begins with. Its number follows.
+const INPUT: &str = "input";
+
 /// The name of the connection that step `number` of a statement makes.
 pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
 }
 
-/// The name of the connection of the trace that is argument `number` of an `eval`.
-/// No name of HGL stands beside it: such a test has no local.
-pub(crate) fn input(number: usize) -> String {
-    format!("input{number}")
+/// What the name of the parts that the passes of a comprehension give begins with.
+const PASSES: &str = "passes_";
+
+/// The name of those of comprehension `number` of a function.
+pub(crate) fn passes(number: usize) -> String {
+    format!("{PASSES}{number}")
 }
+
+/// What the name of an input of a `map` begins with.
+const MEMBER: &str = "member";
+
+/// The name of input `number` of the `map`s of a function: what the graph around gives,
+/// and in the member what that has of it.
+pub(crate) fn member(number: usize) -> String {
+    format!("{MEMBER}{number}")
+}
+
+/// What the name of the Rust function of an anonymous one begins with.
+const ANONYMOUS: &str = "anonymous";
+
+/// The name of the Rust function of the anonymous function `number` in another.
+pub(crate) fn anonymous(number: usize) -> String {
+    format!("{ANONYMOUS}{number}")
+}
+
+/// The name of the connection of the trace that is argument `number` of an `eval`.
+pub(crate) fn input(number: usize) -> String {
+    format!("{INPUT}{number}")
+}
+
+/// What the name of a value that a test works out for a trace begins with.
+const CELL: &str = "cell";
+
+/// The name of such a value, `number` of the test.
+pub(crate) fn cell(number: usize) -> String {
+    format!("{CELL}{number}")
+}
+
+/// The start of the run at hand, in microseconds from 1970.
+pub(crate) const STARTED: &str = "_started";
 
 /// The name of each local of a body, by its place there. Two locals with one
 /// HGL name are in blocks beside each other (UNIT-12), and share the Rust one.
@@ -138,13 +201,39 @@ pub(crate) fn type_name(name: &str) -> String {
         .collect()
 }
 
+/// GEN-5. Whether the declaration `id` is a candidate with a graph's or a node's body. A
+/// call of its operator that selects it is a call of its own Rust function.
+pub(crate) fn is_candidate(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    let unit = &program.modules[module];
+    matches!(
+        unit.declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) && matches!(unit.phases[declaration], Some(Phase::Node | Phase::Graph))
+        && unit.bodies[declaration].is_some()
+}
+
+/// FN-3, GEN-5. Whether a graph calls the declaration `id` as a Rust function: a function
+/// that is a graph or a node, or such a candidate.
+pub(crate) fn is_called(program: &Program, id: (usize, usize)) -> bool {
+    program.modules[id.0].declarations[id.1].kind == DeclarationKind::Function(Role::Temporal)
+        || is_candidate(program, id)
+}
+
+/// UNIT-7, GEN-5. Whether the function of `id` is public in its crate. A candidate is
+/// selected also where its module does not export it.
+pub(crate) fn is_public(program: &Program, id: (usize, usize)) -> bool {
+    program.modules[id.0].declarations[id.1].exported || is_candidate(program, id)
+}
+
 /// The names that one crate has and another may use.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
+    /// UNIT-11. Resolve core once for every dependency of this program.
+    pub(crate) core: Option<usize>,
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each function, by its module and its place
-    /// there. Empty for any other declaration.
+    /// The function of each function, candidate and constant, by its module and its
+    /// place there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
@@ -153,6 +242,7 @@ pub(crate) struct ProgramNames {
 impl ProgramNames {
     pub(crate) fn of(lowered: &Lowered) -> Self {
         let program = lowered.program;
+        let core = program.core();
         let mut instances = HashMap::new();
         let functions = program
             .modules
@@ -163,12 +253,15 @@ impl ProgramNames {
                 let functions: Vec<_> = module
                     .declarations
                     .iter()
-                    .map(|declared| {
+                    .enumerate()
+                    .map(|(declaration, declared)| {
                         match matches!(
                             declared.kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
-                        ) {
+                                | DeclarationKind::Constant
+                        ) || is_candidate(program, (index, declaration))
+                        {
                             true => names.give(&declared.name),
                             false => String::new(),
                         }
@@ -187,6 +280,7 @@ impl ProgramNames {
             })
             .collect();
         Self {
+            core,
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,

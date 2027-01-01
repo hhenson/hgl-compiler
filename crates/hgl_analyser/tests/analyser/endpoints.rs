@@ -147,7 +147,8 @@ fn an_endpoint_operation_with_a_generic_argument_is_the_same_form() {
 /// the enclosing node by its name, or `out`, and nothing else ... Every
 /// other function takes the payload". TYPE-12: "`endpoint<T>` is the
 /// endpoint of a temporal value of T, for a function that takes the
-/// endpoint and not its payload".
+/// endpoint and not its payload". Core's LIFT-15 keeps the view borrowed:
+/// a held payload cannot supply the endpoint.
 #[test]
 fn an_endpoint_parameter_takes_an_input_by_its_name() {
     let checked = module(concat!(
@@ -551,6 +552,226 @@ fn all_valid_of_a_set_says_what_it_takes() {
     for finding in &checked.findings {
         assert_eq!(finding.message, expected, "{}", checked.report);
     }
+}
+
+/// TIME-9, GEN-7q.2: "For `a: T` with nothing said of `T`, or with
+/// `requires T in {i64, Quote}`, `all_valid(a)` rejects where the body is
+/// declared, whatever a call gives". So does one of a child whose type is
+/// such a `T`. The report is the declaration's alone, with a scalar
+/// instance, a struct instance, both or none (#1227).
+#[test]
+fn all_valid_of_a_bare_type_parameter_rejects_where_declared() {
+    let calls = concat!(
+        "fn scalar(value: i64) -> i64 => held(value)\n",
+        "fn whole(value: Quote) -> Quote => held(value)\n",
+        "fn listed(value: list<i64, 2>) -> list<i64, 2> => held(value)\n",
+    );
+    for (parameter, requires) in [
+        ("T", ""),
+        ("T?", ""),
+        ("T", " requires T in {i64, Quote}"),
+        ("T", " requires T == i64 || T in struct"),
+        ("T", " requires !(T in struct)"),
+        ("T", " requires T in enum"),
+    ] {
+        let node = format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             fn held<T>(value: {parameter}) -> {parameter}{requires} {{\n    \
+                 when all_valid(value) {{ return value }}\n\
+             }}\n"
+        );
+        // Only a bare `T` takes each of the calls.
+        let called = format!("{node}{calls}");
+        let sources = if requires.is_empty() && parameter == "T" {
+            vec![&node, &called]
+        } else {
+            vec![&node]
+        };
+        for source in sources {
+            let checked = module(source);
+            assert_eq!(
+                checked.summary(),
+                ["m.hgl:7:20 phase/endpoint.argument TIME-9"],
+                "{parameter}{requires}: {}",
+                checked.report
+            );
+        }
+    }
+    let child = module(concat!(
+        "fn first<T>(rows: list<T, 2>) -> bool {\n",
+        "    when valid([]) { return all_valid(rows[0]) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        child.summary(),
+        ["m.hgl:3:39 phase/endpoint.argument TIME-9"],
+        "{}",
+        child.report
+    );
+}
+
+/// TIME-9, GEN-7q.4: an input whose type names a type parameter is a type
+/// with children "by the declared type, `list<T, 2>`, or by the
+/// `requires`": a category, an equality, `is`, or a membership whose every
+/// type is one, written with another parameter or not.
+#[test]
+fn all_valid_takes_what_the_declaration_makes_a_type_with_children() {
+    for (generics, parameter, requires) in [
+        ("T", "list<T, 2>", ""),
+        ("T", "T", " requires T in struct"),
+        ("T", "T", " requires T in abstract struct"),
+        ("T", "T", " requires T in struct || T in abstract struct"),
+        ("T", "T", " requires T == Quote"),
+        ("T", "T", " requires T == rolling_window<i64, 3, 2>"),
+        ("T", "T", " requires T is Shape"),
+        ("T", "T", " requires T in {Quote, dict<str, i64>}"),
+        ("T", "T", " requires T in struct || T == Quote"),
+        ("T, U", "T, other: U", " requires T == list<U, 2>"),
+        ("T, U", "T, other: U", " requires T == U && U == Quote"),
+    ] {
+        let checked = module(&format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             abstract struct Shape {{\n    name: str\n}}\n\
+             fn held<{generics}>(value: {parameter}) -> bool{requires} {{\n    \
+                 when valid([]) {{ return all_valid(value) }}\n\
+             }}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            NONE,
+            "{parameter}{requires}: {}",
+            checked.report
+        );
+    }
+}
+
+/// TIME-9, GEN-7 D1, GEN-7d: the whole `requires` decides. An equality says
+/// as much from either side, each arm of a disjunction is judged with what
+/// holds in it, and a listed type the rest rules out does not count.
+#[test]
+fn the_whole_requires_decides_what_all_valid_takes() {
+    let checked = |requires: &str| {
+        module(&format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             abstract struct Shape {{\n    name: str\n}}\n\
+             fn held<T, U>(value: T, other: U) -> bool requires {requires} {{\n    \
+                 when valid([]) {{ return all_valid(value) }}\n\
+             }}\n"
+        ))
+    };
+    for requires in [
+        "U == T && U == Quote",
+        "Quote == T",
+        "list<U, 2> == T",
+        "U == list<T, 2> && U in {list<Quote, 2>, list<i64, 2>} && U != list<i64, 2>",
+        "(U == list<T, 2> && U == list<Quote, 2>) || T in struct",
+        "(T == U && U == Quote) || T == Quote",
+        "(T == U || T == Quote) && U == Quote",
+        "T in {i64, Quote} && T != i64",
+        "T in {i64, Quote} && !(T == i64)",
+        "T in {i64, Quote} && T != U && U == i64",
+        "(T in {i64, Quote} && T != i64) || T in struct",
+        "(T == U && U in {i64, Quote} && T != i64) || T in struct",
+        "!(T == i64 || !(T in struct))",
+        "!(T != Quote)",
+        "!(U != T || Quote != U)",
+    ] {
+        let checked = checked(requires);
+        assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
+    }
+    for requires in [
+        "T == U",
+        "U == T && U == i64",
+        "!(T != i64)",
+        "(U == list<T, 2> && U in {list<Quote, 2>, list<i64, 2>}) || T in struct",
+        "!(T != Quote && U == T)",
+        "(T == U && U == Quote) || U == Quote",
+        "(T == U && U == Quote) || T == i64",
+        "T in {i64, str, Quote} && T != i64",
+        "T in {i64, Quote} && U != i64",
+        "(T == i64 && U is Shape && U != Shape) || T == Quote",
+        "(T in {i64, Quote} && U == i64) || T in struct",
+    ] {
+        let checked = checked(requires);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:39 phase/endpoint.argument TIME-9"],
+            "{requires}: {}",
+            checked.report
+        );
+    }
+}
+
+/// TIME-9, GEN-7 D1, GEN-7b.2: a child of a type parameter is judged in each type the
+/// `requires` leaves for its receiver, with no call. A receiver it leaves
+/// open is judged in the instance.
+#[test]
+fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
+    let checked = |requires: &str, call: &str| {
+        module(&format!(
+            "struct A {{\n    bid: i64\n}}\n\
+             struct B {{\n    bid: i64\n}}\n\
+             struct C {{\n    bid: list<i64, 2>\n}}\n\
+             struct D {{\n    bid: A\n}}\n\
+             struct E<V> {{\n    bid: V\n}}\n\
+             fn held<T, U, V>(q: T, other: U, third: V) -> bool requires {requires} {{\n    \
+                 when valid([]) {{ return all_valid(q.bid) }}\n\
+             }}\n{call}"
+        ))
+    };
+    for requires in [
+        "T in {A, B}",
+        "T == A || T == B",
+        "T in {A, C}",
+        "T in {A, B, C} && T != C",
+        "U == T && U in {A, B}",
+        "T == A || T in abstract struct",
+        "(!(U != A) && U == T) || T in abstract struct",
+        "U == A && (T == U || T in abstract struct)",
+        "T in abstract struct || (T == U && U == A)",
+        "T in {A, C} && T != C || T in abstract struct",
+        "!(T != A)",
+        "T == E<U> && U == i64 || T == C",
+        "(T == E<U> && U in {i64, A} && T != E<A>) || T == C",
+        "(T in {E<i64>, E<A>} && T == E<U> && U != A) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != i64 && U != V) || T == C",
+    ] {
+        let checked = checked(requires, "");
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:18:39 phase/endpoint.argument TIME-9"],
+            "{requires}: {}",
+            checked.report
+        );
+    }
+    for requires in [
+        "T in {C, D}",
+        "T in {A, C} && T != A",
+        "T in struct",
+        "T == C || T in abstract struct",
+        "(!(U != C) && U == T) || T in abstract struct",
+        "U == C && (T == U || T in abstract struct)",
+        "(U == C && U == T) || T in abstract struct",
+        "!(C != T)",
+        "T in {A, C} && T != A || T in abstract struct",
+        "T == E<U> && U == A || T == C",
+        "(T == E<U> && U in {i64, A} && T != E<i64>) || T == C",
+        "T == E<U> && U in {i64, A} && T != E<i64>",
+        "(T in {E<i64>, E<A>} && T == E<U> && U != i64) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != B && U != V) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: neither V can coexist with U = i64.
+        "(T == E<U> && U in {i64, A} && V in {i64, E<i64>} && U != V && T != V) || T == C",
+        "(T == E<U> && T in {E<A>, E<C>}) || T == C",
+    ] {
+        let checked = checked(requires, "");
+        assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
+    }
+    let call = "fn scalar(q: A) -> bool => held(q, 1, 2)\n";
+    let open = checked("T in struct", call);
+    assert_eq!(open.findings.len(), 1, "{}", open.report);
+    assert_eq!(open.findings[0].code, "phase/endpoint.argument");
 }
 
 /// FN-8, FN-19, TIME-9: a borrowed pack reflects the input payloads;

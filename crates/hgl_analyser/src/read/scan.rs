@@ -43,13 +43,21 @@ pub(crate) fn generic_location(
     index: usize,
     application: Location,
 ) -> Location {
-    generic_entries(body, used)
-        .get(index)
-        .map(|&entry| {
-            let origin = body.origin(walk::own(body, entry).at);
-            Location::new(application.file, origin.span)
-        })
-        .unwrap_or(application)
+    entry_location(body, &generic_entries(body, used), index, application)
+}
+
+/// [`generic_location`] of the entry at `index` of `entries`, which
+/// [`generic_entries`] gave: for a reader that asks for several of them.
+pub(crate) fn entry_location(
+    body: &OwnerBody,
+    entries: &[Use],
+    index: usize,
+    application: Location,
+) -> Location {
+    entries.get(index).map_or(application, |&entry| {
+        let origin = body.origin(walk::own(body, entry).at);
+        Location::new(application.file, origin.span)
+    })
 }
 
 /// TYPE-16/18, #1649: the preorder range a written type's nesting is
@@ -251,7 +259,10 @@ impl Reader<'_> {
     /// but a struct there needs its arguments just as in a type annotation.
     fn field_domain_type(&self, node: Use) -> bool {
         let body = self.body();
-        if body.parents.root(node.term) != Some(crate::body::Slot::Requires) {
+        if !matches!(
+            body.parents.root(node.term),
+            Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+        ) {
             return false;
         }
         let Around::Input { parent, input } = self.around(node) else {
@@ -315,7 +326,7 @@ impl Reader<'_> {
             Around::Edge { parent, .. } if walk::own(body, parent).term == used.term => {
                 self.inside_type(parent)
             }
-            Around::Input { parent, input } if super::direct_input(input) => {
+            Around::Input { parent, input } if super::direct_input(body, input) => {
                 match body.term(parent.term) {
                     Term::Apply {
                         head: Head::Primitive(Primitive::Type(_)),
@@ -714,7 +725,10 @@ impl Reader<'_> {
         };
         right.term == set.term
             && self.predicate(relation) == Some(Predicate::Membership)
-            && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
+            && matches!(
+                self.body().parents.root(relation.term),
+                Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+            )
             && self.body().declaration.role == crate::body::OwnerRole::Operator
             && self.constraint_type(*left)
             && self
@@ -889,9 +903,20 @@ impl Reader<'_> {
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
+            // GEN-7o, TST-5: a temporal function's type argument may
+            // supply a signal. Its uses are checked in the instance.
+            let temporal = callees.iter().any(|&(module, index)| {
+                matches!(
+                    self.program.modules[module].declarations[index].kind,
+                    DeclarationKind::Function(BindingRole::Temporal)
+                )
+            });
             let arguments = self.arguments(
                 &list,
-                Position::ARGUMENT,
+                Position {
+                    signal: temporal,
+                    ..Position::ARGUMENT
+                },
                 None,
                 callee,
                 paired,

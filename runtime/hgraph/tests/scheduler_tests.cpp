@@ -340,41 +340,30 @@ TEST_CASE("in simulation the wall-clock option changes nothing (CAP-4)") {
     CHECK(woken == std::vector<Woken>{{start, true, false, std::nullopt}});
 }
 
-/// `fn wall_clock_late() { inject scheduler, clock; start { schedule(
-/// scheduler, 0s) } when { ... } }`, run in real time: its first evaluation
-/// asks for a wake at a wall-clock time already past, and its second stops
-/// the run.
-struct WallClockLate {
-    static constexpr auto name = "test::wall_clock_late";
+/// TIME-8 checks the evaluation time before consulting the wall clock.
+struct WallClockNow {
+    static constexpr auto name = "test::wall_clock_now";
 
     static void start(hgraph::NodeScheduler view) {
         hglrt::schedule_Scheduler_duration_str__bool(made(view, Hook::start), 0s);
     }
 
-    static void eval(hgraph::NodeScheduler view, hgraph::EvaluationClockView clock_view,
-                     hgraph::EngineControlView engine, hgraph::DateTime now, hgraph::NodeView node) {
+    static void eval(hgraph::NodeScheduler view, hgraph::EngineControlView engine,
+                     hgraph::DateTime now, hgraph::NodeView node) {
         const hglrt::Scheduler scheduler{view, Hook::evaluation, {&node}};
-        const hglrt::Clock clock{clock_view};
-        woken.push_back(Woken{now, scheduler.is_scheduled_now(), false, std::nullopt});
-        if (woken.size() == 1) {
-            hglrt::schedule_Scheduler_datetime_str__bool(scheduler, clock.now() - 1ms, std::nullopt, true);
-        } else {
-            engine.request_stop();
-        }
+        hglrt::schedule_Scheduler_datetime_str__bool(scheduler, now, std::nullopt, true);
+        woken.push_back(Woken{now, scheduler.is_scheduled_now(), scheduler.is_scheduled(),
+                             scheduler.next_scheduled_time()});
+        engine.request_stop();
     }
 };
 
-TEST_CASE("in real time a wall-clock wake already due comes in the next cycle (CAP-4)") {
-    // CAP-4: "A wake of the option that is already due where it is asked
-    // for ... is not dropped: it comes in the next cycle, at the later of
-    // that time and the evaluation time plus the engine's smallest step".
-    // The second evaluation stops the run, which its length only bounds.
+TEST_CASE("a wall-clock wake at evaluation time is dropped in real time (TIME-8)") {
     woken.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) { hgraph::wire<WallClockLate>(wiring); },
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) { hgraph::wire<WallClockNow>(wiring); },
                               {.length = 10s}, hglrt::testing::Mode::real_time);
-    REQUIRE(woken.size() == 2);
-    CHECK(woken[1].now);
-    CHECK(woken[1].at > woken[0].at);
+    REQUIRE(woken.size() == 1);
+    CHECK(woken.front() == Woken{woken.front().at, true, false, std::nullopt});
 }
 
 using LogRecord = std::pair<spdlog::level::level_enum, std::string>;

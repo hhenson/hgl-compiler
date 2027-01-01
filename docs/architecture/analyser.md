@@ -21,7 +21,7 @@ It is built in passes:
 | Declared types | Struct parents and fields; structs that hold themselves; enum numbering | TYPE-3, TYPE-4, TYPE-6, TYPE-7 | done |
 | Generic kinds | Whether a plain generic parameter is a type or a value; each generic argument against its parameter's kind | GEN-13, GEN-14 | done |
 | Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates | GEN-13, GEN-6, GEN-3 | done |
-| Documentation | The keys of a documentation comment's `Args:` and `Type Args:` sections, against the declaration's parameters and generic parameters; nothing recorded | SDOC-3, SDOC-6 | in part: `Requires:` and `Properties:` keys are not checked |
+| Documentation | Checks structured keys against parameters, generic parameters, the written requirement and operator property names. Fields use their own comments. | SDOC-3, SDOC-6 | done |
 | Value expressions | Types of expressions in value and temporal function bodies and in constant initializers; typed bodies record expression categories and which calls lift in composition | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-3, FN-4, FN-6, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
@@ -92,11 +92,17 @@ with what removes each.
 tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
 looks an exact span up. It has three tables of exact counts for each file:
 `WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
-predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
-that moves changes its row in the same change.
+predicate) and `SOURCE_READS` (joins from typed HIR by location). A file
+with no row has zero, so a new file is checked with no list edited. A count
+that moves changes its row in the same change. No file of either `src`
+outside the builder reads a lexical table directly, with two kinds of
+exception: `TABLE_READERS` exempts whole files, and the test
+`only_the_builder_reads_the_syntax_tree` allows named tables to the files
+that provide them, such as `lookup.rs`.
 
-For UNIT-11 the driver and analyser tests share a process-local
-`Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
+For UNIT-11 the driver, the analyser's tests and those of the stages after
+it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
+`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -127,6 +133,10 @@ The import graph, ERR-16 registries, type reading, phase checks, members,
 candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
+The [design](../design/checked-once.md) for sharing typed bodies and
+instances too waits for sign-off (#4678). So does the
+[design](../design/compiled-modules.md) for writing an analysed module to a
+file and reading it back (#132).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -339,7 +349,9 @@ where each output is assigned. `values::services` types what a body reads
 call's options, and those of a service given as a function, to their
 rules. `values::member_captures` binds each member that an anonymous
 function reads to a `let` of the body, which the function captures: an
-instance given the function takes it as an input (FN-17).
+instance given the function takes it as an input (FN-17). Until the body is
+typed, `lifting::captured_category` counts such a read as the connection it
+will capture (FN-6).
 
 A channel is an interface that an adaptor calls. `channels` judges its
 shape, the types it carries, a native adaptor and its implementation, and
@@ -517,6 +529,10 @@ carries its view to what it calls, whose instance in that view is a
 separate one (`InstanceKey::scope`). A module's body that no other
 application's run reaches is read again in that view for its reports
 alone (`values/application_views.rs`).
+A parameter default is read again where a call in a testing run's view
+leaves it out (`DefaultInputs::test_candidates`): it is part of the
+function a test calls (TST-1). A module constant and a field default have
+one value in every view.
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -579,6 +595,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -684,7 +701,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -790,7 +807,8 @@ native value function's parameter (TYPE-12, `endpoint.position`). An
 argument given to such a parameter is an endpoint and no value (TIME-9):
 `Typer::expression` reads a place that expects an endpoint as
 `ExprKind::EndpointOf`, the input named, with no read of its payload. It
-is a temporal input of the node by its name, or `out`, in a hook;
+is a temporal input of the node by its name, or `out`, in a hook, or a
+child of either (`ExprKind::ChildEndpointOf`);
 anything else is `endpoint.argument`, and so is any argument in a graph
 or a value function, which have no input of their own to give. A
 generic `T` under the endpoint is inferred from what the input holds.
@@ -927,6 +945,9 @@ Not read yet in a graph: the traversal forms `elements`, `keys`,
 
 ## Constants
 
+See the [plan for one evaluator over typed bodies](constant-evaluation.md)
+for the proposed change to signature checking and constant identity.
+
 A constant, `const name: T = expression` (UNIT-13), is a declaration of
 its module. What is read of it:
 
@@ -965,7 +986,7 @@ is the text a target keys an instance by, one for each constant.
 | --- | --- | --- |
 | A type's identity | `declared::agree`: known to be the same | Not the same; `Unknown` agrees with any (ERR-9) |
 | A field's conflict, a parent's argument | `declared::may_be_one`: not known to differ | No conflict |
-| `requires` | `holds`: `equals` of the option's value and each operand | Not told for a generic parameter the call passes on: told for each instance a call that gives every argument makes (`requirements::instances_hold`). Not told for a constant not worked out: `requires.unmet` |
+| `requires` | `holds`: `equals` of the option's value and each operand | Not told for a generic parameter the call passes on: told for each instance a call that gives every argument makes (`instance_walk::instances_hold`). Not told for a constant not worked out: `requires.unmet` |
 | A call's generic value argument | GEN-8 | `constant.failure`: its evaluation fails. `generic.argument_constant`: what is no constant, and one not worked out |
 | A `switch` label | CTRL-6: `equals` of two labels | No constant: `switch.label_constant`. One not worked out is a label whose repeat is not judged |
 | A delta's key, a tuple's index | TYPE-16: `equals` of two keys; EXPR-7 | No overlap, and the element's type not known |
@@ -1131,9 +1152,9 @@ types of a membership, and the pack keys and spread lengths that
 that no instance is shown to have, `Basis::Supposed`, can show a call closed
 and not open.
 `open_calls.rs` then asks of each decision which step of GEN-5 could prefer
-another candidate. A candidate's parameter may have any
-type (GEN-6b is not enforced), so an operator's own concrete type closes no
-call; it does settle whether brackets are a list, a set or a dictionary.
+another candidate. A candidate's parameter has its operator's
+type or is an `any` (GEN-6b), but an operator's own concrete type closes no
+call yet; it does settle whether brackets are a list, a set or a dictionary.
 
 ### Symbols
 
@@ -1415,7 +1436,7 @@ A function and a struct with no generic parameter are held to a
 `requires` they state too. What cannot be told where a generic body
 passes on a parameter of its own is told once the typed program is
 whole, for each instance a call that gives every argument makes, at any
-depth (`requirements::instances_hold`), and reported at that call: of a
+depth (`instance_walk::instances_hold`), and reported at that call: of a
 struct a type in a generic declaration applies, and a generic argument
 worked out from the body's own generic parameters, rejected
 (`constant.failure`) where its evaluation fails there. A call
@@ -1472,7 +1493,7 @@ check reads (FN-1), what answers each requirement (GEN-16) and the test
 scope (TST-1). A type in the key is its canonical text (`canonical`)
 until types compare structurally (hgl-compiler#1041). Each entry keeps
 what reading its body reported (`Faults`), so the instance walk
-(`requirements::instances_hold`), the operator-default and
+(`instance_walk::instances_hold`), the operator-default and
 forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
@@ -1495,7 +1516,9 @@ that fits. Both targets allow 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it
-resumes for service adaptors.
+resumes for service adaptors. The target of an eval is asked for as any
+other call is: what its run is wired with (`run_wiring`, CEVAL-1) reads
+the types of its signature and makes no instance.
 
 What an instance reads again is what its declaration recorded
 (`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each

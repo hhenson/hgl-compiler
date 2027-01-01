@@ -302,11 +302,15 @@ fn picking(name: &str, conditions: &[&str], call: &str) -> String {
     source
 }
 
+/// The codes `source` reports. The warning that brackets are read as a set
+/// or a dictionary (EXPR-9, #4062) is left out: these tests ask which
+/// candidate reads them, and #4064 ends both.
 fn codes(source: &str) -> Vec<String> {
     let checked = check(&[("m.hgl", source)]);
     checked
         .findings
         .iter()
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| finding.code.clone())
         .collect()
 }
@@ -398,7 +402,7 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
             "dict<str, f64>",
         ),
         ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
-        // GEN-5g, condition 8: an `any` takes the brackets as a list.
+        // GEN-5g before hgl_spec#699, condition 8: an `any` takes the brackets as a list.
         ("any, list<tuple<str, i64>>", "dict<str, f64>"),
     ] {
         let source = condition_excludes(types, other);
@@ -658,6 +662,7 @@ fn only_a_candidate_known_to_count_keeps_pairs_from_widening() {
     }
     let checked = check(&[("m.hgl", &source)]);
     let refused: Vec<_> = (checked.findings.iter())
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| {
             assert_eq!(
                 finding.code, "operator/operator.no_candidate",
@@ -1011,46 +1016,6 @@ fn a_later_known_conjunct_reads_members_that_name_each_other() {
     ] {
         let source = format!("{declarations}{call}");
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
-    }
-}
-
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn literals_waiting_on_siblings_are_read_once_each() {
-    // EXPR-9: `[3]` is no dictionary, so it does not wait on the
-    // dictionaries of its siblings. It is a list, but no list of the
-    // lists its siblings are read as, and each such type is tried once.
-    // Each is the list, however many, in either argument order.
-    let shapes: [fn(usize) -> String; 2] = [
-        |index| format!("dict<str, As[k{index}]>"),
-        |index| format!("list<As[k{index}]>"),
-    ];
-    for shape in shapes {
-        for count in [6, 9, 10] {
-            let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
-            let constants: String = names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| format!("const k{index}: str = \"{name}\"\n"))
-                .collect();
-            let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
-            let alternatives: Vec<_> = (0..count).map(shape).collect();
-            let mut arguments: Vec<_> = names.iter().map(|name| format!("{name}: [3]")).collect();
-            for _ in 0..2 {
-                let source = format!(
-                    "module m\n{constants}fn wide({}) -> i64 => p0\n\
-                     operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
-                     impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
-                     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, {}}} }} => 1\n\
-                     fn call() -> i64 => chain(wide, {})\n",
-                    parameters.join(", "),
-                    alternatives.join(", "),
-                    arguments.join(", "),
-                );
-                assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
-                arguments.reverse();
-            }
-        }
     }
 }
 

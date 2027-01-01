@@ -5,7 +5,7 @@
 use hgl_lexer::literal::{decode_integer, decode_temporal};
 use hgl_source::FileId;
 
-use crate::body::terms::{Binder, Head, Policy, Primitive, TypeConstructor};
+use crate::body::terms::{Binder, Head, NameKey, Policy, Primitive, TypeConstructor};
 use crate::body::walk::{own, reached, references};
 use crate::body::{
     OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
@@ -15,6 +15,34 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::resolve::type_position;
 use crate::type_facts::temporal_type;
 use crate::types::{Argument, Scalar};
+
+/// ERR-2, ERR-13: only an unqualified result constructor selects a side.
+/// EXPR-1 permits grouping around the callee.
+pub(crate) fn result_tag(body: &OwnerBody, used: Use) -> Option<bool> {
+    let Term::Apply {
+        head: Head::Callable(callee),
+        ..
+    } = body.term(own(body, used).term)
+    else {
+        return None;
+    };
+    if crate::body::walk::written_callee(body, used).is_some() {
+        return None;
+    }
+    let callee = crate::body::walk::ungrouped(body, *callee);
+    if callee.at != body.term_site(callee.term) {
+        return None;
+    }
+    let Term::Ref(NameKey::Lexical(path)) = body.term(own(body, callee).term) else {
+        return None;
+    };
+    let [tag] = path.as_slice() else { return None };
+    match tag.text.as_ref() {
+        "ok" => Some(true),
+        "err" => Some(false),
+        _ => None,
+    }
+}
 
 /// ERR-9: true for a child the parser found missing: an empty gap at an
 /// insertion site, where the parser's tree has no node. A missing child

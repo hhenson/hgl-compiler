@@ -1,12 +1,23 @@
 module demo.trace_choices
 
-# eval-run: compiler, 7 tests: Check publication reads before boxing and the C++ storage of optional recordings.
+# eval-run: compiler, 8 tests: Check trace choices in comparisons and publication reads before boxing.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
 const fn matches_first(x: any) -> bool => x == [(@1970-01-01T00:00:00.000001Z, 1)]
 
 test plain {
+    # TST-7, ERR-19: even literal inputs fail at construction.
+    assert raises("trace.before_start") {
+        eval{start: @2026-01-01T00:00:01Z} pass([@2026-01-01T00:00:00Z: 7])
+    }
+    # TST-4, TST-16 compare recorded instants, even with different starts.
+    let a = eval{start: @2026-01-01T00:00:00Z} pass([7])
+    let b = eval{start: @2026-01-02T00:00:00Z} pass([7])
+    let c = eval{start: @2025-12-31T23:59:59Z} pass([1s: 7])
+    assert a != b
+    assert b != a
+    assert a == c
     let seen = eval pass([1])
     assert matches_first(seen)
 }
@@ -53,7 +64,7 @@ test optional_collection_results {
     let saved = if true { seen }
     let alias = saved
     assert same_publications(alias, seen)
-    let change = eval list_change([delta<list<i64>>(updated: [0: 3], size_modified: 1)])
+    let change = eval list_change([delta<list<i64>>(updated: {0: 3}, size_modified: 1)])
     let selected = if true { change }
     assert same_publications(selected, change)
 }
@@ -78,4 +89,18 @@ test nested {
         let pick = false
         if pick { fallback } else { seen }
     })
+}
+
+# TST-4, CTRL-10: compare the recording from the selected arm.
+test comparison {
+    let seen = eval pass([1, _])
+    let other = eval pass([2, _])
+    var first = true
+    assert (if first { seen } else { other }) == [1, _]
+    assert [1, _] == (if first { seen } else { other })
+    let chosen = if first { seen } else { other }
+    first = false
+    assert (if first { other } else { chosen }) != [2, _]
+    assert ({ if first { seen } else { other } }) == [2, _]
+    assert [2, _] == ({ if first { seen } else { other } })
 }

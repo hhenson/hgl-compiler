@@ -24,12 +24,20 @@ pub(super) enum RefRead {
 }
 
 impl<'a> Typer<'a> {
-    /// True when `local` is a temporal input of a temporal function.
+    /// FN-12, FN-20: hooks and node conditions read a temporal input or
+    /// output as its payload. A deferred query must capture that same read.
+    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
+        (self.modes.hook().is_some() || self.modes.query_payload() || self.node_condition())
+            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
+    }
+
+    /// True when `local` is a temporal input of a temporal function. A `let`
+    /// that holds an entry of a pack of them is that input (ERR-14, FN-19).
     pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
         self.env
             .signature
             .parameters
-            .get(local)
+            .get(self.entry_pack(local).unwrap_or(local))
             .is_some_and(|parameter| {
                 !parameter.constant && !matches!(parameter.ty, Type::Function(_))
             })
@@ -41,7 +49,7 @@ impl<'a> Typer<'a> {
         self.env
             .signature
             .parameters
-            .get(local)
+            .get(self.entry_pack(local).unwrap_or(local))
             .is_some_and(|parameter| !parameter.constant && parameter.reference)
     }
 

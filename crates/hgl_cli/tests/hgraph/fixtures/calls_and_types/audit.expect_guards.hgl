@@ -3,7 +3,13 @@ module audit.expect_guards
 # eval-run: compiler, 27 tests: native guard ordering and failure paths
 # FN-20, ERR-5, FN-14, FN-17, EXPR-3, LIFT-11
 
-errors { "order.floor", "order.price", "order.lot" }
+errors { "order.floor", "order.price", "order.lot", "node.no_activation" }
+
+# ERR-16, TST-10 allow a user error with a warning's spelling.
+const fn inactive() -> result<i64, error> =>
+    err(error(message: "inactive", code: "node.no_activation"))
+
+const fn require_active() -> i64 => inactive()
 
 const fn rounded{places: i64 = 2}(value: f64) -> f64
     expect places >= 0 raises "numeric.out_of_range"
@@ -105,6 +111,7 @@ const fn sized_of(n: i64) -> i64 => sized(n)
 const fn ordered_of(n: i64) -> i64 => ordered(n)
 
 test a_value_function_checks_each_call {
+    assert raises("node.no_activation") { let ignored = require_active() }
     assert round_n(1.5, 2) == 1.5
     assert raises("numeric.out_of_range") { round_n(1.5, -1) }
     assert raises("numeric.out_of_range") { round_n(1.5, 16) }

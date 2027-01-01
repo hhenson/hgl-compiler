@@ -109,8 +109,8 @@ const fn by_key<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) {
 }
 
 /// GEN-7c: with no such statement the wrapper rejects where it is declared,
-/// with no call of it (#693). One that may say how long its pack is, in
-/// another form, is left to the reader that takes the pack for one type (#4102).
+/// with no call of it (#693). Equivalent bounds on the wrapper, its
+/// argument or its operator still suffice (#4102).
 #[test]
 fn a_condition_on_the_keys_of_a_pack_passed_on_rejects_where_it_is_not_stated() {
     let source = |wrapper: &str| {
@@ -274,6 +274,134 @@ fn an_each_over_the_types_proves_no_more_than_it_states() {
             "{DESCRIBE}const fn same<T>(a: T, b: T) -> i64 => 1\nconst fn outer<...Us{{2:*}}>(x: tuple<...Us>) -> i64\n    \
              requires each U in types(Us) {{ U in {{i64, str}} }} => same(x[0], x[1])\n"
         ),
+        "type/type.mismatch",
+    );
+}
+
+/// GEN-7b, condition 2, GEN-10: the body's own call of an operator that an
+/// `each` over the types or the keys states by name is known of a guaranteed
+/// member, and each instance selects its candidate (GEN-7e, #723).
+#[test]
+fn an_each_states_the_bodys_own_call_of_a_guaranteed_member() {
+    accepts(&format!(
+        "{DESCRIBE}{}",
+        r#"const fn direct<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+const fn by_key<...Us{2:*}>(x: tuple<...Us>) -> str
+    requires each k in arg_keys(Us) { describe(Us[k]) -> str } => describe(x[1])
+const fn implied<...Us>(x: tuple<...Us>) -> bool
+    requires any V in types(Us) { V == i64 } && each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+const fn both<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool && U == i64 || allowed(U) -> bool } => allowed(x[0])
+fn graph<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+test t {
+    assert direct((1,))
+    assert by_key((1, "x")) == "str"
+    assert implied((1, 2))
+}
+"#
+    ));
+    for wrapper in [
+        "<...Us>(x: tuple<...Us>, y: tuple<...Us>) -> bool requires any U in types(Us) { allowed(U) -> bool } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> bool requires each U in types(Us) { allowed(U) -> bool || U == str } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> bool requires !each U in types(Us) { allowed(U) -> bool } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> str requires each U in types(Us) { allowed(U) -> bool } => describe(x[0])",
+        "<...Us{1:*}, ...Vs{1:*}>(x: tuple<...Us>, y: tuple<...Vs>) -> bool requires each U in types(Vs) { allowed(U) -> bool } => allowed(x[0])",
+    ] {
+        rejects(
+            &format!("{DESCRIBE}const fn outer{wrapper}\n"),
+            "operator/operator.no_candidate",
+        );
+    }
+    // The call that gives a type the operator does not take is held to it.
+    rejects(
+        &format!(
+            "{DESCRIBE}const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> bool\n    \
+             requires each U in types(Us) {{ allowed(U) -> bool }} => allowed(x[0])\n\
+             test t {{ assert outer((\"a\",)) }}\n"
+        ),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7b: an operator on an entry of a type pack is known only where the
+/// `requires` states it of that entry, as it is of a type parameter (#688).
+#[test]
+fn an_operator_on_a_pack_entry_needs_a_stated_candidate() {
+    for wrapper in [
+        "<...As>(args: ...As) -> i64 => args[0] + args[1]",
+        "<...As{2:2}>(args: ...As) -> i64 => (args[0]) + 1",
+        "<...As>(args: ...As) -> bool => 1 == args[-1]",
+        "<...As>(args: ...As) -> i64 => -args[0]",
+        "<...As>(args: ...{As}) -> i64 => args[\"x\"] * 2",
+        "<...As>(args: ...As) -> str => describe(args[0])",
+        "<...As>(args: ...As) -> i64 requires each A in types(As) { A in {i64, bool} } => args[0] + args[1]",
+        "<...As{1:*}>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...{As}) -> i64 requires each k in arg_keys(As) { As[k] in struct } => -args[\"x\"]",
+        "<...As>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
+        "<...As>(args: ...As) -> str requires any A in types(As) { describe(A) -> str } => describe(args[0])",
+        "<...As{1:*}>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
+    ] {
+        rejects(
+            &format!("{DESCRIBE}const fn outer{wrapper}\n"),
+            "operator/operator.no_candidate",
+        );
+    }
+    accepts(&format!(
+        "{DESCRIBE}{}",
+        r#"abstract struct Shape { sides: i64 }
+struct Round : Shape {}
+struct Plain {}
+operator outline<T>(x: T) -> str
+impl const fn outline(x: Shape) -> str => "shape"
+impl const fn outline<T>(x: T) -> str requires T in struct => "struct"
+const fn total<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+const fn named<...As>(args: ...{As}) -> i64
+    requires each A in types(As) { A == i64 } => args["x"] * 2
+const fn text<...As>(args: ...As) -> str
+    requires each A in types(As) { describe(A) -> str } => describe(args[0])
+const fn keyed<...As>(args: ...{As}) -> i64
+    requires each k in arg_keys(As) { add_(As[k], i64) -> i64 } => args["x"] + 1
+const fn under<...As>(args: ...As) -> str
+    requires each A in types(As) { A is Shape } => outline(args[0])
+const fn within<...As>(args: ...{As}) -> str
+    requires each A in types(As) { A in struct } => outline(args["x"])
+const fn sure<...As{1:*}>(args: ...As) -> str
+    requires each A in types(As) { describe(A) -> str } => describe(args[0])
+test t {
+    assert total(1, 2) == 3
+    assert named(x: 4) == 8
+    assert text("a") == "str"
+    assert keyed(x: 1) == 2
+    assert under(Round(sides: 0)) == "shape"
+    assert within(x: Plain()) == "struct"
+    assert sure(1, "a") == "i64"
+}
+"#
+    ));
+}
+
+/// FN-19: an entry is of the type that the instance gives it, so what is made
+/// of it beside an operator's use, a conversion or a call that takes any
+/// type, is left to the instance.
+#[test]
+fn a_pack_entry_is_converted_in_the_instance() {
+    let source = r#"module m
+const fn price_of<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> f64 => args["price"]
+const fn scaled(price: f64, factor: f64) -> f64 => price * factor
+const fn labelled(price: str) -> str => price
+const fn first<...As>(args: ...As) -> i64 => args[0]
+test t {
+    assert price_of(scaled, 2.0, 4.0) == 2.0
+    assert first(1) == 1
+}
+"#;
+    accepts(source);
+    rejects(
+        &format!("{source}const fn wrong() -> f64 => price_of(labelled, \"a\")\n"),
         "type/type.mismatch",
     );
 }
@@ -980,6 +1108,33 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
     }
 }
 
+/// GEN-10a, GEN-17a: a pass over a forwarded named pack witnesses an
+/// entry in either view. The relay is checked without any call to it.
+#[test]
+fn a_named_pack_has_a_key_on_each_type_pass() {
+    let relay = |condition: &str| {
+        format!(
+            "module m\nconst fn need<...Ts>(xs: ...{{Ts}}) -> i64\n    requires {condition} => 1\n\
+             const fn relay<...Us>(xs: ...{{Us}}) -> i64 => need(...xs)\n"
+        )
+    };
+    accepts(&relay(
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == k } }",
+    ));
+    accepts(&relay(
+        "each k in arg_keys(Ts) { any T in types(Ts) { T == T } }",
+    ));
+
+    // The pack can still be empty outside the pass, and no name is fixed.
+    for condition in [
+        "any k in arg_keys(Ts) { k == k }",
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == \"price\" } }",
+        "each T in types(Ts) { any k in arg_keys(Ts) { k != k } }",
+    ] {
+        rejects(&relay(condition), "constraint/requires.unmet");
+    }
+}
+
 /// GEN-7c, GEN-17a, FN-19b: a named pack passed on beside a positional one does
 /// not fix the length of that one, and which names it has is not known.
 #[test]
@@ -991,6 +1146,9 @@ fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
              const fn pass<...As{bounds}, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 => inspect(...args, ...kwargs)\n"
         )
     };
+    // GEN-10a: visiting As at position zero supplies no key for Ks.
+    let separate = "each T in types(As) { any k in arg_keys(Ks) { k == k } }";
+    rejects(&both(separate, "{1}"), "constraint/requires.unmet");
     let apart = "each k in arg_keys(As) { k != 1 } && each j in arg_keys(Ks) { j == j }";
     rejects(&both(apart, ""), "constraint/requires.unmet");
     accepts(&both(apart, "{0:1}"));
@@ -1095,5 +1253,528 @@ const fn first_equal<...Ts{1:*}>(items: tuple<...Ts>) -> Shape
     requires Round == Ts[FIRST]
 => items[0]
 "#,
+    );
+}
+
+/// GEN-7c, GEN-10d: each wrapper admits a third key (#4102).
+#[test]
+fn a_third_key_can_reach_the_callee() {
+    for wrapper in [
+        "const fn outer<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { j != 7 } => inner(x)",
+        "struct Row<...Rs> { r: tuple<...Rs> }\nconst fn outer<...Us>(row: Row<...Us>) -> i64 => inner(row.r)",
+        "operator op<...Us>(x: tuple<...Us>) -> i64\nimpl const fn op<...Us>(x: tuple<...Us>) -> i64 => inner(x)",
+    ] {
+        rejects(
+            &format!(
+                "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) {{ k in {{0, 1}} }} => 1\n{wrapper}\n"
+            ),
+            "constraint/requires.unmet",
+        );
+    }
+}
+
+/// GEN-7c, GEN-10a: distinct entries can have different types even where
+/// only the caller knows their names (#4384).
+#[test]
+fn two_named_entries_need_not_have_the_same_type() {
+    for (given, received) in [("...{Us}", "...{Ts}"), ("...Us", "...Ts")] {
+        let source = format!("module m
+const fn need<...Ts>(xs: {received}) -> i64 requires each T in types(Ts) {{ each S in types(Ts) {{ T == S }} }} => 1
+const fn relay<...Us{{2}}>(xs: {given}) -> i64 => need(...xs)
+");
+        rejects(&source, "constraint/requires.unmet");
+        accepts(&source.replace("{2}", "{1}"));
+    }
+}
+
+/// FN-19b, GEN-10a: the fixed parameter leaves no witness (#4373).
+#[test]
+fn a_fixed_parameter_can_take_the_whole_pack() {
+    let source = "module m
+const fn need<H, ...Ts>(h: H, xs: ...Ts) -> i64 requires any T in types(Ts) { T == T } => 1
+const fn relay<...Us{1}>(xs: ...Us) -> i64 => need(...xs)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("{1}", "{2}"));
+}
+
+/// GEN-7c, GEN-10a–b, FN-19b (#4716). The second entry supplies the
+/// whole tail and a witness in the original pack.
+#[test]
+fn a_fact_about_the_second_entry_survives_a_spread() {
+    accepts(
+        r#"module m
+const fn rest<...Ts>(head: i64, tail: ...Ts) -> i64 requires each T in types(Ts) { T == str } => 1
+const fn some<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } => 1
+const fn keyed<const n: i64, ...Ts>(head: i64, tail: ...Ts) -> i64 requires any k in arg_keys(Ts) { n == k } => n
+
+const fn a<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => rest(...xs)
+const fn b<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => some(...xs)
+const fn d<...Us{2:3}>(xs: ...Us) -> i64 => keyed(...xs)
+
+test spread {
+    assert a(2, "a") == 1
+    assert b(2, "a") == 1
+    assert d(2, "a") == 0
+}
+"#,
+    );
+}
+
+/// FN-19b, GEN-17, GEN-10b (#5177). Only the tail supplies keys,
+/// starting at zero even when the instance fills a fixed input first.
+#[test]
+fn an_exact_width_spread_offers_only_the_remaining_positions() {
+    let source = r#"module m
+const fn key_after<const n: i64, ...Ts>(head: str, xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } => n
+const fn forward_after<...Us{2}>(xs: ...Us) -> i64 => key_after(...xs)
+"#;
+    accepts(&format!(
+        r#"{source}
+test witness {{ assert forward_after("header", 7) == 0 }}
+"#
+    ));
+    rejects(&source.replace("{2}", "{1}"), "constraint/requires.unmet");
+}
+
+/// GEN-17b, GEN-3 (#4716). Only the type under the named key decides
+/// the equality, even if another entry is text.
+#[test]
+fn a_named_constant_selects_the_first_type_in_a_requirement() {
+    let source = r#"module m
+const ZERO: i64 = 0
+const fn first<...Ts>(xs: ...Ts) -> i64 requires Ts[ZERO] == str => 1
+const fn c() -> i64 => first("a")
+"#;
+    accepts(source);
+    rejects(
+        &source.replace("first(\"a\")", "first(2, \"a\")"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, GEN-17: the written entries are known before reflection (#4213).
+#[test]
+fn written_entries_beside_a_reflected_pack_are_checked() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(As) { T == i64 } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("\"a\"", "2"));
+}
+
+/// GEN-7c, GEN-17: only the suffix after the str input waits for
+/// reflection. Even the empty suffix leaves a real entry (#4213).
+#[test]
+fn reflected_trials_keep_the_fixed_callback_inputs() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(Ps) { T == i64 } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, "a", 2)
+"#;
+    // FN-19b: forwarding the arguments leaves the same fixed prefix.
+    let forwarded = source.replace(r#""a", 2"#, "...xs");
+    let each = "each T in types(Ps) { T == i64 }";
+    for call in [source, &forwarded] {
+        rejects(call, "constraint/requires.unmet");
+        accepts(&call.replace(each, "any T in types(Ps) { T == str }"));
+    }
+    // GEN-17a: g names the suffix. Only f's fixed str has a known
+    // position when f is reflected by need.
+    let second = forwarded.replace("Us>(f:", "Us>(g: const fn(...{Ps}) -> R, f:");
+    accepts(&second.replace(each, "0 in arg_keys(Ps)"));
+    // GEN-17a/c: naming the fixed input excludes its positional key,
+    // even though g still supplies the suffix keys.
+    let tagged = second.replace("fn(str,", "fn(tag: str,");
+    accepts(&tagged.replace(each, r#""tag" in arg_keys(Ps)"#));
+    accepts(&tagged.replace(each, "!(0 in arg_keys(Ps))"));
+    rejects(
+        &tagged.replace(each, "0 in arg_keys(Ps)"),
+        "constraint/requires.unmet",
+    );
+    for asked in ["1 in arg_keys(Ps)", "!(1 in arg_keys(Ps))"] {
+        rejects(&second.replace(each, asked), "constraint/requires.unmet");
+    }
+    // GEN-17a/c: the prefix supplies position 0 and shifts the suffix's
+    // position 0 to 1, whether the caller states presence or absence.
+    for (stated, asked, holds) in [
+        ("!(0 in arg_keys(Ps))", "0 in arg_keys(Ps)", true),
+        ("!(0 in arg_keys(Ps))", "!(0 in arg_keys(Ps))", false),
+        ("0 in arg_keys(Ps)", "1 in arg_keys(Ps)", true),
+        ("0 in arg_keys(Ps)", "!(1 in arg_keys(Ps))", false),
+        ("!(0 in arg_keys(Ps))", "1 in arg_keys(Ps)", false),
+        ("!(0 in arg_keys(Ps))", "!(1 in arg_keys(Ps))", true),
+    ] {
+        let call = forwarded
+            .replace(each, asked)
+            .replace("=> need", &format!("requires {stated} => need"));
+        if holds {
+            accepts(&call);
+        } else {
+            rejects(&call, "constraint/requires.unmet");
+        }
+    }
+    accepts(&source.replace("T == i64", "T in {str, i64}"));
+    // GEN-10a: an unresolved alternative needs a suffix trial. Neither
+    // the empty nor a nonempty suffix can remove the fixed str.
+    rejects(
+        &source.replace(
+            "T == i64 }",
+            "T == i64 } || any T in types(Ps) { T == str && T == i64 }",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace(
+        "T == i64 }",
+        "T in {str, i64} } && any T in types(Ps) { T == i64 }",
+    ));
+}
+
+/// GEN-7c, GEN-17a, FN-8b: a written argument before a named spread
+/// gets its key from the callback. In relay(b: 2), 1 binds to a.
+#[test]
+fn a_written_argument_is_not_a_reflected_position() {
+    rejects(
+        "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires 0 in arg_keys(As) => f(...args)
+const fn plus(a: i64, b: i64) -> i64 => a + b
+const fn relay<...Us>(xs: ...{Us}) -> i64 => need(plus, 1, ...xs)
+",
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, GEN-10a, GEN-17: the leading str is fixed. A one-entry
+/// suffix can supply i64 or bool, but cannot witness both (#4213).
+#[test]
+fn reflected_witnesses_fit_the_forwarded_suffix() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires (any T in types(Ps) { T == i64 }) && (any U in types(Ps) { U == bool }) => f(...args)
+const fn relay<R, ...Ps{1}, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, "a", 2)
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("U == bool", "U == str"));
+    accepts(&source.replace("U == bool", "U == i64"));
+    let wider = source
+        .replace("Ps{1}", "Ps{2}")
+        .replace("need(f, \"a\", 2)", "need(f, \"a\", 2, true)");
+    accepts(&wider);
+    // The callback can state the bound on the view instead of the declaration.
+    let on_view = source
+        .replace("Ps{1}", "Ps")
+        .replace("str, ...{Ps}", "str, ...{Ps}{1}");
+    rejects(&on_view, "constraint/requires.unmet");
+}
+
+/// GEN-7c, GEN-17: reflecting the same one-entry suffix twice does
+/// not give it room for two incompatible witnesses (#4213). FN-18:
+/// put g before f so only the last argument belongs to f.
+#[test]
+fn two_reflections_of_one_suffix_share_its_witnesses() {
+    let source = "module m
+const fn need<...Ps, ...Qs, ...As>(g: const fn(...{Qs}) -> i64, f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
+    requires (any T in types(Ps) { T == i64 }) && (any U in types(Qs) { U == bool }) => f(...args)
+const fn relay<...Us{1}>(f: const fn(...{Us}) -> i64) -> i64 => need(f, f, 1)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("U == bool", "U == i64"));
+}
+
+/// GEN-10a, GEN-17: a positive minimum rules out the empty selection.
+/// A repeated type can occupy both entries of a two-entry pack (#4213).
+#[test]
+fn reflected_minimum_counts_entries_including_repetitions() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(Ps) { T == i64 && T == bool } => f(...args)
+const fn relay<R, ...Ps{2}, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace(" && T == bool", ""));
+    accepts(
+        &source
+            .replace("Ps{2}", "Ps{0}")
+            .replace("need(f, 1, 2)", "need(f)"),
+    );
+}
+
+/// GEN-3c.3, GEN-10b.5: a list cannot match the first integer (#4330).
+#[test]
+fn a_list_alternative_cannot_change_the_rank_of_an_integer() {
+    for set in ["list<K>, i64", "i64, list<K>"] {
+        accepts(&format!("module m
+const fn need<K, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T in {{{set}}} }} && any S in types(Ts) {{ S == list<K> }} => 1
+const fn relay<...Us>(xs: ...Us) -> i64 => need(7, [1], ...xs)
+const fn direct() -> i64 => need(7, [1])
+"));
+    }
+}
+
+/// GEN-7c, GEN-18b: a stated alternative suffices without the law (#2413).
+#[test]
+fn a_stated_each_can_settle_a_disjunction_with_a_law() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => need(f, ...args)
+const fn used() -> i64 => relay(add_<i64>, 2, 3)
+";
+    accepts(source);
+    rejects(
+        &source.replace("requires each k in arg_keys(As) { As[k] == Ps[k] } ", ""),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, GEN-17: reflection cannot supply a proof about R (#4213).
+#[test]
+fn the_callback_result_must_meet_an_independent_requirement() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires R == i64 => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("=> need", "requires R == i64 => need"));
+    accepts(&source.replace("=> need", "requires R in {i64} => need"));
+    rejects(
+        &source.replace("=> need", "requires R in {i64, str} => need"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-3, GEN-7c: one witness settles the disjunction even when the
+/// other view must wait for the instance (#4213).
+#[test]
+fn a_written_witness_can_refute_a_negated_condition_before_reflection() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires !(any T in types(As) { T != i64 } || any P in types(Ps) { P != i64 }) => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    rejects(source, "constraint/requires.unmet");
+    rejects(
+        &source.replace(
+            "any T in types(As) { T != i64 } || any P in types(Ps) { P != i64 }",
+            "any P in types(Ps) { P != i64 } || any T in types(As) { T != i64 }",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("\"a\"", "2"));
+}
+
+/// GEN-7c, GEN-10a, GEN-17a: a named pair can differ in type and
+/// have neither entry named override (#4384).
+#[test]
+fn a_key_alternative_keeps_named_types_distinct() {
+    let source = r#"module m
+const fn need<...Ts>(xs: ...{Ts}) -> i64
+    requires each T in types(Ts) { each S in types(Ts) { T == S } }
+        || any k in arg_keys(Ts) { k == "override" } => 1
+const fn relay<...Us{2}>(xs: ...{Us}) -> i64 => need(...xs)
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("{2}", "{1}"));
+    // Named keys are strings even when the types are read in order.
+    accepts(&source.replace(
+        "any k in arg_keys(Ts) { k == \"override\" }",
+        "each k in arg_keys(Ts) { k != 0 }",
+    ));
+}
+
+/// GEN-7c, GEN-17: R = str refutes the whole condition before any
+/// reflected input is known. R = i64 alone leaves it open (#4213).
+#[test]
+fn admitted_results_are_tried_before_deferring_a_mixed_condition() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires !(R != i64 || any P in types(Ps) { P != i64 }) => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
+    requires R in {i64, str} => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    rejects(
+        &source.replace("{i64, str}", "{str, i64}"),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("{i64, str}", "{i64}"));
+    // GEN-7c: an unrestricted R also admits str. Only the reflected
+    // quantifier may wait, on either side of the negated disjunction.
+    let open = source.replace("\n    requires R in {i64, str}", "");
+    rejects(&open, "constraint/requires.unmet");
+    rejects(
+        &open.replace(
+            "R != i64 || any P in types(Ps) { P != i64 }",
+            "any P in types(Ps) { P != i64 } || R != i64",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("R in {i64, str}", "R == i64"));
+}
+
+/// GEN-3, GEN-7c, GEN-10a: when R is str, no reflected input pack
+/// can meet these conditions. Each admits a callback returning i64 (#4213).
+#[test]
+fn reflected_answers_and_witnesses_must_be_consistent_for_each_result() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires CONDITION => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
+    requires R in {i64, str} => need(f, 1, 2)
+";
+    for condition in [
+        "(R == i64 || any P in types(Ps) { P != i64 }) && (R == i64 || !(any P in types(Ps) { P != i64 }))",
+        "(R == i64 || any P in types(Ps) { P != i64 }) && (R == i64 || !(any T in types(Ps) { T != i64 }))",
+        "any P in types(Ps) { R == i64 && P == i64 }",
+        "any P in types(Ps) { P == i64 && R == i64 }",
+        "!(each P in types(Ps) { R != i64 || P != i64 })",
+        "R == i64 || any P in types(Ps) { P == i64 && !(P == i64) }",
+        "R == i64 || any P in types(Ps) { P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P == i64 && P == str && P == P }",
+        "R == i64 || any P in types(Ps) { !(P != P) && P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P in {P, str} && P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P == i64 && P != i64 }",
+        "R == i64 || ((each P in types(Ps) { P != i64 }) && (any T in types(Ps) { T == i64 }))",
+        "R == i64 || ((any T in types(Ps) { str == T }) && (each P in types(Ps) { P in {i64, bool} }))",
+    ] {
+        let call = source.replace("CONDITION", condition);
+        rejects(&call, "constraint/requires.unmet");
+        accepts(&call.replace("{i64, str}", "{i64}"));
+    }
+    // Either answer works for the tautology. Separate witnesses can differ.
+    for condition in [
+        "any P in types(Ps) { P != i64 } || !(any P in types(Ps) { P != i64 })",
+        "any P in types(Ps) { P == i64 } && any P in types(Ps) { !(P == i64) }",
+        "any P in types(Ps) { R == i64 || P == i64 }",
+        "any P in types(Ps) { P == i64 } && any P in types(Ps) { P == str }",
+        "any P in types(Ps) { P == P && P != i64 }",
+        "each P in types(Ps) { P != i64 } && any T in types(Ps) { T == str }",
+        "each P in types(Ps) { P != i64 } && each T in types(Ps) { T == i64 }",
+    ] {
+        accepts(&source.replace("CONDITION", condition));
+    }
+}
+
+/// GEN-7c, GEN-10a: one callback pack can give a different answer
+/// for each outer type. Only the first pass needs an i64 witness (#4213).
+#[test]
+fn reflected_predicates_read_the_current_outer_entry() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(As) { (T != i64 || Q) && (T == i64 || !Q) } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    accepts(&source.replace("Q", "(any P in types(Ps) { T == i64 && P == i64 })"));
+    accepts(&source.replace("Q", "(any P in types(Ps) { P == T })"));
+    rejects(
+        &source.replace("Q", "(any P in types(Ps) { P == i64 })"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, GEN-10d, GEN-17a: the sequence in a written tuple has the
+/// same length as the types view. Its keys are still names (#4384).
+#[test]
+fn a_named_pack_expands_at_its_trial_length() {
+    let source = "module m
+const fn need<...Ts>(xs: ...{Ts}) -> i64
+    requires each T in types(Ts) { tuple<...Ts> != tuple<i64, i64> } => 1
+const fn relay<...Us{1}>(xs: ...{Us}) -> i64 => need(...xs)
+";
+    accepts(source);
+    rejects(&source.replace("{1}", "{2}"), "constraint/requires.unmet");
+    accepts(&source.replace(
+        "each T in types(Ts) { tuple<...Ts> != tuple<i64, i64> }",
+        "tuple<...Ts> != tuple<i64, i64> && each k in arg_keys(Ts) { k != 0 }",
+    ));
+}
+
+/// GEN-7c, GEN-10a, GEN-17a: the second expanded type also witnesses
+/// a key. A sibling quantifier sees the same nonempty pack.
+#[test]
+fn forwarded_keys_and_types_share_the_trial_length() {
+    let source = r#"module m
+const fn need<...Ts>(cells: ...{Ts}) -> str
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => "ok"
+const fn relay<...Us>(cells: ...{Us}) -> str => need(...cells)
+test rows {
+    assert relay() == "ok"
+    assert relay(price: 1, currency: "GBP") == "ok"
+}
+"#;
+    accepts(source);
+    accepts(&source.replace(
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == k } }",
+        "!any T in types(Ts) { T == T } || any k in arg_keys(Ts) { k == k }",
+    ));
+}
+
+/// GEN-7c, FN-19a/b: state the requirement over the source pack. The
+/// comprehension preserves every key, including through let bindings.
+#[test]
+fn computed_entries_are_judged_at_the_call_in_the_body() {
+    for body in [
+        "=> need(...{for k in arg_keys(Us): xs[k]})",
+        "{\n    let copy = {for k in arg_keys(Us): xs[k]}\n    let given = copy\n    return need(...given)\n}",
+    ] {
+        // GEN-17b: the type member names the constant used by xs[0].
+        for (pack, width, index, stated) in [
+            ("...Us", "", "k", "each U in types(Us) { U == i64 }"),
+            ("...{Us}", "", "k", "each U in types(Us) { U == i64 }"),
+            ("...Us", "{1}", "0", "Us[ZERO] == i64"),
+            ("...Us", "{2}", "0", "Us[ZERO] == i64"),
+        ] {
+            let body = body.replace("xs[k]", &format!("xs[{index}]"));
+            let source = format!(
+                "module m\nconst ZERO: i64 = 0\nconst fn need<...Ts>(args: {}) -> bool requires each T in types(Ts) {{ T == i64 }} => true\n\
+                 const fn relay<...Us{width}>(xs: {pack}) -> bool requires {stated} {body}\n",
+                pack.replace("Us", "Ts")
+            );
+            accepts(&source);
+            rejects(
+                &source.replace(&format!(" requires {stated}"), ""),
+                "constraint/requires.unmet",
+            );
+        }
+    }
+}
+
+/// GEN-7c, FN-19b: a fixed input receives the pass result, which can
+/// differ from the input type. The loop may also drop the first key.
+#[test]
+fn a_computed_entry_can_give_a_fixed_parameter_its_type() {
+    let source = "module m
+const fn need<T>(value: T) -> bool requires T == str => true
+const fn relay<...Us{1}>(xs: ...Us) -> bool => need(...{for k in arg_keys(Us): 1})
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("T == str", "T == i64"));
+    accepts(
+        &source
+            .replace("Us{1}", "Us{2}")
+            .replace(": 1}", ": if k == 1 { \"ok\" }}"),
+    );
+}
+
+/// GEN-7c, GEN-17, FN-19b: the same key relates the computed arguments
+/// to the inputs of the callback. The caller can state that relation.
+#[test]
+fn a_dependent_comprehension_keeps_its_key_relation() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each j in arg_keys(As) { As[j] == Ps[j] } => need(f, ...{for k in arg_keys(As): args[k]})
+";
+    accepts(source);
+    rejects(
+        &source.replace("requires each j in arg_keys(As) { As[j] == Ps[j] } ", ""),
+        "constraint/requires.unmet",
     );
 }

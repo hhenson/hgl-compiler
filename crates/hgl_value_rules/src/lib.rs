@@ -18,18 +18,17 @@
 //!
 //! Of the arithmetic, here is only what Rust's own operators do not give. For
 //! two `f64`, `+`, `-`, `*`, `/` and negation are Rust's: each is IEEE's, as
-//! NUM-2 and the default `.ieee` of NUM-3 want. An `i64` beside an `f64` is
-//! first made the nearest `f64`, a tie to the even one (NUM-1), which is
-//! `as f64`.
+//! NUM-2 and the default `.ieee` of NUM-3 want. For mixed arithmetic see [`mixed`].
 //!
-//! Every function of it is `#[inline]`: without it, Rust does not normally
+//! Hot arithmetic paths use `#[inline]`: without it, Rust does not normally
 //! inline a function into another crate, and an engine calls these in every
-//! cycle. Those that make a text are not: each does far more than a call.
+//! cycle. Large mixed operands take a separate cold path.
 
 pub mod bytes;
 pub mod compare;
 pub mod convert;
 pub mod format;
+pub mod mixed;
 pub mod output;
 pub mod pattern;
 pub mod structs;
@@ -229,6 +228,55 @@ pub fn modulo_f64(left: f64, right: f64) -> f64 {
         remainder + right
     } else {
         remainder
+    }
+}
+
+/// A finite `f64` exactly: `mantissa` times two to the `exponent`.
+struct Exact {
+    negative: bool,
+    mantissa: u64,
+    exponent: i32,
+}
+
+impl Exact {
+    /// `None` for an infinity or a NaN.
+    fn of(value: f64) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        let bits = value.to_bits();
+        let fraction = bits & ((1 << 52) - 1);
+        // One that keeps the exponent 0 is zero or a subnormal: it has the
+        // exponent of 1 and no leading 1.
+        let kept = (bits >> 52 & 0x7ff) as i32;
+        Some(Self {
+            negative: value.is_sign_negative(),
+            mantissa: fraction | u64::from(kept != 0) << 52,
+            exponent: kept.max(1) - 1075,
+        })
+    }
+}
+
+/// The bits that `value` takes: none for zero.
+fn width(value: u128) -> u32 {
+    u128::BITS - value.leading_zeros()
+}
+
+/// `numerator / denominator`, which is not zero, to the nearest whole number, a
+/// tie to the even one. The denominator has 127 bits at most.
+fn rounded_quotient(numerator: u128, denominator: u128) -> u128 {
+    let (whole, left) = (numerator / denominator, numerator % denominator);
+    let up = 2 * left > denominator || (2 * left == denominator && whole % 2 == 1);
+    whole + u128::from(up)
+}
+
+/// `value / 2^shift`, rounded in the same way.
+fn rounded_shift(value: u128, shift: u32) -> u128 {
+    match shift {
+        0 => value,
+        // Here `value` has 117 bits at most, so this is less than a half.
+        127.. => 0,
+        _ => rounded_quotient(value, 1 << shift),
     }
 }
 

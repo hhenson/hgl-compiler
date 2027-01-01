@@ -407,6 +407,8 @@ pub struct Descriptor {
     pub generic_list: Option<OriginId>,
     /// Its configuration parameters (FN-18).
     pub configuration: Vec<Binder>,
+    /// GEN-45 order statements, by their written `ordered` token.
+    pub order_statements: Vec<TokenSite>,
     /// The entries of its configuration list that the grammar has no
     /// parameter for, in written order (FN-18, ERR-9).
     pub recovered_configuration: Vec<RecoveredEntry>,
@@ -556,6 +558,8 @@ pub enum Slot {
     /// Interface `n` of an adaptor's `serves` (SVC-10), lowered as an
     /// instantiation is: a name and the generic arguments after it.
     Served(u32),
+    /// The condition in a GEN-45 order statement.
+    OrderCondition,
     /// The `requires` clause.
     Requires,
     /// The condition of `expect` line `n` (FN-20).
@@ -601,6 +605,7 @@ impl Slot {
             Slot::ParamDefault(n) => format!("param_default[{n}]"),
             Slot::Result => "result".to_string(),
             Slot::Served(n) => format!("served[{n}]"),
+            Slot::OrderCondition => "order_condition".to_string(),
             Slot::Requires => "requires".to_string(),
             Slot::Expect(n) => format!("expect[{n}]"),
             Slot::ExpectCode(n) => format!("expect_code[{n}]"),

@@ -17,8 +17,8 @@ const PROGRAM: &str = concat!(
     "# expect-error(type, \"type.mismatch\")\n",
     "const fn wrong() -> i64 => \"text\"\n",
     "test holds {\n",
-    "    let answer = yes()\n",
-    "    assert answer\n",
+    "    let answer: any = yes()\n",
+    "    assert yes()\n",
     "}\n",
 );
 
@@ -85,7 +85,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:9: the hgl-rust target does not write a `let` statement in a test yet\n\
+             {source}:6:9: the hgl-rust target does not write the local type `any` yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -148,7 +148,7 @@ fn a_program_is_not_emitted() {
     let said = text(&output.stderr);
     let report = "error[build/target.unsupported]: the hgl-rust target does not write";
     assert_eq!(said.matches(report).count(), 1, "{said}");
-    assert!(said.contains("a `let` statement in a test yet"), "{said}");
+    assert!(said.contains("the local type `any` yet"), "{said}");
     assert!(!out.exists());
 }
 
@@ -329,4 +329,28 @@ fn no_help_names_the_target() {
             assert!(!said.contains("hgl-rust"), "{command}: {said}");
         }
     }
+}
+
+/// UNIT-11, DBG-2, DBG-3: a dependency on unsupported core code blocks the whole emit.
+/// Core's `debug_print` cannot call the program's own `convert` yet.
+#[test]
+fn a_core_dependency_cannot_silently_drop_an_export() {
+    let demo = Demo::new("core_blocked");
+    let source = write(
+        &demo.directory,
+        "watch.hgl",
+        r#"module demo.watch
+export fn keep(x: i64) -> i64 => x
+export struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str => "lot"
+export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
+"#,
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    let said = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(said.contains("debug_print"), "{said}");
+    assert!(!out.exists());
 }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 
 namespace hglrt::detail {
 namespace {
@@ -30,7 +31,8 @@ void follow_keys(const hgraph::TSOutputView& child, const hgraph::TSInputView& p
 
 /// EXPR-17, TIME-9: bring the growing list `target` in step with the fixed
 /// list `parts`, whose positions it has. It has them from the first cycle in
-/// which one is valid, and is not valid before.
+/// which one is valid or, with no value, holds a key (SET-1). It is valid only
+/// while one is.
 void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts) {
     remember_first_value(target);
     const auto size = parts.data_view().indexed_child_count();
@@ -38,7 +40,8 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
     if (held != size) {
         bool some = false;
         for (std::size_t at = 0; at < size && !some; ++at) {
-            some = parts.indexed_child_at(at).valid();
+            const auto part = parts.indexed_child_at(at);
+            some = part.valid() || keyed_detail::has_keys(part);
         }
         if (!some) {
             return;
@@ -47,7 +50,7 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
     }
     for (std::size_t at = 0; at < size; ++at) {
         const auto part = parts.indexed_child_at(at);
-        if (held != size ? part.valid() : has_news(part)) {
+        if (held != size ? part.valid() || keyed_detail::has_keys(part) : has_news(part)) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), part);
         } else if (held == size) {
             follow_keys(target.indexed_child_at(at), part);
@@ -100,10 +103,7 @@ void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInput
     } else {
         // TYPE-16, SET-1: a list has its positions where none holds a value, as
         // each lost its own or has only the keys of a dictionary in it.
-        withdraw_tail(target, size);
-        if (size > target.data_view().indexed_child_count()) {
-            target.as_list().resize(size);
-        }
+        keyed_detail::match_size(target, children);
         for (std::size_t at = 0; at < size; ++at) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), children.indexed_child_at(at));
         }
@@ -196,7 +196,7 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
 }
 
 namespace {
-/// IDX-7: switching producers needs a sample even when the new producer is
+/// IDX-7, MAP-7: switching producers needs a sample even when the new producer is
 /// silent. A continuing producer gives only its changes (TIME-7, SET-1).
 void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool switched) {
     if (source.valid() && (switched || !target.valid())) {
@@ -209,6 +209,21 @@ void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
         keyed_detail::forward_map_entry(target, source);
     } else {
         follow_keys(target, source);
+    }
+}
+
+/// IDX-7, MAP-2: a position or key can exist without a value. Only a
+/// publication takes the mutation route, which marks the dictionary slot.
+void write_member(const hgraph::TSOutputView& target, const hgraph::ValueView& key,
+                  const hgraph::TSInputView& child, bool switched) {
+    const auto entry = keyed_detail::hold_key(target, key);
+    if (child.valid() && (switched || !entry.valid() || has_news(child))) {
+        const auto now = target.evaluation_time();
+        const auto entries = target.as_dict();
+        auto mutation = entries.begin_mutation(now);
+        write_child({target.output(), mutation.at(key), now}, child, switched);
+    } else {
+        write_child(entry, child, switched);
     }
 }
 
@@ -251,10 +266,18 @@ hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& con
     const auto& wake = condition.keys && keyed_detail::holds_dictionary(*field.schema)
                            ? *condition.keys
                            : condition.selector;
-    const auto selected = hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
-                                                   hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},
-                                                   missing);
-    return projected_child(selected.erased(), 0, field.schema, "hglrt: selected field is not bound");
+    // FN-3: a child given one connection twice has a boundary for each, which
+    // hgraph would take for two sources. hgraph itself wires a new node, as it
+    // finds the type of `Field` from the inputs.
+    const auto selected = Calls::lookup<ChosenLeaf>(
+        [&] {
+            return hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
+                                            hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},
+                                            missing)
+                .erased();
+        },
+        condition.selector, inputs, wake, missing, static_cast<i64>(reinterpret_cast<std::intptr_t>(pair)));
+    return projected_child(selected, 0, field.schema, "hglrt: selected field is not bound");
 }
 
 void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
@@ -272,14 +295,8 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
     }
     bool some = false;
     const auto give = [&](const hgraph::ValueView& name, const hgraph::TSInputView& child, bool switched) {
-        const auto entry = keyed_detail::hold_key(target, name);
         some = some || child.valid();
-        if (child.valid() && (switched || !entry.valid() || has_news(child))) {
-            auto mutation = entries.begin_mutation(now);
-            write_child({target.output(), mutation.at(name), now}, child, switched);
-        } else {
-            write_child(entry, child, switched);
-        }
+        write_member(target, name, child, switched);
     };
     for (const auto& [name, child] : input.items()) {
         if (!(key.valid() && name == key)) {
@@ -343,4 +360,104 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
     previous = index;
 }
 
+namespace {
+
+using List = hgraph::TSL<hgraph::TsVar<"C">>;
+using Positions = hgraph::TSD<hgraph::Int, hgraph::TsVar<"C">>;
+
+// MAP-6, MAP-7: a split owns every position up to its own length. The
+// separate join controls lifetime, so stop sees even a peer's last update.
+void copy_positions(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto size = source.data_view().indexed_child_count();
+    const auto entries = target.as_dict();
+    const auto held = entries.size();
+    const auto now = target.evaluation_time();
+    for (auto end = held; end > size; --end) {
+        keyed_detail::drop_key(target, hgraph::Value{static_cast<i64>(end - 1)}.view());
+    }
+    bool some = false;
+    for (std::size_t at = 0; at < size; ++at) {
+        const hgraph::Value key{static_cast<i64>(at)};
+        const auto part = source.indexed_child_at(at);
+        const bool sample = at >= held || source.delta_is_sampled_rebind();
+        some = some || part.valid();
+        write_member(target, key.view(), part, sample);
+    }
+    if (size == 0 && source.valid()) {
+        if (!target.valid()) {
+            entries.begin_mutation(now).touch();
+        }
+    } else if (!some) {
+        keyed_detail::withdraw_value(target);
+    }
+}
+
+struct IndexedPositions {
+    static constexpr auto name = "hgl.index_positions";
+
+    static void eval(hgraph::In<"items", List, hgraph::InputValidity::Unchecked> items,
+                     hgraph::Out<Positions> out) {
+        copy_positions(out.base(), items.base());
+    }
+};
+
+struct IndexedPositionsKeyed {
+    static constexpr auto name = "hgl.index_positions_keyed";
+
+    static void eval(hgraph::In<"items", List, hgraph::InputValidity::Unchecked> items,
+                     hgraph::In<"moved", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<Positions> out) {
+        copy_positions(out.base(), items.base());
+    }
+};
+
+// MAP-10: the live integer keys are contiguous even when their values
+// have holes. Read by key, since the SDK may reuse a retired dictionary slot.
+struct PositionList {
+    static constexpr auto name = "hgl.position_list";
+
+    static void eval(hgraph::In<"children", Positions, hgraph::InputValidity::Unchecked> children,
+                     hgraph::In<"positions", hgraph::TSS<hgraph::Int>, hgraph::InputValidity::Unchecked> positions,
+                     hgraph::Out<List> out) {
+        const auto& target = out.base();
+        const auto entries = children.base().as_dict();
+        const auto size = entries.size();
+        const auto held = target.data_view().indexed_child_count();
+        remember_first_value(target);
+        if (size < held) {
+            withdraw_tail(target, size);
+        } else if (size > held) {
+            target.as_list().resize(size);
+        }
+        for (std::size_t at = 0; at < size; ++at) {
+            const hgraph::Value key{static_cast<i64>(at)};
+            write_child(target.indexed_child_at(at), entries.at(key.view()), at >= held);
+        }
+        if (size == 0 && positions.valid() && !target.valid()) {
+            target.data_view().begin_mutation(target.evaluation_time()).mark_empty_delta();
+        }
+    }
+};
+
+} // namespace
+
+hgraph::WiringPortRef index_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list,
+                                      const hgraph::WiringPortRef* moved) {
+    const hgraph::Port<void> items{wiring, list};
+    if (moved) {
+        return hgraph::wire<IndexedPositionsKeyed>(wiring, items, hgraph::Port<void>{wiring, *moved}).erased();
+    }
+    return hgraph::wire<IndexedPositions>(wiring, items).erased();
+}
+
 } // namespace hglrt::detail
+
+namespace hglrt {
+
+hgraph::WiringPortRef position_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                   const hgraph::WiringPortRef& positions) {
+    return hgraph::wire<detail::PositionList>(wiring, hgraph::Port<void>{wiring, children},
+                                              hgraph::Port<void>{wiring, positions}).erased();
+}
+
+} // namespace hglrt

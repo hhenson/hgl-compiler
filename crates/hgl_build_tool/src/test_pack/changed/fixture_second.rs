@@ -2,5 +2,5 @@
 
 #[test]
 fn new_case() {
-    assert_eq!(2 + 2, 4);
+    assert!(!std::path::Path::new("fail-changed-case").exists());
 }

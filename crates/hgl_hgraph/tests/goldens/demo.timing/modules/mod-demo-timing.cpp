@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-timing.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::timing_hgl::m_
@@ -1311,6 +1312,20 @@ namespace w_
 }
 }  // namespace w_
 
+// bump_count(n: i64) -> i64 (`const fn`), module demo.timing, line 280
+::hgraph::Int bump_count_hgl([[maybe_unused]] ::hgraph::Int& n_hgl)
+{
+    n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
+    return n_hgl;
+}
+
+// delay_start(t: datetime) -> duration (`const fn`), module demo.timing, line 295
+::hgraph::TimeDelta delay_start_hgl([[maybe_unused]] ::hgraph::DateTime& t_hgl)
+{
+    t_hgl = ::hglrt::add__datetime_duration(t_hgl, ::hgraph::TimeDelta{1000000});
+    return ::hgraph::TimeDelta{3};
+}
+
 namespace n_::i_::repeated_hgl::of_i64_hgl
 {
 // repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 199
@@ -1740,6 +1755,23 @@ void a_source_keeps_its_cache_and_state_hgl()
         const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 5, 5};
         ::hglrt::testing::expect_same(left_07_, right_08_);
     }();
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hgraph::Int n_hgl = 1;
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_014_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Int argument_09_ = n_hgl;
+        const ::hgraph::Int argument_010_ = ::hgl::demo_hgl::timing_hgl::m_::bump_count_hgl(n_hgl);
+        const ::hgraph::Int argument_011_ = argument_09_;
+        const ::hgraph::Int argument_012_ = argument_010_;
+        const auto port_013_ = ::hgl::demo_hgl::timing_hgl::m_::w_::i_::repeated_hgl::of_i64_hgl(wiring_, argument_011_, argument_012_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_013_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_015_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 1, 1};
+        ::hglrt::testing::expect_same(left_014_, right_015_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(n_hgl, 2, 0.0, 0.0));
 }
 
 void a_run_configuration_is_given_in_braces_hgl()
@@ -1778,6 +1810,22 @@ void a_run_configuration_is_given_in_braces_hgl()
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::DateTime>{::std::nullopt, ::std::nullopt, opening_hgl};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hgraph::DateTime t_hgl = opening_hgl;
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_016_ = [&]() {
+        const auto bounds_014_ = [&] { const auto bound_012_ = ::hgl::demo_hgl::timing_hgl::m_::delay_start_hgl(t_hgl); const auto bound_013_ = t_hgl; return ::hglrt::testing::Bounds{.start = bound_013_, .length = bound_012_}; }();
+        return ::hglrt::testing::evaluate<::hgraph::DateTime>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto port_015_ = ::hgl::demo_hgl::timing_hgl::m_::w_::time_before_each_delay_hgl(wiring_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_datetime_hgl(wiring_, port_015_, ::hgraph::Str{::hglrt::testing::run_output});
+    }, bounds_014_);
+    }();
+        const auto right_017_ = ::hglrt::testing::Dense<::hgraph::DateTime>{::std::nullopt, ::std::nullopt, ::hgraph::DateTime{::std::chrono::microseconds{1767605401000000}}};
+        ::hglrt::testing::expect_same(left_016_, right_017_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_datetime_hgl(t_hgl, ::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{1000000})));
 }
 
 }  // namespace hgl::demo_hgl::timing_hgl::m_::t_

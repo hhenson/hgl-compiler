@@ -175,7 +175,7 @@ fn outranked(selected: &Selected) -> Option<Finding> {
 
 /// Why a candidate that takes `given` as another type would outrank the one
 /// selected. An operator that declares the parameter's type itself is no
-/// exception while a candidate's other type is not rejected (GEN-6b).
+/// exception yet, though only an `any` can then be another type (GEN-6b).
 fn refitted(given: &Argument) -> Option<&'static str> {
     if !given.reads.is_empty() {
         return Some(

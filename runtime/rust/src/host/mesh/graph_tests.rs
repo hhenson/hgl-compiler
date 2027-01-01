@@ -268,6 +268,50 @@ fn instances_and_struct_keys() {
     host.end().unwrap();
 }
 
+// MESH-2.2, TYPE-25.4: only id belongs to the key. The first price
+// stays visible to a reader that joins later with another price.
+#[test]
+fn a_live_member_keeps_the_first_payload() {
+    #[derive(Clone, Default, Eq)]
+    struct Item {
+        id: i64,
+        price: i64,
+    }
+    crate::stored::registered! { [] Item { Self { id, price } } }
+    crate::value_struct! { impl Item, 1, keys::Item { id: i64, price: i64 } }
+
+    impl PartialEq for Item {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+
+    impl std::hash::Hash for Item {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    let mut names = Instances::new(2);
+    let (quote, _) = names.intern("quote", "", (), "quote").unwrap();
+    let (reader, _) = names.intern("read", "", (), "read").unwrap();
+    let mut host = Graphs::new(move |instance, _: &Item| usize::from(instance == reader));
+    host.implementation(Wiring::mesh_plan::<Item, _>(|_, key| key), |k| k.clone());
+    host.implementation(
+        Wiring::mesh_plan::<Item, _>(|w, key| w.ask(quote, key, |v: &Item| v.price)),
+        |_| -1_i64,
+    );
+    let first = Item { id: 1, price: 7 };
+    let later = Item { id: 1, price: 9 };
+    host.request(quote, first);
+    assert_eq!(host.cycle(1).unwrap().starts, 1);
+    host.cycle(2).unwrap();
+    host.request(reader, later.clone());
+    assert_eq!(host.cycle(3).unwrap().starts, 1);
+    assert_eq!(host.read::<i64>(reader, &later), Some((3, Some(&7))));
+    host.end().unwrap();
+}
+
 // MESH-4, MESH-5. Member 1 switches to asking its reader at the
 // same time as that reader moves away. The earlier edge must be
 // questioned first. A new reader can still resume the paused member.
@@ -464,6 +508,37 @@ fn clock_and_wiring_store() {
     let work = host.cycle(3).unwrap();
     assert_eq!((work.starts, work.stops), (1, 0));
     assert_eq!(host.read::<i64>(id(), &2), Some((3, Some(&42))));
+    host.end().unwrap();
+}
+
+/// Panics as it is copied for the first time.
+struct FailsToCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Clone for FailsToCopy {
+    fn clone(&self) -> Self {
+        let again = self.0.swap(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(again, "copy");
+        Self(self.0.clone())
+    }
+}
+
+// ERR-8, FN-9. The copy of the store that a run begins with is a part of its
+// first turn. The requests for that turn go with it.
+#[test]
+fn a_store_that_cannot_be_copied_fails_the_turn() {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, key| {
+            let value = FailsToCopy(Default::default());
+            w.global_state().put("value", value, MAP.at).unwrap();
+            key
+        },
+        error,
+    );
+    host.request(id(), 0);
+    let failed = host.cycle(1).unwrap_err();
+    assert_eq!(failed.code, crate::Failure::PANIC);
+    assert_eq!(failed.panic.as_deref(), Some("copy"));
+    assert_eq!(host.cycle(2).unwrap().starts, 0);
     host.end().unwrap();
 }
 
@@ -700,6 +775,15 @@ pub(crate) fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64
     host.request(id(), 0);
     host.request(id(), 1);
     host
+}
+
+// CTRL-13. A whole fixed output transfers ownership on replacement.
+// Wiring a moving reader must not require Clone on its leaves.
+#[test]
+fn moving_reader_accepts_opaque_fixed_outputs() {
+    use crate::composite::{InPlace, Leaf, Row};
+
+    let _host = moving_reader::<InPlace<Row<Leaf<Opaque>, 2>>>(|_, _| 0);
 }
 
 #[test]

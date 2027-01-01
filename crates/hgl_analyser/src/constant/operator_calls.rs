@@ -5,8 +5,9 @@
 //! and [`left_out`] still has to follow a call of an operator into what it
 //! may run. This leaves out each candidate that the call cannot select: one
 //! whose parameter is of another type than its argument, or whose result is
-//! of another type than its constant, and one that is less specific than a
-//! candidate of exactly those types. A type that is not plain from the
+//! of another type than its constant, one with an option that the call has to
+//! give and does not, and one that is less specific than a candidate of
+//! exactly those types. A type that is not plain from the
 //! source leaves nothing out.
 //!
 //! [`left_out`]: super::left_out
@@ -25,7 +26,7 @@ use crate::body::terms::{
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
-use crate::constant_terms::{constant_expression, constant_type, temporal};
+use crate::constant_terms::{constant_expression, constant_type, default_of, temporal};
 use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
@@ -66,10 +67,12 @@ struct Written {
     whole: bool,
 }
 
-/// One argument of a call and the parameter that takes it.
+/// The place of the operator that takes one argument of a call. A candidate
+/// has the operator's parameters in the same order, under names of its own
+/// (GEN-4), and its configuration by the same names (GEN-6a).
 enum Place<'b> {
     Position(usize),
-    Name(&'b str),
+    Option(&'b str),
 }
 
 /// A candidate that may take a call.
@@ -92,6 +95,10 @@ pub(super) fn selectable(
 ) -> Vec<Id> {
     let body = program.body_tree.owner(owner);
     let given = arguments(program, (owner, body), used, operator);
+    let labels = labels(body, used);
+    let positions = (given.iter())
+        .filter(|(place, _)| matches!(place, Place::Position(_)))
+        .count();
     // GEN-8: the type of the constant is the output its call is asked for.
     let expected = constant_expression(body)
         .filter(|root| walk::ungrouped(body, *root).term == used.term)
@@ -121,14 +128,18 @@ pub(super) fn selectable(
         }
         // GEN-5k: a `T?` taken whole ranks before a candidate that reads its
         // T, so an argument that may be null is of no exact type here.
-        let mut exact = !given.is_empty() && candidate.declaration.parameters.len() == given.len();
+        let declaration = &candidate.declaration;
+        let supplied = options_supplied(program, operator, (of, candidate), &labels);
+        if supplied == Some(false) {
+            continue;
+        }
+        let mut exact = !given.is_empty() && declaration.parameters.len() == positions;
         let fits = given.iter().all(|(place, value)| {
-            let parameters = &candidate.declaration.parameters;
             let parameter = match place {
-                Place::Position(index) => parameters.get(*index),
-                Place::Name(name) => parameters.iter().find(|parameter| {
-                    (parameter.name.as_ref()).is_some_and(|own| *own.text == **name)
-                }),
+                Place::Position(index) => declaration.parameters.get(*index),
+                Place::Option(name) => {
+                    named(&declaration.configuration, name).map(|(_, option)| option)
+                }
             };
             let taken = parameter
                 .filter(|parameter| parameter.policy != Policy::Pack)
@@ -143,8 +154,10 @@ pub(super) fn selectable(
             }
         });
         if fits {
-            // A `requires` or a generic parameter may still leave it out.
+            // A `requires`, a generic parameter or a default that does not
+            // fit may still leave it out.
             let taken = exact
+                && supplied == Some(true)
                 && candidate.declaration.generics.is_empty()
                 && candidate.root(Slot::Requires).is_none();
             fitting.push(Fitting {
@@ -195,17 +208,7 @@ pub(super) fn declared_result(
             | BinaryOperator::Greater
             | BinaryOperator::GreaterEqual
     );
-    let compare = compares.then_some(()).and_then(|()| {
-        let module = &program.modules[core];
-        let mut found = module.scope.get("compare_")?.iter();
-        found
-            .find(|&&declaration| {
-                module.declarations[declaration].kind == DeclarationKind::Operator
-            })
-            .map(|&declaration| (core, declaration))
-    });
-    (of_symbol(program, CoreName::Binary(name)).into_iter())
-        .chain(compare)
+    comparison_operators(program, name, compares)
         .find_map(|operator| {
             let mut results = selectable(program, (owner, used), operator, candidates)
                 .into_iter()
@@ -218,6 +221,27 @@ pub(super) fn declared_result(
             true => Type::Scalar(Scalar::Bool),
             false => result,
         })
+}
+
+/// OPS-12: a comparison can also use core's compare_ fallback.
+fn comparison_operators(
+    program: &Program,
+    name: BinaryOperator,
+    compares: bool,
+) -> impl Iterator<Item = Id> {
+    let compare = compares.then_some(()).and_then(|()| {
+        let core = program.core()?;
+        let module = &program.modules[core];
+        let mut found = module.scope.get("compare_")?.iter();
+        found
+            .find(|&&declaration| {
+                module.declarations[declaration].kind == DeclarationKind::Operator
+            })
+            .map(|&declaration| (core, declaration))
+    });
+    of_symbol(program, CoreName::Binary(name))
+        .into_iter()
+        .chain(compare)
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -279,6 +303,18 @@ impl Candidates {
         self.view
     }
 
+    /// OPS-12: before selection, only the absence of user candidates
+    /// establishes that a comparison must use core.
+    pub(super) fn has_user_comparison(&self, program: &Program, name: BinaryOperator) -> bool {
+        program.comparisons.declared(self.view, name, || {
+            comparison_operators(program, name, name == BinaryOperator::Equal).any(|operator| {
+                self.of(program, operator)
+                    .iter()
+                    .any(|id| id.0 != operator.0)
+            })
+        })
+    }
+
     /// GEN-5: a value call selects among the value candidates that it sees.
     fn of(&self, program: &Program, operator: Id) -> Rc<[Id]> {
         let list = || {
@@ -304,26 +340,177 @@ impl Candidates {
 /// parameter of the operator or of a candidate: `score(true, rate: 1)`. It
 /// is any that names no parameter of the operator.
 fn names_generic(program: &Program, operator: Id, body: &OwnerBody, used: Use) -> bool {
-    let Term::Apply { inputs, .. } = body.term(used.term) else {
-        return false;
-    };
-    inputs.iter().any(|input| match &input.role {
-        Role::Labelled(label) | Role::Configuration(label) => {
-            !names_ordinary(program, operator, &label.text)
-        }
-        _ => false,
-    })
+    (labels(body, used).iter()).any(|label| labelled(program, operator, label).is_none())
 }
 
-/// Whether `label` names a parameter or an option of the operator, and no
-/// generic parameter.
-fn names_ordinary(program: &Program, operator: Id, label: &str) -> bool {
-    let Some(of) = program.modules[operator.0].declarations[operator.1].owner else {
-        return true;
+/// The name of each argument that the call `used` writes with one.
+fn labels(body: &OwnerBody, used: Use) -> Vec<&str> {
+    let Term::Apply { inputs, .. } = body.term(used.term) else {
+        return Vec::new();
     };
+    (inputs.iter())
+        .filter_map(|input| match &input.role {
+            Role::Labelled(label) | Role::Configuration(label) => Some(&*label.text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// GEN-6f.3, FN-18: whether each option of `candidate` that a call with the
+/// names `labels` leaves out has a default: its own, the `null` of a `T?`, or
+/// the operator's where its own type admits that (GEN-6g). `None` where the
+/// source does not say.
+fn options_supplied(
+    program: &Program,
+    operator: Id,
+    (of, candidate): (OwnerId, &OwnerBody),
+    labels: &[&str],
+) -> Option<bool> {
+    let public = program.modules[operator.0].declarations[operator.1].owner?;
+    let body = program.body_tree.owner(public);
+    let mut all = Some(true);
+    for option in &candidate.declaration.configuration {
+        let Some(name) = &option.name else { continue };
+        if option.policy == Policy::Pack
+            || labels.contains(&&*name.text)
+            || default_of(candidate, option).is_some()
+        {
+            continue;
+        }
+        // GEN-6g.4, UNIT-8: a `T?` has the `null` of its own, whatever the
+        // operator's default is.
+        let nullable = option.annotation.is_some_and(|ty| {
+            matches!(
+                candidate.term(walk::own(candidate, ty).term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+                    ..
+                }
+            )
+        });
+        let inherited = named(&body.declaration.configuration, &name.text)
+            .and_then(|(_, option)| Some((option, default_of(body, option)?)));
+        let admitted = match inherited {
+            _ if nullable => Some(true),
+            None => Some(false),
+            Some((public_option, default)) => {
+                let own =
+                    (option.annotation).and_then(|ty| written_type(program, (of, candidate), ty));
+                let declared = (public_option.annotation)
+                    .and_then(|ty| written_type(program, (public, body), ty));
+                match (own, declared, value_type(program, (public, body), default)) {
+                    (Some(own), Some(declared), _)
+                        if own.whole && declared.whole && own.shape == declared.shape =>
+                    {
+                        Some(true)
+                    }
+                    (Some(own), _, Some(value)) if own.shape == value.shape && !own.whole => {
+                        named_default_fits(
+                            program,
+                            (of, candidate, option.annotation?),
+                            (public, body, default),
+                        )
+                    }
+                    (Some(own), _, Some(value)) => {
+                        let fits = admits(program, own.shape, value.shape);
+                        (!fits || own.whole && value.whole).then_some(fits)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        match admitted {
+            Some(false) => return Some(false),
+            None => all = None,
+            Some(true) => {}
+        }
+    }
+    all
+}
+
+/// GEN-6g.3, TYPE-3: a named constant already has its declared type.
+/// Where outer shapes agree, compare its elements or type arguments too.
+/// A literal, in contrast, may take its type from the option.
+fn named_default_fits(
+    program: &Program,
+    (owner, candidate, annotation): (OwnerId, &OwnerBody, Use),
+    (public, body, default): (OwnerId, &OwnerBody, Use),
+) -> Option<bool> {
+    let default = walk::ungrouped(body, default);
+    if !matches!(body.term(default.term), Term::Ref(_)) {
+        return None;
+    }
+    let id = declared(program, (public, default), |kind| {
+        kind == DeclarationKind::Constant
+    })?;
+    let of = program.modules[id.0].declarations[id.1].owner?;
+    let constant = program.body_tree.owner(of);
+    let place = closed_type(program, (owner, candidate), annotation)?;
+    let value = closed_type(program, (of, constant), constant_type(constant)?)?;
+    Some(place == value)
+}
+
+/// A closed type in traversal order. Recording each arity distinguishes
+/// nested tuples with the same leaves. Leave sizes, packs, value arguments
+/// and unresolved parameters to the typing pass.
+fn closed_type(
+    program: &Program,
+    (owner, body): (OwnerId, &OwnerBody),
+    root: Use,
+) -> Option<Vec<(Shape, usize)>> {
+    let mut pending = vec![root];
+    let mut parts = Vec::new();
+    while let Some(used) = pending.pop() {
+        let used = walk::own(body, used);
+        let written = written_type(program, (owner, body), used)?;
+        let children = match body.term(used.term) {
+            Term::Ref(_) if written.whole => &[][..],
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            } if matches!(written.shape, Shape::Collection(kind) if kind == *constructor) => {
+                inputs.as_slice()
+            }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => {
+                let Shape::Declared(id) = written.shape else {
+                    return None;
+                };
+                let of = program.modules[id.0].declarations[id.1].owner?;
+                let generics = &program.body_tree.owner(of).declaration.generics;
+                let arguments = inputs.get(1..)?;
+                if generics.len() != arguments.len()
+                    || generics
+                        .iter()
+                        .any(|binder| binder.policy != Policy::GenericType)
+                {
+                    return None;
+                }
+                arguments
+            }
+            _ => return None,
+        };
+        parts.push((written.shape, children.len()));
+        pending.extend(children.iter().rev().map(|input| input.value));
+    }
+    Some(parts)
+}
+
+/// The one of `binders` that is named `name`, with its position.
+pub(super) fn named<'b>(binders: &'b [Binder], name: &str) -> Option<(usize, &'b Binder)> {
+    (binders.iter().enumerate())
+        .find(|(_, binder)| (binder.name.as_ref()).is_some_and(|own| *own.text == *name))
+}
+
+/// The parameter or the option of the operator that `label` names; `None`
+/// for a generic parameter.
+fn labelled<'b>(program: &Program, operator: Id, label: &'b str) -> Option<Place<'b>> {
+    let of = program.modules[operator.0].declarations[operator.1].owner?;
     let public = &program.body_tree.owner(of).declaration;
-    (public.parameters.iter().chain(&public.configuration))
-        .any(|parameter| (parameter.name.as_ref()).is_some_and(|own| *own.text == *label))
+    (named(&public.parameters, label).map(|(index, _)| Place::Position(index)))
+        .or_else(|| named(&public.configuration, label).map(|_| Place::Option(label)))
 }
 
 /// The type of each argument of the call `used` of `operator`, with its
@@ -345,8 +532,13 @@ fn arguments<'b>(
                 next += 1;
                 Place::Position(next - 1)
             }
-            Role::Labelled(label) if !names_ordinary(program, operator, &label.text) => continue,
-            Role::Labelled(label) => Place::Name(&label.text),
+            // GEN-4: a call names the operator's parameters.
+            Role::Labelled(label) | Role::Configuration(label) => {
+                match labelled(program, operator, &label.text) {
+                    Some(place) => place,
+                    None => continue,
+                }
+            }
             Role::Operand(Operand::Left | Operand::Sole | Operand::Base) => Place::Position(0),
             Role::Operand(Operand::Right | Operand::Key) => Place::Position(1),
             // FN-19: how many arguments a spread gives is not written.

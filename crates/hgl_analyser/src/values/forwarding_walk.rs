@@ -3,7 +3,8 @@
 
 use super::forwarded_packs::CallPackInputs;
 use super::instance_requests::InstanceRequests;
-use super::requirements::{IndependentSourceBodies, PACK_GROWTH, PackShape, unmet_reported};
+use super::instance_walk::IndependentSourceBodies;
+use super::requirements::{PACK_GROWTH, PackShape, unmet_reported};
 use crate::codes;
 use crate::const_inputs::ConstInputReads;
 use crate::declared::names_parameter;
@@ -42,8 +43,10 @@ struct ForwardingCheck {
     declaration: (usize, usize),
     generics: Vec<crate::Argument>,
     requirements: Vec<crate::hir::Answer>,
-    functions: Vec<(usize, CallableCheck)>,
+    /// By slot, and in a pack by the entry's key.
+    functions: Vec<(usize, Option<PackKey>, CallableCheck)>,
     type_packs: Vec<crate::hir::TypePackArgument>,
+    /// The entries, whose functions are in `functions`.
     pack_inputs: Vec<crate::hir::PackInput>,
     constants: crate::program_tables::ReadInputs,
     test_candidates: Option<crate::TestCandidateScope>,
@@ -58,12 +61,22 @@ impl ForwardingCheck {
             generics: instance.generics.clone(),
             requirements: instance.requirements.clone(),
             functions: instance
-                .functions
-                .iter()
-                .map(|(slot, callee)| (*slot, CallableCheck::of(program, callee)))
+                .callables()
+                .map(|(slot, key, callee)| (slot, key.cloned(), CallableCheck::of(program, callee)))
                 .collect(),
             type_packs: instance.type_packs.clone(),
-            pack_inputs: instance.pack_inputs.clone(),
+            pack_inputs: instance
+                .pack_inputs
+                .iter()
+                .map(|entry| crate::hir::PackInput {
+                    parameter: entry.parameter,
+                    key: entry.key.clone(),
+                    ty: entry.ty.clone(),
+                    ordinary: entry.ordinary,
+                    constant: entry.constant.clone(),
+                    function: None,
+                })
+                .collect(),
             constants: instance.constants.clone(),
             test_candidates: instance.test_candidates,
             body_calls: None,
@@ -135,10 +148,10 @@ type CheckedCall = (Location, CallableSource, crate::program_tables::ReadInputs)
 fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<CheckedCall> {
     let mut calls = Vec::new();
     crate::hir::walk_statements(&body.statements, &mut |value| {
-        let Some((callee, constants)) = program.made_const_inputs(value) else {
-            return;
-        };
-        calls.push((value.at, CallableSource::of(callee), constants));
+        // MAP-2: two readings can differ only in what a `map` hands on.
+        for (at, callee, constants) in program.all_made_const_inputs(value) {
+            calls.push((at, CallableSource::of(callee), constants));
+        }
     });
     calls
 }
@@ -158,11 +171,10 @@ impl CallableCheck {
                 let crate::hir::Node::Expression(value) = node else {
                     return;
                 };
-                let Some((target, constants)) = program.made_const_inputs(value) else {
-                    return;
-                };
-                calls.push((value.at, CallableSource::of(target), constants));
-                waiting.push(target);
+                for (at, target, constants) in program.all_made_const_inputs(value) {
+                    calls.push((at, CallableSource::of(target), constants));
+                    waiting.push(target);
+                }
             });
             let body = AnonymousCheck {
                 source: CallableSource::of(callee),
@@ -239,6 +251,23 @@ impl ForwardingInstance {
         Some(instance)
     }
 
+    /// Each instance `expression` makes that a check follows, with its place:
+    /// its own, then the one a `map` hands constants on to (MAP-2).
+    fn all_for_check<'e>(
+        program: &crate::Program,
+        expression: &'e Expr,
+    ) -> Vec<(Location, &'e Callee, Self)> {
+        let own = Self::for_check(program, expression)
+            .zip(called_or_referenced(expression))
+            .map(|(instance, callee)| (expression.at, callee, instance));
+        let mapped = program.mapped_const_inputs(expression).and_then(|made| {
+            let mut instance = Self::from_callee(program, made.callee, &made.arguments)?;
+            instance.constants = made.constants;
+            Some((made.at, made.callee, instance))
+        });
+        own.into_iter().chain(mapped).collect()
+    }
+
     /// GEN-7, FN-19: this walk includes concrete pack entries in
     /// the key even where the requirements walk needs none.
     fn record_fit(&self, program: &crate::Program, rejected: bool) {
@@ -289,12 +318,14 @@ impl ForwardingInstance {
         {
             return None;
         }
-        let pack_inputs = program.call_pack_inputs(callee, signature, arguments);
+        let pack_inputs = program.call_pack_inputs(callee, callee.generics(), signature, arguments);
         if pack_inputs.iter().any(|entry| !known(&entry.ty)) {
             return None;
         }
+        // One given as an entry of a pack is that entry's.
         let functions = arguments
             .iter()
+            .filter(|argument| argument.pack.is_none())
             .filter_map(|argument| match &argument.value.kind {
                 ExprKind::StaticCallable(callee) => Some((argument.parameter?, (**callee).clone())),
                 _ => None,
@@ -331,6 +362,22 @@ impl ForwardingInstance {
             &std::cell::RefCell::new(Diagnostics::new()),
             &mut Diagnostics::new(),
         )
+    }
+
+    /// Each function given: its parameter's slot, its key where it is an
+    /// entry of a pack, and what it is (FN-17, FN-8).
+    fn callables(&self) -> impl Iterator<Item = (usize, Option<&PackKey>, &Callee)> {
+        let fixed = self.functions.iter().map(|(slot, of)| (*slot, None, of));
+        let packed = self.pack_inputs.iter().filter_map(|entry| {
+            let of = entry.function.as_deref()?;
+            Some((entry.parameter, Some(&entry.key), of))
+        });
+        fixed.chain(packed)
+    }
+
+    fn takes_anonymous(&self) -> bool {
+        self.callables()
+            .any(|(_, _, callee)| matches!(callee, Callee::Anonymous(_)))
     }
 
     pub(super) fn inputs(&self) -> crate::InstanceInputs<'_> {
@@ -475,17 +522,14 @@ pub(super) fn check_instances(
     let mut independent = HashMap::<Location, Vec<ForwardingInstance>>::new();
     for (module, unit) in program.modules.iter().enumerate() {
         let mut record = |value: &Expr, in_forwarding_body: bool| {
-            if let Some(instance) = ForwardingInstance::for_check(program, value) {
+            for (at, _, instance) in ForwardingInstance::all_for_check(program, value) {
                 if in_forwarding_body {
-                    independent
-                        .entry(value.at)
-                        .or_default()
-                        .push(instance.clone());
+                    independent.entry(at).or_default().push(instance.clone());
                 }
                 if forwarding.contains(&instance.declaration) {
                     instance
                         .record_fit(program, super::requirements::rejected_call(program, value));
-                    roots.push((instance, value.at));
+                    roots.push((instance, at));
                 }
             }
         };
@@ -549,12 +593,8 @@ pub(super) fn check_instances(
         ) {
             continue;
         }
-        let root_key = (diagnostics.is_empty()
-            && !initial
-                .functions
-                .iter()
-                .any(|(_, callee)| matches!(callee, Callee::Anonymous(_))))
-        .then(|| ForwardingCheck::of(program, &initial));
+        let root_key = (diagnostics.is_empty() && !initial.takes_anonymous())
+            .then(|| ForwardingCheck::of(program, &initial));
         if let Some(key) = &root_key
             && let Some((_, range)) = completed.get(&key.declaration).and_then(|walks| {
                 walks.iter().rev().find(|(checked, _)| {
@@ -579,10 +619,7 @@ pub(super) fn check_instances(
         let mut counts = HashMap::new();
         while let Some((instance, written, parent)) = waiting.pop_front() {
             let mut checking = ForwardingCheck::of(program, &instance);
-            let anonymous = instance
-                .functions
-                .iter()
-                .any(|(_, callee)| matches!(callee, Callee::Anonymous(_)));
+            let anonymous = instance.takes_anonymous();
             if !anonymous && seen.contains(&checking) {
                 continue;
             }
@@ -712,6 +749,7 @@ pub(super) fn check_instances(
                     super::requirements::made_in_branches(
                         program,
                         (instance.declaration, instance.test_candidates),
+                        (&instance.generics, &instance.type_packs),
                         &checked.branch_types,
                         (at, &here),
                         discovered,
@@ -725,7 +763,7 @@ pub(super) fn check_instances(
                     if let Some(report) = super::requirements::given_law_unmet(
                         program,
                         value,
-                        &instance.functions,
+                        instance.callables().map(|(_, _, function)| function),
                         instance.test_candidates,
                     ) {
                         reusable = false;
@@ -734,91 +772,93 @@ pub(super) fn check_instances(
                         }
                         return;
                     }
-                    let Some(child) = ForwardingInstance::for_check(program, value) else {
-                        return;
-                    };
-                    // GEN-3, ERR-9: match the rejection at the written call
-                    // before forwarding the child under the outer caller's
-                    // location, where the two can no longer be matched.
-                    // A body reused without rereading has its rejection
-                    // in the declaration's diagnostics instead.
-                    let rejected_here = |reports: &Diagnostics| {
-                        rejected_instance(
-                            program,
-                            (child.declaration, value.at),
-                            (&child.generics, &child.type_packs),
-                            reports,
-                        )
-                    };
-                    if rejected_here(&graph_reports) || rejected_here(diagnostics) {
-                        return;
-                    }
-                    // GEN-13: a const input that grows past its budget
-                    // ends the walk, as one past the instance bound does.
-                    if child.outgrew_its_inputs() {
-                        outgrown = true;
-                        return;
-                    }
-                    let rejected = super::requirements::rejected_call(program, value);
-                    // The final body can make new calls wherever the
-                    // entries affect a type, including in a callback.
-                    if !independent
-                        .get(&value.at)
-                        .is_some_and(|calls| calls.contains(&child))
-                        && let Some(callee) = called_or_referenced(value)
+                    for (place, callee, child) in ForwardingInstance::all_for_check(program, value)
                     {
-                        let via = MakingPath::new(
-                            MakingCall::new(
+                        // GEN-3, ERR-9: match the rejection at the written call
+                        // before forwarding the child under the outer caller's
+                        // location, where the two can no longer be matched.
+                        // A body reused without rereading has its rejection
+                        // in the declaration's diagnostics instead.
+                        let rejected_here = |reports: &Diagnostics| {
+                            rejected_instance(
                                 program,
-                                child.declaration,
-                                &child.generics,
-                                &child.type_packs,
-                                value.at,
-                            ),
-                            Some(here.clone()),
-                        );
-                        let mut default_reports = hgl_diagnostics::Diagnostics::new();
-                        let before_defaults = discovered.len();
-                        super::omitted_defaults::check_forwarded_default(
-                            program,
-                            value,
-                            discovered,
-                            &mut default_reports,
-                        );
-                        // Default discoveries can have paths of their own.
-                        reusable &=
-                            before_defaults == discovered.len() && default_reports.is_empty();
-                        if !default_reports.is_empty() {
-                            let path: Vec<_> = via.calls().cloned().collect();
-                            for report in default_reports.as_slice() {
-                                emit_instance_report(
-                                    report.clone(),
-                                    std::slice::from_ref(&path),
-                                    diagnostics,
+                                (child.declaration, place),
+                                (&child.generics, &child.type_packs),
+                                reports,
+                            )
+                        };
+                        if rejected_here(&graph_reports) || rejected_here(diagnostics) {
+                            continue;
+                        }
+                        // GEN-13: a const input that grows past its budget
+                        // ends the walk, as one past the instance bound does.
+                        if child.outgrew_its_inputs() {
+                            outgrown = true;
+                            return;
+                        }
+                        let rejected = super::requirements::rejected_call(program, value);
+                        // The final body can make new calls wherever the
+                        // entries affect a type, including in a callback.
+                        if !independent
+                            .get(&place)
+                            .is_some_and(|calls| calls.contains(&child))
+                        {
+                            let via = MakingPath::new(
+                                MakingCall::new(
+                                    program,
+                                    child.declaration,
+                                    &child.generics,
+                                    &child.type_packs,
+                                    place,
+                                ),
+                                Some(here.clone()),
+                            );
+                            let mut default_reports = hgl_diagnostics::Diagnostics::new();
+                            let before_defaults = discovered.len();
+                            // A mapped callback's own call is not written here.
+                            if place == value.at {
+                                super::omitted_defaults::check_forwarded_default(
+                                    program,
+                                    value,
+                                    discovered,
+                                    &mut default_reports,
                                 );
                             }
+                            // Default discoveries can have paths of their own.
+                            reusable &=
+                                before_defaults == discovered.len() && default_reports.is_empty();
+                            if !default_reports.is_empty() {
+                                let path: Vec<_> = via.calls().cloned().collect();
+                                for report in default_reports.as_slice() {
+                                    emit_instance_report(
+                                        report.clone(),
+                                        std::slice::from_ref(&path),
+                                        diagnostics,
+                                    );
+                                }
+                            }
+                            super::requirements::made_forwarded_callee(
+                                callee,
+                                child.constants.clone(),
+                                at,
+                                via,
+                                rejected,
+                                discovered,
+                            );
                         }
-                        super::requirements::made_forwarded_callee(
-                            callee,
-                            child.constants.clone(),
-                            at,
-                            via,
-                            rejected,
-                            discovered,
-                        );
-                    }
-                    if forwarding.contains(&child.declaration) {
-                        child.record_fit(program, rejected);
-                        let caller = *link.get_or_insert_with(|| {
-                            let index = parents.len();
-                            parents.push(ForwardingParent {
-                                path: here.clone(),
-                                parent,
-                                shape,
+                        if forwarding.contains(&child.declaration) {
+                            child.record_fit(program, rejected);
+                            let caller = *link.get_or_insert_with(|| {
+                                let index = parents.len();
+                                parents.push(ForwardingParent {
+                                    path: here.clone(),
+                                    parent,
+                                    shape,
+                                });
+                                index
                             });
-                            index
-                        });
-                        waiting.push_back((child, value.at, Some(caller)));
+                            waiting.push_back((child, place, Some(caller)));
+                        }
                     }
                 });
                 if outgrown {
@@ -925,7 +965,7 @@ mod tests {
             "operator lab<T>{const pattern: str = \"<{}>\"}(value: T) -> str\n",
             "impl const fn lab{const pattern: str}(value: f64) -> str => format(pattern, value)\n",
             "impl const fn lab{const pattern: str}(value: i64) -> str => format(pattern, value)\n",
-            "const fn top<...As>(const p: str, args: ...As) -> str => lab{pattern: p}(args[0])\n",
+            "const fn top<...As>(const p: str, args: ...As) -> str requires each A in types(As) { A in {i64, f64} } => lab{pattern: p}(args[0])\n",
             "test first { assert top(\"{:x}\", 1.5) == \"\" }\n",
             "test second { assert top(\"{:x}\", 1.5) == \"\" }\n",
         );
@@ -1075,6 +1115,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 captures: Vec::new(),
                 pack_captures: Vec::new(),
                 specialization: Default::default(),
+                given: false,
             }))
         };
         let one = callback(named(0));
@@ -1088,6 +1129,56 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
         );
         assert!(
             super::CallableCheck::of(&program, &two) != super::CallableCheck::of(&program, &other)
+        );
+    }
+
+    /// FN-1, MAP-2: two readings of one callback that differ only in the
+    /// constant its `map` hands on are different checks.
+    #[test]
+    fn a_callbacks_mapped_constants_are_in_its_check() {
+        use crate::hir::{Callee, ExprKind, NodeMut, Value, walk_statement_nodes_mut};
+
+        let source = concat!(
+            "const fn shown(x: i64, const p: str) -> str => format(p, x)\n",
+            "fn show(x: i64, const p: str) -> str { when { return shown(x, p) } }\n",
+            "fn apply(f: fn(dict<str, i64>) -> dict<str, str>, v: dict<str, i64>)",
+            " -> dict<str, str> => f(v)\n",
+            "fn top(v: dict<str, i64>) -> dict<str, str> =>",
+            " apply(fn(x) => map(show, x, \"{}\"), v)\n",
+        );
+        crate::tests::read_with_core(
+            source,
+            || {},
+            |program, diagnostics| {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                let mut found = None;
+                let body = program.modules.last().unwrap().bodies.last().unwrap();
+                crate::hir::walk_statements(&body.as_ref().unwrap().statements, &mut |value| {
+                    if let ExprKind::StaticCallable(callee) = &value.kind
+                        && matches!(callee.as_ref(), Callee::Anonymous(_))
+                    {
+                        found = Some(callee.as_ref().clone());
+                    }
+                });
+                let one = found.expect("the callback given to `apply`");
+                let mut two = one.clone();
+                let Callee::Anonymous(function) = &mut two else {
+                    unreachable!()
+                };
+                let mut changed = 0;
+                walk_statement_nodes_mut(&mut function.body.statements, &mut |node| {
+                    if let NodeMut::Expression(value) = node
+                        && let ExprKind::Literal(Value::Str(text)) = &mut value.kind
+                    {
+                        *text = "{:>4}".to_string();
+                        changed += 1;
+                    }
+                });
+                assert_eq!(changed, 1);
+                let check = |callee| super::CallableCheck::of(program, callee);
+                assert!(check(&one) == check(&one));
+                assert!(check(&one) != check(&two));
+            },
         );
     }
 
@@ -1122,6 +1213,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
         reflected.reflected = Some(ReflectedInputs {
             fixed: 1,
             prefix: vec![(None, ty.clone())],
+            numbered_by_place: true,
             forwarded: None,
         });
         let mut instance = ForwardingInstance {
@@ -1137,6 +1229,9 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 parameter: 0,
                 key: PackKey::Position(0),
                 ty,
+                ordinary: false,
+                constant: None,
+                function: None,
             }],
             constants: Default::default(),
             test_candidates: None,

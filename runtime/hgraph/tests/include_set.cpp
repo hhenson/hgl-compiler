@@ -7,6 +7,7 @@
 #include <hglrt/channels.h>
 #include <hglrt/connector.h>
 #include <hglrt/hglrt.h>
+#include <hglrt/testing.h>
 #include <hglrt/host.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>

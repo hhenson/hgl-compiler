@@ -32,7 +32,7 @@ same-file = "1.0.6"
 hgl_test_paths.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.32", features = ["process", "signal"] }
+nix = { version = "0.32", features = ["process", "resource", "signal"] }
 
 [lints]
 workspace = true

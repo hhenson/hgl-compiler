@@ -2,7 +2,7 @@
 //! It prepares the SDK toolchain once, builds the emitted sources in a
 //! locked workspace, and records the successful artifacts by their input
 //! content. A matching build can launch its application or its selected
-//! tests without the frontend or Ninja.
+//! tests without Ninja. Rejection owners are checked for each selection.
 
 mod application;
 mod build;
@@ -37,10 +37,8 @@ use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
-use hgl_driver::cases::{Action, TestCase};
-use hgl_driver::launch::{
-    Host, TestRuns, print_cases, print_cases_with_stop, select_tests, write_record,
-};
+use hgl_driver::cases::Action;
+use hgl_driver::launch::{Host, TestRuns, print_cases, print_cases_with_stop, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::Warnings;
@@ -295,6 +293,7 @@ impl BuildSession {
             stamp::key(
                 &sources.files,
                 providers::roots(&sources.trees),
+                providers::names(&sources.trees),
                 &self.files,
                 limits,
                 denied,
@@ -491,24 +490,34 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
     };
-    let (inputs, session) =
-        match commands::BuildRequest::tests(arguments).start(paths, &interrupt, Some(selection)) {
-            Ok(commands::BuildStart::Hit(session, built)) => {
-                if let Err(status) = built.program.warnings.show() {
-                    return status;
-                }
-                let cases = built.program.tests.as_deref().unwrap_or_default();
-                let ready = interrupt.finish();
-                return match ready {
-                    Ok(()) => session.hosted(&built.description, |host| {
-                        show_tests(cases, selection, Ok(host), record, json, &runs)
-                    }),
-                    Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
-                };
+    let request = commands::BuildRequest::tests(arguments);
+    let (inputs, session) = match request.start(paths, &interrupt, Some(selection)) {
+        Ok(commands::BuildStart::Hit(session, built, inputs)) => {
+            let rejections = match request.recheck(
+                &inputs,
+                &built.program,
+                Some(selection),
+                commands::TestFailure::Summary,
+            ) {
+                Ok(rejections) => rejections,
+                Err(status) => return status,
+            };
+            let chosen = built.program.chosen(&rejections, selection);
+            if chosen.is_empty() {
+                let shown =
+                    super::print_empty_test_selection(selection.source_files.is_some(), json);
+                return write_record(record, &[], shown);
             }
-            Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
-            Err(status) => return status,
-        };
+            return match interrupt.finish() {
+                Ok(()) => session.hosted(&built.description, |host| {
+                    print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
+                }),
+                Err(reason) => print_cases(&chosen, Err(&reason), record, json),
+            };
+        }
+        Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
+        Err(status) => return status,
+    };
     let super::Parsed {
         sources,
         files,
@@ -521,14 +530,15 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     };
     let mut prepared =
         hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
-    let Some(program) = prepared.program else {
+    let Some(program) = prepared.program.take() else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    let owner_warnings = Warnings::new(&sources, &prepared.rejection_warnings);
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
         let (limits, passes) = (hgl_hgraph::CALLABLE_LIMITS, hgl_hgraph::RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+        Warnings::checked(&sources, &program, analysed, limits, passes).show_with(&owner_warnings)
     };
     if (arguments.keep.is_none() || selection.rejections_only)
         && let Some(shown) = hgl_driver::report::checked_selection(
@@ -541,9 +551,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     {
         return write_record(record, &[], shown);
     }
-    // TST-14, TST-15: prepare_all checked every owner. Restrict only
-    // registration and native links, using qualified identities even
-    // when the caller gave a bare name shared by several modules.
+    // TST-14, TST-15: the complete executable inventory can serve later
+    // selections. Register and link only the requested native entries.
     let named = (!selection.tests.is_empty()).then(|| {
         let mut names = BTreeSet::new();
         if let Ok((session, key)) = &session
@@ -597,18 +606,14 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         );
         (output, warnings)
     };
-    if let Err(status) = warnings.show() {
+    if let Err(status) = warnings.show_with(&owner_warnings) {
         return status;
     }
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
     let output = &written.output;
-    let program = plan::Program::new(output, Some(&prepared.report), &sources, warnings);
-    let cases = program.tests.as_deref().unwrap_or_default();
-    let chosen = match select_tests(cases, selection) {
-        Ok(chosen) => chosen,
-        Err(problems) => return super::print_problems(&sources, &problems),
-    };
+    let program = plan::Program::new(output, Some(prepared), &sources, warnings);
+    let chosen = program.chosen(&program.rejections, selection);
     if chosen.is_empty() {
         let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
@@ -650,24 +655,6 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
         }),
         Err(reason) => print_cases(&chosen, Err(&reason), record, json),
-    }
-}
-
-fn show_tests(
-    cases: &[TestCase],
-    selection: &Selection,
-    run: Result<&Host, &str>,
-    record: Option<RecordFile>,
-    json: Option<&Path>,
-    runs: &TestRuns,
-) -> ExitCode {
-    match select_tests(cases, selection) {
-        Ok(chosen) if chosen.is_empty() => {
-            let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
-            write_record(record, &[], shown)
-        }
-        Ok(chosen) => print_cases_with_stop(&chosen, run, record, json, Some(runs)),
-        Err(problems) => super::print_problems(&SourceMap::new(), &problems),
     }
 }
 

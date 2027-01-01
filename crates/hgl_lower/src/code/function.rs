@@ -12,7 +12,10 @@
 
 use std::collections::HashSet;
 
-use super::{Bind, Block, Calls, Lower, Pending, Propagation, Reads, Returns, Value};
+use super::{
+    Bind, Block, Calls, Constant, Lower, Pending, Propagation, Reads, Returns, Statement,
+    StatementKind, Value,
+};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
@@ -20,7 +23,9 @@ use crate::operations::Operations;
 use hgl_analyser::hir::{
     Body, Callee, Expectations, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
 };
-use hgl_analyser::{DeclarationKind, LocalKind, Program, Role as Declared, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, LocalKind, Program, Role as Declared, Signature, Type,
+};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -127,6 +132,74 @@ impl Functions {
         self.0.iter()
     }
 
+    /// UNIT-13. The constants of the program whose value is computed, each as a
+    /// function of no parameter that gives it. One that is a literal is read where it
+    /// is named ([`Constant::literal`]).
+    pub(crate) fn constants(
+        program: &Program,
+        instances: &Instances,
+        operations: &Operations,
+    ) -> Self {
+        let mut constants = Vec::new();
+        let pending = Pending::default();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (index, constant) in unit.constants.iter().enumerate() {
+                let (Some(constant), Some(Detail::Constant(ty))) =
+                    (constant, unit.details.get(index))
+                else {
+                    continue;
+                };
+                if Constant::simple_initializer(program, module, index) {
+                    continue;
+                }
+                let at = constant.value.at;
+                let body = constant.clone().into_body();
+                let copies = Copies::of(program, &body);
+                // CTRL-10. The statements of a block in it are those of a value function.
+                let signature = Signature {
+                    generics: Vec::new(),
+                    parameters: Vec::new(),
+                    result: Some(ty.clone()),
+                    reference: false,
+                };
+                let plans = crate::optimise::Optimisations::of(&body);
+                let lower = Lower {
+                    program,
+                    signature: &signature,
+                    body: &body,
+                    returns: Returns::Gives,
+                    copies: &copies,
+                    optimisations: Some(&plans),
+                    selected_empty: false,
+                    reads: &[],
+                    calls: Calls::of(instances, operations, &copies, &pending),
+                };
+                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
+                constants.push(Function {
+                    of: FunctionId {
+                        declaration: (module, index),
+                        instance: None,
+                    },
+                    at: unit.declarations[index].at,
+                    locals: locals(program, &body),
+                    parameters: 0,
+                    result: Some(ty.clone()),
+                    checks: Vec::new(),
+                    checked: Vec::new(),
+                    raises: Raises::Fails,
+                    propagates: Propagation::default(),
+                    list_calls: Vec::new(),
+                    body: Block {
+                        statements: vec![Statement::new(at, given)],
+                    },
+                });
+            }
+        }
+        // Made in the order that `get` searches by: the modules, and then their
+        // declarations.
+        Self(constants)
+    }
+
     pub(crate) fn of(program: &Program, instances: &Instances, operations: &Operations) -> Self {
         let mut functions = Vec::new();
         let pending = Pending::default();
@@ -183,34 +256,25 @@ impl Function {
         let mut checks = Vec::new();
         let mut checked = Vec::new();
         if let Some(lines) = expectations.filter(|lines| !lines.lines.is_empty()) {
-            // EXPR-3. The conditions' own bindings follow the copy rule, as
-            // the statements of a body do.
-            let body = lines.as_body();
-            let copies = Copies::of(lower.program, &body);
-            let plans = crate::optimise::Optimisations::of(&body);
-            let guard = Lower {
-                optimisations: Some(&plans),
-                body: &body,
-                copies: &copies,
-                ..*lower
-            };
-            // FN-20: guards share the parameters but have their own locals.
-            list_uses(&guard, &mut list_calls, &mut site);
-            for line in &lines.lines {
-                line.condition.walk(&mut |part| propagates.observe(part));
-                checks.push(Check {
-                    at: line.at,
-                    written: line.written.clone(),
-                    code: line.code.clone(),
-                    holds: guard.values().value(&line.condition),
-                });
-            }
-            checked = locals(&body);
+            within_checks(lower, lines, |guard| {
+                // FN-20: guards share the parameters but have their own locals.
+                list_uses(guard, &mut list_calls, &mut site);
+                for line in &lines.lines {
+                    line.condition.walk(&mut |part| propagates.observe(part));
+                    checks.push(Check {
+                        at: line.at,
+                        written: line.written.clone(),
+                        code: line.code.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                }
+                checked = locals(guard.program, guard.body);
+            });
         }
         Self {
             of,
             at,
-            locals: locals(lower.body),
+            locals: locals(lower.program, lower.body),
             parameters: lower.signature.parameters.len(),
             result: lower.signature.result.clone(),
             checks,
@@ -221,6 +285,28 @@ impl Function {
             body: lower.block(&lower.body.statements),
         }
     }
+}
+
+/// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value
+/// code, where each parameter is an ordinary value, in a node too. They have locals of
+/// their own, and their bindings follow the copy rule as those of a body do (EXPR-3).
+pub(crate) fn within_checks<T>(
+    lower: &Lower,
+    lines: &Expectations,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let body = lines.as_body();
+    let copies = Copies::of(lower.program, &body);
+    let plans = crate::optimise::Optimisations::of(&body);
+    look(&Lower {
+        optimisations: Some(&plans),
+        body: &body,
+        copies: &copies,
+        returns: Returns::Gives,
+        selected_empty: false,
+        reads: &[],
+        ..*lower
+    })
 }
 
 /// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
@@ -261,7 +347,14 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                 if binding.kind != LocalKind::Let || binding.ty != value.ty {
                     return;
                 }
-                let bind = lower.bind(lower.program, lower.copies, *local, &binding.ty, value);
+                let bind = lower.bind(
+                    lower.program,
+                    &lower.body.locals,
+                    lower.copies,
+                    *local,
+                    &binding.ty,
+                    value,
+                );
                 if bind == Bind::Refer {
                     roots[*local] = Some(slot);
                     supported[slot] += 1;
@@ -440,17 +533,16 @@ fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-pub(crate) fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(program: &Program, body: &Body) -> Vec<Local> {
     body.locals
         .iter()
-        .map(|local| Local {
-            name: local.name.clone(),
-            ty: local.ty.clone(),
-            role: if matches!(local.ty, Type::Endpoint(_)) {
+        .map(|local| {
+            let role = if matches!(local.ty, Type::Endpoint(_)) {
                 Role::Held
             } else {
                 Role::Plain
-            },
+            };
+            Local::of(program, local, role)
         })
         .collect()
 }

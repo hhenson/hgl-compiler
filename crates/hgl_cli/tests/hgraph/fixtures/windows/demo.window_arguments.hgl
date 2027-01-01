@@ -1,6 +1,6 @@
 module demo.window_arguments
 
-# eval-run: compiler, 11 tests: list bindings in helpers called with a window (#4397)
+# eval-run: compiler, 13 tests: direct and helper reads of a window (#4397, #4824, #4889)
 # TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
 # and publishes an owning result on each tick.
 const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
@@ -144,4 +144,28 @@ const fn changed_operands() -> list<i64> {
 
 test ordered_mutable_list_operands {
     assert changed_operands() == [2, 9, 4]
+}
+
+# TYPE-11, EXPR-7: index a partially filled window and follow eviction.
+fn oldest(w: rolling_window<i64, 3, 1>) -> i64 {
+    when { if all_valid(w) { return w[0] } }
+}
+fn selected_sample(w: rolling_window<i64, 3, 1>, i: i64) -> i64 {
+    when all_valid(w) && valid(i) { return w[i] }
+}
+test direct_index {
+    assert eval oldest(w: [1, 2, 3, 4]) == [1, 1, 1, 2]
+    assert eval selected_sample(w: [1, 2, 3, 4], i: [-1, -2, 1, 0]) == [1, 1, 2, 2]
+    assert raises("value.index_out_of_range") { eval selected_sample(w: [1], i: [1]) }
+}
+
+# END-9, LIFT-12. The default applies before the first arrival. After the
+# last expiry the window is valid but below readiness, even on a later pulse.
+fn collect_any(x: i64) -> rolling_window<i64, 3us, 0s> {
+    when { return x }
+}
+const fn count_or_empty(pulse: i64, xs: list<i64> = []) -> i64 => len(xs)
+fn sizes(pulse: i64, x: i64) -> i64 => count_or_empty(pulse, collect_any(x))
+test empty_after_expiry {
+    assert eval sizes([1, 2, 3, 4, 5, 6, 7], [_, 7, _, _, _, _, _]) == [0, 1, 1, 1, 1, _, _]
 }

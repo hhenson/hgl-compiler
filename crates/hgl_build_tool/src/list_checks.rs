@@ -16,8 +16,13 @@ use std::process::{Command, Stdio};
 use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
+#[cfg(unix)]
+pub(crate) use checkout::pin_paths;
 #[cfg(test)]
 mod source_tests;
+// It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
+#[cfg(all(test, unix))]
+mod step_inputs;
 
 /// The analyser's layer table, from the workspace's root.
 const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
@@ -52,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1010_lines",
+            "memory::tests::the_module_is_at_most_1070_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -87,7 +92,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Lib,
         tests: &[
-            "boundary::tests::all_lexical_value_readers_are_checked",
             "boundary::tests::documentation_reads_no_syntax",
             "boundary::tests::only_the_builder_reads_the_syntax_tree",
             "boundary::tests::source_reads_match_their_rows",
@@ -97,6 +101,7 @@ const STATIC: &[Check] = &[
             "boundary::tests::no_file_hides_a_written_form",
             "boundary::tests::converted_readers_must_use_lexical_lookups",
             "boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "boundary::tests::core_is_parsed_on_exact_lines_of_its_own_file",
         ],
     },
     Check {
@@ -115,15 +120,23 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
+            "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
+            "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
+            "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
+            "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
             "packed::integration_waits_for_the_core_half_alone",
+            "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
+            "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
+            "test_pack::order::every_listed_program_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -158,6 +171,7 @@ const STATIC: &[Check] = &[
             "every_example_has_its_sections",
             "the_index_links_every_example_once",
             "the_cheat_sheets_tables_show_its_sources",
+            "the_cheat_sheet_links_every_page",
             "documentation_links_and_headings_resolve",
             "architecture_index_links_every_stage_document",
         ],
@@ -188,6 +202,16 @@ const STATIC: &[Check] = &[
         tests: &["a_declarations_expect_lines_are_in_the_model"],
     },
     Check {
+        krate: "hgl_format",
+        program: Program::Test("dependencies"),
+        tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Test("emit"),
+        tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
+    },
+    Check {
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
@@ -213,6 +237,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
+            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
     },
     Check {
@@ -268,7 +293,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust_driver",
         program: Program::Lib,
-        tests: &["tests::the_manifests_name_every_package_and_its_place"],
+        tests: &[
+            "tests::the_manifests_name_every_package_and_its_place",
+            "tests::packs::the_passing_cases_list_has_unique_names",
+        ],
     },
     Check {
         krate: "hgl_targets",
@@ -282,6 +310,7 @@ const STATIC: &[Check] = &[
             "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
             "corpus::each_conformance_pack_module_assembles_from_its_parts",
             "corpus::the_conformance_rejections_are_rejected_as_annotated",
+            "corpus::the_example_lists_are_sorted",
         ],
     },
 ];
@@ -491,6 +520,16 @@ fn packed_name(check: &Check) -> String {
     format!("{directory}-{kind}-{target}")
 }
 
+/// Harnesses required by the pull request's list checks, in archive spelling.
+#[cfg(unix)]
+pub(crate) fn pack_programs(root: &Path, base: &str) -> Result<BTreeSet<String>> {
+    let mut programs = STATIC.iter().map(packed_name).collect::<BTreeSet<_>>();
+    if cfg!(target_os = "linux") && checkout::pins_differ(root, base)? {
+        programs.extend(PINS.iter().map(packed_name));
+    }
+    Ok(programs)
+}
+
 /// The tests of the packed `program` that `check-lists --no-pins` runs.
 #[cfg(unix)]
 pub(crate) fn static_tests(program: &str) -> Vec<&'static str> {
@@ -537,6 +576,12 @@ fn passed_name(line: &str) -> Option<&str> {
 /// Run every check in its own packed harness, also after one has failed.
 fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
+    for check in checks {
+        let program = packed_name(check);
+        if !directory.join(&program).is_file() {
+            return Err(format!("Test pack is missing program {program}.").into());
+        }
+    }
     let mut passed = true;
     for check in checks {
         let program = packed_name(check);
@@ -604,16 +649,21 @@ fn long_steps_need_the_list_checks() {
         let name = step["name"].as_str().unwrap();
         let minutes = step["time"].as_str().unwrap().strip_suffix('m');
         let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
-        if name == "check-lists" {
+        if matches!(name, "check-lists" | "pr-check-lists") {
             assert!(minutes <= 20, "{name} is a long step itself");
             continue;
         }
         let lists_passed = step["run"].as_str().unwrap().contains("--lists-passed");
         if minutes > 20 || lists_passed {
             let needs = step["needs"].as_array().unwrap();
+            let required = if name.starts_with("pr-") {
+                "step:pr-check-lists"
+            } else {
+                "step:check-lists"
+            };
             assert!(
-                needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
-                "{name} does not need step:check-lists"
+                needs.iter().any(|n| n.as_str() == Some(required)),
+                "{name} does not need {required}"
             );
         }
         // Only the same programs, built with the same features, have passed.
@@ -624,9 +674,28 @@ fn long_steps_need_the_list_checks() {
         long += u32::from(minutes > 20);
     }
     assert!(long > 0, "no long step");
-    for filter in ["on", "paths", "platforms"] {
+    for filter in ["paths", "platforms"] {
         assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
     }
+    // It runs on each occasion of the test programs, which it needs.
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let programs = build["step"].as_array().unwrap().iter();
+    let mut programs = programs.filter(|s| s["name"].as_str() == Some("test-programs"));
+    assert_eq!(
+        lists.get("on"),
+        programs.next().unwrap().get("on"),
+        "check-lists"
+    );
+}
+
+/// #4900: validate both recipes, including grants and time limits, against
+/// the steps that supply the full pack. Exercise generation during the pause.
+#[test]
+fn pull_request_steps_use_their_own_pack() -> Result<()> {
+    crate::pr_steps::check(
+        include_str!("../../../recipe.toml"),
+        include_str!("../../../tests.toml"),
+    )
 }
 
 /// #4046: the builder checks the release notes of a pull request that changes any path that
@@ -659,16 +728,51 @@ fn release_paths_select_the_release_note_check() {
 }
 
 /// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else.
+/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
+    for (list, text) in [
+        ("gate.txt", gate),
+        ("integration.txt", integration),
+        ("runtime.txt", runtime),
+    ] {
+        let names: Vec<_> = text.lines().collect();
+        let unsorted = names.windows(2).find(|p| p[0] >= p[1]);
+        assert!(
+            unsorted.is_none(),
+            "{list}: out of order or repeated: {unsorted:?}"
+        );
+    }
     let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
     assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
     assert!(!integration.is_empty(), "integration.txt is empty");
+}
+
+/// The name, host and step of each standalone runtime build and of its CTest.
+#[cfg(test)]
+fn runtime_steps<'a>(
+    build: &'a toml::Value,
+    tests: &'a toml::Value,
+) -> Vec<(String, &'static str, &'a toml::Value)> {
+    let mut found = Vec::new();
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(build, ""), (tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let mut steps = plan["step"].as_array().unwrap().iter();
+                let step = steps.find(|s| s["name"].as_str() == Some(&name));
+                let step = step.unwrap_or_else(|| panic!("the step {name}"));
+                found.push((name, host, step));
+            }
+        }
+    }
+    found
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
@@ -679,39 +783,53 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     // Presence of inert makes the planner run everything on an unknown path.
     assert!(build["inert"].is_array());
     let mut inputs = None;
-    for host in ["linux", "macos"] {
-        let prefix = if host == "linux" { "" } else { "macos-" };
-        for mode in ["plain", "sanitize"] {
-            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
-                let name = format!("{prefix}runtime-{mode}{suffix}");
-                let step = plan["step"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s["name"].as_str() == Some(&name))
-                    .unwrap();
-                assert_eq!(
-                    step["platforms"].as_array().unwrap(),
-                    &[toml::Value::from(host)]
-                );
-                assert!(step.get("on").is_none(), "{name}");
-                let paths = step["paths"].as_array().unwrap();
-                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
-                for required in [
-                    "runtime/hgraph/**",
-                    "HGRAPH_TAG",
-                    "HGRAPH_COMMIT",
-                    "HGRAPH_SOURCE_TREE",
-                    "crates/hgl_build_tool/check-sdk-stamp",
-                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_build_tool/src/sdk_stamp.rs",
-                ] {
-                    assert!(
-                        paths.iter().any(|p| p.as_str() == Some(required)),
-                        "{name}: {required}"
-                    );
-                }
-            }
+    let mut occasions = None;
+    for (name, host, step) in runtime_steps(&build, &tests) {
+        assert_eq!(
+            step["platforms"].as_array().unwrap(),
+            &[toml::Value::from(host)]
+        );
+        let on = step["on"].as_array().unwrap();
+        assert_eq!(occasions.get_or_insert(on), &on, "{name}");
+        let paths = step["paths"].as_array().unwrap();
+        assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+        for required in [
+            "runtime/hgraph/**",
+            "HGRAPH_TAG",
+            "HGRAPH_COMMIT",
+            "HGRAPH_SOURCE_TREE",
+            "crates/hgl_build_tool/check-sdk-stamp",
+            "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+            "crates/hgl_stamp_and_path/src/**",
+        ] {
+            assert!(
+                paths.iter().any(|p| p.as_str() == Some(required)),
+                "{name}: {required}"
+            );
+        }
+    }
+
+    // #5317: on each host a pull request builds the C++ test files that it changes.
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        let name = format!("{prefix}runtime-changed");
+        let mut steps = build["step"].as_array().unwrap().iter();
+        let step = steps.find(|s| s["name"].as_str() == Some(&name));
+        let step = step.unwrap_or_else(|| panic!("the step {name}"));
+        for (key, wanted) in [
+            ("platforms", &[host][..]),
+            ("on", &["pull-request"]),
+            (
+                "paths",
+                &[
+                    "runtime/hgraph/tests/*_tests.cpp",
+                    "scripts/pack/build-changed-runtime",
+                    "scripts/pack/changed-runtime-tests",
+                ],
+            ),
+        ] {
+            let found = step[key].as_array().unwrap().iter();
+            let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+            assert_eq!(found, wanted, "{name}: {key}");
         }
     }
 }

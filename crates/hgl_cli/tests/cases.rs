@@ -30,7 +30,34 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &json, Suite::Rejections, None);
+    check_results(root, &json, Suite::Rejections, &[]);
+}
+
+/// TST-1, TST-13, ERR-9: the bad result type in a private candidate
+/// accounts for the rejection on its own, even with a following statement.
+#[test]
+fn a_named_test_rejects_an_unfinished_candidate_once() {
+    let root = scratch("test_candidate_tail");
+    write(
+        &root,
+        "m.hgl",
+        r#"module m
+operator label(x: i64) -> str
+test candidate_rejection {
+    # expect-error(parse, "syntax.expected_token")
+    impl const fn label(x: i64) -> 5 => "a"
+    assert true
+}
+"#,
+    );
+    for command in ["check", "test"] {
+        let output = hgl(&[command, &argument(&root)]);
+        assert!(output.status.success(), "{command}: {output:?}");
+        assert!(
+            text(&output.stdout).contains("rejection cases: 1 passed, 0 failed"),
+            "{command}: {output:?}"
+        );
+    }
 }
 
 /// A program of rejection cases that pass, with one test to run.

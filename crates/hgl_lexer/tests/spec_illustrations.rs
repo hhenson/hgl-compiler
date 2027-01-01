@@ -193,6 +193,16 @@ fn tenor_units_out_of_order_are_rejected() {
 }
 
 #[test]
+fn tenor_counts_over_i64_are_rejected_once() {
+    for text in [
+        "const over: tenor = 9223372036854775808B",
+        "const sum: tenor = 768614336404564650Y8M",
+    ] {
+        rejected(text, literal::codes::TENOR_INVALID, "LEX-28");
+    }
+}
+
+#[test]
 fn business_days_with_another_unit_are_rejected() {
     rejected("1M2B", literal::codes::TENOR_INVALID, "LEX-28");
 }

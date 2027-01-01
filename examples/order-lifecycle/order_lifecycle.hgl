@@ -21,6 +21,7 @@ const fn is_closed(status: Status) -> bool {
         case .filled: return true
         case .cancelled: return true
         case .expired: return true
+        default: {}
     }
 }
 

@@ -488,3 +488,326 @@ fn a_call_that_names_no_generic_parameter_is_judged_where_it_is_written() {
     let checked = module(&waits);
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// GEN-8a.3, GEN-2d, GEN-3c, TYPE-1: a request's keys are judged with what it
+/// takes for the parameters it leaves out.
+#[test]
+fn instantiate_checks_the_keys_of_completed_arguments() {
+    let source = "\
+const fn bad<T, U>() -> i64
+    requires U == T
+{
+    let s: set<U>? = null
+    return 0
+}
+instantiate bad<GIVEN>
+";
+    let rejected = module(&source.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    assert_eq!(rejected.findings[0].at, "m.hgl:8:13");
+    clean(&source.replace("GIVEN", "i64"));
+    // An operator's default leaves nothing open either.
+    let keyed = "\
+operator keyed<T, const n: i64 = 3>(x: set<T>) -> i64
+impl const fn keyed<T, const n: i64>(x: set<T>) -> i64 => n
+instantiate keyed<GIVEN>
+";
+    let rejected = module(&keyed.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    clean(&keyed.replace("GIVEN", "i64"));
+    // So does what `requires` binds from that default.
+    let bound = "\
+operator bound<T, const n: i64 = 3, const m: i64>(x: set<T>) -> list<i64, m> requires m == n + 1
+impl const fn bound<T, const n: i64, const m: i64>(x: set<T>) -> list<i64, m> => [for i in 0..<m: i]
+instantiate bound<GIVEN>
+";
+    let rejected = module(&bound.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    assert_eq!(rejected.findings[0].at, "m.hgl:4:13");
+    clean(&bound.replace("GIVEN", "i64"));
+}
+
+/// GEN-2d, GEN-3c, GEN-8a.3: what an admitted candidate's equalities bind
+/// closes the request too, but not a parameter that `_` retains.
+#[test]
+fn instantiate_checks_the_keys_of_arguments_a_candidate_completes() {
+    let source = "\
+operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: set<T>) -> i64
+    requires b == a + 1 && d == c + 1
+impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: set<T>) -> i64
+    requires c == b + 1
+=> d
+instantiate step<GIVEN>
+";
+    let rejected = module(&source.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    assert_eq!(rejected.findings[0].at, "m.hgl:7:13");
+    clean(&source.replace("GIVEN", "i64"));
+    clean(&source.replace("GIVEN", "f64, 1, 2, _"));
+}
+
+/// GEN-3c, GEN-8a.3: an equality still decides a value that a type in the
+/// candidate's signature fixes too. A value that follows only from that type
+/// is as open as the type leaves it: the request does not write either.
+#[test]
+fn an_equality_closes_a_request_beside_a_type_the_candidate_fixes() {
+    let source = "\
+operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: set<T>) -> list<i64, d>
+    requires PUBLIC
+impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: set<T>) -> list<i64, 4>
+    requires OWN
+=> [d, d, d, d]
+instantiate step<f64>
+";
+    for (public, own, closed) in [
+        ("b == a + 1 && d == c + 1", "c == b + 1", true),
+        ("b == a + 1", "c == b + 1 && d == c + 1", true),
+        ("b == a + 1 && c == d - 1", "a == 1", false),
+    ] {
+        let checked = module(&source.replace("PUBLIC", public).replace("OWN", own));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if closed { &["type/key.unstable"] } else { &[] };
+        assert_eq!(codes, expected, "{public}, {own}\n{}", checked.report);
+    }
+}
+
+/// GEN-8a.3, GEN-8b: a function's parameter after a pack is open unless its
+/// `requires` or its default gives it. A named pack is never written.
+#[test]
+fn instantiate_judges_a_function_with_a_parameter_after_its_pack() {
+    let source = "\
+const fn keyed<T, ...Ts, AFTER>(x: set<T>, rest: ...Ts) -> i64 CONDITION => 1
+instantiate keyed<GIVEN, str>
+";
+    let given = |after: &str, condition: &str, given: &str| {
+        let source = source.replace("AFTER", after);
+        source
+            .replace("CONDITION", condition)
+            .replace("GIVEN", given)
+    };
+    for (after, condition) in [
+        ("U", "requires U == i64"),
+        ("const n: i64 = 3", "requires n != 0"),
+    ] {
+        let rejected = module(&given(after, condition, "f64"));
+        assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+        assert_eq!(rejected.findings[0].code, "type/key.unstable");
+        clean(&given(after, condition, "i64"));
+    }
+    let unmet = module(&given("U", "requires U == i64 && T == str", "f64"));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "constraint/requires.unmet");
+    clean(&given("U", "requires U in {i64, str}", "f64"));
+
+    let named = "\
+const fn named<T, ...Fs>(x: set<T>, fields: ...{Fs}) -> i64 CONDITION => 1
+instantiate named<f64>
+";
+    clean(&named.replace("CONDITION", "requires any V in types(Fs) { V == i64 }"));
+    let unmet = module(&named.replace("CONDITION", "requires T == str"));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "constraint/requires.unmet");
+}
+
+/// GEN-8a.3, GEN-8b: a pack takes every argument that is left, so a
+/// parameter after it stays open however many the request writes.
+#[test]
+fn an_instantiate_request_leaves_a_parameter_after_a_pack_open() {
+    let source = "\
+operator keyed<T, ...Ts, U>(x: set<T>, rest: ...Ts) -> U CONDITION
+impl const fn keyed<T, ...Ts>(x: set<T>, rest: ...Ts) -> i64 => 1
+instantiate keyed<f64, i64, str>
+";
+    clean(&source.replace("CONDITION", "requires U in {i64, str}"));
+    // One that `requires` binds is not open.
+    let closed = module(&source.replace("CONDITION", "requires U == i64"));
+    assert_eq!(closed.findings.len(), 1, "{}", closed.report);
+    assert_eq!(closed.findings[0].code, "type/key.unstable");
+}
+
+/// GEN-8a.3: a request of a native function is judged as any other.
+#[test]
+fn instantiate_checks_the_requires_of_a_native_function() {
+    let source = "\
+native const fn native_fn<T>() -> i64 requires T == str
+native const fn keyed<T>(x: set<T>) -> i64 requires T == str
+instantiate native_fn<GIVEN>, keyed<GIVEN>
+";
+    for given in ["i64", "f64"] {
+        let rejected = module(&source.replace("GIVEN", given));
+        let codes: Vec<_> = rejected.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes, ["constraint/requires.unmet"; 2],
+            "{}",
+            rejected.report
+        );
+    }
+    let admitted = module(&source.replace("GIVEN", "str"));
+    assert!(admitted.findings.is_empty(), "{}", admitted.report);
+    // Nothing is written for a body that another language has.
+    assert!(admitted.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-8a.3: a request that leaves an argument open is not judged by its
+/// `requires`, which could exclude it, so nothing is told of its keys.
+#[test]
+fn an_open_instantiate_request_leaves_its_requires_open() {
+    let source = "\
+const fn choose<T, U>() -> i64 requires T == str {
+    let s: set<T>? = null
+    return 0
+}
+operator keyed<T, U>(x: set<T>, y: U) -> i64 requires T in {f64, str}
+impl const fn keyed<T, U>(x: set<T>, y: U) -> i64 => 1
+";
+    clean(&format!(
+        "{source}instantiate choose<f64, _>, choose<f64>, keyed<f64, _>\n"
+    ));
+    let closed = module(&format!(
+        "{source}instantiate choose<f64, i64>, keyed<f64, i64>\n"
+    ));
+    let codes: Vec<_> = closed.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["constraint/requires.unmet", "type/key.unstable"],
+        "{}",
+        closed.report
+    );
+}
+
+/// GEN-7, GEN-8, OPS-2: the instance that a request makes, of a function or
+/// of an operator's candidate, is checked at the request.
+#[test]
+fn a_requested_instance_is_checked_at_the_request() {
+    let checked = module(
+        "\
+struct Money { cents: i64 }
+struct Total { cents: i64 }
+impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
+const fn summed<T>(value: T, zero: T) -> T
+    requires add_(T, T)
+=> {
+    let s = value + zero == value
+    value
+}
+const fn relayed<T>(value: T) -> T requires add_(T, T) => summed(value, value)
+operator show<T>(x: T) -> i64
+impl const fn show<T>(x: T) -> i64 requires add_(T, T) => {
+    let s = x + x == x
+    1
+}
+instantiate summed<Money>, summed<i64>, relayed<Money>, show<Money>
+",
+    );
+    let found: Vec<_> = (checked.judging())
+        .map(|finding| (finding.at.as_str(), finding.code.as_str()))
+        .collect();
+    let code = "operator/operator.no_candidate";
+    assert_eq!(
+        found,
+        [
+            ("m.hgl:17:13", code),
+            ("m.hgl:17:41", code),
+            ("m.hgl:17:57", code)
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this call makes the instance `relayed<Money>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, GEN-8: each request that asks for a faulty instance is told, while
+/// lowering makes the instance once.
+#[test]
+fn a_repeated_request_is_checked_at_each_place() {
+    let source = "\
+struct Money { cents: i64 }
+struct Total { cents: i64 }
+impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
+const fn summed<T>(value: T) -> T requires add_(T, T) => {
+    let s = value + value == value
+    value
+}
+instantiate summed<GIVEN>
+instantiate summed<GIVEN>, summed<GIVEN>
+";
+    let rejected = module(&source.replace("GIVEN", "Money"));
+    let found: Vec<_> = (rejected.judging())
+        .map(|finding| (finding.at.as_str(), finding.code.as_str()))
+        .collect();
+    let code = "operator/operator.no_candidate";
+    assert_eq!(
+        found,
+        [
+            ("m.hgl:9:13", code),
+            ("m.hgl:10:13", code),
+            ("m.hgl:10:28", code)
+        ],
+        "{}",
+        rejected.report
+    );
+    let admitted = module(&source.replace("GIVEN", "i64"));
+    assert!(admitted.findings.is_empty(), "{}", admitted.report);
+    assert_eq!(admitted.modules()[0].instantiation_requests.len(), 1);
+}
+
+/// OPS-2, GEN-7: core's structural `==` calls the equality that a program
+/// declares for a part's type, whose instance is checked at the comparison.
+#[test]
+fn a_structural_comparison_checks_the_equalities_of_its_parts() {
+    // `module` writes the first line of the fixture itself.
+    let held = include_str!("../../../../hgl_cli/tests/fixtures/m.part_equality.hgl");
+    let held = held.strip_prefix("module m\n").expect("the module");
+    let head = format!("{held}struct Pair<T> {{ held: Held<T> }}\n");
+    for compared in [
+        "a: Pair<Money>, b: Pair<Money>",
+        "a: list<Pair<Money>>, b: list<Pair<Money>>",
+        "a: Held<Money>, b: Held<Money>?",
+        "a: Held<Money>?, b: Held<Money>?",
+    ] {
+        let checked = module(&format!(
+            "{head}const fn same({compared}) -> bool => a == b\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{compared}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(finding.at.starts_with("m.hgl:13:"), "{}", checked.report);
+        clean(&format!(
+            "{head}const fn same({}) -> bool => a == b\n",
+            compared.replace("Money", "i64")
+        ));
+    }
+}
+
+/// GEN-7, GEN-16, OPS-2: a required comparison reaches the declared
+/// equality of a field only when the generic body uses the requirement.
+#[test]
+fn a_required_comparison_checks_the_equalities_of_its_parts() {
+    let held = include_str!("../../../../hgl_cli/tests/fixtures/m.part_equality.hgl");
+    let held = held.strip_prefix("module m\n").expect("the module");
+    let source = format!(
+        "{held}struct Pair<T> {{ held: Held<T> }}\n\
+         const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b\n\
+         const fn compares_it(pair: Pair<Money>) -> bool => same(pair, pair)\n"
+    );
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let fault = &checked.findings[0];
+    assert_eq!(fault.code, "operator/operator.no_candidate");
+    assert_eq!(fault.primary, "same(pair, pair)");
+    clean(&source.replace("Pair<Money>", "Pair<i64>"));
+    // GEN-16i: the unused requirement warns without calling the field's equality.
+    let unused = module(&source.replace("=> a == b", "=> true"));
+    assert_eq!(unused.findings.len(), 1, "{}", unused.report);
+    assert_eq!(unused.findings[0].code, "warning/requires.unused");
+}

@@ -1,38 +1,6 @@
 /** Running statistics written once for any type that adds and orders. */
 module examples.generic_stats
 
-# GEN-39a, GEN-39b. A whole reading carries its unit and its kind.
-abstract struct Reading { unit: str }
-abstract struct Measurement : Reading { value: f64 }
-struct Temperature : Measurement {}
-struct Count : Reading { value: i64 }
-struct Scaled : Reading {
-    factor: f64
-    source_reading: atomic<Reading?> = null
-}
-
-dispatch magnitude(sample: atomic<Reading>) -> f64
-# GEN-39c. A candidate for a parent covers Temperature too.
-impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
-impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
-# GEN-39g. Each call strips off one scale factor.
-impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
-    sample.factor * magnitude(not_null(sample.source_reading))
-
-# MESH-1, GEN-40. The type of the key chooses who writes a row's heading.
-mesh heading<T>(row: T) -> result<str, error> => ok("batch")
-impl fn heading(row: str) -> result<str, error> => ok(row)
-
-/** The heading of a book's row is its name. The candidate for `str` gives it. */
-fn book_heading(book: str) -> result<str, error> => heading(book)
-
-/** A numbered batch has no candidate, so the block gives its heading. */
-fn batch_heading(number: i64) -> result<str, error> => heading(number)
-
-# MESH-8. An adaptor asks the mesh from outside the group.
-feed cover_title() -> result<str, error>
-adaptor cover serves cover_title { cover_title = book_heading("Trades") }
-
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -44,11 +12,47 @@ impl const fn add_(lhs: Money, rhs: Money) -> Money =>
     Money(currency: lhs.currency, minor: lhs.minor + rhs.minor)
 
 /** Order on amounts by their minor units. */
-impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
+    if lhs.currency != rhs.currency { return .unordered }
+    return lhs.minor <=> rhs.minor
+}
 
 /** The larger of two values of any type that has `<`. */
 export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
     if a < b { b } else { a }
+
+# Proposed GEN-34. Start an empty batch from one amount or a pair.
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
+
+# GEN-3, GEN-5. Start a batch whose sample must be Money.
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+
+# GEN-3, GEN-6d, GEN-31. Only the result names the types of the cells, so the
+# candidate's result gives them.
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
+}
+
+test audit_batch_starts_with_the_opening_amount {
+    assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
+}
 
 /** What a running summary has seen so far. */
 export struct Summary<T> {
@@ -76,78 +80,76 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T)
     }
 }
 
-/** The mean of a fixed-size list of readings. */
-export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
-    return batch_total(values) / N
+# GEN-2d, GEN-5. The total starts at the zero of its own type.
+operator starting_total<T>() -> T
+impl const fn starting_total() -> i64 => 0
+impl const fn starting_total() -> Money => Money(currency: "GBP", minor: 0)
+const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
+
+test totals_start_at_zero {
+    assert empty_total<i64>() == 0
+    assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
 }
 
-/** The names of the fields whose values differ, in the struct's order. */
-export const fn changed_fields<S>(before: S, after: S) -> str
-    requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
-{
-    var names = ""
-    for name in before {
-        if getattr_(before, name) != getattr_(after, name) {
-            names += name + ";"
-        }
-    }
-    return names
-}
-
-/** Read the changed field names from an audit row with any trailing values. */
-export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
-
-/** Read the trailing values of an audit row, without the changed field names. */
-export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
-
-/** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
-export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
-
-/** An audit row held as a value: the changed field names, then the cells. */
-export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
-
-/** The changed field names of an audit row, whatever cells follow them. */
-export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
-    audit_names<...Ts>(row.cells)
-
-/** The audit row of a change to an amount: its changed fields, currency and minor units. */
-export const fn audit_row(before: Money, after: Money) -> AuditRow<str, i64> =>
-    AuditRow<str, i64>(cells: (changed_fields(before, after), after.currency, after.minor))
-
-/** Total the readings, counting a missing batch as zero. */
-operator batch_total<T>(values: T) -> f64
-
-impl const fn batch_total(values: list<f64>) -> f64 {
-    var total = 0.0
-    for value in values {
-        total += value
-    }
+# FN-15, GEN-6c, GEN-16g. Every candidate updates the total it is given, and
+# the generic loop asks for a candidate that does.
+operator absorb<T>(var total: T, next: T)
+impl const fn absorb(var total: i64, next: i64) { total += next }
+impl const fn absorb(var total: Money, next: Money) { total = total + next }
+const fn total_of<T>(entries: list<T>, opening: T) -> T requires absorb(var T, T) {
+    var total = opening
+    for entry in entries { absorb(total, entry) }
     return total
 }
 
-impl const fn batch_total(values: list<f64>?) -> f64 {
-    if values == null { return 0.0 }
-    let present: list<f64> = values
-    return batch_total(present)
+test totals_absorb_each_entry {
+    let fees = [Money(currency: "GBP", minor: 150), Money(currency: "GBP", minor: 250)]
+    assert total_of([1, 2, 3], 0) == 6
+    assert total_of(fees, empty_total<Money>()) == Money(currency: "GBP", minor: 400)
 }
 
-/** Count one observation of a Boolean flag. */
-operator observations<T>(flag: T) -> i64
+# GEN-5b, FN-15. Advance a local counter in place. A graph can only
+# lift the candidate that leaves its input alone.
+# GEN-6b. The two take `count` as different types, so the operator declares
+# `T` for it. With `count: i64` there, the second would be rejected.
+operator advance<T>(count: T) -> i64
+impl const fn advance(var count: i64) -> i64 {
+    count += 1
+    return count
+}
+impl const fn advance<T>(count: T) -> i64 => 0
+fn advance_input(count: i64) -> i64 => advance(count)
 
-# GEN-3d, TYPE-16a: the delta of the non-null flag has type bool.
-impl const fn observations<T>(flag: T) -> i64
-    requires T == delta<strip_null(bool?)> => 1
+test advancing_counts {
+    var count = 5
+    assert advance(count) == 6
+    assert count == 6
+    assert advance(count) + count == 14
+    # EXPR-2: the first entry keeps the count before the call.
+    assert (count, advance(count)) == (7, 8)
+    assert eval advance_input(count: [5, 7]) == [0, 0]
+}
 
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
+    assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
+    assert small != Money(currency: "EUR", minor: 150)
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 
+# GEN-2, GEN-8: two prices select the pair candidate.
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
         _,
@@ -161,144 +163,22 @@ test summary_runs_for_numbers {
     ]
 }
 
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
-}
-
-test mean_of_fixed_size_lists {
-    let pair: list<f64, 2> = [2.0, 5.0]
-    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
-    # EXPR-17, GEN-5d: three passes give mean its N.
-    assert mean([for i in 0..<3: trio[i]]) == 3.0
-    assert mean(pair) == 3.5
-    assert mean(trio) == 3.0
-    let single: list<f64, 1> = [1.0]
-    assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
-    let counts: list<i64, 2> = [4, 6]
-    assert bin_edges(trio, counts)[2] == 6.0
-}
-
-/** Sum a nonempty batch of fill quantities. */
-fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
-    requires N != 0 => reduce(add_, fills)
-
-# GEN-7b, RED-3: the nonempty size requirement admits the reduction without a seed.
-test totals_of_nonempty_batches {
-    assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
-}
-
-test batch_totals_accept_missing_readings {
-    let missing: list<f64>? = null
-    assert batch_total([2.0, 5.0]) == 7.0
-    assert batch_total(missing) == 0.0
-    assert observations(true) + observations(false) == 2
-}
-
-# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
-const fn columns<T>(record: T) -> i64
-    requires each F in field_types(T) { F != bytes }
-{
-    var count = 0
-    for name in record { count += 1 }
-    return count
-}
-
-const fn audit_columns<S>(rows: S) -> i64
-    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
-{
-    var count = 0
-    for name, record in rows { count += columns(record) }
-    return count
-}
-
-struct AuditPair {
-    opening: Money
-    closing: Money
-}
-
-test changed_fields_compares_each_field_by_name {
-    let before = Money(currency: "GBP", minor: 150)
-    let after = Money(currency: "GBP", minor: 250)
-    let row = (changed_fields(before, after), after.currency, after.minor)
-    assert audit_names(row) == "minor;"
-    let other = Money(currency: "EUR", minor: 250)
-    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
-    assert changed_fields(before, before) == ""
-    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
-}
-
-test an_audit_row_is_held_in_a_struct {
-    let before = Money(currency: "GBP", minor: 150)
-    let after = Money(currency: "GBP", minor: 250)
-    let row = AuditRow<str, i64>(
-        cells: (changed_fields(before, after), after.currency, after.minor),
-    )
-    assert audit_names(row.cells) == "minor;"
-    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
-    assert audit_row_names(row) == "minor;"
-    assert audit_cells(row.cells) == ("GBP", 250)
-    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
-}
-
-test audit_rows_are_published_for_each_change {
-    let opening = Money(currency: "GBP", minor: 150)
-    let raised = Money(currency: "GBP", minor: 250)
-    let moved = Money(currency: "EUR", minor: 250)
-    assert eval audit_row(before: [opening, raised], after: [raised, moved]) == [
-        AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
-        AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
-    ]
-}
-
-/** Read one position in a two-reading window. */
-const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
-    requires type(Position) in {i64} => values[Position]
-
-/** Measure the change from a chosen reading to the latest one. */
-const fn reading_change<Position>(values: list<f64, 2>) -> f64
-    requires type(Position) == i64 => values[1] - reading_at<Position>(values)
-
-/** Select either reading by counting from the end. */
-const fn from_end<N>(values: list<f64, 2>) -> f64
-    requires N in {-1, -2} => values[N]
-
-/** Read a number using the same conversion policy for every input type. */
-const STRICT: InvalidPolicy = .fail
-const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
-    convert<f64>{invalid: STRICT}(value)
-
-/** A fallback for inputs with no readings. Lists keep their own brackets. */
-impl const fn getitem_<C>(container: C, key: i64) -> f64 => 0.0
-
-/** Read the latest observation in a batch (GEN-7e, GEN-19d). */
-const fn latest<C>(batch: C) -> f64 => getitem_(batch, -1)
-
-/** Apply each calibration factor to a reading. The default preserves the reading. */
-operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
-impl const fn calibrated<U>(reading: U, factors: list<U>) -> U requires mul_(U, U) -> U {
-    var adjusted = reading
-    for factor in factors { adjusted = adjusted * factor }
-    return adjusted
-}
-
-fn measured(reading: f64) -> f64 => calibrated(reading)
-
-test movement_from_the_first_reading {
-    assert eval measured(reading: [2.5]) == [2.5]
-    assert calibrated(2.5, [2.0]) == 5.0
-    assert eval weighted(values: [[4.0, 5.0]]) == [[2.0, 5.0]]
-    let readings: list<f64> = [3.0, 5.0]
-    assert latest(readings) == 5.0 && latest(3.0) == 0.0
-    assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
-    assert from_end<-2>([3.0, 5.0]) == 3.0
-    assert reading_change<0>([3.0, 5.0]) == 2.0
+    # TYPE-9, TST-5. Start a new summary with the largest previous amount.
+    assert eval summary<Money>(value: [
+        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
+    ]) == [Summary(count: 1, total: a, largest: a)]
 }
 
 /** An amount in minor units whose currency is part of its type. */
@@ -312,421 +192,72 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-8, TYPE-5. A fixed charge in pounds.
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+
+# GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, FMT-5. A feed can pad its code; the type's text shows the padding.
+    let padded = Amount<"GBP\u{0}">(minor: 400)
+    assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
+    assert type(pounds) != type(padded)
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
 
-/** Say what a fixed batch holds. A pair is an opening and a closing reading. */
-operator batch_kind<T>(values: T) -> str
+# TYPE-10, GEN-13: the opening batch must contain exactly one amount.
+const OPENING: list<Money> = [Money(currency: "GBP", minor: 100)]
+const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
 
-impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
-impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
-
-/** The opening and closing readings of a batch. */
-struct ReadingBounds<A, B> {
-    opening: A
-    closing: B
+test opening_batch_keeps_the_amount {
+    assert opening_batch<OPENING>()[0].minor == 100
 }
 
-const fn reading_bounds<A, B>(opening: A, closing: B) -> ReadingBounds<A, B> =>
-    ReadingBounds(opening: opening, closing: closing)
+# GEN-7c, GEN-18b. A caller can give an associative operation or
+# supply the exact input types for a single application.
+const fn combine_counts<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
+    requires associative(combine) || each k in arg_keys(As) { As[k] == Ps[k] } => combine(...counts)
 
-operator closing_reading<T>(bounds: T) -> f64
-impl const fn closing_reading(bounds: ReadingBounds<f64, i64>) -> f64 => 0.0
-impl const fn closing_reading(bounds: ReadingBounds<f64, f64>) -> f64 => bounds.closing
+const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => combine_counts(combine, ...counts)
 
-test a_pair_of_readings_has_its_own_candidate {
-    assert batch_kind([2.0, 5.0]) == "open and close"
-    assert batch_kind([1.0, 2.0, 6.0]) == "series"
-    # GEN-5h. The second candidate widens the differing literal in closing.
-    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
-    assert closing_reading(reading_bounds(2, 5)) == 5.0
+test combine_two_fill_counts {
+    assert combine_once(add_<i64>, 2, 3) == 5
 }
 
-/** A price as one venue quotes it. */
-export struct Quote {
-    venue: str
-    price: Money
-}
+# GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
+struct SourceId { label: str }
 
-/** Two quotes match on their price, whichever venue sent them. */
-impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResult =>
+    if lhs.label == rhs.label { .equivalent } else { .unordered }
 
-const fn no_quote<Q>() -> Q requires Q == Quote? => null
+const SOURCE: SourceId = SourceId(label: "venue")
 
-test quotes_compare_by_their_own_equality_inside_values {
-    let price = Money(currency: "GBP", minor: 150)
-    let first = Quote(venue: "north", price: price)
-    let second = Quote(venue: "south", price: price)
-    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
-    assert (first, 1) == (second, 1)
-    assert [first, dearer] == [second, dearer]
-    assert ["best": first] != ["best": dearer]
-    let held: Quote? = first
-    assert held == second
-    assert no_quote() == null
-}
+const fn source_match<const Matches: bool>() -> bool => Matches
 
-/** Whether two values of any type that has `==` are equal. */
-const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
-
-/** Whether two lots match: an equal quote and the same quantity. */
-const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
-    same((a, held), (b, wanted))
-
-/** Compare fills in whole or fractional units. */
-const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
-    requires T in {i64, f64} => (a, held) == (b, wanted)
-
-test wrapped_lots_compare_by_quote_and_quantity {
-    let price = Money(currency: "GBP", minor: 150)
-    let first = Quote(venue: "north", price: price)
-    let second = Quote(venue: "south", price: price)
-    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
-    assert same_lot(first, second, 10, 10)
-    assert !same_lot(first, second, 10, 20)
-    assert !same_lot(first, dearer, 10, 10)
-    assert same_fill(first, second, 10, 10)
-    assert same_fill(first, second, 0.5, 0.5)
-    assert !same_fill(first, second, 0.5, 0.25)
-    assert !same_fill(first, dearer, 0.5, 0.5)
-}
-
-/** Whether two boxed values match on both exact type and value. */
-const fn same_tagged(a: any, b: any) -> bool => a == b
-
-/** Whether an optional boxed tag is absent. */
-const fn tag_missing(tag: any? = null) -> bool => tag == null
-
-/** Require a tag on a trade selected for audit (CTRL-10, ERR-12). */
-const fn audit_tag(selected: bool, tag: any) -> any => if selected { tag }
-
-# EXPR-6, GEN-8, TYPE-14: two absent audit tags compare equal.
-const fn no_tag<T>() -> T? => null
-const OLD_ID: i64? = no_tag<i64>()
-const NEW_LABEL: str? = no_tag<str>()
-const OLD_TAG: any? = OLD_ID
-const NEW_TAG: any? = NEW_LABEL
-
-/** Include a tag change in the audit row only when the tags differ. */
-const fn record_tag_change<const changed: bool>() -> bool => changed
-
-test tagged_values_keep_their_exact_type_and_absence {
-    assert same_tagged(1, 1)
-    assert !same_tagged(1, 1.0)
-    assert !same_tagged(1, true)
-    assert !record_tag_change<(!(OLD_TAG == NEW_TAG))>()
-    assert tag_missing()
-    assert !tag_missing("desk")
-    assert same_tagged(audit_tag(true, "desk"), "desk")
-    assert raises("value.null") { audit_tag(false, "desk") }
-}
-
-/** What every trade has, whatever was traded. */
-export abstract struct Trade {
-    book: str
-    quantity: i64
-}
-
-/** A trade settled now, at a price. */
-export struct SpotTrade : Trade {
-    price: Money
-}
-
-/** Trades booked for future settlement. */
-export abstract struct DeferredTrade : Trade {}
-
-/** A forward trade, with the months until settlement. */
-export struct ForwardTrade : DeferredTrade {
-    months: i64
-}
-
-/** The size of a trade of any kind. */
-const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
-    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
-
-/** The larger of two trades of one kind, as that kind. */
-export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
-    if size_of(a) < size_of(b) { b } else { a }
-
-test the_larger_trade_keeps_its_own_type {
-    let bought = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
-    let sold = SpotTrade(book: "rates", quantity: -20, price: Money(currency: "GBP", minor: 250))
-    assert larger_trade(bought, sold).price.minor == 250
-    let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
-    let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
-    assert larger_trade(near, far).months == 1
-}
-
-operator booking_desk<T>(trade: T) -> str
-impl const fn booking_desk(trade: Trade) -> str => "general"
-impl const fn booking_desk(trade: DeferredTrade) -> str => "forwards"
-
-# GEN-41: ForwardTrade takes the candidate for its nearer parent.
-test forward_trades_go_to_the_forwards_desk {
-    assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
-}
-
-/** The months until a trade of any kind settles. */
-export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
-    if T is ForwardTrade { return trade.months }
-    return 0
-}
-
-test a_forward_trade_alone_has_months {
-    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
-    assert months_to_settle(spot) == 0
-    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
-}
-
-# GEN-6d, FN-17: the integer candidate always supplies the promised value.
-operator signed_lots<T>(fills: T) -> i64?
-impl const fn signed_lots(fills: i64) -> i64 => -fills
-
-const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
-    let lots = decode(fills)
-    return if lots == null { 0 } else { lots }
-}
-
-operator active_batch<T>(batch: T) -> bool
-impl const fn active_batch<T>(batch: T) -> bool => true
-impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
-
-const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
-
-const fn positive_fills(fills: i64) -> i64? {
-    let count = transform(fn(n) {
-        if n > 0 { return n }
-        return null
-    }, fills)
-    return count
-}
-
-test only_positive_fills_have_a_count {
-    assert positive_fills(3) == 3
-    assert positive_fills(0) == null
-}
-
-fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
-    let lots = if active_batch(batch) { fills }
-    return transform(neg_, lots)
-}
-
-test reverse_active_fills {
-    assert read_lots(signed_lots, 5) == -5
-    # GEN-14. Each pair of type arguments belongs to one fill.
-    let reversed = [
-        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
-        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
-        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
-        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
-        transform<i64, i64>(neg_, 9),
-    ]
-    assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
-    assert eval reverse_fills(batch: 1, fills: 5) == [-5]
-}
-
-/** The edges of the bins that readings are counted in: one more than there are counts. */
-const fn bin_edges<const Edges: i64, const Bins: i64>(
-    edges: list<f64, Edges>, counts: list<i64, Bins>
-) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
-
-/** Start a batch of the same type as its first reading (GEN-7d). */
-const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
-
-test begins_batches_with_the_first_reading {
-    assert start_batch<list<f64>, f64>(2.5) == [2.5]
-}
-
-/** The width of the first batch that has more than one reading. */
-const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
-    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
-
-@suppress_warning("node.no_activation")
-fn retain_check<T>(input: T) { when modified([]) { } }
-
-fn checked_fills(fills: i64) -> i64 {
-    retain_check(100 // fills)
-    return fills
-}
-
-test a_ratio_check_runs_alongside_raw_fills {
-    assert eval checked_fills([2, 4]) == [2, 4]
-    assert raises("numeric.division_by_zero") {
-        eval checked_fills([2, 0])
-    }
-}
-
-/** A quote identified by its symbol. */
-abstract struct MarketQuote { symbol: str }
-
-/** A quote without a price. */
-struct SymbolQuote : MarketQuote {}
-
-/** A quote with a floating-point price. */
-struct PricedQuote : MarketQuote { price: f64 }
-
-/** The number of distinct quotes in a single-quote basket. */
-const fn quote_count(quote: MarketQuote) -> i64 {
-    let basket: set<MarketQuote> = {quote,}
-    return len(basket)
-}
-
-test keys_check_the_concrete_quote {
-    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
-    assert raises("key.unstable") {
-        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
-    }
-}
-
-/** Both readings of a window, the earlier one counted at half. */
-fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
-    [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
-
-# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
-fn primary_update(readings: ...i64) -> i64 {
-    when valid([]) {
-        if modified(readings[0]) { return delta_value(readings[0]) }
-    }
-}
-
-fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
-
-test an_update_to_the_backup_does_not_publish_the_primary {
-    assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
-}
-
-/** Publish a named field as soon as it becomes valid. */
-fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
-    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
-}
-
-fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
-
-test publishes_the_named_field {
-    assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
-}
-
-/** No running totals yet, for readings that come in pairs. */
-operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
-    requires Pair == list<Reading, 2>
-impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
-
-test a_pair_fixes_the_type_of_its_totals {
-    let pair: list<f64, 2> = [2.0, 5.0]
-    let totals = opening_totals(pair)
-    assert batch_total(totals) == 0.0
-}
-
-/** Whether the chosen field of an amount changed. */
-const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
-    for name, value in before {
-        if name == Key { return value != getattr_(after, name) }
-    }
-    return false
-}
-
-test audits_only_the_chosen_amount_field {
-    let before = Money(currency: "GBP", minor: 150)
-    let after = Money(currency: "GBP", minor: 250)
-    assert amount_field_changed<"minor">(before, after)
-    assert !amount_field_changed<"currency">(before, after)
-}
-
-/** How many readings a batch holds for so many venues, two from each. */
-const fn readings_for(venues: i64) -> i64 => venues * 2
-
-const VENUES: i64 = 2
-
-/** A batch of one size that repeats a quiet market's reading. */
-const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
-
-test a_batch_size_is_computed_from_the_venues {
-    let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
-    assert mean(quiet) == 2.5
-}
-
-/** The leading label of an audit row: the name of its first value. */
-export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
-    requires any key in arg_keys(Ts) { label == key } => label
-
-/** The position of the first value given without a name. */
-const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
-    requires any key in arg_keys(Ts) { position == key } => position
-
-test an_audit_row_is_led_by_its_first_name {
-    assert audit_label(currency: "GBP", minor: 500) == "currency"
-    assert first_position(7) == 0
-}
-
-/** Whether the cells of an audit row are filled in, whatever their types. */
-operator complete<...Ts>(cells: tuple<...Ts>) -> bool
-impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
-
-/** Apply a check to the cells of an amount's audit row. */
-const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
-    check(audit_cells(row.cells))
-
-test an_audit_row_passes_a_check_of_its_cells {
-    let before = Money(currency: "GBP", minor: 150)
-    let after = Money(currency: "GBP", minor: 250)
-    let unnamed = Money(currency: "", minor: 250)
-    assert row_passes(complete<str, i64>, audit_row(before, after))
-    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
-}
-
-# GEN-19: a constant member name selects the program's candidate.
-enum FillSide { buy, sell }
-
-impl const fn getattr_(value: FillSide, const name: str) -> bool =>
-    value == FillSide.buy && name == "is_buy"
-
-test reads_a_fill_side_member {
-    let side = FillSide.buy
-    assert side.is_buy
-    assert getattr_(side, "is_buy")
-}
-
-operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
-
-impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
-    requires "quantity" in arg_keys(Ts) => "Quantity"
-
-impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
-    requires 0 in arg_keys(Ts) => "Value"
-
-const fn quantity_heading<...Us{1}>(previous: tuple<...Us>, change: ...{Us}) -> str
-    requires "quantity" in arg_keys(Us) => audit_heading(previous, ...change)
-
-test audit_headings_follow_the_update_key {
-    assert quantity_heading((10,), quantity: 12) == "Quantity"
-    assert audit_heading((10,), 12) == "Value"
-}
-
-# TYPE-16a: a count publishes its value, a set publishes its changes.
-struct Revision<T> { change: delta<T> }
-
-test records_a_count_and_a_change_of_symbols {
-    let count = Revision<i64>(change: 3)
-    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
-    assert count.change == 3
-    assert symbols.change.added == {"VOD.L",}
-    assert symbols.change.removed == {"BP.L",}
-}
-
-/** The magnitude of any reading, whatever its kind. */
-fn reading_size(sample: atomic<Reading>) -> f64 => magnitude(sample)
-
-# GEN-39g. A gross is a dozen dozens, and each call takes one factor off.
-test a_scaled_reading_takes_every_factor {
-    let count = Count(unit: "lots", value: 3)
-    let dozens = Scaled(unit: "lots", factor: 12.0, source_reading: count)
-    let gross = Scaled(unit: "lots", factor: 12.0, source_reading: dozens)
-    assert eval reading_size(sample: [count, gross]) == [3.0, 432.0]
+test source_identity {
+    assert SourceId(label: "venue") == SourceId(label: "venue")
+    assert SourceId(label: "venue") != SourceId(label: "consolidated")
+    assert source_match<(SOURCE == SourceId(label: "venue"))>()
+    assert !source_match<(SOURCE == SourceId(label: "consolidated"))>()
 }

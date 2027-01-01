@@ -27,6 +27,7 @@ const APP: &str = "application demo.app\n\
     eval pulse(value: 51)\n";
 
 /// A cold toolchain uses the SDK's fmt even when CPATH could shadow it.
+/// The nightly and release SDK step exercises this ordinary install in isolation.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn native_build_ignores_inherited_header_search_paths() {
@@ -2046,13 +2047,15 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         "src/sub/second.hgl",
         concat!(
             "module selected.second\n",
+            "const fn kept() -> set<i64> => [1, 2]\n",
             "# expect-error(type, \"type.mismatch\")\n",
             "const fn outside_mismatch() -> i64 => true\n",
             "test failing_unit { assert false }\n",
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
+            "    let held: set<i64> = [3]\n",
             "    # expect-error(type, \"type.mismatch\")\n",
-            "    assert 1\n",
+            "    assert true\n",
             "}\n",
         ),
     );
@@ -2060,16 +2063,40 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     let source = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let run = |options: &[&str]| {
-        success(
-            ninja
-                .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
-                .args(options)
-                .output()
-                .unwrap(),
-        )
+        ninja
+            .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
+            .args(options)
+            .output()
+            .unwrap()
     };
 
-    let written = run(&["--test-path", &first]);
+    let cold = run(&["--test", "rejected_integration"]);
+    let written = text(&cold.stdout);
+    assert_eq!(
+        cold.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&cold.stderr)
+    );
+    assert!(written.contains("FAILED   rejection   selected.second::rejected_integration"));
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+    let check_warning_order = |output: &Output| {
+        let stderr = text(&output.stderr);
+        let baseline = stderr
+            .find("=> [1, 2]")
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let owner = stderr.find("= [3]").unwrap_or_else(|| panic!("{stderr}"));
+        assert!(baseline < owner, "{stderr}");
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            2,
+            "{stderr}"
+        );
+    };
+    check_warning_order(&cold);
+    assert_eq!(ninja.calls(), 0);
+
+    let written = success(run(&["--test-path", &first]));
     assert!(
         written.contains("passed   executable  selected.first::unit\n"),
         "{written}"
@@ -2079,7 +2106,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("outside_mismatch"), "{written}");
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--test-path", &second, "--integration-only"]);
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(ninja.workspace.join(".hgl-built.json")).unwrap())
+            .unwrap();
+    let cases = stamp["program"]["tests"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    assert!(cases.iter().all(|case| case["kind"] == "executable"));
+
+    let selected = run(&["--test-path", &second, "--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.second::integration_second\n"),
         "{written}"
@@ -2088,12 +2129,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert!(
-        written.contains("passed   rejection   selected.second::rejected_integration\n"),
+        written.contains("FAILED   rejection   selected.second::rejected_integration\n"),
         "{written}"
     );
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--integration-only"]);
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+
+    let selected = run(&["--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.first::integration_first\n"),
         "{written}"
@@ -2104,6 +2154,36 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
+    let reused = run(&["--test", "rejected_integration"]);
+    assert_eq!(reused.status.code(), Some(1));
+    check_warning_order(&reused);
+
+    let build = ninja
+        .hgl(&[
+            "build",
+            &source,
+            "--out",
+            &workspace,
+            "--tests",
+            "--optimise",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    check_warning_order(&build);
+    success(build);
+
+    let unknown = run(&["--test", "absent"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let stderr = text(&unknown.stderr);
+    let warning = stderr
+        .find("=> [1, 2]")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    let error = stderr
+        .find("no test is named `absent`")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(warning < error, "{stderr}");
+    assert!(!stderr.contains("= [3]"), "{stderr}");
     assert_eq!(ninja.calls(), 1);
 }
 
@@ -2880,7 +2960,7 @@ fn application_launches_preserve_both_explicit_inputs() {
         } else {
             let description: Value = serde_json::from_str(&stdout).unwrap();
             let launch = &description["debugLaunch"];
-            let record = success(super::run_debug_launch(launch));
+            let record = success(super::debugger::run_debug_launch(launch));
             fs::set_permissions(&app, fs::Permissions::from_mode(0o600)).unwrap();
             assert!(
                 record
@@ -2989,7 +3069,7 @@ fn build_debug_reports_the_application_launch() {
         let original = current.join("src/backtest.hgl");
         assert!(unit.contains(&format!("{original:?}")), "{unit}");
         #[cfg(target_os = "linux")]
-        super::check_backtest_line_table(executable);
+        super::debugger::check_backtest_line_table(executable);
     }
     assert_eq!(ninja.calls(), 2);
 }
@@ -3014,18 +3094,28 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
             "module demo.rejected\n\n",
             "# expect-error(name, \"name.unknown\")\n",
             "const fn wrong() -> i64 => true\n",
+            "integration_test rejected {\n",
+            "    let held: set<i64> = [3]\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    assert 1\n",
+            "}\n",
         ),
     );
     let ninja = NinjaTrace::new(&root);
     let sources = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let build_tests = || {
-        success(
-            ninja
-                .hgl(&["build", &sources, "--out", &workspace, "--tests"])
-                .output()
-                .unwrap(),
+        let output = ninja
+            .hgl(&["build", &sources, "--out", &workspace, "--tests"])
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            1,
+            "{stderr}"
         );
+        success(output);
         assert!(ninja.workspace.join(".hgl-built.json").is_file());
     };
     for ordinary in [

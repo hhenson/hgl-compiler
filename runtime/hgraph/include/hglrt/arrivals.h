@@ -24,8 +24,8 @@
 //
 // A list that shrinks by a count, `size_modified: -1`, is the exception: where
 // the size that the result will have is not known, what such an offer drops is not
-// either. It starts a step of its own, as does a delta that no list can take,
-// so that the run fails on it as it would alone (TYPE-16f).
+// either. Consecutive size-only drops share one step. A delta that no list
+// can take stays separate so the run fails on it as it would alone (TYPE-16f).
 //
 // So is the removal of a struct's field, or of a tuple's position, that holds a
 // list which grows. Of one that has no value it takes nothing, and such a list
@@ -35,10 +35,8 @@
 // type can hold such a size also stays in its own step: the preceding changes
 // determine whether that position has a value when the removal is applied.
 //
-// And a removal from a nullable struct or tuple, which fails where that has a value
-// (`apply_whole_delta`, structs.h). Unless it is known to be null, the offer is a step of
-// its own, so that nothing later, a null or the removal of what holds it, hides the
-// failure.
+// And a removal from a nullable struct or tuple that an offer before it set: with
+// its last part gone it has no value, where a null held before them is one.
 //
 // Each also holds the tokens that came with the offers (connector.h; CSVC-9,
 // item 9), and lets none go itself: the end of a token is the provider's code,
@@ -62,6 +60,7 @@
 #include <cstdint>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -379,17 +378,6 @@ class MergedParts {
         }(all);
         return any ? std::optional<D>{std::move(made)} : std::nullopt;
     }
-    /// `MergedNullable`'s, of each part that has one.
-    void supersede() {
-        const auto one = []<class Part>(MergedEntry<Part>& held) {
-            if constexpr (requires { held.set->supersede(); }) {
-                if (held.set.has_value()) {
-                    held.set->supersede();
-                }
-            }
-        };
-        std::apply([&](auto&... held) { (one(held), ...); }, parts_);
-    }
     [[nodiscard]] D after() {
         D made{};
         const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
@@ -602,16 +590,32 @@ class MergedList {
         return true;
     }
 
-    /// Accumulates consecutive valid removal-only offers. With no update or
-    /// resize between them, each position needs one removal (TYPE-16h.6, CSVC-11).
-    static bool merge_removals(D& earlier, D& later)
-        requires M::keeps_size
+    /// CSVC-11: combine adjacent steps that need the size or values at publication.
+    static bool merge_standalone(D& earlier, D& later)
+        requires (grows || M::keeps_size)
     {
-        if (!valid_removals_only(earlier) || !valid_removals_only(later)) {
-            return false;
+        if constexpr (grows) {
+            // TYPE-16e.3: each drop stops at zero. Saturate before adding so
+            // even the largest pair of counts cannot overflow.
+            const auto drop = [](const D& change) {
+                return change.size_modified.value_or(0) < 0 && change.updated.empty() && change.removed.empty();
+            };
+            if (drop(earlier) && drop(later)) {
+                constexpr i64 least = std::numeric_limits<i64>::min();
+                const i64 first = *earlier.size_modified;
+                const i64 second = *later.size_modified;
+                earlier.size_modified = first < least - second ? least : first + second;
+                return true;
+            }
         }
-        earlier.removed.merge(later.removed);
-        return true;
+        if constexpr (M::keeps_size) {
+            // TYPE-16h.6: with no intervening update or resize, remove each position once.
+            if (valid_removals_only(earlier) && valid_removals_only(later)) {
+                earlier.removed.merge(later.removed);
+                return true;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
@@ -738,210 +742,62 @@ class MergedList {
     bool fresh_;
 };
 
-/// What the deltas P of a value F that one endpoint holds whole come to. They
-/// are applied to F part by part (`apply_part`, structs.h), and F holds no list
-/// that has a delta of its own.
-template <class F, class P>
-struct held_whole {
-    static_assert(std::is_same_v<F, P>, "hglrt: no merging of this delta");
-    using type = Last<P>;
-};
-
-/// Of a nullable `T?`, D the delta of T: whether it was null, and what was set
-/// since. A delta that sets no part of T changes nothing (TIME-7), a null
-/// before it included. `AtEndpoint` where it is the endpoint's, of which a
-/// tuple given in every position replaces the one held. A removal from a T that
-/// has a value fails where it is published (`apply_whole_delta`, structs.h), so
-/// one merges only into a null, which has nothing to lose (TYPE-16h.6).
-template <class T, class D, bool AtEndpoint>
+/// Of a `V?` with parts, D its delta and M what V's come to: whether it was
+/// null, and what was set since. A null leaves nothing of what came before it.
+template <class T, class D, class M>
 class MergedNullable {
   public:
     static constexpr bool takes_any = false;
-    static constexpr bool keeps_size = false;
-    using Delta = nullable_delta<T, D>;
+    static constexpr bool keeps_size = M::keeps_size;
 
     explicit MergedNullable(bool fresh) : fresh_(fresh) {}
-    [[nodiscard]] bool takes(const Delta& change) const {
+    [[nodiscard]] bool takes(const D& change) const {
         if (!change.value.has_value()) {
-            return !needs_payload_;
-        }
-        const D& given = *change.value;
-        // Keep an invalid offer on its own for publication to report (CSVC-11).
-        if (hglrt::detail::any_removed_part<T>(given, [](const auto& part) {
-                return hglrt::detail::has_unknown_removed(part);
-            })) {
-            return false;
-        }
-        const bool null = null_ && !there_;
-        const bool sets = hglrt::detail::sets_part<T>(given);
-        if (null && !sets) {
             return true;
         }
-        // Keep an update that needs an existing payload ahead of later writes.
-        // Otherwise complementary partial updates can hide its failure (CSVC-11).
-        const bool absent = !there_ && (null_ || fresh_);
-        if (sets && (needs_payload_ ||
-                     (absent && hglrt::detail::extent_of<T>(given) != hglrt::detail::delta_extent::whole))) {
+        // A removal can take all that the offers before it set. V then has no value,
+        // and no null either, though one was held as the first of them came: a
+        // merged delta would leave that null. So it goes on its own.
+        if (set_.has_value() && hglrt::detail::removes_part_within<T>(*change.value)) {
             return false;
         }
-        if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
-            // One that removes anything, at any depth, is not the whole tuple, and
-            // fails over a null too.
-            if (hglrt::detail::removes_held<T>(given, true)) {
-                return false;
-            }
-        } else if (!null && hglrt::detail::removes_held<T>(given)) {
-            return false;
-        }
-        return set_.has_value() ? set_->takes(given) : Set(null_).takes(given);
+        return set_.has_value() ? set_->takes(*change.value) : M(fresh_ || null_).takes(*change.value);
     }
-    void merge(Delta&& change) {
+    void merge(D&& change) {
         if (!change.value.has_value()) {
-            // The null ends what was set, and not the check that a payload
-            // existed for it. Only a complete value can follow, so the null
-            // itself needs no publication before that one.
-            if (first_partial_.has_value()) {
-                supersede();
-                keep_nested_checks();
-            }
             null_ = true;
-            there_ = false;
             set_.reset();
             return;
         }
-        // What it removes, `takes` has found to be of a null.
-        if (!hglrt::detail::sets_part<T>(*change.value)) {
-            return;
-        }
-        if (!there_ && hglrt::detail::extent_of<T>(*change.value) != hglrt::detail::delta_extent::whole) {
-            if constexpr (!AtEndpoint || !hglrt::detail::is_tuple<T>::value) {
-                // Publish the first partial on its own to check that a payload
-                // exists. The remaining partials can share one merged delta.
-                // Also merge it below so later offers see what it set or cleared.
-                first_partial_.emplace(change);
-            } else {
-                needs_payload_ = true;
-            }
-        } else if (first_partial_.has_value()) {
-            has_later_update_ = true;
-        }
-        if constexpr (!AtEndpoint) {
-            // A complete initialization replaces a nested null in the whole
-            // value. Publishing that null separately could require a partial
-            // initialization of an absent enclosing payload (TYPE-16).
-            if (null_ && !there_) {
-                null_ = false;
-            }
-        }
-        there_ = true;
-        if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
-            if (hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
-                set_.reset();
-            }
-        }
         if (!set_.has_value()) {
-            set_.emplace(null_);
+            // A null that a delta sets no part of stays (TIME-7), and has nothing
+            // to lose (TYPE-16h).
+            if (null_ && !hglrt::detail::sets_part<T>(*change.value)) {
+                return;
+            }
+            set_.emplace(fresh_ || null_);
         }
         set_->merge(*std::move(change.value));
     }
-    [[nodiscard]] std::optional<Delta> before() {
-        if (first_partial_.has_value()) {
-            if (!has_later_update_) {
-                return std::nullopt;
-            }
-            keep_nested_checks();
-            return std::move(first_partial_);
-        }
+    [[nodiscard]] std::optional<D> before() {
         if (!set_.has_value()) {
             return std::nullopt;
         }
         if (null_) {
-            return Delta{};
+            return D{};
         }
-        if (auto nested_first = set_->before(); nested_first.has_value()) {
-            return Delta{*std::move(nested_first)};
-        }
-        return std::nullopt;
+        auto first = set_->before();
+        return first.has_value() ? std::optional<D>{D{*std::move(first)}} : std::nullopt;
     }
-    /// `after` will not be published: `before` then gives each check that a
-    /// payload exists, also one that `after` would have made.
-    void supersede() {
-        has_later_update_ = true;
-        if (set_.has_value()) {
-            if constexpr (requires(Set& set) { set.supersede(); }) {
-                set_->supersede();
-            }
-        }
-    }
-    /// Of deltas that all set nothing, one that sets nothing.
-    [[nodiscard]] Delta after() {
-        if (first_partial_.has_value() && !has_later_update_) {
-            return *std::move(first_partial_);
-        }
-        if (set_.has_value()) {
-            return Delta{set_->after()};
-        }
-        return null_ ? Delta{} : Delta{D{}};
-    }
+    [[nodiscard]] D after() { return set_.has_value() ? D{set_->after()} : D{}; }
     /// A null is a value.
-    [[nodiscard]] bool gives() const { return null_ || there_; }
+    [[nodiscard]] bool gives() const { return null_ || (set_.has_value() && set_->gives()); }
 
   private:
-    using Set = typename held_whole<T, D>::type;
-
-    /// Adds to the first partial the checks that `set_` holds for nested fields.
-    /// Each is the first partial for its field. It either repeats the check in
-    /// the enclosing first write or adds one for an independent field. It cannot
-    /// complete an absent payload.
-    void keep_nested_checks() {
-        if (!set_.has_value()) {
-            return;
-        }
-        if (auto nested_first = set_->before(); nested_first.has_value()) {
-            Set first(false);
-            first.merge(*std::move(first_partial_->value));
-            first.merge(*std::move(nested_first));
-            first_partial_.emplace(Delta{first.after()});
-        }
-    }
-
     /// Whether it had no value before the first delta, as after a removal.
     bool fresh_;
     bool null_ = false;
-    bool needs_payload_ = false;
-    /// Whether what was said since a null, or in all, gives the T a value.
-    bool there_ = false;
-    std::optional<Set> set_{};
-    std::optional<Delta> first_partial_{};
-    bool has_later_update_ = false;
-};
-
-template <class T, class D>
-    requires(!std::is_same_v<T, D>)
-struct held_whole<std::optional<T>, nullable_delta<T, D>> {
-    using type = MergedNullable<T, D, false>;
-};
-template <class T>
-struct held_whole<std::optional<T>, nullable_delta<T, T>> {
-    using type = Last<nullable_delta<T, T>>;
-};
-template <class F, class P>
-    requires(hglrt::detail::nullable_whole<F> && !std::is_same_v<F, P>)
-struct held_whole<F, P> {
-  private:
-    static_assert(std::is_same_v<P, delta_t<F>>, "hglrt: no merging of this delta");
-    template <std::size_t I>
-    using field = std::remove_cvref_t<decltype(hglrt::detail::held_part<I>(std::declval<F&>()))>;
-    template <std::size_t I>
-    using given = typename std::remove_cvref_t<decltype(part_of<I>(std::declval<P&>()))>::value_type;
-
-    static constexpr std::size_t count = hglrt::detail::part_count<F>;
-    template <std::size_t... I>
-    static auto parts(std::index_sequence<I...>)
-        -> std::type_identity<MergedParts<P, typename held_whole<field<I>, given<I>>::type...>>;
-
-  public:
-    using type = typename decltype(parts(std::make_index_sequence<count>{}))::type;
+    std::optional<M> set_{};
 };
 
 /// What the deltas of the form `Schema` come to.
@@ -952,20 +808,11 @@ using merged_of_t = typename merged_of<Schema>::type;
 
 template <class T>
 struct merged_of<hgraph::TS<T>> {
-  private:
-    using Value = schema_value_t<hgraph::TS<T>>;
-    using D = change_of<hgraph::TS<T>>;
-    template <class M>
-    struct at_endpoint {
-        using type = M;
-    };
-    template <class V, class E>
-    struct at_endpoint<MergedNullable<V, E, false>> {
-        using type = MergedNullable<V, E, true>;
-    };
-
-  public:
-    using type = typename at_endpoint<typename held_whole<Value, D>::type>::type;
+    using type = Last<change_of<hgraph::TS<T>>>;
+};
+template <class S>
+struct merged_of<null_or<S>> {
+    using type = MergedNullable<schema_value_t<S>, change_of<null_or<S>>, merged_of_t<S>>;
 };
 template <class K>
 struct merged_of<hgraph::TSS<K>> {
@@ -1018,8 +865,8 @@ class Merging {
             Step& last = steps_.back();
             // Keep a separate step when the offer cannot merge.
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
-                if constexpr (requires { Merged::merge_removals(*alone, delta); }) {
-                    if (Merged::merge_removals(*alone, delta)) {
+                if constexpr (requires { Merged::merge_standalone(*alone, delta); }) {
+                    if (Merged::merge_standalone(*alone, delta)) {
                         return;
                     }
                 } else if constexpr (requires { Merged::repeats_removals(*alone, delta); }) {

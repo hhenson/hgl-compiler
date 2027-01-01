@@ -145,7 +145,39 @@ test chosen {
     ) == [0]
 }
 
+# CTRL-14, TIME-9, TST-7. No result means no child ticks.
+fn quiet(x: i64) -> Pair { return }
+fn silent_radius(x: i64) -> i64 {
+    let pair = quiet(x)
+    return pair.left.radius
+}
+
+# TIME-1, TIME-9, CTRL-14. A present wrapper can still hold an absent child, and
+# `all_valid(w)` is one level deep.
+struct Quote { bid: i64 }
+struct Wrap { q: Quote }
+fn no_quote(x: i64) -> Quote { return }
+fn price(w: Wrap) -> i64 { when valid(w.q.bid) { return w.q.bid } }
+fn wrapped(x: i64) -> i64 => price(Wrap(q: no_quote(x)))
+
+# GEN-21c. A replacement supplies a wire even under a silent parent.
+fn replaced(x: i64) -> i64 {
+    let pair = quiet(x)
+    var r = pair.left
+    r.radius = x
+    return r.radius
+}
+fn filled(x: i64) -> i64 {
+    var w = Wrap(q: no_quote(x))
+    w.q.bid = x
+    return price(w)
+}
+
 test null_child {
+    assert eval wrapped([1]) == []
+    assert eval replaced([4, 5]) == [4, 5]
+    assert eval filled([8]) == [8]
+    assert eval silent_radius([1]) == []
     assert eval failed_cast(square: [Square(name: "b", sides: 4, side: 3)]) == [_]
     assert eval good_cast(round: [Round(name: "a", radius: 2)]) == [2]
     assert eval failed_within(one: [One(name: "c", size: 1)]) == [_]

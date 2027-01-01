@@ -20,6 +20,7 @@ use crate::channel_sites::ChannelSiteChecks;
 use crate::const_inputs::ConstInputs;
 use crate::declared::MemberTypes;
 use crate::values::InstanceRequests;
+use crate::values::instance_walk::check_bind_instances;
 use easy_ext::ext;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
@@ -219,7 +220,7 @@ impl Program {
     /// Checks `GEN-7` body obligations for a batch of applied adaptor calls
     /// (SVC-35, GEN-7).
     pub fn check_adaptor_instances(&self, calls: &[&Expr], diagnostics: &mut Diagnostics) {
-        crate::values::check_bind_instances(self, calls, diagnostics);
+        check_bind_instances(self, calls, diagnostics);
     }
 
     /// Checks the body of an adaptor instantiation that `bind` makes
@@ -233,7 +234,7 @@ impl Program {
     ) {
         let before = diagnostics.len();
         if check_gen7 {
-            crate::values::check_bind_instances(self, &[&bind.call], diagnostics);
+            check_bind_instances(self, &[&bind.call], diagnostics);
         }
         if diagnostics.len() != before {
             return;

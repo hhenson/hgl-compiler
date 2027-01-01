@@ -479,7 +479,7 @@ impl Checker {
             let last = number + 1 == choice.arms.len();
             let known = match (choice.form, &arm.key) {
                 (Form::If, Key::Condition(value)) => *value == (number == 0) && number < 2,
-                (Form::Switch, Key::Label(_)) => true,
+                (Form::Switch, Key::Label(..)) => true,
                 (Form::Switch, Key::Default | Key::Unmatched) => last,
                 _ => false,
             };
@@ -607,7 +607,7 @@ impl Checker {
                         self.result(space, key);
                     }
                     Selector::At { index, .. } => self.value(space, index),
-                    Selector::Member { .. } => {}
+                    Selector::Member { .. } | Selector::Payload { .. } => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {
@@ -661,9 +661,10 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.result(space, of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.result(space, of),
             Wired::Call { call } => self.call(space, call),
             Wired::Ask { ask } => {
                 // MESH-9, condition 2: each option is fixed as the graph is
@@ -958,7 +959,16 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
         for hook in node.start.iter().chain(&node.stop) {
             block(Code::of(node), &hook.code, false).map_err(|reason| (index, reason))?;
         }
-        let Work::Handlers(handlers) = &node.work;
+        let handlers: &[crate::nodes::Handler] = match &node.work {
+            Work::Handlers(handlers) => handlers.as_slice(),
+            Work::Source(body) => {
+                if !node.inputs.is_empty() || node.output.is_none() {
+                    return Err((index, "a source with an input or no result"));
+                }
+                stages(Code::of(node), body).map_err(|reason| (index, reason))?;
+                &[]
+            }
+        };
         for handler in handlers {
             if let Selects::Named(named) = &handler.selects
                 && !named.iter().all(input)
@@ -1015,6 +1025,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if !check.reads.iter().all(input) {
                 return Err((index, "check names a non-input"));
             }
+            if !is_condition(&check.holds) {
+                return Err((index, "non-boolean check"));
+            }
         }
         for input in &node.inputs {
             if input.active
@@ -1036,6 +1049,69 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if required != (input.required == Demand::Valid) {
                 return Err((index, "wrong admission"));
             }
+        }
+    }
+    Ok(())
+}
+
+/// SOURCE-1 to SOURCE-4. Each stage leads to one that is there, and a local is held
+/// only where the body binds it.
+fn stages(code: Code, body: &crate::nodes::Stages) -> Result<(), &'static str> {
+    use crate::code::Over;
+    use crate::nodes::{Next, Role};
+    let plain = |local: &usize| {
+        let binding = code.locals.get(*local);
+        binding.is_some_and(|binding| binding.role == Role::Plain)
+    };
+    if !body.held.iter().all(plain) {
+        return Err("a source holds what its body does not bind");
+    }
+    for stage in &body.stages {
+        block(code, &stage.code, true)?;
+        let leads = match &stage.next {
+            Next::End => vec![],
+            Next::Go(next) => vec![*next],
+            Next::Choose {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if !is_condition(cond) {
+                    return Err("non-boolean choice of a stage");
+                }
+                expression(code, cond, true)?;
+                vec![*then, *otherwise]
+            }
+            Next::Yield {
+                time, change, then, ..
+            } => {
+                expression(code, time, true)?;
+                expression(code, change, true)?;
+                vec![*then]
+            }
+            Next::Enter { over, pass, .. } => {
+                match over {
+                    Over::Range { from, to } => {
+                        expression(code, from, true)?;
+                        expression(code, to, true)?;
+                    }
+                    Over::Values { value, .. } => {
+                        expression(code, value, true)?;
+                    }
+                }
+                vec![*pass]
+            }
+            Next::Pass {
+                binds, body, after, ..
+            } => {
+                if !binds.iter().all(plain) {
+                    return Err("invalid loop binding of a stage");
+                }
+                vec![*body, *after]
+            }
+        };
+        if leads.iter().any(|next| *next >= body.stages.len()) {
+            return Err("a stage leads nowhere");
         }
     }
     Ok(())
@@ -1225,6 +1301,7 @@ fn block(
                     exits |= block(code, arm, evaluating)?;
                 }
             }
+            StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1406,20 +1483,17 @@ fn expression(
             let Some(local) = code.locals.get(*id) else {
                 return Err("missing read local");
             };
+            let declared = code::declared_read(&local.ty);
             if matches!(value.kind, K::Proved(_)) {
                 // ERR-12. A proof reads the payload of the binding as declared.
-                if !open_type(&local.ty)
-                    && !matches!(&local.ty, Type::Nullable(payload) if agrees(&value.ty, payload))
+                if !open_type(declared)
+                    && !matches!(declared, Type::Nullable(payload) if agrees(&value.ty, payload))
                 {
                     return Err("invalid proved read");
                 }
             } else {
                 // ERR-5, ERR-12. Retargeting a read must not change the
                 // container under a take. Atomic inputs expose their payload.
-                let declared = match local.ty.omission_removed() {
-                    Type::Atomic(inner) => inner.as_ref(),
-                    ty => ty,
-                };
                 let wrong = match value.ty {
                     Type::Nullable(_) => !matches!(declared, Type::Nullable(_)),
                     Type::Result { .. } => !matches!(declared, Type::Result { .. }),
@@ -1510,7 +1584,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
+            if value.ty != boolean || *test != of.tested_as(|id| code.locals[id].published()) {
                 return Err("invalid null test");
             }
         }
@@ -1560,15 +1634,8 @@ fn expression(
                     continue;
                 };
                 // UNIT-7. A default reads the locals of its own expression.
-                let locals: Vec<_> = (scoped.body.locals.iter())
-                    .map(|local| crate::nodes::Local {
-                        name: local.name.clone(),
-                        ty: local.ty.clone(),
-                        role: crate::nodes::Role::Plain,
-                    })
-                    .collect();
                 let scope = Code {
-                    locals: &locals,
+                    locals: &scoped.locals,
                     output: None,
                     // A block of a default may end its own evaluation.
                     gives: code.gives,
@@ -1579,6 +1646,36 @@ fn expression(
             // FN-17: a call that was not bound keeps only this of its arguments.
             exits |= call.exits;
             arguments(call)?;
+        }
+        K::Element(of) => {
+            // EXPR-7, TYPE-11. A window supplies its held list.
+            if !matches!(of.list.ty, Type::List { .. }) {
+                return Err("invalid element container");
+            }
+            exits |= child(&of.list)?;
+            exits |= child(&of.index)?;
+        }
+        K::Format(Err(failure)) => exits = failure.exits,
+        K::Format(Ok(plan)) => {
+            // FMT-2, FMT-9. Every reference is to a held argument. The
+            // pattern and omitted options take no positions in this list.
+            let missing = |index: usize| index >= plan.arguments.len();
+            if plan.clock.is_some_and(missing) {
+                return Err("missing format clock");
+            }
+            for option in [&plan.not_valid, &plan.ticked] {
+                if matches!(option, code::FormatOption::Given(index) if missing(*index)) {
+                    return Err("missing format option");
+                }
+            }
+            for part in &plan.parts {
+                if matches!(part, code::FormatPart::Field { argument, .. } if missing(*argument)) {
+                    return Err("missing format argument");
+                }
+            }
+            for argument in &plan.arguments {
+                exits |= child(&argument.value)?;
+            }
         }
         K::Typed(expr) => {
             exits = returning(Some(expr));

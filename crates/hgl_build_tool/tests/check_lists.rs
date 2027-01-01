@@ -3,6 +3,8 @@
 
 #[path = "../src/list_checks/checkout.rs"]
 mod checkout;
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/repository.rs"]
 mod repository;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -73,8 +75,11 @@ mod sources {
     use std::process::{Command, Output};
 
     fn script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable::publish_executable(
+            path,
+            format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes(),
+            fs::Permissions::from_mode(0o755),
+        );
     }
 
     fn check(root: &Path, names: &[&str], cargo: &str) -> Output {

@@ -6,10 +6,12 @@
 
 use std::marker::PhantomData;
 
-use crate::collections::Collection;
+use crate::collections::{Collection, EntriesEdit, ListEdit};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
 use crate::wiring::{Wire, Wiring};
 
 /// What a [`Replay`] publishes: each value, and how long after the start of its
@@ -143,9 +145,47 @@ impl Wiring {
         self.node::<Replay<T>>(Cells::new(cells), ())
     }
 
+    /// TST-16. Each replayed cell is one arrival, including before the minimum.
+    pub fn replay_count<T: Stored + Clone, const MAX: usize, const MIN: usize>(
+        &mut self,
+        cells: Vec<(Time, T)>,
+    ) -> Wire<crate::window::CountWindow<T, MAX, MIN>> {
+        self.node::<Replay<crate::window::CountWindow<T, MAX, MIN>, T>>(Cells::new(cells), ())
+    }
+
     /// The same for a set or a dictionary, whose cells are each a whole value or a
     /// change (TST-5, TYPE-16). Panics if the times do not rise from 0 on.
     pub fn replay_edits<T: Collection>(&mut self, cells: Vec<(Time, T::Edit)>) -> Wire<T> {
         self.node::<Replay<T, T::Edit>>(Cells::new(cells), ())
+    }
+
+    /// The same for a list that grows, which is the dictionary of its positions (MAP-6).
+    pub fn replay_list<V: Stored + Clone>(
+        &mut self,
+        cells: Vec<(Time, ListEdit<V>)>,
+    ) -> Wire<Dict<i64, V>> {
+        self.node::<Replay<Dict<i64, V>, ListEdit<V>>>(Cells::new(cells), ())
+    }
+
+    /// The same for a dictionary whose entries are structs, tuples or lists of a fixed
+    /// length. A change gives the parts of an entry that it names (TYPE-16c).
+    pub fn replay_entries<K: Key, P: EntryParts>(
+        &mut self,
+        cells: Vec<(Time, EntriesEdit<K, P>)>,
+    ) -> Wire<Dict<K, InPlace<P>>> {
+        self.node::<Replay<Dict<K, InPlace<P>>, EntriesEdit<K, P>>>(Cells::new(cells), ())
+    }
+}
+
+impl<T: Stored + Clone, const MAX: usize, const MIN: usize>
+    Publishes<crate::window::CountWindow<T, MAX, MIN>> for T
+{
+    fn publish(
+        &self,
+        out: &mut Out<'_, crate::window::CountWindow<T, MAX, MIN>>,
+        _: Place,
+    ) -> Result<(), Fault> {
+        out.arrive(self.clone());
+        Ok(())
     }
 }

@@ -1,0 +1,150 @@
+module demo.nullable_collections
+
+# TYPE-9, TYPE-14, TIME-9: a temporal value of a nullable set, dictionary or list.
+
+fn nullable_set(row: set<i64>?) -> i64 { when { return 1 } }
+fn nullable_dict(row: dict<str, i64>?) -> i64 { when { return 1 } }
+fn nullable_list(row: list<i64>?) -> i64 { when { return 1 } }
+test an_input_is_nullable {
+    assert eval nullable_set([{7,}]) == [1]
+    assert eval nullable_dict([{"a": 7}]) == [1]
+    assert eval nullable_list([[7]]) == [1]
+    assert eval nullable_set([null]) == [1]
+}
+
+# TIME-7, ERR-15, TYPE-15: whole, a delta, a null, a null again and a delta after it,
+# which starts from nothing.
+fn write_set(step: i64) -> set<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return {1, 2} }
+        return delta<set<i64>?>(value: delta<set<i64>>(added: {step,}, removed: {1,}))
+    }
+}
+fn write_dict(step: i64) -> dict<str, i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return {"a": 1, "b": 2} }
+        return delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"c": step}, removed: {"a",}))
+    }
+}
+fn write_list(step: i64) -> list<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return [1, 2] }
+        return delta<list<i64>?>(value: delta<list<i64>>(updated: {0: step}))
+    }
+}
+test a_result_is_nullable {
+    assert eval write_set([1, 3, 0, 0, 5]) == [{1, 2}, {2, 3}, null, null, {5,}]
+    assert eval write_dict([1, 3, 0, 0, 5]) == [{"a": 1, "b": 2}, {"b": 2, "c": 3}, null, null, {"c": 5}]
+    assert eval write_list([1, 3, 0, 0, 5]) == [[1, 2], delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 3})), null, null, [5]]
+}
+
+# END-3, TST-5: the delta of a nullable is the null or the collection's own.
+fn relay_set(row: set<i64>?) -> set<i64>? { when { return delta_value(row) } }
+fn relay_dict(row: dict<str, i64>?) -> dict<str, i64>? { when { return delta_value(row) } }
+fn relay_list(row: list<i64>?) -> list<i64>? { when { return delta_value(row) } }
+test a_delta_is_relayed {
+    assert eval relay_set([{1, 2}, delta<set<i64>?>(value: delta<set<i64>>(added: {3,}, removed: {1,})), null, {4,}]) ==
+        [{1, 2}, {2, 3}, null, {4,}]
+    assert eval relay_dict([{"a": 1}, delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"b": 2})), null, {"c": 3}]) ==
+        [{"a": 1}, delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"b": 2})), null, {"c": 3}]
+    assert eval relay_list([[1, 2], delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 9})), null, [4]]) ==
+        [[1, 2], delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 9})), null, [4]]
+}
+
+const fn sum(members: set<i64>) -> i64 {
+    var total = 0
+    for member in members { total += member }
+    return total
+}
+
+# ERR-12: a hook reads the collection where a test proves that it is no null.
+fn total(row: set<i64>?) -> i64 {
+    when {
+        if row == null { return -1 }
+        else { return sum(row) }
+    }
+}
+# TIME-1: `all_valid` admits the child, and a null is all valid (TIME-9).
+fn entry(row: dict<str, i64>?) -> i64 { when all_valid(row) { if row != null { return row["a"] } } }
+fn first(row: list<i64>?) -> i64 { when all_valid(row) { if row != null { return row[0] } } }
+fn untested(row: list<i64>?) -> i64 { when all_valid(row) { return row[0] } }
+test a_hook_reads_what_is_held {
+    assert eval total([{1, 2}, null, {5,}]) == [3, -1, 5]
+    assert eval entry([{"a": 4}, null, {"a": 6}]) == [4, _, 6]
+    assert eval first([[4], null, [6]]) == [4, _, 6]
+    assert raises("value.null") { eval untested([null]) }
+}
+
+# TIME-9: a graph's child is the collection's own, and a null leaves it with no value.
+fn under(row: dict<str, i64>?) -> i64 => row["a"]
+fn position(row: list<i64>?) -> i64 => row[0]
+fn absent(row: set<i64>?) -> bool => row == null
+fn held(row: set<i64>?) -> set<i64> { if row != null { row } }
+test a_graph_reads_what_is_held {
+    assert eval under([{"a": 4}, null, {"a": 6}]) == [4, _, 6]
+    assert eval position([[4], null, [6]]) == [4, _, 6]
+    assert eval absent([{1,}, null, {5,}]) == [false, true, false]
+    assert eval held([{1, 2}]) == [{1, 2}]
+}
+
+# TYPE-14, FN-3: a connection or a value of the collection where its nullable is expected.
+fn widened(row: set<i64>) -> i64 => total(row)
+fn fixed(step: i64) -> i64 => total({4,}) + step
+fn nothing(step: i64) -> i64 => total(null) + step
+fn quoted(x: i64) -> result<list<i64>, error> {
+    when {
+        if x < 0 { return err(error(message: "negative")) }
+        return ok([x])
+    }
+}
+fn optional(x: i64) -> list<i64>? => quoted(x)
+test a_collection_is_taken_as_its_nullable {
+    assert eval widened([{1, 2}, {4,}]) == [3, 4]
+    assert eval fixed([1]) == [5]
+    assert eval nothing([1]) == [0]
+    assert eval optional([5, -1, 7]) == [[5], null, [7]]
+}
+
+# FILT-5: core's filter over each.
+fn present_set(row: set<i64>?) -> set<i64> => not_null(row)
+fn present_dict(row: dict<str, i64>?) -> dict<str, i64> => not_null(row)
+fn present_list(row: list<i64>?) -> list<i64> => not_null(row)
+test a_null_is_dropped {
+    assert eval present_set([{1, 2}, null, {2, 5}]) == [{1, 2}, _, {2, 5}]
+    assert eval present_dict([{"a": 1}, null, {"b": 2}]) == [{"a": 1}, _, {"b": 2}]
+    assert eval present_list([[1, 2], null, [5, 6]]) == [[1, 2], _, [5, 6]]
+}
+
+# TYPE-9, TYPE-14, ERR-12 (#2351): widen and lift a fixed list.
+fn widen(value: list<i64, 2>) -> list<i64, 2>? => value
+const fn first_or_zero(value: list<i64, 2>?) -> i64 {
+    if value == null { return 0 }
+    return value[0]
+}
+fn read(value: list<i64, 2>) -> i64 => first_or_zero(widen(value))
+fn fixed_first(row: list<i64, 2>?) -> i64 => row[0]
+fn fixed_absent(row: list<i64, 2>?) -> bool => row == null
+fn fixed_complete(row: list<i64, 2>?) -> bool { when { return all_valid(row) } }
+fn fixed_tail(row: list<i64, 2>?) -> list<i64, 1> => row[1:]
+
+test a_nullable_fixed_list_connection {
+    assert eval read(value: [[1, 2]]) == [1]
+    # TIME-9, GEN-21h: a null withdraws both positions.
+    assert eval fixed_tail([[1, 2], null, [3, 4]]) == [[2], _, [4]]
+    assert eval fixed_first([[1, 2], null, [3, 4]]) == [1, _, 3]
+}
+
+# TIME-7, TIME-9: the first update after null sets only position zero.
+test a_partial_fixed_list_is_present {
+    assert eval fixed_absent([null,
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {0: 7})),
+        null]) == [true, false, true]
+    assert eval fixed_complete([null,
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {0: 7})),
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {1: 8}))]) == [true, false, true]
+}
+
+# eval-run: compiler, 9 tests: Nullable sets, dictionaries and fixed and growing lists (#2587, #2351)

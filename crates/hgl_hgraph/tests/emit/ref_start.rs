@@ -33,7 +33,7 @@ fn between<'u>(unit: &'u str, from: &str, to: &str) -> &'u str {
 /// `schedule_on_start` callback before input-reading `expect` checks and
 /// handlers, omits passive inputs from the startup condition, and leaves
 /// passive-`ref` nodes unchanged. The start cycle's initial designation also
-/// passes the designation prologue's and failure-watched wake guards
+/// passes the wake guards of the designation prologue and of the node
 /// (hgl-compiler#2098).
 #[test]
 fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
@@ -446,10 +446,10 @@ fn eval_with<'u>(unit: &'u str, namespace: &str, marker: &str) -> &'u str {
 /// TIME-3, TIME-10, TIME-11, FN-20 (hgl-compiler#2098): on a controlled view
 /// where an active `ref`'s initial designation is valid and has not ticked,
 /// and nothing else woke the node, the startup filter, the designation
-/// prologue's wake guard and the failure-watched wake guard (ERR-12) each
-/// let the start cycle reach its `expect` line or handler, and the
-/// designation is an input wake, ahead of a due alarm. After the start
-/// cycle the same view returns before them: a designation alone is no wake.
+/// prologue's wake guard and the node's own wake guard each let the start
+/// cycle reach its `expect` line or handler, and the designation is an input
+/// wake, ahead of a due alarm. After the start cycle the same view returns
+/// before them: a designation alone is no wake.
 #[test]
 fn an_unticked_initial_designation_passes_every_start_guard_on_a_controlled_view() {
     let emitted = emit(&[(

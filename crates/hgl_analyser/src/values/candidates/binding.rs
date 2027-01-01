@@ -1,8 +1,92 @@
 //! Bind a candidate’s parameters and choose how it reads each argument (GEN-5).
 
 use super::*;
+use crate::values::call_terms::{CallbackOption, CallbackOptionSource};
+
+/// FN-15, GEN-6c.5: whether a candidate takes a `var` `endpoint<T>`, the
+/// output itself. An argument that is a value, a place of one among them,
+/// is none, whatever its type is. A call of an operator reads each of its
+/// arguments as a value until a place in `out` is given as its endpoint
+/// (EXPR-18, #1051), so no such candidate takes one.
+pub(in crate::values) fn takes_output(signature: &Signature) -> bool {
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)))
+}
 
 impl<'a> Typer<'a> {
+    /// GEN-5b.1: a value candidate with any var parameter cannot lift.
+    pub(super) fn cannot_lift(&self, &(module, declaration, signature): &Candidate<'a>) -> bool {
+        signature.parameters.iter().any(|parameter| parameter.var)
+            && self.env.program.modules[module].declarations[declaration]
+                .kind
+                .role()
+                == Some(Role::Value)
+    }
+
+    /// GEN-5b: any connection excludes changing value candidates, even
+    /// when it is supplied to a different parameter.
+    pub(super) fn excludes_changing(
+        &self,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+    ) -> Option<Location> {
+        if !candidates
+            .iter()
+            .any(|candidate| self.cannot_lift(candidate))
+        {
+            return None;
+        }
+        given
+            .iter()
+            .find(|arg| self.category(&arg.value) == ValueCategory::Connection)
+            .map(|arg| arg.value.at)
+    }
+
+    /// GEN-5b: exclude changing candidates before trying any reading.
+    /// A rejected call can explain the exclusion without selecting one.
+    pub(super) fn admit_candidates(
+        &mut self,
+        operator: OperatorRef,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        wanted: &Wanted,
+        options: AdmissionOptions<'_>,
+    ) -> Selection<'a> {
+        // A requirement and a callback give no connection (GEN-16b.3, FN-17).
+        let lifting = !options.requirement_probe
+            && options.template_role.is_none()
+            && self.excludes_changing(candidates, given).is_some();
+        let excluded = |candidate: &Candidate<'a>| {
+            takes_output(candidate.2) || lifting && self.cannot_lift(candidate)
+        };
+        let eligible: Vec<_>;
+        let candidates = if candidates.iter().any(excluded) {
+            eligible = candidates
+                .iter()
+                .copied()
+                .filter(|candidate| !excluded(candidate))
+                .collect();
+            eligible.as_slice()
+        } else {
+            candidates
+        };
+        let sequence = (!options.requirement_probe
+            && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
+        .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
+        .flatten();
+        let selection = sequence.unwrap_or_else(|| {
+            let group = CandidateGroup::all(candidates);
+            self.admit_reading(operator, group, given, wanted, options)
+        });
+        let (selected, untold) = &selection.0;
+        if selected.len() > 1 && !untold {
+            self.tied_repeat(operator, options.frame, selected);
+        }
+        selection
+    }
+
     /// Gives each argument its place in a candidate, with which of the
     /// candidate's generic parameters the operator's `requires` decides.
     /// `None` where the arguments have no such places.
@@ -37,7 +121,7 @@ impl<'a> Typer<'a> {
             }
             let expected = &signature.parameters[index].ty;
             if argument.reads_child()
-                && matches!(expected, Type::Result { error, .. } if **error == Type::Error)
+                && matches!(not_null(Some(expected)), Some(Type::Result { error, .. }) if **error == Type::Error)
                 && let Some(result) = checked_child_result(&argument.value)
                 && (names_parameter(expected) || self.admits(expected, &result.ty))
             {
@@ -84,7 +168,8 @@ pub(super) fn written_values(
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     if let Some(callback) = &wanted.callback {
         for (index, generic) in generics.iter().enumerate() {
-            if matches!(generic.kind, GenericKind::Value(_))
+            // FN-17d.5: bind the constant before inferring from the template.
+            if matches!(generic.kind, GenericKind::Value(_) | GenericKind::Plain)
                 && let Some(option) = callback
                     .values
                     .iter()
@@ -121,4 +206,35 @@ pub(super) fn written_values(
         }
     }
     found
+}
+
+impl CallbackOption<'_> {
+    /// GEN-8, FN-17d: fit a reference's value to the candidate's declared type.
+    pub(super) fn fit(&self, typer: &Typer<'_>, expected: &Type) -> Result<ConstantValue, Fault> {
+        if let CallbackOptionSource::Written(node) = &self.source {
+            return typer.given_constant(node, Some(expected));
+        }
+        let read = crate::constant::Typed::of(self.value.value.clone(), Some(self.ty.clone()));
+        crate::constant::fit(read, Some(expected), typer.env.program).or_else(|fault| {
+            // EXPR-5 contextualizes literals in the candidate's type.
+            // Read in the definition scope so a named constant keeps its type.
+            if let CallbackOptionSource::Default {
+                node,
+                generics,
+                arguments,
+            } = &self.source
+                && let Ok(value) = typer.instance_default_value(
+                    crate::values::part_equalities::compare_constants,
+                    node.view(),
+                    expected,
+                    (generics, arguments),
+                )
+                && literals::widens_default_literals(&self.value.value, &value)
+            {
+                Ok(value)
+            } else {
+                Err(fault)
+            }
+        })
+    }
 }

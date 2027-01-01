@@ -957,8 +957,8 @@ fn projected_deltas_and_generic_discriminators_use_collection_identity() {
             "struct Child<T> : Base { value: T }\n",
             "const fn distinct() -> set<Base with key {type}> => {Child(id: \"A\", value: 1), Child(id: \"A\", value: \"x\")}\n",
             "struct Bond { id: str\n rate: f64 }\n",
-            "const fn change() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: \"A\", rate: 1.0)], removed: [Bond(id: \"A\", rate: 2.0)])\n",
-            "const fn update() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: \"A\", rate: 1.0): 1], removed: [Bond(id: \"A\", rate: 2.0)])\n",
+            "const fn change() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: {Bond(id: \"A\", rate: 1.0),}, removed: {Bond(id: \"A\", rate: 2.0),})\n",
+            "const fn update() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: {Bond(id: \"A\", rate: 1.0): 1}, removed: {Bond(id: \"A\", rate: 2.0),})\n",
         ),
         &["7 delta.overlap", "8 delta.overlap"],
     );
@@ -971,9 +971,9 @@ fn projected_deltas_are_compared_in_each_instance() {
     expect(
         concat!(
             "struct Bond { id: i64\n rate: i64 }\n",
-            "const fn change<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: K, rate: 1)], removed: [Bond(id: 1, rate: 2)])\n",
-            "const fn update<const K: i64>() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: 1, rate: 1): 1], removed: [Bond(id: K + 1, rate: 2)])\n",
-            "const fn rated<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: 1, rate: K)], removed: [Bond(id: 2, rate: K)])\n",
+            "const fn change<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: {Bond(id: K, rate: 1),}, removed: {Bond(id: 1, rate: 2),})\n",
+            "const fn update<const K: i64>() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: {Bond(id: 1, rate: 1): 1}, removed: {Bond(id: K + 1, rate: 2),})\n",
+            "const fn rated<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: {Bond(id: 1, rate: K),}, removed: {Bond(id: 2, rate: K),})\n",
             "const fn set_ok() -> delta<set<Bond with key {.id}>> => change<2>()\n",
             "const fn dict_ok() -> delta<dict<Bond with key {.id}, i64>> => update<1>()\n",
             "const fn rate_ok() -> delta<set<Bond with key {.id}>> => rated<1>()\n",
@@ -1184,7 +1184,7 @@ struct Plain { id: set<i64> = {1, 2} }
     for removed in ["NONE_I", "NONE_S"] {
         source.push_str(&format!(
             "const fn change_{removed}() -> delta<set<Pair with key {{.id}}>> => \
-             delta<set<Pair with key {{.id}}>>(added: [Pair()], removed: [Pair(id: ({removed}, 0))])\n"
+             delta<set<Pair with key {{.id}}>>(added: {{Pair(),}}, removed: {{Pair(id: ({removed}, 0)),}})\n"
         ));
     }
     expected.push(format!("{line} delta.overlap"));
@@ -1208,7 +1208,7 @@ export const NONE_S: str? = null
 export struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
 export struct Applied<T, const N: i64> { id: tuple<any, list<T>, i64> = (NONE_I, [], N) }
 export struct Items<T> { id: list<T> = [] }
-export struct Members<T> { id: set<T> = [] }
+export struct Members<T> { id: set<T> = {,} }
 export abstract struct Base<T> { id: tuple<any, list<T>> = (NONE_I, []) }
 export struct Child: Base<i64> { }
 "#;
@@ -1223,8 +1223,8 @@ export struct Child: Base<i64> { }
         ("Applied<str, 3>", "(NONE_I, [], 4)", false),
         ("Items<any>", "[]", true),
         ("Items<any>", "[1]", false),
-        ("Members<any>", "[]", true),
-        ("Members<any>", "[1]", false),
+        ("Members<any>", "{,}", true),
+        ("Members<any>", "{1,}", false),
         ("Child", "(NONE_I, [])", true),
         ("Child", "(NONE_S, [])", false),
     ]
@@ -1250,8 +1250,8 @@ fn projected_keys_preserve_unordered_collections_and_result_arms() {
         concat!(
             "struct Bond { id: i64\n rate: i64 }\n",
             "struct Group { ids: set<i64> }\n",
-            "const fn groups() -> set<Group with key {.ids}> => {Group(ids: [1, 2]), Group(ids: [2, 1])}\n",
-            "const fn books() -> set<dict<str, Bond with key {.id}>> => {[\"a\": Bond(id: 1, rate: 2)], [\"a\": Bond(id: 1, rate: 3)]}\n",
+            "const fn groups() -> set<Group with key {.ids}> => {Group(ids: {1, 2}), Group(ids: {2, 1})}\n",
+            "const fn books() -> set<dict<str, Bond with key {.id}>> => {{\"a\": Bond(id: 1, rate: 2)}, {\"a\": Bond(id: 1, rate: 3)}}\n",
             "const fn outcomes() -> set<result<Bond with key {.id}, str>> => {ok(Bond(id: 1, rate: 2)), ok(Bond(id: 1, rate: 3))}\n",
         ),
         &[
@@ -1280,7 +1280,7 @@ fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
         "const fn children() -> set<Node with key {.left}> => {N14, N14}\n",
         "const fn distinct() -> set<Node with key {.left}> => {N14, N15}\n",
         "const fn same_child() -> dict<Node with key {.left}, i64> => {N14: 1, Node(id: 3, left: N13, right: null): 2}\n",
-        "const fn change() -> delta<set<Node with key {.left}>> => delta<set<Node with key {.left}>>(added: [N14], removed: [N15, N14])\n",
+        "const fn change() -> delta<set<Node with key {.left}>> => delta<set<Node with key {.left}>>(added: {N14,}, removed: {N15, N14})\n",
     ));
     expect(
         &source,
@@ -1302,7 +1302,7 @@ fn folded_and_explicit_string_sets_have_one_key() {
             "struct Group { ids: set<str> = {\"a\", \"b\"} }\n",
             "const fn groups() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"b\", \"a\"})}\n",
             "const fn distinct() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"a\", \"c\"})}\n",
-            "const fn change() -> delta<set<Group with key {.ids}>> => delta<set<Group with key {.ids}>>(added: [Group()], removed: [Group(ids: {\"b\", \"a\"})])\n",
+            "const fn change() -> delta<set<Group with key {.ids}>> => delta<set<Group with key {.ids}>>(added: {Group(),}, removed: {Group(ids: {\"b\", \"a\"}),})\n",
         ),
         &["3 set.duplicate_member", "5 delta.overlap"],
     );

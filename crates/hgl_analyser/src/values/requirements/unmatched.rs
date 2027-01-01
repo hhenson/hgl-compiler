@@ -46,10 +46,8 @@ impl Typer<'_> {
         if indexes.peek().is_none() {
             return;
         }
-        let mut recorded = self.env.program.requirement_uses.borrow_mut();
-        let recorded = recorded
-            .entry(self.env.declaration.typing_owner())
-            .or_default();
+        let owner = self.env.declaration.typing_owner();
+        let mut recorded = self.env.program.requirement_uses_of(owner);
         for (index, credited) in indexes {
             if credited {
                 recorded.state(index);
@@ -118,10 +116,7 @@ impl Typer<'_> {
         {
             self.env
                 .program
-                .requirement_uses
-                .borrow_mut()
-                .entry(self.env.declaration.typing_owner())
-                .or_default()
+                .requirement_uses_of(self.env.declaration.typing_owner())
                 .judge(((operator.module, operator.declaration), at));
         }
     }
@@ -166,10 +161,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
         let text = requirement_text(name, &options, &operands, Some(ty));
-        let mut recorded = program.requirement_uses.borrow_mut();
-        let recorded = recorded
-            .entry(self.env.declaration.typing_owner())
-            .or_default();
+        let mut recorded = program.requirement_uses_of(self.env.declaration.typing_owner());
         for index in indexes {
             recorded.ask(index, &text);
         }

@@ -1,0 +1,221 @@
+# `capture` of a node and of a graph, its `.value` and `.error`, and what a program does
+# with an `error` and a `result` (ERR-2 to ERR-5, ERR-7, ERR-8, ERR-15, MAP-12).
+module demo.captures
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# It counts its inputs, and fails at 0.
+fn counted(x: i64) -> i64 {
+    state n: i64 = 0
+    when valid(x) {
+        n += 1
+        return n * 100 + 12 // x
+    }
+}
+fn counted_more(x: i64) -> i64 => counted(x) + 1
+
+# What an error stream does in each cycle in which x ticks.
+fn told(failure: error, x: i64) -> str {
+    when modified(x) && valid([]) {
+        if !valid(failure) { return "none" }
+        if !modified(failure) { return "held" }
+        if failure.code == "numeric.division_by_zero" { return "division" }
+        return failure.message
+    }
+}
+
+fn of_node(x: i64) -> i64 {
+    let seen = capture(counted, x)
+    return seen.value
+}
+# ERR-8: the count starts again at the input after the failure.
+test a_node {
+    assert eval of_node([2, 0, 3, 4]) == [106, _, 104, 203]
+}
+test a_part_that_fails_as_it_starts {
+    assert eval of_node([2, 0, 0, 3]) == [106, _, _, 104]
+}
+
+fn of_graph(x: i64) -> i64 => capture(counted_more, x).value
+test a_graph {
+    assert eval of_graph([2, 0, 3, 4]) == [107, _, 105, 204]
+}
+
+fn errors_of(x: i64) -> str {
+    let seen = capture(counted, x)
+    return told(seen.error, x)
+}
+test each_failure_ticks {
+    assert eval errors_of([2, 0, 0, 3]) == ["none", "division", "division", "held"]
+}
+
+fn once(x: i64) -> i64 {
+    let seen = capture{restart: false}(counted, x)
+    return seen.value
+}
+fn errors_once(x: i64) -> str {
+    let seen = capture{restart: false}(counted, x)
+    return told(seen.error, x)
+}
+test the_first_failure_is_the_last {
+    assert eval once([2, 0, 3, 4]) == [106]
+    assert eval errors_once([2, 0, 0, 3]) == ["none", "division", "held", "held"]
+}
+
+# A setting and a literal are fixed as the graph is built.
+fn above(x: i64, const low: i64) -> i64 { when valid(x) { return 12 // (x - low) } }
+fn of_setting(x: i64) -> i64 {
+    let seen = capture(above, x, 1)
+    return seen.value
+}
+test a_setting {
+    assert eval of_setting([3, 1, 2]) == [6, _, 12]
+}
+
+# A struct: each part is a connection of its own.
+fn quoted(x: i64) -> Quote { when valid(x) { return Quote(bid: 12 // x, ask: x) } }
+fn spread(q: Quote) -> i64 { when all_valid(q) { return q.bid * 100 + q.ask } }
+fn of_struct(x: i64) -> i64 {
+    let seen = capture(quoted, x)
+    return spread(seen.value)
+}
+fn asked(x: i64) -> i64 {
+    let seen = capture(quoted, x)
+    return seen.value.ask
+}
+test a_struct {
+    assert eval of_struct([2, 0, 3]) == [602, _, 403]
+    assert eval asked([2, 0, 3]) == [2, _, 3]
+}
+
+# ERR-8.5: what a new part gives replaces all that the ended one held.
+fn book(x: i64) -> dict<i64, i64> {
+    inject out
+    when valid(x) { out[x] = 12 // x }
+}
+fn of_dict(x: i64) -> dict<i64, i64> {
+    let seen = capture(book, x)
+    return seen.value
+}
+test a_dictionary {
+    assert eval of_dict([2, 0, 3]) == [{2: 6}, _, delta<dict<i64, i64>>(updated: {3: 4}, removed: {2,})]
+}
+fn pair(x: i64) -> set<i64> { when valid(x) { return {x, 12 // x} } }
+fn of_set(x: i64) -> set<i64> {
+    let seen = capture(pair, x)
+    return seen.value
+}
+test a_set {
+    assert eval of_set([2, 0, 3]) == [{2, 6}, _, delta<set<i64>>(added: {3, 4}, removed: {2, 6})]
+}
+
+# ERR-7: a call with no result has an error stream alone.
+fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
+fn of_sink(x: i64) -> str {
+    let seen = capture(check, x)
+    return told(seen.error, x)
+}
+test no_result {
+    assert eval of_sink([2, 0, 3]) == ["none", "division", "held"]
+}
+
+# A failure in a branch ends the whole part, and so does one in a member of a `map`,
+# whose other members finish the cycle first (MAP-12).
+fn chosen(on: bool, x: i64) -> i64 => if on { counted(x) } else { x }
+fn of_branch(on: bool, x: i64) -> i64 {
+    let seen = capture(chosen, on, x)
+    return seen.value
+}
+test a_branch_in_the_part {
+    assert eval of_branch([true, _, _, false], [2, 0, 3, _]) == [106, _, 104, 3]
+}
+fn portions(xs: dict<i64, i64>) -> dict<i64, i64> => map(counted, xs)
+fn of_members(xs: dict<i64, i64>) -> dict<i64, i64> {
+    let seen = capture(portions, xs)
+    return seen.value
+}
+test members_in_the_part {
+    assert eval of_members([{1: 2, 2: 4}, {1: 0, 2: 6}, delta<dict<i64, i64>>(updated: {3: 1}, removed: {1,})]) == [{1: 106, 2: 103}, delta<dict<i64, i64>>(updated: {2: 202}), delta<dict<i64, i64>>(updated: {2: 102, 3: 112}, removed: {1,})]
+}
+
+# A `capture` in a branch and in a member, and one around another.
+fn in_a_branch(on: bool, x: i64) -> i64 => if on { of_node(x) } else { x }
+fn read_in_a_branch(on: bool, x: i64) -> i64 {
+    let seen = capture(counted, x)
+    return if on { seen.value } else { x }
+}
+fn in_a_member(xs: dict<i64, i64>) -> dict<i64, i64> => map(of_node, xs)
+fn around(x: i64) -> str {
+    let seen = capture(of_node, x)
+    return told(seen.error, x)
+}
+test the_places_of_one {
+    assert eval in_a_branch([true, _, _, false], [2, 0, 3, _]) == [106, _, 104, 3]
+    assert eval read_in_a_branch([true, _, _, false], [2, 0, 3, _]) == [106, _, 104, 3]
+    assert eval in_a_member([{1: 2, 2: 4}, {1: 0, 2: 6}, delta<dict<i64, i64>>(updated: {1: 3})]) == [{1: 106, 2: 103}, delta<dict<i64, i64>>(updated: {2: 202}), delta<dict<i64, i64>>(updated: {1: 104})]
+    assert eval around([2, 0, 3]) == ["none", "none", "none"]
+}
+
+# ERR-3, ERR-5: a failure as data, which a function hands on and a guard tells apart.
+const fn doubled(x: i64) -> result<i64, error> {
+    if x < 0 { return err(error(message: "below zero")) }
+    return ok(x * 2)
+}
+const fn one_more(x: i64) -> result<i64, error> {
+    let y: i64 = doubled(x)
+    return ok(y + 1)
+}
+fn outcome(x: i64) -> result<i64, error> { when valid(x) { return one_more(x) } }
+fn side(r: result<i64, error>, failure: error) -> str {
+    when modified(r) && valid(r) {
+        if valid(failure) { return "captured" }
+        if is_err(r) { return r.error.message }
+        if is_ok(r) && r.value > 6 { return "large" }
+        return "small"
+    }
+}
+fn sides(x: i64) -> str {
+    let seen = capture(outcome, x)
+    return side(seen.value, seen.error)
+}
+fn succeeds(x: i64) -> bool {
+    let seen = capture(outcome, x)
+    return is_ok(seen.value)
+}
+fn fails(x: i64) -> bool {
+    let seen = capture(outcome, x)
+    return is_err(seen.value)
+}
+test a_result_is_no_failure {
+    assert eval sides([1, -1, 4]) == ["small", "below zero", "large"]
+    assert eval succeeds([1, -1]) == [true, false]
+    assert eval fails([1, -1]) == [false, true]
+}
+
+# ERR-5: where the value is expected the failure is raised, and then captured.
+fn required(x: i64) -> i64 { when valid(x) { return doubled(x) } }
+fn raised(x: i64) -> str {
+    let seen = capture(required, x)
+    return told(seen.error, x)
+}
+fn again(failure: error) -> i64 {
+    when valid(failure) {
+        let r: result<i64, error> = err(failure)
+        return r
+    }
+}
+fn raised_again(x: i64) -> i64 {
+    let seen = capture(counted, x)
+    return again(seen.error)
+}
+test a_failure_is_raised {
+    assert eval raised([1, -1, 2]) == ["none", "below zero", "held"]
+    assert raises("numeric.division_by_zero") {
+        eval raised_again([2, 0])
+    }
+}
+
+# eval-run: compiler, 15 tests: `capture` of nodes and graphs and their errors, by one record for both targets

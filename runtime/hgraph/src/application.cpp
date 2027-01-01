@@ -6,6 +6,9 @@
 #include <hglrt/application.h>
 #include <hglrt/application_host.h>
 
+#include <hgraph/runtime/logger.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -14,6 +17,7 @@
 #include <exception>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -143,6 +147,17 @@ void watch_interrupts() {
     }
 }
 
+/// Leaves standard output to the program (OUT-1): hgraph's own logger writes
+/// there, so its log is sent to standard error. A line is written out as it
+/// ends, as it is on a terminal: what started this process may read a pipe and
+/// show it as the run goes. Windows has no such mode.
+void leave_output_to_program() {
+    hgraph::log::logger().sinks().assign(1, std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
+#ifndef _WIN32
+    std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+#endif
+}
+
 /// Runs the application and returns its process status.
 int run_application(int argc, char** argv, bool real_time, Body body) {
     const bool debug_console = argc == 3 && std::string_view(argv[2]) == "--debug-console";
@@ -150,6 +165,7 @@ int run_application(int argc, char** argv, bool real_time, Body body) {
         std::fprintf(stderr, "usage: %s RESULTS\n", argc > 0 ? argv[0] : "application");
         return 2;
     }
+    leave_output_to_program();
     Host& kept = host();
     {
         const std::lock_guard lock(kept.mutex);

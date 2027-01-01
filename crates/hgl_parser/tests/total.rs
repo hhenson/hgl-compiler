@@ -461,7 +461,7 @@ fn raised_limits_read_what_the_defaults_report() {
 fn the_default_limits_fit_the_smallest_stack() {
     // The smallest stack the compiler meets is the 1 MiB of a Windows main
     // thread. Half of that is enough for the worst the default limits
-    // allow, in this unoptimised build.
+    // allow, in a build of the `dev` profile (level 1).
     let texts = [
         nested("(", "a", ")", 3000),
         nested("f(a < ", "b", ")", 3000),

@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-structs.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::structs_hgl::m_
@@ -250,7 +251,7 @@ struct impl_
         // when, line 78 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pair_hgl));
+            ::hglrt::pass_on(out_, pair_hgl, ::std::source_location::current());
             return;
         }
     }

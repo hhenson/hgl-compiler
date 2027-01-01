@@ -13,7 +13,9 @@
 
 mod list;
 
-use hgl_analyser::{DeclarationKind, Detail, Parameter, Program, Role, Signature};
+use hgl_analyser::{
+    DeclarationKind, Detail, Parameter, Program, Role, Signature, is_private_collection_length,
+};
 use std::collections::HashMap;
 
 pub use list::OPERATIONS;
@@ -37,6 +39,8 @@ pub struct Operation {
     /// The declared parameter types in their canonical spelling, in the order
     /// a provider takes them ([`provider_order`]).
     pub parameters: &'static [&'static str],
+    /// The mutable parameter positions, when part of the provider's identity.
+    pub var_parameters: Option<&'static [usize]>,
     /// The declared result type, which can itself be a `result`.
     pub result: Option<&'static str>,
     /// True while the pinned core does not declare it yet.
@@ -67,6 +71,7 @@ impl Operation {
             form,
             generics: &[],
             parameters,
+            var_parameters: None,
             result,
             ahead: false,
         }
@@ -75,6 +80,12 @@ impl Operation {
     /// The function's types name these generic parameters.
     const fn of(mut self, generics: &'static [&'static str]) -> Self {
         self.generics = generics;
+        self
+    }
+
+    /// Requires exactly these parameter positions to take mutable places (FN-15).
+    const fn with_var(mut self, positions: &'static [usize]) -> Self {
+        self.var_parameters = Some(positions);
         self
     }
 
@@ -94,6 +105,9 @@ impl Operation {
             && self.form == declared.form
             && self.generics.len() == declared.generics.len()
             && self.parameters.len() == declared.parameters.len()
+            && self
+                .var_parameters
+                .is_none_or(|positions| positions == declared.var_parameters)
             && (self.parameters.iter().zip(&declared.parameters))
                 .all(|(row, written)| same(row, written))
             && match (self.result, &declared.result) {
@@ -144,6 +158,15 @@ impl Operations {
                 .enumerate()
                 .position(|(index, row)| !taken[index] && row.declares(&declared));
             if let Some(row) = row {
+                // COLL-1, CORE-11: registration also checks the full typed
+                // contract, including parameter modes and unused binders.
+                if matches!(
+                    declared.name.as_str(),
+                    "_list_len" | "_set_len" | "_dict_len"
+                ) && !is_private_collection_length(program, module, declaration)
+                {
+                    continue;
+                }
                 taken[row] = true;
                 let id = OperationId(row);
                 operations.declared.insert((module, declaration), id);
@@ -171,6 +194,8 @@ pub struct Declared {
     pub generics: Vec<String>,
     /// The parameter types, in the order of [`Operation::parameters`].
     pub parameters: Vec<String>,
+    /// Positions of mutable parameters, in provider order (FN-15).
+    pub var_parameters: Vec<usize>,
     /// The result type.
     pub result: Option<String>,
 }
@@ -191,6 +216,10 @@ impl Declared {
         let parameters: Vec<_> = provider_order(signature, form != Form::Function)
             .map(|(_, parameter)| parameter.ty.to_string())
             .collect();
+        let var_parameters = provider_order(signature, form != Form::Function)
+            .enumerate()
+            .filter_map(|(position, (_, parameter))| parameter.var.then_some(position))
+            .collect();
         let result = signature.result.as_ref().map(ToString::to_string);
         let match_generics = form == Form::Function
             || OPERATIONS.iter().any(|row| {
@@ -209,6 +238,7 @@ impl Declared {
             form,
             generics: generics.filter(|name| named(name)).cloned().collect(),
             parameters,
+            var_parameters,
             result,
         })
     }
@@ -265,6 +295,7 @@ fn by_position(ty: &str, generics: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "operations_tests.rs"]
+#[path = "tests/operations.rs"]
 mod tests;

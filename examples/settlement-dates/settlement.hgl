@@ -1,12 +1,15 @@
 module examples.settlement_dates
 
+# OPS-10: a date plus a duration starts from civil midnight.
+const first_settlement_cutoff: civil_datetime = @2026-12-29 + 16h
+
 export struct MarketCalendar {
     holidays: set<date>
 }
 
-# TEN-5, COLL-3: market holidays close days that Weekdays would leave open.
+# TEN-5, EXPR-21, COLL-6: market holidays close days that Weekdays would leave open.
 impl const fn business_day(calendar: MarketCalendar, day: date) -> bool =>
-    !has(calendar.holidays, day) && business_day(Weekdays(), day)
+    !(day in calendar.holidays) && business_day(Weekdays(), day)
 
 export const fn settles(traded: date, calendar: MarketCalendar, lag: tenor = 2B) -> date =>
     traded +{calendar: calendar} lag
@@ -35,6 +38,7 @@ export fn replay_trades() -> date =>
 test settlement_skips_holidays_and_weekends {
     let market = MarketCalendar(holidays: {@2026-12-25, @2026-12-28})
     assert settles(@2026-12-23, market) == @2026-12-29
+    assert first_settlement_cutoff == @2026-12-29T16:00
     assert settles(@2026-12-23, market, lag: 1B) == @2026-12-24
 }
 

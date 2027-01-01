@@ -1,8 +1,9 @@
 //! Statements of value functions, including concrete instances.
 
 use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
-use hgl_analyser::LocalKind;
-use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
+use crate::endpoints::{Root, read_path};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::{LocalKind, Program};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -14,6 +15,17 @@ pub enum Effect {
     Drop,
     /// EXPR-18. Store the result in the first operand.
     Store(LocalId),
+}
+
+impl Effect {
+    /// FN-7. What follows a call of `callee` that stands as a statement.
+    pub(super) fn of(program: &Program, callee: &Callee) -> Self {
+        if callee.has_result(program) == Some(false) {
+            Self::Void
+        } else {
+            Self::Drop
+        }
+    }
 }
 
 /// TYPE-1. A compound call that can append in place.
@@ -56,11 +68,22 @@ pub enum Otherwise {
 }
 
 impl Lower<'_> {
+    /// The first value of a `state` or a `cache` (TIME-5, TIME-6). As in
+    /// [`hook_action`](Self::hook_action), no call in it is the one that the
+    /// target itself lowers.
+    pub(crate) fn initial(&self, value: &Expr) -> Value {
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let value = self.values().value(value);
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        value
+    }
+
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
-    /// what assigns it, and a loop (EXPR-3, CTRL-12), and a write or an
-    /// `invalidate` of a dictionary's entry (TIME-7, END-11). `None` for another
-    /// assignment of `out` or of a cell, for a `switch` and for a binding of an
-    /// endpoint.
+    /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
+    /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
+    /// and a write or an `invalidate` of a part of `out` (TIME-7, END-11). `None` for another assignment of `out` and for a binding of an endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -69,7 +92,12 @@ impl Lower<'_> {
         // call inside this plan is that.
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
-        let var = |local: LocalId| self.body.locals[local].kind == LocalKind::Var;
+        let var = |local: LocalId| {
+            matches!(
+                self.body.locals[local].kind,
+                LocalKind::Var | LocalKind::State | LocalKind::Cache
+            ) || hoisted.contains(&local)
+        };
         let action = match statement {
             Stmt::Assign {
                 local,
@@ -89,19 +117,107 @@ impl Lower<'_> {
             Stmt::Declare { local, .. } | Stmt::Assign { local, .. } if var(*local) => {
                 self.function_action(statement, hoisted)
             }
-            Stmt::While { .. } | Stmt::For { .. } => self.function_action(statement, hoisted),
+            Stmt::While { .. } | Stmt::For { .. } | Stmt::Switch { .. } => {
+                self.function_action(statement, hoisted)
+            }
+            // EXPR-3, TIME-6. A place in an ordinary value of the hook is no output.
+            Stmt::AssignPlace { place, .. }
+                if matches!(
+                    read_path(place).map(|path| path.root),
+                    Some(Root::Local(local)) if var(local)
+                ) =>
+            {
+                self.part_action(statement)
+            }
             Stmt::AssignPlace {
                 place,
                 operator: None,
                 value,
                 ..
-            } => self.values().entry_write(place, value),
-            Stmt::Expr(value) => self.values().invalidation(value),
+            } => self.values().part_write(place, value),
+            Stmt::Expr(value) => self.values().effect_plan(value),
             _ => None,
         };
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
+    }
+
+    /// The plan of an expression that stands as a statement of a hook, the tail of
+    /// a block or a branch among them (FN-7, CTRL-5): it is evaluated, with its effects
+    /// and failures, and its value is dropped.
+    pub(super) fn hook_effect(&self, expr: &Expr) -> Option<K> {
+        if self.returns != super::Returns::Publishes {
+            return None;
+        }
+        // As in `hook_action`, no call in it is the one the target itself lowers.
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let action = match &expr.kind {
+            ExprKind::Call { callee, .. } => K::Do {
+                value: self.values().value(expr),
+                effect: Effect::of(self.program, callee),
+            },
+            ExprKind::Block { .. } => K::Do {
+                value: self.values().discarded_block(expr),
+                effect: Effect::Void,
+            },
+            _ => K::Do {
+                value: self.values().value(expr),
+                effect: Effect::Drop,
+            },
+        };
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        Some(action)
+    }
+
+    /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
+    /// for any other statement.
+    pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let values = self.values();
+        let (local, path) = values.place(place)?;
+        let value = if operator.is_some() {
+            // EXPR-18. Only this call's first operand is read last.
+            let pending = self.calls.pending;
+            let (selected, updating) = (pending.selected.take(), pending.updating.replace(true));
+            let value = values.value(value);
+            pending.selected.set(selected);
+            pending.updating.set(updating);
+            value
+        } else {
+            values.apart(value)
+        };
+        Some(K::SetPart {
+            local,
+            path,
+            value,
+            updates: operator.is_some().then_some(place.at),
+        })
+    }
+
+    /// CTRL-17, EXPR-16. What a loop over `sequence` evaluates before its first pass.
+    pub(crate) fn over(&self, sequence: &Expr) -> Over {
+        let values = self.values();
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => Over::Range {
+                from: Box::new(values.value(lower)),
+                to: Box::new(values.value(upper)),
+            },
+            _ => Over::Values {
+                value: Box::new(values.value(sequence)),
+                temporary: !self.refers(self.program, &self.body.locals, sequence),
+            },
+        }
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
@@ -162,25 +278,13 @@ impl Lower<'_> {
                 body,
                 ..
             } => {
-                let (over, bind) = match &sequence.kind {
-                    ExprKind::Range { lower, upper } => (
-                        Over::Range {
-                            from: Box::new(values.value(lower)),
-                            to: Box::new(values.value(upper)),
-                        },
-                        Bind::Own,
-                    ),
-                    _ => (
-                        Over::Values {
-                            value: Box::new(values.value(sequence)),
-                            temporary: !self.refers(sequence),
-                        },
-                        if names.iter().any(|&id| self.copies.copied(id)) {
-                            Bind::Copy
-                        } else {
-                            Bind::Refer
-                        },
-                    ),
+                let over = self.over(sequence);
+                let bind = match over {
+                    Over::Range { .. } => Bind::Own,
+                    Over::Values { .. } if names.iter().any(|&id| self.copies.copied(id)) => {
+                        Bind::Copy
+                    }
+                    Over::Values { .. } => Bind::Refer,
                 };
                 K::For {
                     binds: names.iter().map(|&id| (id, bind)).collect(),
@@ -191,13 +295,19 @@ impl Lower<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 ..
             } => {
                 // UNIT-12. A nested case can bind in the outer switch's scope.
                 let mut shared = hoisted.to_vec();
                 let mut reserve = Block::default();
-                for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
+                for local in crate::choice::outliving_with(
+                    statement,
+                    hoisted,
+                    &self.optimisations?.mentions,
+                    &self.body.statements,
+                ) {
                     shared.push(local);
                     let at = self.body.locals[local].at;
                     let kind = K::Var { local, value: None };
@@ -212,15 +322,8 @@ impl Lower<'_> {
                         .map(|case| (values.value(&case.label), arm(&case.body)))
                         .collect(),
                     otherwise: match default {
+                        _ if *covered => Otherwise::Covered,
                         Some(body) => Otherwise::Default(arm(body)),
-                        None if crate::graphs::switch_cases_cover(
-                            self.program,
-                            &selector.ty,
-                            cases,
-                        ) =>
-                        {
-                            Otherwise::Covered
-                        }
                         None => Otherwise::Unmatched,
                     },
                 }

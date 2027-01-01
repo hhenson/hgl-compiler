@@ -12,9 +12,11 @@
 
 use hgl_diagnostics::Location;
 
+use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
+    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
+    Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -76,12 +78,42 @@ pub fn plain_value_type(ty: &Type) -> bool {
 /// value, and asks `matches` only of what none of those is. So a predicate
 /// that looks for one of those composite values itself never sees it.
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    let nested = |value: &ConstantValue| contains_query(value, matches);
+    contains_leaf(value, matches, true)
+}
+
+/// UNIT-13: a computed byte string is complete. Its source name serves
+/// only to compare it with other references to that constant.
+pub fn contains_unresolved_leaf(value: &ConstantValue) -> bool {
+    contains_leaf(
+        value,
+        &|leaf| {
+            matches!(
+                leaf,
+                ConstantValue::Named { .. }
+                    | ConstantValue::Unknown
+                    | ConstantValue::Parameter { .. }
+            )
+        },
+        false,
+    )
+}
+
+fn contains_leaf(
+    value: &ConstantValue,
+    matches: &dyn Fn(&ConstantValue) -> bool,
+    follow_octets: bool,
+) -> bool {
+    let nested = |value: &ConstantValue| contains_leaf(value, matches, follow_octets);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
             nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
         }
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| nested(value))
+                || ty.any_part(&|_| false, &|c| nested(&c.value))
+        }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
+        ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
@@ -111,6 +143,50 @@ pub fn type_has_instance_query(ty: &Type) -> bool {
 // ---- Comparing ----
 
 impl ConstantValue {
+    /// EXPR-2, ERR-9, GEN-7l: an entry must still be evaluated before
+    /// a later write can discard it. A resolved bytes value already has
+    /// all its octets, even though it has no textual key (UNIT-13).
+    pub fn evaluation_pending(&self) -> bool {
+        use ConstantValue as V;
+        match self {
+            V::List(parts) | V::Tuple(parts) | V::Set(parts, _) | V::Dict(parts, _) => {
+                parts.iter().any(Self::evaluation_pending)
+            }
+            V::Struct(ty, fields) => {
+                ty.identity().is_none()
+                    || fields.iter().any(|(_, value)| value.evaluation_pending())
+            }
+            V::Boxed(ty, value, lifted) => {
+                *lifted || ty.identity().is_none() || value.evaluation_pending()
+            }
+            V::Type(ty) => ty.identity().is_none(),
+            V::Temporal(parts) => parts.leaves_out_offset(),
+            V::Named {
+                offset_left_out, ..
+            } => *offset_left_out,
+            V::Octets { .. } => false,
+            V::Unknown
+            | V::Unevaluated
+            | V::InstanceTypeQuery { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_) => true,
+            other => other.symbolic_form(),
+        }
+    }
+
+    /// EXPR-9: a collection with local entries can still lose a member
+    /// or replace a value when the remaining expressions settle.
+    pub fn pending_local_entries(&self) -> bool {
+        match self {
+            Self::Set(parts, origins) | Self::Dict(parts, origins) => {
+                parts.len() > 1
+                    && origins.iter().any(|origin| origin.local)
+                    && parts.iter().any(Self::evaluation_pending)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two constants are the same constant: `Some(true)` where
     /// they are, `Some(false)` where they are not, `None` where that is
     /// not known. This is what type identity and a target's instances
@@ -161,6 +237,26 @@ impl ConstantValue {
     /// differ in how they compare two `f64`: `floats`.
     fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         use ConstantValue as V;
+        // EXPR-9, UNIT-13, GEN-7a: a pending set can match in any
+        // order. A mismatch may disappear when members coincide.
+        if self.pending_local_entries() || other.pending_local_entries() {
+            if let (V::Set(left, _), V::Set(right, _)) = (self, other) {
+                return unordered(left, right, floats).filter(|same| *same);
+            }
+            // Only dictionary writes can replace earlier values.
+            // Matching writes in source order have the same effect.
+            let (V::Dict(left, here), V::Dict(right, there)) = (self, other) else {
+                return None;
+            };
+            if left.len() != right.len() {
+                return None;
+            }
+            return source_entries(left, here)?
+                .into_iter()
+                .zip(source_entries(right, there)?)
+                .all(|((_, a), (_, b))| a.compared(b, floats) == Some(true))
+                .then_some(true);
+        }
         // All of two lists of answers: false where one is, true where
         // each is, and otherwise not known.
         let all = |left: &[ConstantValue], right: &[ConstantValue]| {
@@ -331,6 +427,24 @@ impl ConstantValue {
                         _ => true,
                     },
             ),
+            // UNIT-13: field constants retain signed zero and symbolic values.
+            (V::Struct(a, left), V::Struct(b, right)) => {
+                if left.len() != right.len() || (a != b && a.identity()? != b.identity()?) {
+                    return Some(false);
+                }
+                let mut same = Some(true);
+                for ((name, x), (other, y)) in left.iter().zip(right) {
+                    if name != other {
+                        return Some(false);
+                    }
+                    match x.compared(y, floats) {
+                        Some(false) => return Some(false),
+                        None => same = None,
+                        Some(true) => {}
+                    }
+                }
+                same
+            }
             (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
             (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
                 all(left, right)
@@ -362,6 +476,20 @@ impl ConstantValue {
                 | V::RangeLength(..)
         )
     }
+}
+
+/// EXPR-9: undo canonical sorting for comparison. Collections without
+/// a source position for every entry cannot establish write order.
+fn source_entries<'a>(
+    parts: &'a [ConstantValue],
+    origins: &'a [EntryOrigin],
+) -> Option<Vec<(&'a EntryOrigin, &'a ConstantValue)>> {
+    if parts.len() != origins.len() {
+        return None;
+    }
+    let mut entries: Vec<_> = origins.iter().zip(parts).collect();
+    entries.sort_by_key(|(origin, _)| origin.at.span.start);
+    Some(entries)
 }
 
 /// Whether two sets, or the entries of two dictionaries, hold the same, in
@@ -404,6 +532,12 @@ fn unordered(
 /// True when `value` names a generic value parameter, at any depth.
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| symbolic(value))
+                || ty.any_part(&|part| matches!(part, Type::Parameter { .. }), &|c| {
+                    symbolic(&c.value)
+                })
+        }
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
@@ -539,6 +673,17 @@ impl ConstantValue {
     /// at the place in `written` beside it. A set of known strings is a
     /// [`ConstantValue::StringSet`].
     pub fn set(members: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::set_with_origins(
+            members,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of set members read in a value call.
+    pub fn set_with_origins(
+        members: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let name = |member: &ConstantValue| match member {
             ConstantValue::Str(name) => Some(name.clone()),
             _ => None,
@@ -556,6 +701,17 @@ impl ConstantValue {
     /// two of the keys the same constant, each key written at the place in
     /// `written` beside its entry.
     pub fn dictionary(entries: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::dictionary_with_origins(
+            entries,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of dictionary entries read in a value call.
+    pub fn dictionary_with_origins(
+        entries: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let (entries, written) = ordered(entries, written);
         ConstantValue::Dict(entries, written)
     }
@@ -635,8 +791,8 @@ impl ConstantValue {
             V::Float(value) if value.is_nan() => "NaN".to_string(),
             V::Float(value) => format!("{value:?}"),
             V::Bool(value) => value.to_string(),
-            // `{:?}` writes a string quoted, each character that needs
-            // it escaped.
+            // Rust's `{:?}` quotes and escapes, so no two strings share a
+            // key. A type's text has FMT-5's escapes (`str_spelling`).
             V::Str(value) => format!("{value:?}"),
             V::Null => "null".to_string(),
             V::Duration(microseconds) => format!("{microseconds}us"),
@@ -654,6 +810,13 @@ impl ConstantValue {
                 Some(EnumOf { written, .. }) => format!("{written}.{}", member.name),
                 None => format!(".{}", member.name),
             },
+            V::Struct(ty, fields) => {
+                let entries = fields
+                    .iter()
+                    .map(|(name, value)| Some(format!("{name}: {}", value.key()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                format!("{}({})", ty.identity()?, entries.join(", "))
+            }
             V::List(values) => format!("[{}]", all(values)?),
             V::StringSet(values) if values.is_empty() => "set[]".to_string(),
             V::StringSet(values) => {
@@ -690,8 +853,8 @@ impl ConstantValue {
 /// `written` keep to their parts.
 fn ordered(
     parts: Vec<ConstantValue>,
-    written: Vec<Location>,
-) -> (Vec<ConstantValue>, Vec<Location>) {
+    written: Vec<EntryOrigin>,
+) -> (Vec<ConstantValue>, Vec<EntryOrigin>) {
     let places = written.into_iter().map(Some).chain(std::iter::repeat(None));
     let mut parts: Vec<_> = parts.into_iter().zip(places).collect();
     parts.sort_by_cached_key(|(part, _)| match part {
@@ -699,7 +862,7 @@ fn ordered(
         ConstantValue::Tuple(sides) => (sides.first().and_then(ConstantValue::key), part.key()),
         part => (part.key(), None),
     });
-    let (parts, written): (_, Vec<Option<Location>>) = parts.into_iter().unzip();
+    let (parts, written): (_, Vec<Option<EntryOrigin>>) = parts.into_iter().unzip();
     (parts, written.into_iter().flatten().collect())
 }
 
@@ -748,10 +911,9 @@ fn temporal_key(parts: &Temporal) -> String {
 
 /// The UTC `datetime` of an instant ([`instant`]).
 pub fn from_instant(instant: i128) -> Temporal {
-    let microsecond = instant.rem_euclid(1_000_000);
-    let seconds = instant.div_euclid(1_000_000);
-    let of_day = seconds.rem_euclid(86_400);
-    let mut days = seconds.div_euclid(86_400);
+    let micros_per_day = 86_400 * 1_000_000i128;
+    let micros_of_day = instant.rem_euclid(micros_per_day);
+    let mut days = instant.div_euclid(micros_per_day);
     // The year, then the month, counted off one at a time: a key is
     // made rarely, and this is plain to check.
     let mut year: i128 = 1;
@@ -787,12 +949,23 @@ pub fn from_instant(instant: i128) -> Temporal {
         days -= length;
         month += 1;
     }
-    // The `try_from`s cannot fail for an instant of a date TYPE-2 holds.
+    Temporal {
+        offset: Some(0),
+        ..from_civil_parts(year, month, days + 1, micros_of_day)
+    }
+}
+
+/// Assemble an offsetless temporal value from a calendar date and a
+/// microsecond count within that day (TYPE-2).
+pub fn from_civil_parts(year: i128, month: i128, day: i128, micros_of_day: i128) -> Temporal {
+    let of_day = micros_of_day / 1_000_000;
+    let microsecond = micros_of_day % 1_000_000;
+    // These conversions fit for a date and time that TYPE-2 holds.
     Temporal {
         date: Some(CalendarDate {
             year: u16::try_from(year).unwrap_or(u16::MAX),
             month: u8::try_from(month).unwrap_or(12),
-            day: u8::try_from(days + 1).unwrap_or(31),
+            day: u8::try_from(day).unwrap_or(31),
         }),
         time: Some(ClockTime {
             hour: u8::try_from(of_day / 3600).unwrap_or(0),
@@ -800,7 +973,7 @@ pub fn from_instant(instant: i128) -> Temporal {
             second: u8::try_from(of_day % 60).unwrap_or(0),
             microsecond: u32::try_from(microsecond).unwrap_or(0),
         }),
-        offset: Some(0),
+        offset: None,
         zone: None,
     }
 }
@@ -853,6 +1026,10 @@ impl ConstantValue {
                 left.names_where(named) || right.names_where(named)
             }
             ConstantValue::Choice(parts) => parts.iter().any(|value| value.names_where(named)),
+            ConstantValue::Struct(ty, fields) => {
+                mentions_where(ty, named)
+                    || fields.iter().any(|(_, value)| value.names_where(named))
+            }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
             | ConstantValue::Set(values, _)
@@ -939,6 +1116,13 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 
 // ---- Spelling and identity ----
 
+/// EXPR-9, FMT-5: an empty or singleton set needs a comma to distinguish
+/// its braces from a block.
+fn set_spelling(text: &str, len: usize) -> String {
+    let comma = if len < 2 { "," } else { "" };
+    format!("{{{text}{comma}}}")
+}
+
 // FMT-5: display names are not identity keys. In particular an enum
 // member has its declared type's name, just as a named type does; the
 // module identity remains in ConstantValue::key for equality.
@@ -946,10 +1130,21 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // With `alias` the text is source for a file with those module aliases
 // (UNIT-2): an enum's name is qualified as a named type's is, and a type is
 // written as an expression of `Type`.
-fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<String> {
-    let one = |value: &'a ConstantValue| value_spelling(value, alias);
+fn value_spelling<'a>(
+    value: &'a ConstantValue,
+    alias: TypeAlias<'a>,
+    program: Option<&Program>,
+) -> Option<String> {
+    let one = |value: &'a ConstantValue| value_spelling(value, alias, program);
     Some(match value {
         ConstantValue::Boxed(_, value, _) => one(value)?,
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, value)| Some(format!("{name}: {}", one(value)?)))
+                .collect::<Option<Vec<_>>>()?;
+            format!("{}({})", ty.with_aliases(alias), entries.join(", "))
+        }
         // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
         // An unassigned local is one of any type. LEX-5: the line break ends
         // its declaration.
@@ -957,8 +1152,19 @@ fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<
             "type({{ var type_argument: {}\ntype_argument }})",
             ty.with_aliases(alias)
         ),
-        ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Type(ty) => ty.spelling(program),
+        // FMT-5, TEN-9: identity stores months and days. Source keeps its literal.
+        ConstantValue::Tenor(tenor) if alias.is_none() => tenor.to_string(),
+        ConstantValue::Temporal(parts)
+            if matches!(
+                temporal_type(parts),
+                Scalar::Date | Scalar::Time | Scalar::Datetime
+            ) =>
+        {
+            temporal_spelling(parts, alias.is_some())?
+        }
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
+        ConstantValue::Str(text) => str_spelling(text),
         ConstantValue::Member(member) => match &member.of {
             Some(EnumOf { written, declared }) => {
                 let name = written.rsplit("::").next().unwrap_or(written);
@@ -983,9 +1189,12 @@ fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<
         }
         ConstantValue::Set(values, _) => {
             let members = values.iter().map(one);
-            // `{,}` is the empty set, and `{1,}` a set of one (EXPR-9).
             let text = members.collect::<Option<Vec<_>>>()?.join(", ");
-            format!("{{{text}{}}}", if values.len() < 2 { "," } else { "" })
+            set_spelling(&text, values.len())
+        }
+        ConstantValue::StringSet(values) => {
+            let members: Vec<_> = values.iter().map(|name| str_spelling(name)).collect();
+            set_spelling(&members.join(", "), values.len())
         }
         ConstantValue::Dict(_, _) => {
             let entry = |(key, of)| Some(format!("{}: {}", one(key)?, one(of)?));
@@ -1003,45 +1212,77 @@ impl ConstantValue {
     /// `duration` in its largest units, a `str` as a literal. `None` for
     /// one not valued, as [`ConstantValue::key`].
     pub fn canonical_spelling(&self) -> Option<String> {
-        value_spelling(self, None)
+        value_spelling(self, None, None)
+    }
+
+    /// TYPE-18: resolve field order also in a nested descriptor.
+    pub fn reflected_spelling(&self, program: &Program) -> Option<String> {
+        value_spelling(self, None, Some(program))
     }
 }
 
-/// A duration as FMT-5 writes it with no specifier: its literal, in its
-/// largest units, a whole number of each unit that is not zero (`1h30m`,
-/// `1s500ms`), `0s` for none, and a `-` before one below zero.
-fn duration_spelling(microseconds: i64) -> String {
-    /// Microseconds in each unit, largest first (LEX-13).
-    const UNITS: [(u64, &str); 6] = [
-        (86_400_000_000, "d"),
-        (3_600_000_000, "h"),
-        (60_000_000, "m"),
-        (1_000_000, "s"),
-        (1_000, "ms"),
-        (1, "us"),
-    ];
-    if microseconds == 0 {
-        return "0s".to_string();
-    }
-    // `unsigned_abs` keeps the least `i64` in range.
-    let mut rest = microseconds.unsigned_abs();
-    let mut text = if microseconds < 0 { "-" } else { "" }.to_string();
-    for (size, unit) in UNITS {
-        let count = rest / size;
-        rest %= size;
-        if count > 0 {
-            text.push_str(&format!("{count}{unit}"));
+/// FMT-5 uses ISO text. Generated HGL needs the LEX-11 literal instead.
+fn temporal_spelling(parts: &Temporal, source: bool) -> Option<String> {
+    use hgl_value_rules::temporal::{Date, DateTime, Time};
+    use hgl_value_rules::text;
+
+    let date = |d: CalendarDate| Date::new(d.year.into(), d.month.into(), d.day.into());
+    let time = |t: ClockTime| {
+        let seconds = (i64::from(t.hour) * 60 + i64::from(t.minute)) * 60 + i64::from(t.second);
+        Time::from_micros(seconds * 1_000_000 + i64::from(t.microsecond))
+    };
+    let mut out = String::new();
+    match (parts.date, parts.time) {
+        (Some(d), None) => {
+            let write = if source {
+                text::date_literal
+            } else {
+                text::date_text
+            };
+            write(&mut out, date(d)?);
         }
+        (None, Some(t)) => {
+            let write = if source {
+                text::time_literal
+            } else {
+                text::time_text
+            };
+            write(&mut out, time(t)?);
+        }
+        (Some(d), Some(t)) => {
+            let local = date(d)?.at(time(t)?);
+            let utc =
+                DateTime::from_micros(local.micros() - i64::from(parts.offset?) * 60_000_000)?;
+            let write = if source {
+                text::datetime_literal
+            } else {
+                text::datetime_text
+            };
+            write(&mut out, utc);
+        }
+        _ => return None,
     }
-    text
+    Some(out)
 }
 
-/// A constant's canonical spelling inside a type's text (TYPE-18,
-/// FMT-5): the value it comes to, written by `ConstantValue::key`
-/// ([`value_spelling`]) with a duration as FMT-5 writes it, and the
-/// expression as written where no value is known. Type values and generic-type diagnostics share this one
-/// path, so a diagnostic writes the same constant text a `Type`'s
-/// conversion does.
+/// FMT-5 writes a duration in its largest units.
+fn duration_spelling(microseconds: i64) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::duration_text(
+        &mut out,
+        hgl_value_rules::temporal::Duration::from_micros(microseconds),
+    );
+    out
+}
+
+/// TYPE-18: a `str` as its literal, with the escapes of FMT-5.
+fn str_spelling(value: &str) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::quoted(&mut out, value);
+    out
+}
+
+/// TYPE-18, FMT-5: fall back to the expression where no value is known.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
     constant_spelling_with(constant, None)
 }
@@ -1049,7 +1290,7 @@ pub(crate) fn constant_spelling(constant: &Constant) -> String {
 /// [`constant_spelling`], as source for a file with the module aliases
 /// `alias` where it is given (UNIT-2).
 pub(crate) fn constant_spelling_with<'a>(constant: &'a Constant, alias: TypeAlias<'a>) -> String {
-    value_spelling(&constant.value, alias).unwrap_or_else(|| constant.text.clone())
+    value_spelling(&constant.value, alias, None).unwrap_or_else(|| constant.text.clone())
 }
 
 impl Type {
@@ -1057,8 +1298,28 @@ impl Type {
     /// FMT-5). Resolved constants are written by value rather than by
     /// the expression that supplied them.
     pub fn canonical_spelling(&self) -> String {
-        let one = Type::canonical_spelling;
-        let constant = constant_spelling;
+        self.spelling(None)
+    }
+
+    /// TYPE-18, TYPE-25.6: use the program's specialized field order
+    /// when writing a reflected type, including its nested arguments.
+    pub fn reflected_spelling(&self, program: &Program) -> String {
+        self.spelling(Some(program))
+    }
+
+    fn spelling(&self, program: Option<&Program>) -> String {
+        let one = |ty: &Type| ty.spelling(program);
+        let constant = |c: &Constant| {
+            value_spelling(&c.value, None, program).unwrap_or_else(|| c.text.clone())
+        };
+        // TYPE-25.3: wrappers precede the key suffix.
+        let keyed = |base: &Type, parts: &[String], prefix: &str, end: &str| {
+            let Some(program) = program else {
+                return self.to_string();
+            };
+            let suffix = crate::canonical::key_suffix(program, base, parts);
+            format!("{prefix}{}{end}{suffix}", one(base))
+        };
         match self {
             Type::Named {
                 name, arguments, ..
@@ -1102,10 +1363,18 @@ impl Type {
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
             }
-            Type::Atomic(payload) | Type::Nullable(payload)
-                if matches!(**payload, Type::Keyed(..)) =>
+            Type::Keyed(base, parts) => keyed(base, parts, "", ""),
+            Type::Nullable(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "", "?")
+            }
+            Type::Atomic(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "atomic<", ">")
+            }
+            Type::Atomic(payload)
+                if let Type::Nullable(inner) = payload.as_ref()
+                    && let Type::Keyed(base, parts) = inner.as_ref() =>
             {
-                self.to_string()
+                keyed(base, parts, "atomic<", "?>")
             }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());
@@ -1239,6 +1508,116 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
+    /// less its offset, from the first date to the last ("years 1 to 9999").
+    #[test]
+    fn instants_are_counted_from_the_epoch() {
+        const DAY: i64 = 86_400_000_000;
+        let micros = |(year, month, day), hour, offset| {
+            Temporal {
+                date: Some(CalendarDate { year, month, day }),
+                time: Some(ClockTime {
+                    hour,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                }),
+                offset: Some(offset),
+                zone: None,
+            }
+            .epoch_micros()
+        };
+        for (date, days) in [
+            ((1970, 1, 1), 0),
+            ((2000, 3, 1), 11_017),
+            ((1969, 12, 31), -1),
+            ((2026, 9, 3), 20_699),
+            ((9999, 12, 31), 2_932_896),
+        ] {
+            assert_eq!(micros(date, 0, 0), Some(days * DAY), "{date:?}");
+        }
+        assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
+        assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
+    }
+
+    /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
+    /// arguments, including the comma in singleton and empty sets.
+    #[test]
+    fn constant_set_arguments_use_braces_in_type_text() {
+        let strings = |names: &[&str]| {
+            ConstantValue::set(
+                names
+                    .iter()
+                    .map(|name| ConstantValue::Str((*name).to_string()))
+                    .collect(),
+                Vec::new(),
+            )
+        };
+        for (value, expected) in [
+            (strings(&["a", "b"]), r#"Tab<{"a", "b"}>"#),
+            (strings(&["a"]), r#"Tab<{"a",}>"#),
+            (strings(&[]), "Tab<{,}>"),
+        ] {
+            let ty = Type::Named {
+                widths: None,
+                name: "Tab".to_string(),
+                module: 0,
+                declaration: 0,
+                arguments: vec![Argument::Constant(Constant {
+                    text: "Names".to_string(),
+                    value,
+                })],
+                kind: NamedKind::Struct,
+            };
+            assert_eq!(ty.canonical_spelling(), expected);
+            assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    /// TYPE-18, FMT-5: a `str` argument has the escapes of its literal, alone
+    /// and inside a list, a tuple, a set and a dictionary.
+    #[test]
+    fn str_arguments_have_the_escapes_of_a_literal_in_type_text() {
+        for (value, literal) in [
+            ("a, b", r#""a, b""#),
+            ("a\t\n\r\"\\日", r#""a\t\n\r\"\\日""#),
+            ("\0", r#""\u{0}""#),
+            ("\u{1}\u{7f}", r#""\u{1}\u{7f}""#),
+            // Rust's `{:?}` escapes each of these; FMT-5 does not.
+            ("\u{85}", "\"\u{85}\""),
+            ("\u{ad}", "\"\u{ad}\""),
+            ("\u{200b}", "\"\u{200b}\""),
+            ("\u{301}", "\"\u{301}\""),
+            ("\u{feff}", "\"\u{feff}\""),
+            ("\u{e000}", "\"\u{e000}\""),
+            ("\u{378}", "\"\u{378}\""),
+        ] {
+            let text = || ConstantValue::Str(value.to_string());
+            let entry = ConstantValue::Tuple(vec![text(), text()]);
+            for (value, expected) in [
+                (text(), literal.to_string()),
+                (
+                    ConstantValue::List(vec![text(), ConstantValue::Null]),
+                    format!("[{literal}, null]"),
+                ),
+                (
+                    ConstantValue::Tuple(vec![text(), ConstantValue::Int(1)]),
+                    format!("({literal}, 1)"),
+                ),
+                (
+                    ConstantValue::set(vec![text()], Vec::new()),
+                    format!("{{{literal},}}"),
+                ),
+                (
+                    ConstantValue::Dict(vec![entry], Vec::new()),
+                    format!("{{{literal}: {literal}}}"),
+                ),
+            ] {
+                assert_eq!(value.canonical_spelling(), Some(expected));
+            }
+        }
+    }
 
     /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
     /// application passes packs on, and others where one is passed on again.

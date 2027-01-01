@@ -1,4 +1,4 @@
-//! RED-2, RED-3, RED-5: growing-list candidates pending hgl_core#871.
+//! RED-2 through RED-7: growing-list candidates pending hgl_core#871 and scalar set trees.
 
 use super::{Analysed, accepted, emit_analysed, read_program};
 use hgl_analyser::CORE_FILES;
@@ -87,4 +87,16 @@ fn rejected(xs: list<i64, 0>, seed: i64) -> i64? =>
             .iter()
             .any(|d| d.code.as_str() == "operator.no_candidate")
     );
+}
+
+/// RED-4, RED-6, RED-7: Core selects the set candidate with or without an identity.
+#[test]
+fn scalar_set_trees_use_the_selected_operator() {
+    let cpp = super::module(
+        r#"module m
+export fn total(items: set<i64>) -> i64 => reduce(add_, items)
+export fn product(items: set<i64>) -> i64 => reduce(mul_, items, 1)
+"#,
+    );
+    assert_eq!(cpp.matches("::hglrt::set_reduce<").count(), 2, "{cpp}");
 }

@@ -71,6 +71,11 @@ fn mapped(d: dict<str, i64>) -> dict<str, i64> {
     return d
 }
 
+# DBG-7, MAP-12: both members tick in the same cycle.
+fn tell(id: str) { when { debug_print("<{}:{}>", id, id) } }
+fn show(ids: set<str>) { map(tell, ids) }
+test member_lines { eval show([{"A", "B"}]) }
+
 # Branch in a branch.
 fn nested_arm(x: i64) -> i64 {
     let ignored = if x >= 0 {
@@ -189,6 +194,12 @@ fn reduced(xs: list<i64>) -> list<i64> {
     return xs
 }
 
+# RED-9, FN-3: each fixed step owns its receipt even when both read x.
+fn reduced_twice(x: i64) -> i64 {
+    let xs: list<i64, 2> = [x, x]
+    return reduce(combine, xs, 0)
+}
+
 test plain_case {
     assert eval plain(x: [1, 2]) == [1, 2]
 }
@@ -247,6 +258,9 @@ test service_publish_in_unread_branch {
 test switched_case {
     assert eval switched(x: [1, 2]) == [1, 2]
 }
+test separate_steps {
+    assert eval reduced_twice(x: [7]) == [14]
+}
 test reduced_case {
     assert eval reduced(xs: [[1, 2]]) == [[1, 2]]
 }
@@ -283,6 +297,35 @@ fn write_both(x: i64, const n: i64?) {
 test nullable_default {
     eval write_both([7], null)
     eval write_both([8], 1)
+}
+
+# FN-3, MAP-7, MAP-10. Both fixed passes call the same sink on p.
+fn one(x: i64, p: i64) -> i64 {
+    receipt(p)
+    return x
+}
+fn both(xs: list<i64, 2>, p: i64) -> list<i64, 2> => map(one, xs, p)
+# UNIT-5: this temporal callback has its own name.
+fn tell_position(x: i64, p: i64) { receipt(p) }
+fn tell_both(xs: list<i64, 2>, p: i64) { map(tell_position, xs, p) }
+test fixed_sinks {
+    assert eval both([[1, 2]], [7]) == [[1, 2]]
+    eval tell_both([[1, 2]], [8])
+}
+
+# EXPR-2, DBG-3, MAP-5. Even a redundant join runs at wiring time.
+const fn choose(n: i64) -> Join {
+    debug_print("join {}", n)
+    return .left
+}
+fn echo(x: i64) -> i64 => x
+fn picked(d: dict<str, i64>, const n: i64) -> dict<str, i64> =>
+    map{join: choose(n)}(echo, d)
+fn restricted(d: dict<str, i64>, only: set<str>, const n: i64) -> dict<str, i64> =>
+    map{keys: only, join: choose(n)}(echo, d)
+test written_join {
+    assert eval picked([{"a": 1}], 3) == [{"a": 1}]
+    assert eval restricted([{"a": 1, "b": 2}], [{"b",}], 4) == [{"b": 2}]
 }
 
 # MAP-7, EXPR-17. A helper used as a callback and in an ordinary loop.
@@ -331,7 +374,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 24);
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 28);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
@@ -345,10 +388,9 @@ fn child_sinks_run_on_the_sdk() {
     );
     assert_eq!(run("nullable_default"), "value 7\nvalue 8\nvalue 8\n");
     assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
-    assert_eq!(
-        run("map_and_loop"),
-        "open\nopen\nopen\nclose\nclose\nclose\n"
-    );
+    assert_eq!(run("map_and_loop"), "open\nclose\n");
+    assert_eq!(run("fixed_sinks"), "paid 7\npaid 8\n");
+    assert_eq!(run("written_join"), "join 3\njoin 4\n");
 
     // Five graphs from #3016.
     assert_eq!(run("plain_case"), "paid 1\npaid 2\n");
@@ -357,6 +399,13 @@ fn child_sinks_run_on_the_sdk() {
     assert_eq!(run("cap_sink_case"), "paid 1\npaid 2\n");
     assert_eq!(run("cap_restart_case"), "paid a\n");
     assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
+
+    // DBG-7, MAP-12: independent members can print in either order.
+    let lines = run("member_lines");
+    assert!(
+        matches!(lines.as_str(), "<A:A>\n<B:B>\n" | "<B:B>\n<A:A>\n"),
+        "{lines:?}"
+    );
 
     // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.
     assert_paid_and_charge("nested_arm_case", &run("nested_arm_case"), &[1, 2]);
@@ -373,6 +422,9 @@ fn child_sinks_run_on_the_sdk() {
     // Unread `switch` and `reduce` with sinks.
     assert_paid_and_charge("switched_case", &run("switched_case"), &[1]);
     assert_eq!(run("reduced_case"), "paid 1\npaid 2\n");
+
+    // RED-9, FN-3: the sum alone would miss a shared sink.
+    assert_eq!(run("separate_steps"), "paid 7\npaid 7\n");
 }
 
 /// FN-3, hgl_spec#643, hgl-compiler#3016: verifies `SOURCE` emits cleanly on

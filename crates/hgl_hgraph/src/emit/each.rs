@@ -69,12 +69,6 @@ impl Emitter<'_> {
                 }
             };
             text.push_str(&format!("{indent}{header}\n"));
-            // MAP-10: the resultless fixed candidate uses a statement loop.
-            if each.map_position {
-                text.push_str(&format!(
-                    "{indent}{INDENT}::hglrt::Calls position_calls_{{::hglrt::Calls::Position{{}}}};\n"
-                ));
-            }
             emitter.body(scope, pass, depth + 1, text);
             text.push_str(&format!("{indent}}}\n"));
         });

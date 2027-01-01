@@ -41,7 +41,8 @@ expiry, [positions](../positions/)' child graph for each key, and the
   and a dictionary of them written one entry at a time ([TYPE-9][types],
   [TYPE-16][types]).
 - A directly invoked anonymous function in value code, closing over a
-  local ([FN-7][functions], [FN-14][functions]).
+  local ([FN-7][functions], [FN-14][functions]), and one in a graph, given
+  fixed settings.
 - A refusal as data: a value function that returns
   `result<Order, error>`, with the module's own error codes
   ([ERR-2][errors], [ERR-3][errors], [ERR-16][errors]).
@@ -302,7 +303,8 @@ book in `state`, and with each order it accepts, asks its scheduler for a
 wake `good_for` later. The wake is asked under a tag, so a later order's
 replaces it ([CAP-4][core-capabilities]). A wake alone runs the first
 handler, which expires a working order ([TIME-3][temporal],
-[TIME-9][temporal]). The second names the inputs it needs valid, so it
+[TIME-9][temporal]). The first publishes the expiry itself when
+`modified([])` says no input ticked. The second names the inputs it needs valid, so it
 runs before the instrument's first order: under the left join below,
 `order` is not valid until one arrives ([TIME-3][temporal],
 [MAP-8][core-mapping]). Each publishes a `Row`, a flat line of the view
@@ -329,7 +331,7 @@ export fn book(
             held = expired(held)
             told = news(shown, held)
             shown = held
-            if !modified() {
+            if modified([]) {
                 let row = row_of(quote_at(mid, spread), average, told, shown, held)
                 told = ""
                 return row
@@ -434,6 +436,24 @@ export fn instrument(
     order: atomic<Order>,
 ) -> atomic<Row> =>
     book(mid, mean_of(recent(mid)), spread, lot, position_limit, exposure_limit, band_bps, good_for, order)
+```
+
+A graph can call an anonymous function where it is written too. The call
+is part of the graph: each setting is wired as a constant, and the
+function reads the `mid` and the `order` it closes over
+([FN-7][functions]). This test names three settings that way, and its
+order is good for one second:
+
+```hgl
+test an_instrument_takes_fixed_settings_by_name {
+    fn orders(mid: i64, order: atomic<Order>) -> str =>
+        orders_text((fn(spread: i64, lot: i64, good_for: duration) -> atomic<Row> =>
+            instrument(mid, spread, lot, 500, 150000, 25, good_for, order))(5, 100, 1s))
+    assert eval orders(
+        mid: [1s: 10000],
+        order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
+    ) == [1s: "#1 working", 2s: "#1 expired"]
+}
 ```
 
 ### The desk
@@ -661,34 +681,11 @@ passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock
 ...
 ```
 
-Run the backtest. Its output is the blotter, one line for each second in
-which something happened to an order:
+Run the backtest. As it runs, `shown` writes the desk view, one table
+each second. When it ends, `hgl run` prints the blotter, one line for each
+second in which something happened to an order. The first four seconds:
 
 ```console
-$ hgl run . --application examples.trading_desk.backtest
-1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
-1970-01-01T00:00:02.000001Z  "MSFT #2 working"
-1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
-1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
-1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
-1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
-1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
-ran examples.trading_desk.backtest on hgraph: 7 publications
-```
-
-AAPL's first order sells 400 and fills at once. Its third would take the
-position past 500. MSFT's fourth, 400 shares at about $415, would be over
-$150,000 of exposure. MSFT's second order rests at its limit for three
-seconds and expires.
-
-Before the blotter, the terminal shows the desk view, one table each
-second. `hgl run` passes what the program writes to its own standard
-error, not its standard output (hgl-compiler#1896), so these tables are
-not part of the checked output above; the test
-`the_desk_view_is_a_table` checks the first of a smaller desk. The first
-four seconds:
-
-```console no-run
 $ hgl run . --application examples.trading_desk.backtest --config length=5s
 SIM 00:00:01
              bid       ask   average    pos    exposure        P&L  order        refused
@@ -725,6 +722,26 @@ total                                                       +4.00
 ran examples.trading_desk.backtest on hgraph: 4 publications
 ```
 
+The whole backtest, where `...` stands for the tables, here and below:
+
+```console
+$ hgl run . --application examples.trading_desk.backtest
+...
+1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
+1970-01-01T00:00:02.000001Z  "MSFT #2 working"
+1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
+1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
+1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
+1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
+1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
+ran examples.trading_desk.backtest on hgraph: 7 publications
+```
+
+AAPL's first order sells 400 and fills at once. Its third would take the
+position past 500. MSFT's fourth, 400 shares at about $415, would be over
+$150,000 of exposure. MSFT's second order rests at its limit for three
+seconds and expires.
+
 ### Try this
 
 Each knob is an `--arg` of `desk` ([RUN-2][execution]), and the run's
@@ -752,6 +769,7 @@ worked:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg position_limit=1000 --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -767,6 +785,7 @@ mid:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg band_bps=5
+...
 1970-01-01T00:00:01.000001Z  "AAPL refused #1 order.band"
 1970-01-01T00:00:02.000001Z  "MSFT refused #2 order.band"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -782,6 +801,7 @@ the cycle its fourth is worked. The blotter says both, the expiry first:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg good_for=2s --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
@@ -796,6 +816,7 @@ Another seed is another day:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg seed=7
+...
 1970-01-01T00:00:01.000001Z  "TSLA #1 working"
 1970-01-01T00:00:02.000001Z  "MSFT #2 filled"
 1970-01-01T00:00:03.000001Z  "TSLA refused #3 order.lot"
@@ -853,13 +874,33 @@ where the mid at 1s is 18749, and 18738 live, where it is 18751.
 Any knob works live too: `--arg quote_every=100ms`, or
 `--config length=5m`.
 
+### Narrower lines
+
+To read the desk beside its blotter, lay the sources out for 100 columns.
+Code is broken to fit where it can be. A comment is never wrapped, so the
+one at the head of `desk.hgl` stays longer. `hgl format` names each file
+that it changes, and the program stays the same:
+
+```console
+$ hgl format --width 100 .
+./backtest.hgl
+./desk.hgl
+./live.hgl
+```
+
+`--check` writes nothing, and says whether that is done:
+
+```console
+$ hgl format --check --width 100 .
+0 files would change, 3 have the layout
+```
+
 ### Left out
 
 - The window's size as an argument: a window is sized where the program
   is compiled (hgl_spec#501). Change `average_over` in `desk.hgl`.
 - The limits as one constant `Limits` given to every child: they go one
   by one (hgl-compiler#449).
-- The tables in the checked output of `hgl run` (hgl-compiler#1896).
 - `len` of a list (hgl-compiler#1337): `count_of` counts with a loop.
 
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

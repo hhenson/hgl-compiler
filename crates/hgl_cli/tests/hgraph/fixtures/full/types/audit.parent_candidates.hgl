@@ -1,0 +1,101 @@
+module audit.parent_candidates
+
+# OPS-14, OPS-2, TYPE-9: a field of a struct held as its parent compares by
+# the `compare_` the program declares for the field's type, or by its `==`.
+
+struct Money {
+    amount: i64
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => compare_(rhs.amount, lhs.amount)
+
+enum Side { buy, sell }
+impl const fn compare_(lhs: Side, rhs: Side) -> CmpResult => convert<i64>(lhs) <=> convert<i64>(rhs)
+
+struct Grade {
+    label: str
+    note: str
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.label == rhs.label
+
+struct Crate<T> {
+    value: T
+}
+impl const fn compare_<T>(lhs: Crate<T>, rhs: Crate<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult =>
+    rhs.value <=> lhs.value
+
+abstract struct Leg {}
+struct Fee : Leg {
+    cost: Money
+}
+struct Trade : Leg {
+    side: Side
+    size: i64
+}
+abstract struct Part {}
+struct Piece : Part {
+    cost: Money
+}
+struct Nested : Leg {
+    costs: list<Money>
+    pair: tuple<i64, Side>
+    held: atomic<Money>
+    inner: Part
+}
+struct Graded : Leg {
+    mark: Grade?
+    book: dict<str, Grade>
+}
+struct Wrapped<T> : Leg {
+    value: T
+}
+
+const fn order(lhs: Leg, rhs: Leg) -> CmpResult => lhs <=> rhs
+const fn leg_below(a: Leg, b: Leg) -> bool => a < b
+const fn wrapped_order<T>(lhs: T, rhs: T) -> CmpResult =>
+    order(Wrapped<T>(value: lhs), Wrapped<T>(value: rhs))
+
+test a_field_with_a_declared_order {
+    let one = Fee(cost: Money(amount: 1))
+    let two = Fee(cost: Money(amount: 2))
+    assert !(Money(amount: 1) < Money(amount: 2))
+    assert !leg_below(one, two) && leg_below(two, one)
+    assert order(one, two) == .greater
+    assert order(one, one) == .equivalent
+}
+
+test an_enum_with_a_declared_order {
+    assert order(Trade(side: Side.buy, size: 2), Trade(side: Side.sell, size: 1)) == .less
+    assert order(Trade(side: Side.sell, size: 2), Trade(side: Side.sell, size: 1)) == .greater
+}
+
+const fn nested(cost: i64, side: Side, held: i64, inner: i64) -> Nested => Nested(
+    costs: [Money(amount: cost)],
+    pair: (1, side),
+    held: Money(amount: held),
+    inner: Piece(cost: Money(amount: inner)),
+)
+
+test a_part_at_any_depth {
+    let base = nested(1, .buy, 1, 1)
+    assert order(base, nested(1, .buy, 1, 1)) == .equivalent
+    assert order(base, nested(2, .buy, 1, 1)) == .greater
+    assert order(base, nested(1, .sell, 1, 1)) == .less
+    assert order(base, nested(1, .buy, 2, 1)) == .greater
+    assert order(base, nested(1, .buy, 1, 2)) == .greater
+}
+
+test a_field_with_a_declared_equality {
+    let first = Grade(label: "a", note: "x")
+    let same = Grade(label: "a", note: "y")
+    let other = Grade(label: "b", note: "x")
+    assert order(Graded(mark: first, book: {"k": first}), Graded(mark: same, book: {"k": same})) == .equivalent
+    assert order(Graded(mark: first, book: {"k": first}), Graded(mark: other, book: {"k": same})) == .unordered
+    assert order(Graded(mark: first, book: {"k": first}), Graded(mark: same, book: {"k": other})) == .unordered
+}
+
+test a_struct_that_only_an_instance_makes {
+    assert wrapped_order(Money(amount: 1), Money(amount: 2)) == .greater
+    assert wrapped_order(Crate(value: "a"), Crate(value: "b")) == .greater
+    assert wrapped_order(1, 2) == .less
+}

@@ -1,0 +1,160 @@
+# `map` over sets, with `keys` and `.left`, over several dictionaries, with structs and
+# collections as values, results and shared inputs, and of a function with no result
+# (MAP-2, MAP-5, MAP-8, MAP-10).
+module demo.map_forms
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+# MAP-2: a set is the dictionary of its members. One that stays does not tick.
+fn squared(x: i64) -> i64 => x * x
+fn squares(xs: set<i64>) -> dict<i64, i64> => map(squared, xs)
+test over_a_set {
+    assert eval squares([{1, 2}, delta<set<i64>>(added: {3,}, removed: {1,}), {3,}])
+        == [{1: 1, 2: 4}, delta<dict<i64, i64>>(updated: {3: 9}, removed: {1,}), delta<dict<i64, i64>>(removed: {2,})]
+}
+
+# MAP-5, MAP-8: explicit keys alone have the members, also one that has no entry yet.
+fn counted(key: str, x: i64) -> i64 {
+    state n: i64 = 0
+    when valid([]) {
+        n += 1
+        if valid(x) { return n * 100 + x }
+        return n * 100
+    }
+}
+fn chosen(xs: dict<str, i64>, ks: set<str>) -> dict<str, i64> => map{keys: ks}(counted, xs)
+test explicit_keys {
+    assert eval chosen(
+        [{"a": 1, "c": 3}, delta<dict<str, i64>>(updated: {"b": 2}), _, delta<dict<str, i64>>(updated: {"b": 5}), _, delta<dict<str, i64>>(updated: {"z": 7})],
+        [_, {"a", "b"}, delta<set<str>>(removed: {"a",}), _, delta<set<str>>(added: {"z",}), _],
+    ) == [_, {"a": 101, "b": 102}, delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"b": 205}), delta<dict<str, i64>>(updated: {"z": 100}), delta<dict<str, i64>>(updated: {"z": 207})]
+}
+
+# MAP-5, MAP-8: the keys of the first, and those that three have.
+fn sum_there(x: i64, y: i64) -> i64 {
+    when valid([]) {
+        if valid(x) && valid(y) { return x + y }
+        if valid(x) { return x }
+        if valid(y) { return y }
+    }
+}
+fn firsts(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum_there, xs, ys)
+fn sum_of(x: i64, y: i64, z: i64) -> i64 => x + y + z
+fn sums(xs: dict<str, i64>, ys: dict<str, i64>, zs: dict<str, i64>) -> dict<str, i64> => map(sum_of, xs, ys, zs)
+test joins {
+    assert eval firsts([{"a": 1, "b": 2}, _, delta<dict<str, i64>>(removed: {"b",})], [{"a": 10, "c": 30}, delta<dict<str, i64>>(updated: {"b": 20}, removed: {"a",}), _])
+        == [{"a": 11, "b": 2}, {"a": 1, "b": 22}, delta<dict<str, i64>>(removed: {"b",})]
+    assert eval sums([{"a": 1, "b": 2}, _], [{"a": 10, "b": 20}, _], [{"a": 100}, delta<dict<str, i64>>(updated: {"b": 200})])
+        == [{"a": 111}, delta<dict<str, i64>>(updated: {"b": 222})]
+}
+
+# TYPE-5, TIME-7, MAP-10: a struct as the entry, as the result, and for all members.
+fn middle(q: Quote) -> f64 => (q.bid + q.ask) / 2.0
+fn middles(book: dict<str, Quote>) -> dict<str, f64> => map(middle, book)
+fn widened(q: Quote, by: f64) -> Quote {
+    when valid(q.bid) && valid(q.ask) && valid(by) { return Quote(bid: q.bid - by, ask: q.ask + by) }
+}
+fn wide(book: dict<str, Quote>, by: f64) -> dict<str, Quote> => map(widened, book, by)
+fn turned(q: Quote) -> Quote => Quote(bid: q.ask, ask: q.bid)
+fn turns(book: dict<str, Quote>) -> dict<str, Quote> => map(turned, book)
+fn over_bid(x: f64, q: Quote) -> f64 {
+    when valid(x) && valid(q.bid) { return x - q.bid }
+}
+fn over(xs: dict<str, f64>, q: Quote) -> dict<str, f64> => map(over_bid, xs, q)
+test structs {
+    assert eval middles([{"V": Quote(bid: 1.0, ask: 3.0)}, delta<dict<str, Quote>>(updated: {"V": delta<Quote>(bid: 2.0)})])
+        == [{"V": 2.0}, {"V": 2.5}]
+    assert eval wide([{"V": Quote(bid: 1.0, ask: 3.0)}, _], [0.5, 1.0])
+        == [{"V": Quote(bid: 0.5, ask: 3.5)}, {"V": Quote(bid: 0.0, ask: 4.0)}]
+    assert eval turns([{"V": Quote(bid: 1.0, ask: 3.0)}, delta<dict<str, Quote>>(updated: {"V": delta<Quote>(bid: 2.0)})])
+        == [{"V": Quote(bid: 3.0, ask: 1.0)}, delta<dict<str, Quote>>(updated: {"V": delta<Quote>(ask: 2.0)})]
+    assert eval over([{"a": 5.0}, _], [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 2.0)])
+        == [{"a": 4.0}, {"a": 3.0}]
+}
+
+# TYPE-5: a fixed list and a tuple, given by one member and read by another.
+fn ends(x: f64) -> list<f64, 2> { when { return [x, x * 3.0] } }
+fn span(xs: list<f64, 2>) -> f64 { when all_valid(xs) { return xs[1] - xs[0] } }
+fn spans(xs: dict<str, f64>) -> dict<str, f64> => map(span, map(ends, xs))
+fn marked(x: f64) -> tuple<f64, bool> { when { return (x, x > 2.0) } }
+fn large(p: tuple<f64, bool>) -> f64 { when valid(p[0]) && valid(p[1]) { if p[1] { return p[0] } } }
+fn larges(xs: dict<str, f64>) -> dict<str, f64> => map(large, map(marked, xs))
+test lists_and_tuples {
+    assert eval spans([{"a": 1.0}, {"a": 4.0}]) == [{"a": 2.0}, {"a": 8.0}]
+    assert eval larges([{"a": 1.0, "b": 5.0}]) == [{"b": 5.0}]
+}
+
+# MAP-2, MAP-10: a dictionary and a set that a member gives, and one that all share.
+fn row(x: i64) -> dict<i64, i64> {
+    inject out
+    when { out[x] = x * 10 }
+}
+fn total(book: dict<i64, i64>) -> i64 {
+    when {
+        var sum = 0
+        for k, x in book { sum += x }
+        return sum
+    }
+}
+fn totals(xs: dict<str, i64>) -> dict<str, i64> => map(total, map(row, xs))
+fn seen(x: i64) -> set<i64> {
+    inject out
+    when { out = delta<set<i64>>(added: {x,}) }
+}
+fn size(xs: set<i64>) -> i64 { when { return len(xs) } }
+fn sizes(xs: dict<str, i64>) -> dict<str, i64> => map(size, map(seen, xs))
+fn weighted(key: str, x: f64, weights: dict<str, f64>) -> f64 {
+    when valid(key) && valid(x) && valid(weights[key]) { return x * weights[key] }
+}
+fn weigh(xs: dict<str, f64>, weights: dict<str, f64>) -> dict<str, f64> => map(weighted, xs, weights)
+test collections {
+    assert eval totals([{"a": 1}, {"a": 2}]) == [{"a": 10}, {"a": 30}]
+    assert eval sizes([{"a": 1}, {"a": 2}]) == [{"a": 1}, {"a": 2}]
+    assert eval weigh([{"a": 2.0, "b": 3.0}, _], [{"a": 10.0}, delta<dict<str, f64>>(updated: {"b": 100.0})])
+        == [{"a": 20.0}, {"a": 20.0, "b": 300.0}]
+}
+
+# MAP-10: members that give nothing run, and one that fails ends the `map`.
+fn check(x: i64) {
+    when { let quotient = 12 // x }
+}
+fn checks(xs: dict<str, i64>) { map(check, xs) }
+test no_result {
+    eval checks([{"a": 1}, {"b": 2}])
+    assert raises("numeric.division_by_zero") {
+        eval checks([{"a": 1}, {"a": 0}])
+    }
+}
+
+# MAP-2, TYPE-5: a tuple and a fixed list that all members share, each whole.
+fn scaled_by(x: f64, p: tuple<f64, bool>) -> f64 {
+    when valid(x) && valid(p[0]) && valid(p[1]) {
+        if p[1] { return x * p[0] }
+        return x
+    }
+}
+fn scale(xs: dict<str, f64>, p: tuple<f64, bool>) -> dict<str, f64> => map(scaled_by, xs, p)
+fn moved(x: f64, ends: list<f64, 2>) -> f64 {
+    when valid(x) && all_valid(ends) { return x - ends[0] + ends[1] }
+}
+fn offsets(xs: dict<str, f64>, ends: list<f64, 2>) -> dict<str, f64> => map(moved, xs, ends)
+test shared_parts {
+    assert eval scale([{"a": 2.0}, _], [(3.0, true), (3.0, false)]) == [{"a": 6.0}, {"a": 2.0}]
+    assert eval offsets([{"a": 5.0}, _], [[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 4.0})]) == [{"a": 6.0}, {"a": 8.0}]
+}
+
+# MAP-5: four dictionaries, and three with explicit keys.
+fn sum_four(w: i64, x: i64, y: i64, z: i64) -> i64 => w + x + y + z
+fn sum4(ws: dict<str, i64>, xs: dict<str, i64>, ys: dict<str, i64>, zs: dict<str, i64>) -> dict<str, i64> =>
+    map(sum_four, ws, xs, ys, zs)
+fn selected(ks: set<str>, xs: dict<str, i64>, ys: dict<str, i64>, zs: dict<str, i64>) -> dict<str, i64> =>
+    map{keys: ks}(sum_of, xs, ys, zs)
+test four_at_once {
+    assert eval sum4([{"a": 1}], [{"a": 10}], [{"a": 100}], [{"a": 1000}, {"a": 2000}]) == [{"a": 1111}, {"a": 2111}]
+    assert eval selected([{"a",}], [{"a": 1, "b": 2}], [{"a": 10, "b": 20}], [{"a": 100, "b": 200}]) == [{"a": 111}]
+}
+
+# eval-run: compiler, 9 tests: the other forms of `map`, by one record for both targets

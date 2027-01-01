@@ -47,7 +47,10 @@ impl<'a> Typer<'a> {
             .zip(&deferred.contextual)
             .all(|(argument, contextual)| {
                 if *contextual {
+                    // GEN-2e: a constructor is ready once only the candidate
+                    // can say more of it, as in `Box(value: (chosen, .buy))`.
                     !self.contextual_operator_argument_pending(&argument.value, true)
+                        && !self.still_settles(&argument.value)
                 } else {
                     whole(&argument.value.ty)
                         && self.category(&argument.value) != ValueCategory::Unsettled
@@ -173,8 +176,18 @@ impl<'a> Typer<'a> {
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));
+            // GEN-19b, TIME-9: a constant selector naming a dependent
+            // endpoint follows the same child path as a dot.
+            let endpoint = self.modes.naming().is_some()
+                && matches!(read, MemberName::Field(_))
+                && (matches!(base.ty, Type::Parameter { .. } | Type::PackMember { .. })
+                    || super::children::dependent_projection(&base));
             if !guarded
+                && !endpoint
                 && !unsettled
+                // GEN-7, TIME-9: a hook's child of a pack entry waits for the
+                // entry's type, as the dot form does.
+                && self.deferred_pack_selection(&base).is_none()
                 && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -203,8 +216,11 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = if base.ty == over {
-            self.membership_type(item)
+        // GEN-19b, EXPR-7: the layout identifies the field, but the
+        // receiver of this read determines how that field is published.
+        let (layout, atomic) = self.iteration_layout(&base);
+        let ty = if *layout == over {
+            self.membership_type(if atomic { Type::atomic(item) } else { item })
         } else {
             Type::Unknown
         };
@@ -286,7 +302,11 @@ impl<'a> Typer<'a> {
             (key, None)
         };
         let base = self.projection_base_with_hint(container, owner);
-        if !indexes(&base.ty) {
+        // GEN-19d, TIME-9: preserve brackets on a dependent child
+        // when naming an endpoint. Its instance checks the actual key.
+        let endpoint =
+            self.modes.naming().is_some() && super::children::dependent_projection(&base);
+        if !indexes(&base.ty) && !endpoint {
             self.take_back(mark, false);
             // GEN-7b, GEN-7e, GEN-19d: leave admission to the operator.
             // Each instance must classify the read again before selecting
@@ -344,7 +364,12 @@ impl<'a> Typer<'a> {
         }
         let (given, contextual) = read(key)?;
         let key_first = self.key_first(call, key);
-        let (key, value) = if *contextual {
+        // GEN-2e: a constructor that has settled whole has been read.
+        let placed = *contextual
+            && self
+                .settled_alone(&key.retain(), &given.value)
+                .is_none_or(|ty| !whole(&ty));
+        let (key, value) = if placed {
             self.index_instance_locals();
             (key, None)
         } else {
@@ -374,7 +399,7 @@ impl<'a> Typer<'a> {
         if !self.check_index_types(&base, container.as_ref(), index.as_ref(), key.at()) {
             return unread;
         }
-        let (kind, ty) = self.index_of(base, key, value);
+        let (kind, ty) = self.index_of(base, key, value, None);
         // GEN-7 D1, IDX-3: the tuple type can settle V before its
         // element fits. Defer only a comparison still undecided.
         let (kind, ty) = if self.modes.graph()
@@ -419,6 +444,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Let,
             ty: index.ty.clone(),
             category: self.category(index),
+            holds: None,
         });
         let held = Expr::unsettled(ExprKind::Local(local), index.ty.clone(), index.at);
         let key = std::mem::replace(index.as_mut(), held);
@@ -430,6 +456,7 @@ impl<'a> Typer<'a> {
                     value: Some(key),
                 }],
                 value: Some(Box::new(read)),
+                returns: false,
             },
             ty,
         )
@@ -647,9 +674,11 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// GEN-8c: the member of `base` whose name each instance gives. Of a
+    /// GEN-8c, CTRL-14, GEN-19b: a graph keeps the base so the deferred
+    /// projection has the same connection category as a direct read. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
-    /// holds of every child is judged where it is declared (TIME-5, FN-16).
+    /// holds of every child is judged where it is declared (TIME-5, FN-16). One of
+    /// a pack entry waits for the entry's own type too (FN-19).
     fn awaited_member(
         &self,
         base: Expr,
@@ -675,7 +704,11 @@ impl<'a> Typer<'a> {
             Type::Unknown,
             at,
         );
-        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+        let kind = if self.modes.graph()
+            || self.modes.hook().is_some()
+                && (self.input_of(&member).is_some()
+                    || self.deferred_pack_selection(&member).is_some())
+        {
             member.kind
         } else {
             ExprKind::Unread

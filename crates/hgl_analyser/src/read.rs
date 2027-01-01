@@ -61,7 +61,9 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
-pub(crate) use scan::{call_entries, generic_entries, generic_location, written_type_range};
+pub(crate) use scan::{
+    call_entries, entry_location, generic_entries, generic_location, written_type_range,
+};
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
@@ -122,6 +124,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         // ending its borrow of the program before publication.
         let Reader {
             paired_default_names,
+            constants,
             calls,
             field_name_arguments,
             dependent_packs,
@@ -162,6 +165,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         module.application_keys = keys;
         module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
+        module.folded_structs = constants.folded_structs.take();
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);
@@ -809,8 +813,11 @@ enum Holds {
 /// GEN-10: an expansion is written on a generic input, but its type
 /// belongs directly to the enclosing tuple or application. Other
 /// wrappers, such as a function parameter, supply their own context.
-fn direct_input(input: &crate::body::terms::Input) -> bool {
-    input.at == input.value.at || input.role == crate::body::terms::Role::Generic
+/// GEN-16g: a modifier before a requirement's argument supplies none.
+fn direct_input(body: &OwnerBody, input: &crate::body::terms::Input) -> bool {
+    input.at == input.value.at
+        || input.role == crate::body::terms::Role::Generic
+        || body.origin(input.at).form == WrittenForm::ConstraintArg
 }
 
 /// What holds a written node, as the parser's tree had it.
@@ -955,7 +962,7 @@ impl<'a> Reader<'a> {
                     && by_term(parent.term) == Holds::PredicateCall
                 {
                     Holds::PredicateCall
-                } else if !direct_input(input) {
+                } else if !direct_input(body, input) {
                     // An input with a node of its own: a function type's
                     // `-> T` holds its result; the others (an argument, a
                     // parameter) hold no rule's operand.
@@ -1035,7 +1042,7 @@ impl<'a> Reader<'a> {
     /// is, the relation it is compared in.
     fn parent_use(&self, used: Use) -> Option<Use> {
         match self.around(used) {
-            Around::Input { parent, input } if direct_input(input) => Some(parent),
+            Around::Input { parent, input } if direct_input(self.body(), input) => Some(parent),
             Around::Edge { parent, .. } => Some(parent),
             _ => None,
         }

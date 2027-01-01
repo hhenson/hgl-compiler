@@ -1,11 +1,12 @@
 # The hgraph target
 
-**Status: built, in part.** The compiler's target writes C++ against
+**Status: built, in part.** The compiler's default target writes C++ against
 [hgraph](https://github.com/hhenson/hgraph)'s graph, node, type and runtime
 layers. A case it does not run yet is listed with its reason
-(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A runtime in
-Rust ([hgl-runtime](https://github.com/hhenson/hgl-runtime)) follows later,
-with this target as its reference for behaviour and for speed.
+(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A second target,
+[hgl-rust](design/hgl-rust/README.md), is experimental. Its runtime in Rust is
+`runtime/rust` in this repository, and this target is its reference for
+behaviour and for speed.
 
 ## Decisions taken
 
@@ -13,8 +14,8 @@ with this target as its reference for behaviour and for speed.
 | --- | --- | --- |
 | Transcribe the target to C++ on hgraph's own C++ API | Owner | One unknown at a time: statically typed emission on the engine that works, a new engine afterwards |
 | Nothing from either engine's standard library | Owner | Operators are HGL's: core's HGL sources compiled, and core's 155 native declarations written in C++ here. Nothing under hgraph's `include/hgraph/lib/` is used, its test helpers included |
-| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Generated code needs `libhgraph_runtime` and `libhgraph_wiring` only |
-| What hgraph lacks is added to hgraph, from a specified issue | Owner | No adaptation layer is designed. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
+| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Of hgraph's libraries, generated code needs `libhgraph_runtime` and `libhgraph_wiring` only. It also links `libhglrt` (next row) |
+| What hgraph lacks is added to hgraph, from a specified issue | Owner | What generated code calls and hgraph does not have is in `libhglrt`, the runtime library in `runtime/hgraph` ([its headers](architecture/hgraph.md#the-c-runtime-library)): core's natives, HGL's value forms, checked reads and the hosts among them. It is no second engine: the graph, the nodes and the cycle are hgraph's. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
 | GCC 15 or later on Linux x86-64, with no `manylinux` build; Apple clang 21 or later on macOS arm64; Windows is not supported for now (2026-12-06) | Owner | C++23 and each platform's standard library are assumed: Linux builds with GCC 15 or later and libstdc++, macOS with Apple clang 21 or later and the system's libc++. What one of them lacks is written once in `libhglrt` and used on every platform, not chosen by platform: Apple's libc++ has no `<generator>`, so a source's body is an `hglrt::generator` |
 
 A trial transcription of four programs (scalar, keyed children, a struct with
@@ -73,11 +74,11 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | Module | A declaration header, a types header where needed, and translation units grouped by source file. Generic instances go with their declarations. A mixed application and test build puts test definitions in separate `test-mod-` units |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
 | Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`, and `hglrt::bytes`. Tenor literals keep their calendar or business-day form. A `bytes` is one block of memory or several, which its copies share, and is known by its octets alone (TYPE-1) |
-| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
+| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own. One that does so through an `atomic<Node?>` or an `atomic<list<Node>>` field has both: the field is one endpoint of the whole value |
 | Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional` (`hglrt::recursive` for a recursive struct's payload), `std::vector`, `std::array`, `std::expected` |
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
 | Abstract struct | A class that holds any struct that inherits from it, read through a function of each field's name |
-| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple's `hglrt::tuple_delta`. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h`. A struct's and a tuple's `removed` is read from hgraph, which tells of a scalar child alone that it lost its value in the cycle. So two gaps stay until #2026: a lost child that is no scalar is not named, and a scalar child with no value that is written and cleared in one evaluation can be named (TYPE-16i, END-3) |
+| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple's `hglrt::tuple_delta`. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h`. A struct's and a tuple's `removed` names each child that held a value before the cycle and lost it in the cycle, as the data of the child's own output says ([the delta builder](design/delta-builder.md)) (TYPE-16i, END-3) |
 | Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate) where every field's form is the one hgraph's own mapping of the aggregate gives it: a `TS` of the field's C++ type, or a nested struct's `NativeTSB`. Otherwise it is the explicit `NominalTSB` of each field's own form: where a field is optional, atomic (its `TS<S>` written explicitly), a list, a tuple, a window, a set or a dictionary, or a nested struct that is itself a `NominalTSB`, which so propagates to every struct that holds it (`structs.rs`, `Structs::schema`). A generic struct applied to an atomic struct, and a struct that holds one, is the `NominalTSB` of a `HeldNominalBundle` of its aggregate, since hgraph takes one set of field forms for a bundle's own name. A tuple is an `UnNamedTSB` of its positions, `atomic<S>` is a `TS<S>`, and a nullable is a `TS<Optional<T>>`. A structural field is a child endpoint (EXPR-7). A whole struct can carry lists as `list_value`, tuples as `tuple_value` (hgraph's structural bundle of the positions) and set and dictionary fields as hgraph's `Set` and `Map` value schemas (TYPE-9, `hglrt/structs.h`). |
 | Temporal list, fixed list | hgraph's `TSL<S>` and `TSL<S, N>`, including `TSL<S, 0>`. The fixed-zero publisher marks an empty delta on the first write and after invalidation (`hglrt/list_endpoints.h`, TIME-7) |
 | Node | A struct with `eval`, `start` and `stop`, in its module's unit, and a wiring function, in its header, that wires it: other units call the wiring function and instantiate none of hgraph's templates of the node. A handler header is the input's declared activity and validity; handlers are tested in source order. State and cache are one generated struct for each node |
@@ -86,7 +87,7 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | Lifted call | A generated node that calls the instance |
 | Source | A node with no input that schedules itself. The body is a C++23 coroutine, an `hglrt::generator` of a time and a payload (`<hglrt/generator.h>`: `std::generator`'s shape, written once for every platform because Apple clang 21's standard library has no `std::generator`), held in the node's state, made in `start` and destroyed in `stop`: `yield` inside loops and branches is written as it reads, with the body's locals in the coroutine's frame. A trial ran one on hgraph: the trace was right, a failure inside the body was the node's failure, and the frame was freed after a finished and after a failed run |
 | `ref` parameter and result | hgraph's `REF` input and output. Returning a whole `ref` parameter publishes the reference that input holds when the `return` runs, and no more: a `REF` output keeps what it was given, which is the specification's rule since hhenson/hgl_spec#147. Returning a whole ordinary input, or a child of an input of either kind, `ref` or not (a fixed-list or growing-list position, a tuple position, a struct field, a dictionary entry), designates that endpoint, which is followed through a re-binding: the node is active on that binding, publishes the new designation there and runs no handler for it (FN-16). A whole `ref` parameter is not followed: its designation stays as sampled until the node writes again. A child of a child that is not a struct field or tuple position path, such as `rows[idx].value` of a `list<Row>`, is reported as unsupported. A designation the result holds already is not published again (TIME-10) |
-| Failure | Thrown as hgraph's `ExecutionFailure` carrying `CanonicalError` (code, message, node, phase, time). `capture` is hgraph's `compiled::try_except_` of a compiled child, with canonical errors, a node of its own. `assert raises` finds the failure in the exception it catches |
+| Failure | Thrown as hgraph's `ExecutionFailure` carrying `CanonicalError` (code, message, node, phase, time). `capture` is a node of its own over a compiled child, as hgraph's `compiled::try_except_` with canonical errors, but for exceptions of the host (below). `assert raises` finds the failure in the exception it catches |
 | Test | Core's `replay` and `record` are compiled like any module. The compiler writes each eval's entry graph, runs the executor in simulation and reads the recording from the run's store |
 | Application | The same, in an executable of its own whose host is `libhglrt`'s, in simulation or in real time; a run in real time its host asks to stop is stopped through the engine's control |
 
@@ -99,8 +100,11 @@ C++ does not check what Rust would. Three rules stand in for it.
   configuration by value, and reaches the clock, the scheduler and the store
   through a slot the node fills before each resumption.
 - An internal fault is no HGL failure (ERR-1): only `ExecutionFailure` may be
-  captured. What `try_except_node` does with any other exception is checked
-  before `capture` is written, and raised on hgraph if it captures it.
+  captured. hgraph's `try_except_node` turns any other exception into an
+  uncoded error, so `capture` takes the node that hgraph builds and puts an
+  evaluator of its own in it (`src/capture.cpp`). That one publishes what
+  carries an `ExecutionFailure`. Any other exception goes on as it is and ends
+  the run.
 - CI runs the whole suite a second time under the address and
   undefined-behaviour sanitizers.
 
@@ -397,7 +401,8 @@ that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
 struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
 names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
-adaptor that has a buffer pool for an option. A committed header of an earlier
+adaptor that has a buffer pool for an option. Format 6 adds declarations that
+carry a distinct delta as a value (CSVC-20.7). A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
@@ -418,7 +423,7 @@ Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
 nullable of one, a `list` of one with no fixed size, a native type of its own
 module, or a struct of what an adaptor's parameter may hold; and a native type
-whose properties are of what that parameter may be (below, both formats).
+whose properties use the parameter types listed below.
 Reported and left out: a native candidate, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, a declaration for tests, a property with the name of
@@ -437,10 +442,11 @@ those above:
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
 | | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
 | Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
+| Either | 6 | A `delta<T>` value uses the offer type of T in both directions (TYPE-16a). For `delta<dict<i64, rolling_window<i64, 2>>>` each update holds one integer |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2106).
+window outside a delta argument are reported (#2106).
 
 A run that binds an adaptor and calls nothing of its channel drops what is
 offered.
@@ -592,7 +598,7 @@ wires each new node and runs its hooks.
 | [1838](https://github.com/hhenson/hgraph/issues/1838) | A lighter front end for generated code (`types/generated.h`) | `libhglrt`'s headers, and so generated units, include it; the precompiled header still pays |
 | [1839](https://github.com/hhenson/hgraph/issues/1839) | A runtime and wiring library without Arrow (`HGRAPH_WITH_ARROW=OFF`) | The SDK is built so: 14 MB where it was 54, its prefix fmt, spdlog and simdjson; a test of `libhglrt` fails where Arrow or hgraph's standard library is included or linked |
 | [1837](https://github.com/hhenson/hgraph/issues/1837), [1835](https://github.com/hhenson/hgraph/issues/1835), [1836](https://github.com/hhenson/hgraph/issues/1836) | `add_node` keeps a builder's own scalars; `try_except_<G>` takes options for canonical errors; a `tenor` scalar | In use |
-| [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` wires it; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
+| [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` follows it with an evaluator of its own; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
 | [1874](https://github.com/hhenson/hgraph/issues/1874) | A `std::optional<U>` member of a mapped aggregate for an `Optional<U>` field | An atomic or nullable struct that holds optional or nested-struct fields is written |
 | [1880](https://github.com/hhenson/hgraph/issues/1880) | `CanonicalError` hashes, so a node may be configured with one | An `error` configuration is held directly as `hgraph::Scalar<_, error>` (`emit/configuration.rs`) |
 | [1881](https://github.com/hhenson/hgraph/issues/1881) | A `REF<TS<Optional<T>>>` input bound to a `TS<T>` output through the widening | A connection of T given to a `ref` parameter of `T?` is written |
@@ -602,7 +608,7 @@ wires each new node and runs its hooks.
 | [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites` |
 | [2003](https://github.com/hhenson/hgraph/issues/2003) | Growing list projection follows changes of size and binding | `element_port` calls `hgraph::tsl_element` at a checked absolute position (TIME-1, TIME-9). Relative positions still follow the current length (EXPR-7) |
 | [2004](https://github.com/hhenson/hgraph/issues/2004) | A compiled child can return its input or a dictionary key set | Captured key sets use the boundary directly (SET-1, ERR-7). Positional maps, explicit keys and multiple splits keep forwarding so a live child can withdraw its result (MAP-8, MAP-10). They were also needed while a native positional pass-through lost in-place removals (TYPE-16c, [2194](https://github.com/hhenson/hgraph/issues/2194), fixed in 0.9.39) |
-| [2005](https://github.com/hhenson/hgraph/issues/2005) | Adding and removing a new key by delta in one evaluation leaves a valid dictionary quiet | Top-level scalar dictionaries write directly. Eligible multiwrite handlers keep `KeyedEvaluation`: nested dictionaries need it to keep a restored empty entry quiet (#1070, #1812). For sets ([2188](https://github.com/hhenson/hgraph/issues/2188)) and dictionaries of atomic structs (hgraph#2199, hgraph#2198) direct replay agrees with it since 0.9.39 (TIME-7, END-3, END-4, END-5, SET-1) |
+| [2005](https://github.com/hhenson/hgraph/issues/2005) | Adding and removing a new key by delta in one evaluation leaves a valid dictionary quiet | Nothing here rests on it for a set or a dictionary whose writes an evaluation holds: a node that can write one more than once in an evaluation gives hgraph the net change once (`KeyedEvaluation`, #4702, #5198, #5262) (TIME-7, END-3, END-4, END-5, SET-1) |
 | [2083](https://github.com/hhenson/hgraph/issues/2083) | A cancelled or replaced wake is withdrawn from the node's schedule | The generated code still runs a timer's handlers only where a wake is due (CAP-4, TIME-3) |
 | [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas, and a tuple field's `tuple_value` its member's (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). A non-empty tuple or fixed list is configured as its native value where every part is a supported native part, and a nullable of one as hgraph's `Optional` (`hglrt/nullables.h`). Supported parts are scalars other than `any`, `timezone` and `zoned_time`, `error`, enums, bundled structs, such tuples and fixed lists, and unsized lists and nullables that are direct configurations themselves. A direct opaque nullable needs a payload that the library names and `std::hash` hashes: `set<i64>?` is one and stays an opaque scalar inside a tuple (`tuple<set<i64>?, i64>`), while `tuple<set<i64>, i64>?` uses `configured<T>`. A `timezone` alone is a direct configuration, but `tuple<timezone, i64>` and `list<timezone, 2>` use `configured<T>`. The store has its own boundary: a non-empty tuple or fixed list is stored natively where every part is a scalar hgraph names (`timezone` among them), an enum, a struct stored as its bundle or such a tuple or fixed list, so both of those are native there, as is an eligible fixed-list part, recursively; one with an unsized list or nullable part is not. The library's own containers are not standard ones, so `Stored<V>` and `configured<T>` stay |
 | [2189](https://github.com/hhenson/hgraph/issues/2189) | A switch takes a branch terminal widened from `TS<T>` to `TS<Optional<T>>` (0.9.39) | A branch's result of a `T?` connection goes through `hglrt::selected_child_result`, which owns a `TS<Optional<T>>` terminal, as 0.9.36 needed (TYPE-14, CTRL-2) |
@@ -630,6 +636,12 @@ for (CAP-5: "asking again keeps the earliest"): hgraph's
 `SingleShotScheduler` keeps every wake asked of it (hgraph 0.9.36), and the
 node's scheduler keeps the alarm's through an evaluation at an input's tick
 before it.
+
+## Known limits
+
+- Where hand-written C++ keeps two HGL failures of the same text and throws the
+  first again, the captured error says that its place is not known
+  (ERR-17, #5032).
 
 ## Progress and acceptance
 

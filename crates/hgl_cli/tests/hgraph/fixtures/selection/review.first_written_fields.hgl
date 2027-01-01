@@ -1,0 +1,146 @@
+module review.first_written_fields
+
+# eval-run: compiler, 9 tests: the runtime notes a field's first value by the C++ view of its form #4613
+# CTRL-13.2, END-3, TYPE-16i: the source gives a field its first value in the
+# cycle in which the reader leaves it. The reader never held the field, so its
+# delta does not name it in `removed`.
+
+struct Fields {
+    n: i64
+    tags: set<str>
+    prices: dict<str, i64>
+    rows: dict<str, list<i64>>
+    last: rolling_window<i64, 3, 1>
+}
+
+fn removed_fields(b: Fields) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn watch(pick: bool, left: Fields, right: Fields) -> set<str> =>
+    removed_fields(if pick { left } else { right })
+
+test a_set_first_written_as_the_reader_leaves {
+    assert eval watch(pick: [true, false],
+        left: [delta<Fields>(n: 1), delta<Fields>(tags: delta<set<str>>(added: {"a",}))],
+        right: [delta<Fields>(n: 2), _]) == [{,}, _]
+}
+
+test a_dictionary_first_written_as_the_reader_leaves {
+    assert eval watch(pick: [true, false],
+        left: [delta<Fields>(n: 1), delta<Fields>(prices: delta<dict<str, i64>>(updated: {"a": 1}))],
+        right: [delta<Fields>(n: 2), _]) == [{,}, _]
+}
+
+# END-7, TYPE-16: the dictionary has an entry already, a list with a size and no value.
+test a_sized_entry_first_filled_as_the_reader_leaves {
+    let sized = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(size_modified: 2)})
+    let filled = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {0: 5})})
+    assert eval watch(pick: [true, false],
+        left: [delta<Fields>(n: 1, rows: sized), delta<Fields>(rows: filled)],
+        right: [delta<Fields>(n: 2), _]) == [{,}, _]
+}
+
+test a_window_first_written_as_the_reader_leaves {
+    assert eval watch(pick: [true, false],
+        left: [delta<Fields>(n: 1), delta<Fields>(last: 7)],
+        right: [delta<Fields>(n: 2), _]) == [{,}, _]
+}
+
+# The program of #4613: the source writes the struct whole as the reader leaves.
+struct Book {
+    tags: set<str>
+    n: i64? = null
+}
+
+fn removed_from_book(b: Book) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn books(pick: bool, left: Book, right: Book) -> set<str> {
+    let chosen = if pick { left } else { right }
+    return removed_from_book(chosen)
+}
+
+test a_struct_first_written_whole_as_the_reader_leaves {
+    assert eval books(
+        pick: [true, false],
+        left: [delta<Book>(n: 1), Book(tags: {"a",}, n: 1)],
+        right: [delta<Book>(n: 2), _],
+    ) == [{,}, _]
+}
+
+fn removed_positions(p: tuple<i64, set<str>>) -> set<i64> {
+    when modified(p) { return delta_value(p).removed }
+}
+
+fn pairs(pick: bool, left: tuple<i64, set<str>>, right: tuple<i64, set<str>>) -> set<i64> =>
+    removed_positions(if pick { left } else { right })
+
+test a_tuple_position_first_written_as_the_reader_leaves {
+    assert eval pairs(pick: [true, false],
+        left: [delta<tuple<i64, set<str>>>(updated: (1, null)), (1, {"a",})],
+        right: [delta<tuple<i64, set<str>>>(updated: (2, null)), _]) == [{,}, _]
+}
+
+# END-7: a struct held a value where a part of it did.
+struct Shelf {
+    n: i64
+    inner: Fields
+}
+
+fn removed_shelf(b: Shelf) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn shelves(pick: bool, left: Shelf, right: Shelf) -> set<str> =>
+    removed_shelf(if pick { left } else { right })
+
+test a_nested_set_first_written_as_the_reader_leaves {
+    let written = delta<Fields>(tags: delta<set<str>>(added: {"a",}))
+    assert eval shelves(pick: [true, false],
+        left: [delta<Shelf>(n: 1), delta<Shelf>(inner: written)],
+        right: [delta<Shelf>(n: 2), _]) == [{,}, _]
+}
+
+# The control: the reader held each part, which its source writes again in that cycle.
+test a_held_part_written_as_the_reader_leaves_is_removed {
+    let first = delta<Fields>(
+        n: 1,
+        tags: delta<set<str>>(added: {"a",}),
+        prices: delta<dict<str, i64>>(updated: {"a": 1}),
+        rows: delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {0: 5}, size_modified: 2)}),
+        last: 6,
+    )
+    let again = delta<Fields>(
+        tags: delta<set<str>>(added: {"b",}),
+        prices: delta<dict<str, i64>>(updated: {"a": 2}),
+        rows: delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {1: 6})}),
+        last: 7,
+    )
+    assert eval watch(pick: [true, false], left: [first, again], right: [delta<Fields>(n: 2), _]) ==
+        [{,}, delta<set<str>>(added: {"tags", "prices", "rows", "last"})]
+    assert eval pairs(pick: [true, false],
+        left: [(1, {"a",}), (1, {"b",})],
+        right: [delta<tuple<i64, set<str>>>(updated: (2, null)), _]) == [{,}, delta<set<i64>>(added: {1,})]
+}
+
+# #5274: the scalar fields of one struct. The reader held `n` and never `m`, which
+# gets its first value as the reader leaves.
+struct Two {
+    n: i64
+    m: i64
+}
+
+fn removed_of_two(b: Two) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn twos(pick: bool, left: Two, right: Two) -> set<str> =>
+    removed_of_two(if pick { left } else { right })
+
+test a_held_field_is_removed_beside_one_first_written {
+    assert eval twos(pick: [true, false],
+        left: [delta<Two>(n: 1), delta<Two>(m: 1)],
+        right: [delta<Two>(m: 2), _]) == [{,}, delta<set<str>>(added: {"n",})]
+}

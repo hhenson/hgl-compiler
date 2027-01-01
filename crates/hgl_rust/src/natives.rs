@@ -1,7 +1,9 @@
 //! The Rust transpiler's table of core's native functions (NATIVE-1) and the
 //! Rust for a node of a lifted call (FN-6).
 
-use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Program, Scalar, Signature, Type};
+use hgl_analyser::{
+    Argument, ConstantValue, Declaration, DeclarationKind, Scalar, Signature, Type,
+};
 use hgl_lower::operations::OperationId;
 use hgl_lower::simple::Simple;
 
@@ -78,6 +80,11 @@ impl Native {
             ["f64", "f64", ..] => "hgl_value_rules::compare::eq_f64",
             _ => "hgl_value_rules::compare::eq_i64_f64",
         }
+    }
+
+    /// ERR-15. Whether a failure is a value of its result, `result<T, error>`.
+    pub(crate) fn gives_result(&self) -> bool {
+        self.result.starts_with("result<")
     }
 
     /// Whether `rust` names the crate `hgl_value_rules`.
@@ -231,7 +238,7 @@ impl Node<'_> {
 }
 
 /// OPS-12. Core's ordered same-type equality compares the outcome of
-/// `compare_` with equivalent. For bool this is scalar equality.
+/// `compare_` with equivalent. Native Boolean order gives scalar equality.
 pub(crate) static BOOL_EQUAL: Native = Native::new("eq_", &["bool", "bool"], "bool", "lhs == rhs");
 
 /// A distinct wiring key after the operation bodies.
@@ -239,15 +246,36 @@ pub(crate) fn boolean_equality_row() -> usize {
     WRITTEN.iter().map(|family| family.len()).sum()
 }
 
-/// The core HGL candidate covered by the Boolean specialization.
+/// OPS-12, GEN-16. Only core's native comparison lets Rust compare the
+/// operands directly. The instance records the answer in the caller's scope.
+pub(crate) fn native_boolean_equality(
+    lowered: &hgl_lower::Lowered,
+    in_core: bool,
+    declared: &Declaration,
+    generics: &[Argument],
+    position: Option<usize>,
+) -> bool {
+    use hgl_analyser::instance_set::AnswerKey;
+
+    if !boolean_equality(in_core, declared, generics) {
+        return false;
+    }
+    let Some(instance) = position.and_then(|i| lowered.instances.at(i)) else {
+        return false;
+    };
+    matches!(instance.key().answers.as_slice(),
+        [AnswerKey::Candidate { declaration: (module, declaration), .. }]
+        if lowered.operations.get(*module, *declaration)
+            .is_some_and(|operation| operation.get().name == "compare_"))
+}
+
+/// Core's ordered equality instantiated for two Booleans.
 pub(crate) fn boolean_equality(
-    program: &Program,
-    module: usize,
-    declaration: usize,
+    in_core: bool,
+    declared: &Declaration,
     generics: &[Argument],
 ) -> bool {
-    let declared = &program.modules[module].declarations[declaration];
-    program.core() == Some(module)
+    in_core
         && declared.name == "eq_"
         && matches!(declared.kind, DeclarationKind::Implementation(..))
         && matches!(generics, [Argument::Type(Type::Scalar(Scalar::Bool))])
@@ -328,15 +356,70 @@ pub(crate) fn resolve(
 pub(crate) fn is_length(id: OperationId) -> bool {
     let row = id.get();
     let collections: [&[&str]; 3] = [&["list<T>"], &["set<T>"], &["dict<K, V>"]];
-    row.name == "len" && collections.contains(&row.parameters)
+    match row.name {
+        "len" => collections.contains(&row.parameters),
+        "_list_len" | "_set_len" | "_dict_len" => true,
+        _ => false,
+    }
 }
 
-/// COLL-2, COLL-3. Whether `id` is the `has` of a set or a dictionary, which has no
-/// row here either (`nodes::keyed`).
+/// OUT-1. Whether `id` is `write`, which gives nothing and so has no row here
+/// (`nodes::texts`, `graphs::texts`).
+pub(crate) fn is_write(id: OperationId) -> bool {
+    id.get().name == "write" && id.get().parameters == ["str", "Stream", "bool"]
+}
+
+/// COLL-2, COLL-3, CORE-11. The private set lookup and both `has` candidates
+/// use the same value and input paths in `nodes::keyed`.
 pub(crate) fn is_membership(id: OperationId) -> bool {
     let row = id.get();
-    let collections: [&[&str]; 2] = [&["set<T>", "T"], &["dict<K, V>", "K"]];
-    row.name == "has" && collections.contains(&row.parameters)
+    match row.name {
+        "has" => row.parameters == ["dict<K, V>", "K"] || row.parameters == ["set<T>", "T"],
+        "_set_has" => row.parameters == ["set<T>", "T"],
+        _ => false,
+    }
+}
+
+/// A core native that changes the collection in its first argument, a `var` place
+/// (FN-15). `nodes::changes` writes each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mutation {
+    /// `append` (LIST-1).
+    Append,
+    /// `extend` (LIST-2).
+    Extend,
+    /// `remove` of a dictionary or of a set (COLL-4).
+    Remove,
+    /// The private `_set_insert` (COLL-8).
+    Insert,
+}
+
+/// What the native `id` does to its first argument. `None` for any other one.
+pub(crate) fn mutation(id: OperationId) -> Option<Mutation> {
+    let row = id.get();
+    Some(match (row.name, row.parameters) {
+        ("append", ["list<V>", "V"]) => Mutation::Append,
+        ("extend", ["list<V>", "list<V>"]) => Mutation::Extend,
+        ("remove", ["dict<K, V>", "K"] | ["set<T>", "T"]) => Mutation::Remove,
+        ("_set_insert", ["set<T>", "T"]) => Mutation::Insert,
+        _ => return None,
+    })
+}
+
+/// SET-1. Whether `id` gives the keys of a dictionary, in value code or of a connection.
+pub(crate) fn is_keys(id: OperationId) -> bool {
+    let row = id.get();
+    matches!(row.name, "keys" | "_dict_keys") && row.parameters == ["dict<K, V>"]
+}
+
+/// OPS-2. Whether `id` is core's structural `==`, called for two values of `ty`. It has
+/// no row here: the parts of the two are compared (`nodes::ordinary`). That of two
+/// `CmpResult` is a scalar's ([`resolve`]).
+pub(crate) fn is_structural(id: OperationId, ty: &Type) -> bool {
+    let row = id.get();
+    row.name == "eq_"
+        && row.parameters == ["T", "T"]
+        && crate::graphs::scalar_type(ty) != Some(crate::graphs::CMP)
 }
 
 /// NUM-11. Both signs of numeric zero are the default tolerance.
@@ -349,6 +432,7 @@ pub(crate) fn is_tolerance(parameter: &str) -> bool {
     matches!(parameter, "abs" | "rel")
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "natives_tests.rs"]
+#[path = "tests/natives.rs"]
 mod tests;

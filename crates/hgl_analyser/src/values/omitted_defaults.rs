@@ -6,7 +6,7 @@
 //! an operator's default is and how it fits its place is in
 //! [`super::operator_defaults`].
 
-use crate::instance::InstanceDefaults;
+use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::constants::FieldDefaults;
@@ -17,15 +17,16 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::fit::whole;
+use super::instance_walk::IndependentSourceBodies;
 use super::operands::written_default_at;
 use super::operator_defaults::{
     ConfigurationDefaults, FieldDefaultReads, OperatorDefaultReads, applied_parameter,
     follows_omitted_default, omitted_fields, provisional_callback, with_configuration_typer,
 };
 use super::requirements::{
-    IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
-    contains_location, default_arguments_settled, dependent_default_call_sites,
-    emit_labeled_instance_report, past_the_limit,
+    Made, MakingCall, MakingPath, concrete_default_calls, contains_location,
+    default_arguments_settled, dependent_default_call_sites, emit_labeled_instance_report,
+    past_the_limit,
 };
 use super::{PackTypes, Written};
 use crate::body::OwnerId;
@@ -100,15 +101,18 @@ pub(super) fn check(
 /// stack. As in the walk of body instances, the instances one expression
 /// makes are bounded by INSTANCES (GEN-13).
 #[derive(Default)]
-struct Defaults<'a> {
+pub(super) struct Defaults<'a> {
     /// The declaration under the initial walk. Instances have already selected.
     owner: Option<OwnerId>,
     /// The uses followed, by the place of the default.
     seen: HashMap<Location, Vec<DefaultUse>>,
     /// The arguments of each declaration whose defaults are left out.
     instances: HashMap<(usize, usize), Vec<Given>>,
-    /// Set once the limit is reported: nothing more is followed.
-    exhausted: bool,
+    /// The declaration that exhausted the instance budget.
+    exhausted: Option<(usize, usize)>,
+    /// GEN-39d.1 needs the selected expressions after checking, without
+    /// repeating the diagnostic and warning passes.
+    coverage: Option<Coverage>,
     pending: Vec<PendingDefault>,
     /// Path to the default whose expression the worklist is visiting.
     containing_default: Option<Rc<MakingPath>>,
@@ -119,6 +123,11 @@ struct Defaults<'a> {
     reported: &'a [Diagnostic],
     /// How many of those reading the declarations reported.
     read: usize,
+}
+
+struct Coverage {
+    scope: Option<crate::TestCandidateScope>,
+    pending: Vec<hir::DefaultExpr>,
 }
 
 /// The generic arguments and the type packs a call or a construction gives.
@@ -151,6 +160,8 @@ struct DefaultUse {
     owner: (usize, usize),
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
+    /// The tests' view it is read in (TST-1).
+    tests: Option<crate::TestCandidateScope>,
     expected: Type,
 }
 
@@ -185,7 +196,7 @@ fn follow_defaults<'a>(
     defaults.owner = None;
     defaults.pack_conditions_only = false;
     while let Some(default) = defaults.pending.pop() {
-        if defaults.exhausted {
+        if defaults.exhausted.is_some() {
             break;
         }
         concrete_default_calls(
@@ -201,9 +212,50 @@ fn follow_defaults<'a>(
     }
 }
 
+// FN-14: in a walk that already descends into anonymous functions,
+// only named references can omit configuration at the reference itself.
+fn can_omit(value: &Expr) -> bool {
+    matches!(
+        value.kind,
+        ExprKind::Call { .. } | ExprKind::Construct { .. }
+    ) || matches!(&value.kind, ExprKind::StaticCallable(callee)
+            if !matches!(callee.as_ref(), Callee::Anonymous(_)))
+}
+
 impl<'a> Defaults<'a> {
+    /// GEN-39d.1, TST-1: collect omissions once per program view.
+    pub(super) fn for_coverage(scope: Option<crate::TestCandidateScope>) -> Self {
+        Self {
+            coverage: Some(Coverage {
+                scope,
+                pending: Vec::new(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// UNIT-8: use the same supplied slots, inherited defaults and bounds
+    /// as checking. The caller already walks anonymous bodies (FN-14).
+    pub(super) fn collect(&mut self, program: &'a Program, value: &Expr) -> Option<(usize, usize)> {
+        if can_omit(value) {
+            self.visit(program, value, &mut Diagnostics::new());
+        }
+        self.exhausted
+    }
+
+    /// Take the next initializer for the caller's iterative type walk.
+    pub(super) fn next_initializer(&mut self) -> Option<hir::DefaultExpr> {
+        self.coverage.as_mut()?.pending.pop()
+    }
+
+    fn scope(&self, callee: &Callee) -> Option<crate::TestCandidateScope> {
+        self.coverage
+            .as_ref()
+            .map_or_else(|| callee.test_candidates(), |coverage| coverage.scope)
+    }
+
     fn visit(&mut self, program: &'a Program, value: &Expr, diagnostics: &mut Diagnostics) {
-        if self.exhausted {
+        if self.exhausted.is_some() {
             return;
         }
         match &value.kind {
@@ -274,12 +326,7 @@ pub(super) fn check_instance(
     }
     let mut reports = instance.faults().placing.clone();
     instance.checked.walk_calls_with_lines(&mut |value| {
-        if matches!(
-            value.kind,
-            ExprKind::Call { .. } | ExprKind::Construct { .. }
-        ) || matches!(&value.kind, ExprKind::StaticCallable(callee)
-            if !matches!(callee.as_ref(), Callee::Anonymous(_)))
-        {
+        if can_omit(value) {
             follow_defaults(
                 program,
                 value,
@@ -329,6 +376,11 @@ fn check_declared_defaults<'a>(
         return;
     };
     let generics = callee.generics();
+    let given = DefaultInputs {
+        generics,
+        type_packs: callee.type_packs(),
+        test_candidates: checking.scope(callee),
+    };
     let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
     let map: Vec<_> = signature
         .generics
@@ -341,7 +393,9 @@ fn check_declared_defaults<'a>(
         let Some(default) = default else {
             continue;
         };
-        if !default.depends_on_generics(&parameter.ty, &own)
+        // TST-1: a default that names no generic parameter is judged where it
+        // is written, and again with the candidates of the tests that use it.
+        if !default.depends_on_generics(&parameter.ty, &own) && given.tests_view(default).is_none()
             || supplied(slot)
             || parameter.configuration
                 && program
@@ -356,7 +410,7 @@ fn check_declared_defaults<'a>(
         }
         checking.specialize(
             program,
-            (owner, generics, callee.type_packs()),
+            (owner, given),
             (
                 default,
                 written_default_at(program, &unit.declarations[owner.1], parameter),
@@ -438,7 +492,14 @@ fn check_inherited_defaults<'a>(
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
         checking.specialize(
             program,
-            (*operator, operator_generics, &packs),
+            (
+                *operator,
+                DefaultInputs {
+                    generics: operator_generics,
+                    type_packs: &packs,
+                    test_candidates: checking.scope(callee),
+                },
+            ),
             (default, written, &concrete, at, carry_path),
             matches!(candidate.parameters[slot].ty, Type::Nullable(_)),
             diagnostics,
@@ -470,7 +531,10 @@ impl<'a> Defaults<'a> {
             instances.push((generics.to_vec(), type_packs.to_vec()));
             return true;
         }
-        self.exhausted = true;
+        self.exhausted = Some(owner);
+        if self.coverage.is_some() {
+            return false;
+        }
         let outermost = |path: &MakingPath| path.calls().last().map_or(at, MakingCall::at);
         let mut from: Vec<Location> = (self.making_paths.map_or_else(Vec::new, |paths| paths()))
             .iter()
@@ -564,6 +628,7 @@ impl<'a> Defaults<'a> {
                 owner: (field.module, field.declaration),
                 generics: slotted.into_owned(),
                 type_packs: packs,
+                tests: None,
                 expected: expected.clone(),
             };
             if !self.first_use(default.value.at, used) {
@@ -577,6 +642,10 @@ impl<'a> Defaults<'a> {
                 &expected,
                 &mut reports,
             );
+            if let Some(coverage) = &mut self.coverage {
+                coverage.pending.extend(read);
+                continue;
+            }
             let containing = self.containing_default.clone();
             let path = || {
                 MakingPath::new(
@@ -691,7 +760,7 @@ impl<'a> Defaults<'a> {
     fn specialize(
         &mut self,
         program: &'a Program,
-        (owner, generics, type_packs): ((usize, usize), &[Argument], &[hir::TypePackArgument]),
+        (owner, given): ((usize, usize), DefaultInputs<'_>),
         (default, written, parameter, at, carry_path): (
             &'a hir::DefaultExpr,
             Option<Written<'_>>,
@@ -702,6 +771,12 @@ impl<'a> Defaults<'a> {
         implicit_null: bool,
         diagnostics: &mut Diagnostics,
     ) {
+        let DefaultInputs {
+            generics,
+            type_packs,
+            ..
+        } = given;
+        let tests = given.tests_view(default);
         let pack_condition = default.needs_pack_specialization();
         if self.pack_conditions_only && !pack_condition {
             return;
@@ -718,20 +793,21 @@ impl<'a> Defaults<'a> {
             owner,
             generics: generics.to_vec(),
             type_packs: type_packs.to_vec(),
+            tests,
             expected: parameter.ty.clone(),
         };
         if !self.first_use(default.value.at, used) {
             return;
         }
         let mut reports = Diagnostics::new();
-        let specialized = program.specialize_parameter_default(
-            default,
-            owner,
-            generics,
-            type_packs,
-            parameter,
-            &mut reports,
-        );
+        let specialized =
+            program.specialize_parameter_default(default, owner, given, parameter, &mut reports);
+        if let Some(coverage) = &mut self.coverage {
+            if !reports.has_errors() {
+                coverage.pending.push(specialized);
+            }
+            return;
+        }
         // GEN-6g.4: use the same fallback as inherited_default, without
         // specializing this expression a second time just to check its type.
         if implicit_null
@@ -744,7 +820,7 @@ impl<'a> Defaults<'a> {
             return;
         }
         if !reports.has_errors() && default.names_generic_parameter(&own) {
-            with_configuration_typer(program, owner, &mut reports, |typer| {
+            with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
@@ -771,6 +847,14 @@ impl<'a> Defaults<'a> {
             diagnostics,
         );
         if !reports.has_errors() {
+            // ERR-10, FN-7: a callback in an arm this call selects is typed
+            // only here, not where the default is declared (CTRL-16).
+            with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
+                let locals = &specialized.locals;
+                typer.results.record_warning_reads(locals, |visit| {
+                    specialized.value.walk(visit);
+                });
+            });
             // GEN-16: the specialized expression can call a candidate
             // that was not known when its source declaration was read.
             let dependent_calls = if carry_path {

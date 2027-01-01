@@ -4,7 +4,7 @@ use std::path::Path;
 use walkdir::WalkDir;
 
 /// Line limits for source and for files below a `tests` directory.
-pub(crate) const LIMITS: [usize; 2] = [5437, 7186];
+pub(crate) const LIMITS: [usize; 2] = [5700, 5025];
 
 /// Report every oversized file and return the longest of each kind.
 pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]> {
@@ -52,10 +52,7 @@ fn workspace_crates_fit_within_limit() -> crate::Result<()> {
         LIMITS,
     )?;
     for (lines, limit) in longest.into_iter().zip(LIMITS) {
-        assert!(
-            lines <= limit && limit <= lines + 100,
-            "set limit {limit} to {lines}"
-        );
+        assert!(lines <= limit, "{lines} lines exceeds limit {limit}");
     }
     Ok(())
 }

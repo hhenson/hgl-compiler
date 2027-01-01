@@ -65,8 +65,8 @@ struct Changes {
 }
 test fields {
     let changes = Changes(
-        numbers: delta<list<i64>>(updated: [0: 1]),
-        words: delta<list<str>>(updated: [0: \"one\"]),
+        numbers: delta<list<i64>>(updated: {0: 1}),
+        words: delta<list<str>>(updated: {0: \"one\"}),
     )
     for name, val in changes {
         let same = { eval echo([val]) } == [val]
@@ -159,37 +159,50 @@ const CONDITIONAL: &str = "if true { eval pass([1]) } else { eval pass([2]) }";
 /// UNIT-12, TST-14: neither the hoisted trace nor its alias adds a refusal.
 #[test]
 fn hoisted_traces_are_refused_once_at_the_origin() {
-    for initializer in ["eval maker([1])", CONDITIONAL] {
-        refused_once(
-            &format!(
-                "fn maker(x: i64) -> rolling_window<list<i64>?, 3> {{ when {{ return [x] }} }}
-test switched {{
+    refused_once(
+        "fn maker(x: i64) -> rolling_window<list<i64>?, 3> { when { return [x] } }
+test switched {
+    switch true {
+        default:
+            let seen = eval maker([1])
+            let saved = seen
+    }
+    assert saved == seen
+}",
+        "eval maker([1])",
+    );
+}
+
+/// CTRL-10, TST-4, TST-16: both arms record the same type. A switch
+/// hoists storage for the choice and its alias (UNIT-12).
+#[test]
+fn conditional_traces_can_be_bound_and_hoisted() {
+    let plain = written(&format!(
+        "test plain {{
+    let seen = {CONDITIONAL}
+    assert seen == [1]
+}}"
+    ));
+    let switched = written(&format!(
+        "test switched {{
     switch true {{
         default:
-            let seen = {initializer}
+            let seen = {CONDITIONAL}
             let saved = seen
     }}
     assert saved == seen
 }}"
-            ),
-            initializer,
-        );
+    ));
+    for cpp in [&plain, &switched] {
+        assert_eq!(cpp.matches("::testing::evaluate<").count(), 2, "{cpp}");
+        assert!(cpp.contains("::testing::expect_same("), "{cpp}");
     }
-}
-
-/// TST-14, TST-16: an inferred binding outside a switch leaves the
-/// refusal at the conditional and adds none at the local's name.
-#[test]
-fn conditional_trace_is_refused_once_at_the_origin() {
-    refused_once(
-        &format!(
-            "test plain {{
-    let seen = {CONDITIONAL}
-    assert seen == [1]
-}}"
-        ),
-        CONDITIONAL,
+    assert!(plain.contains("const auto seen_hgl = "), "{plain}");
+    assert!(
+        switched.contains("Recording<::hgraph::Int> seen_hgl{};"),
+        "{switched}"
     );
+    assert!(switched.contains("saved_hgl = seen_hgl;"), "{switched}");
 }
 
 /// CTRL-10, TST-16, ERR-12: a missing arm leaves a nullable recording.
@@ -294,6 +307,22 @@ fn empty_blocks_preserve_trace_bindings_and_comparisons() {
     );
     assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
     assert!(cpp.contains("::testing::expect_same("));
+}
+
+/// TST-4, CTRL-10: a failing conditional trace assertion uses the
+/// harness's first-mismatch reporting path.
+#[test]
+fn conditional_trace_assertions_report_the_trace_difference() {
+    let cpp = written(
+        "test chosen {
+    let first = true
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    assert (if first { seen } else { other }) == [2]
+}",
+    );
+    assert!(cpp.contains("::testing::expect_same("), "{cpp}");
+    assert!(!cpp.contains("::testing::check("), "{cpp}");
 }
 
 /// CTRL-12, TST-4, TST-10, TST-11: both copies of the assertion have the

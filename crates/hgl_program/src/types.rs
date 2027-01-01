@@ -674,6 +674,27 @@ impl Type {
         }
     }
 
+    /// TIME-7: True where an input of this type is passed on as the delta it
+    /// received: one that has children, membership or arrivals, or the
+    /// nullable of such a type (TYPE-9, TYPE-11). Any other publishes whole.
+    pub fn passes_delta(&self) -> bool {
+        let held = match self {
+            Type::Nullable(held) => held,
+            ty => ty,
+        };
+        matches!(
+            held,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } | Type::Tuple(_)
+                | Type::List { .. }
+                | Type::Dict { .. }
+                | Type::Set(_)
+                | Type::RollingWindow { .. }
+        )
+    }
+
     /// True when `test` holds of this type or of a type inside it, at
     /// any depth: an element, a key, a value, a cell, a generic
     /// argument. `constant` is asked of each constant inside it: a
@@ -685,6 +706,37 @@ impl Type {
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
         self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
+    /// its identity even when nested inside another value.
+    pub fn contains_window_delta(&self) -> bool {
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
+        // The inner search already visits every type inside a delta.
+        self.any_part_within(
+            &|ty| matches!(ty, Type::Delta(of) if of.any_part(&window, &|_| false)),
+            &|_| false,
+            &|ty| !matches!(ty, Type::Delta(_)),
+        )
+    }
+
+    /// True when `test` holds of a declaration, by its module and position, that
+    /// this type names at any depth: a struct's or an enum's, in a type argument
+    /// or a constant that is a type too, and the enum of a constant member.
+    pub fn names_declaration(&self, test: &dyn Fn((usize, usize)) -> bool) -> bool {
+        self.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if test((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => ty.names_declaration(test),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| test(of.declared))
+                }
+                _ => false,
+            },
+        )
     }
 
     /// [`Type::any_part`] that looks inside a part only where `enter`
@@ -934,7 +986,9 @@ fn is_settled_own_delta(of: &Type) -> bool {
     match of {
         Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
-        Type::RollingWindow { .. } => false,
+        // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
+        // whose delta is its payload. Keep outer delta and atomic until then.
+        Type::StripNull(_) | Type::RollingWindow { .. } => false,
         _ => true,
     }
 }
@@ -1008,6 +1062,22 @@ pub struct ProjectionType {
     pub dictionary: Option<Box<ConstantValue>>,
 }
 
+/// EXPR-9: the origin of a set member or dictionary key stays with it
+/// when the collection is sorted and generic arguments are substituted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryOrigin {
+    /// The source position determines which dictionary value is last.
+    pub at: Location,
+    /// A local or ordinary parameter read is never a written constant.
+    pub local: bool,
+}
+
+impl From<Location> for EntryOrigin {
+    fn from(at: Location) -> Self {
+        Self { at, local: false }
+    }
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -1065,6 +1135,9 @@ pub enum ConstantValue {
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
     /// `Zero("nan")` and `Zero(2)` may all come to `nan` of `Zero`.
     Member(MemberOf),
+    /// TYPE-5, GEN-8: an inline struct, with its applied type and
+    /// each field in declaration order, independent of argument order.
+    Struct(Box<Type>, Vec<(String, ConstantValue)>),
     /// A `list<T>`, its elements in order.
     List(Vec<ConstantValue>),
     /// A resolved `set<str>`, including a set of names for FN-8. The
@@ -1074,11 +1147,11 @@ pub enum ConstantValue {
     Tuple(Vec<ConstantValue>),
     /// A `set<T>` that is no resolved `set<str>`, its members in the order
     /// [`ConstantValue::set`] gives them, and where each is written.
-    Set(Vec<ConstantValue>, Vec<Location>),
+    Set(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
     /// order [`ConstantValue::dictionary`] gives them, and where each is
     /// written.
-    Dict(Vec<ConstantValue>, Vec<Location>),
+    Dict(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:
@@ -1114,9 +1187,17 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-10: collection nesting and lengths retained when struct
+        /// payloads are held by name. Used only for checking list sizes.
+        shape: Option<std::sync::Arc<ConstantValue>>,
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,
+        /// GEN-8, EXPR-5: the constant written as a generic argument, by its
+        /// module and declaration, where its value is this one: `M` of
+        /// `const M: Base? = CHILD`. The argument is held to the type `M` is
+        /// declared with. It is no part of which constant this is.
+        alias: Option<Box<(usize, usize)>>,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once

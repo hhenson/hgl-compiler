@@ -33,7 +33,9 @@ use crate::{
     },
     work::{Work, note, note_all},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
+use hgl_analyser::hir::{
+    Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{EndpointShapes as _, Program, Type};
 use hgl_diagnostics::Location;
@@ -42,8 +44,8 @@ use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, configured, continued, expression_always_returns, may_return, named_in,
-    nested_return, parts, returning_temporal_if, taken, temporal_return,
+    block_arm, configured, continued, escaping_writes, expression_always_returns, may_return,
+    named_in, nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -72,7 +74,8 @@ pub(crate) struct Site<'a> {
     pub readers: &'a Collector,
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
-    /// The result of the graph, which a `return` gives.
+    /// FN-7: the enclosing function's result, unchanged through child
+    /// selections. Each child carries its own outputs in `Graph::gives`.
     pub result: Option<&'a Type>,
     /// The passes that a graph's returning loops may be written out as
     /// ([`GraphBody`](crate::body::GraphBody)).
@@ -103,8 +106,10 @@ impl Form {
 pub enum Key {
     /// The condition's value, a branch of an `if`.
     Condition(bool),
-    /// A `case` label of a `switch`, a typed source constant (CTRL-6).
-    Label(Box<Expr>),
+    /// A `case` label of a `switch`, a typed source constant, and the value it
+    /// comes to, by which labels are compared (CTRL-6). There is none where the
+    /// analyser could not resolve it.
+    Label(Box<Expr>, Option<LabelValue>),
     /// `default`: any value no label has.
     Default,
     /// A value no label has, in a `switch` with no `default`: the branch
@@ -337,11 +342,21 @@ pub struct Shared {
     pub settles: Vec<LocalId>,
 }
 
+/// FN-3, CTRL-6: a covered default may return while wiring without
+/// returning from the parent or supplying any of the selection's outputs.
+#[derive(Debug, Clone)]
+pub struct DiscardedReturn {
+    /// The enclosing graph's result type, absent in a sink.
+    pub result: Option<Type>,
+}
+
 /// A child graph and the key that starts it.
 #[derive(Debug, Clone)]
 pub struct Branch {
     /// What selects the branch.
     pub key: Key,
+    /// Returns scoped to the wiring of this child alone (CTRL-6).
+    pub discarded: Option<DiscardedReturn>,
     /// The complete child graph.
     pub body: Graph,
     /// Outer variables needing storage inside the child: first bindings, and
@@ -352,6 +367,29 @@ pub struct Branch {
     /// ([`Statement::silent`], CTRL-3). Returning and unmatched arms
     /// terminate in their statements or failure and have no sources here.
     pub sources: Vec<Operand>,
+}
+
+impl Branch {
+    /// FN-3: isolate the wiring that can return from the final statement
+    /// supplying silent outputs to a selection (CTRL-3, CTRL-6).
+    pub fn split_wiring(&self) -> (&[Statement], &[Statement]) {
+        let body = self.body.body.as_slice();
+        if self.discarded.is_some() {
+            body.split_at(body.len() - usize::from(!self.sources.is_empty()))
+        } else {
+            (&[], body)
+        }
+    }
+
+    /// CTRL-3: true where the branch does no work and gives no value, as that
+    /// of an `if` with no `else` while the condition is false.
+    pub fn idle(&self) -> bool {
+        match (self.body.body.as_slice(), self.sources.as_slice()) {
+            ([], []) => true,
+            ([last], [source]) => last.steps.len() == 1 && last.silent(source),
+            _ => false,
+        }
+    }
 }
 
 /// A form lowering does not express yet, and where.
@@ -366,6 +404,8 @@ pub struct Unwritten {
 /// One branch while it is lowered: what selects it, its statements, and
 /// what it gives after them.
 struct Pending {
+    // CTRL-6, FN-3: a covered default wires, but supplies no assignments.
+    wiring_only: bool,
     key: Key,
     statements: Vec<Stmt>,
     value: Option<Expr>,
@@ -395,7 +435,7 @@ pub(crate) fn statement(
     // CTRL-5, CTRL-10: the block's tail supplies the original statement
     // before the rest of the graph, in the same run as the returning branch.
     if let Some((at, arm)) = block_arm(statement) {
-        let statements = continue_block(site.program, arm, rest, at);
+        let statements = continue_block(arm, rest, at);
         return Some(Selected::Again(Box::new(statement_block(statements, at))));
     }
     match statement {
@@ -437,7 +477,7 @@ pub(crate) fn statement(
                 let lowered = returned(site, (condition, Form::If), branches, rest, *at);
                 return Some(Selected::Steps(selected(lowered, Vec::new()), true));
             }
-            let lowered = assigned(site, (condition, Form::If), branches, *at);
+            let lowered = assigned(site, (condition, Form::If), branches, false, *at);
             Some(Selected::Steps(selected(lowered, Vec::new()), false))
         }
         // CTRL-15: "over a connection each case is a child graph selected
@@ -446,6 +486,7 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } if selector.is_connection() => {
             // CTRL-6: the labels precede the branches, so what is wrong with
@@ -453,17 +494,22 @@ pub(crate) fn statement(
             let labels = || cases.iter().map(|case| case.label.clone()).collect();
             let mut branches: Vec<(Key, Vec<Stmt>)> = cases
                 .iter()
-                .map(|case| (Key::Label(Box::new(case.label.clone())), case.body.clone()))
+                .map(|case| {
+                    let label = Box::new(case.label.clone());
+                    (Key::Label(label, case.value.clone()), case.body.clone())
+                })
                 .collect();
+            // CTRL-6: only reachable returns take the continuation.
+            let returns = switch_returns(cases, default.as_deref(), *covered);
+            // FN-3, FN-9: even an unreachable temporal default wires once.
             match default {
-                Some(default) => branches.push((Key::Default, default.clone())),
-                // CTRL-6: "An unmatched selector uses default or fails".
+                Some(body) if *covered => {
+                    branches.push((Key::Default, wired_default(body, returns, *at)))
+                }
+                Some(body) => branches.push((Key::Default, body.clone())),
                 None => branches.push((Key::Unmatched, Vec::new())),
             }
-            if branches
-                .iter()
-                .any(|(_, statements)| may_return(statements))
-            {
+            if returns {
                 let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
                 return Some(Selected::Steps(selected(lowered, labels()), true));
             }
@@ -481,7 +527,7 @@ pub(crate) fn statement(
                 };
                 return Some(Selected::Steps(refused(unwritten, labels()), true));
             }
-            let lowered = assigned(site, (selector, Form::Switch), branches, *at);
+            let lowered = assigned(site, (selector, Form::Switch), branches, *covered, *at);
             Some(Selected::Steps(selected(lowered, labels()), false))
         }
         // A `let` or a `var` given the value of an `if` over a connection,
@@ -515,12 +561,7 @@ pub(crate) fn statement(
                 ..
             },
         ) if !rest.is_empty() && temporal_return(std::slice::from_ref(statement)) => {
-            let statements = continue_block(
-                site.program,
-                alternative_statements(Some(block)),
-                rest,
-                block.at,
-            );
+            let statements = continue_block(alternative_statements(Some(block)), rest, block.at);
             Some(Selected::Again(Box::new(statement_block(
                 statements, block.at,
             ))))
@@ -549,6 +590,7 @@ pub(crate) fn statement(
                     kind: ExprKind::Block {
                         statements,
                         value: None,
+                        returns: false,
                     },
                     ty: whole.ty.clone(),
                     at: whole.at,
@@ -556,18 +598,9 @@ pub(crate) fn statement(
                     widened: false,
                 })
             };
-            let then = continue_block(
-                site.program,
-                alternative_statements(Some(then)),
-                rest,
-                whole.at,
-            );
-            let other = continue_block(
-                site.program,
-                alternative_statements(otherwise.as_deref()),
-                rest,
-                whole.at,
-            );
+            let then = continue_block(alternative_statements(Some(then)), rest, whole.at);
+            let other =
+                continue_block(alternative_statements(otherwise.as_deref()), rest, whole.at);
             let again = Stmt::Expr(Expr {
                 kind: ExprKind::If {
                     condition: condition.clone(),
@@ -585,30 +618,34 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } if !rest.is_empty()
             && (cases
                 .iter()
                 .any(|case| nested_return(site.program, &case.body))
-                || default
-                    .as_deref()
-                    .is_some_and(|default| nested_return(site.program, default))) =>
+                || !covered
+                    && default
+                        .as_deref()
+                        .is_some_and(|default| nested_return(site.program, default))) =>
         {
             let again = Stmt::Switch {
                 selector: selector.clone(),
+                covered: *covered,
                 cases: cases
                     .iter()
                     .map(|case| Case {
                         label: case.label.clone(),
                         value: case.value.clone(),
-                        body: continued(site.program, &case.body, rest),
+                        body: continued(&case.body, rest),
                     })
                     .collect(),
                 // CTRL-6: with no `default`, a selector no case has fails,
                 // and nothing follows.
                 default: default
                     .as_deref()
-                    .map(|statements| continued(site.program, statements, rest)),
+                    .filter(|_| !covered)
+                    .map(|statements| continued(statements, rest)),
                 at: *at,
             };
             Some(Selected::Again(Box::new(again)))
@@ -630,6 +667,7 @@ pub(crate) fn statement(
                         kind: ExprKind::Block {
                             statements,
                             value: None,
+                            returns: false,
                         },
                         ty: Type::Unknown,
                         category: ValueCategory::Value,
@@ -637,7 +675,7 @@ pub(crate) fn statement(
                         widened: false,
                     })
                 };
-                let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
+                let [then, other] = arms.map(|arm| continue_block(arm, rest, at));
                 // A run of its own, so the `if` is lowered as a selection.
                 let selected = Stmt::Expr(Expr {
                     kind: ExprKind::If {
@@ -659,6 +697,16 @@ pub(crate) fn statement(
             _ => None,
         },
     }
+}
+
+/// CTRL-6, CTRL-14: close a returning child with silence. The default
+/// wires its own nested continuations and never inherits the parent tail.
+pub(crate) fn wired_default(body: &[Stmt], returns: bool, at: Location) -> Vec<Stmt> {
+    let mut arm = body.to_vec();
+    if (returns || may_return(body)) && !always_returns(body) {
+        arm.push(Stmt::Return { value: None, at });
+    }
+    arm
 }
 
 /// CTRL-5, CTRL-14: the statement lists into each of which [`statement`]
@@ -696,19 +744,27 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
             selector,
             cases,
             default,
-            ..
+            covered,
+            at,
         } => {
             // CTRL-6: with no `default`, an unmatched selector fails and
             // continues nowhere.
-            let arms: Vec<_> = cases
+            let mut arms: Vec<_> = cases
                 .iter()
                 .map(|case| case.body.clone())
-                .chain(default.iter().cloned())
+                .chain(default.iter().filter(|_| !*covered).cloned())
                 .collect();
             let takes = match selector.is_connection() {
-                true => arms.iter().any(|arm| may_return(arm)),
+                true => switch_returns(cases, default.as_deref(), *covered),
                 false => arms.iter().any(nested),
             };
+            if takes
+                && selector.is_connection()
+                && *covered
+                && let Some(body) = default
+            {
+                arms.push(wired_default(body, true, *at));
+            }
             takes.then_some(arms)
         }
         Stmt::Declare {
@@ -729,7 +785,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
                 .map(|branch| {
                     let (statements, value) = branch.map_or((&[][..], None), parts);
                     let mut arm = statements.to_vec();
-                    if always_returns(program, statements) {
+                    if always_returns(statements) {
                         return arm;
                     }
                     arm.extend(value.map(|value| Stmt::Declare {
@@ -754,13 +810,8 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
 
 /// CTRL-5, UNIT-12: a continuing arm can capture a block local. Put the
 /// outer statements in their own scope so they can reuse that local's name.
-fn continue_block(
-    program: &Program,
-    mut statements: Vec<Stmt>,
-    rest: &[Stmt],
-    at: Location,
-) -> Vec<Stmt> {
-    if !rest.is_empty() && !always_returns(program, &statements) {
+fn continue_block(mut statements: Vec<Stmt>, rest: &[Stmt], at: Location) -> Vec<Stmt> {
+    if !rest.is_empty() && !always_returns(&statements) {
         match rest {
             // A lone return binds no names. An existing block already scopes its names.
             [
@@ -792,7 +843,7 @@ fn shared(
     at: Location,
 ) -> (Option<Shared>, Option<Vec<Stmt>>) {
     let program = site.program;
-    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(program, own));
+    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(own));
     let Some(first) = own.iter().position(goes_on) else {
         return (None, None);
     };
@@ -833,7 +884,7 @@ fn shared(
 fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> {
     let mut bound = Vec::new();
     for own in own.iter().flatten() {
-        bound_going_on(site.program, own, None, &mut bound);
+        bound_going_on(own, None, &mut bound);
     }
     bound.retain(|&local| {
         (site.is_connection)(local) && site.locals[local].ty.has_abstract_endpoint(site.program)
@@ -850,33 +901,33 @@ fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> 
 
 /// CTRL-5: adds to `bound` what `statements` and then `value` bind, less what each
 /// nested branch that always returns does: nothing after such a branch sees it.
-fn bound_going_on(
-    program: &Program,
-    statements: &[Stmt],
-    value: Option<&Expr>,
-    bound: &mut Vec<LocalId>,
-) {
-    if always_returns(program, statements) {
+fn bound_going_on(statements: &[Stmt], value: Option<&Expr>, bound: &mut Vec<LocalId>) {
+    if always_returns(statements) {
         return;
     }
     walk_block_nodes_if(statements, value, &mut |node| match node {
-        Node::Expression(expr) => !expression_always_returns(program, expr),
+        Node::Expression(expr) => !expression_always_returns(expr),
         Node::Statement(Stmt::Switch {
             selector,
             cases,
             default,
+            covered,
             ..
         }) => {
-            bound_going_on(program, &[], Some(selector), bound);
-            for body in cases.iter().map(|case| &case.body).chain(default) {
-                bound_going_on(program, body, None, bound);
+            bound_going_on(&[], Some(selector), bound);
+            for body in cases
+                .iter()
+                .map(|case| &case.body)
+                .chain(default.iter().filter(|_| !covered))
+            {
+                bound_going_on(body, None, bound);
             }
             false
         }
         Node::Statement(statement) => {
             bound.extend(match statement {
                 Stmt::Declare { local, .. } | Stmt::Assign { local, .. } => Some(*local),
-                Stmt::AssignPlace { place, .. } => place.place_root().local_read(),
+                Stmt::AssignPlace { place, .. } => place.assigned_root().local_read(),
                 _ => None,
             });
             true
@@ -939,6 +990,7 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         kind: ExprKind::Block {
             statements,
             value: None,
+            returns: false,
         },
         ty: Type::Unknown,
         category: ValueCategory::Value,
@@ -979,11 +1031,13 @@ pub(crate) fn named_value(
     let other = otherwise.as_deref().map(parts);
     let branches = vec![
         Pending {
+            wiring_only: false,
             key: Key::Condition(true),
             statements: then_statements.to_vec(),
             value: then_value.cloned(),
         },
         Pending {
+            wiring_only: false,
             key: Key::Condition(false),
             statements: other.map_or(Vec::new(), |(statements, _)| statements.to_vec()),
             value: other.and_then(|(_, value)| value.cloned()),
@@ -1134,8 +1188,8 @@ fn returned(
         .map(|(key, statements)| {
             let statements = match key {
                 Key::Unmatched => Vec::new(),
-                Key::Condition(_) => continue_block(site.program, statements, rest, at),
-                _ => continued(site.program, &statements, rest),
+                Key::Condition(_) => continue_block(statements, rest, at),
+                _ => continued(&statements, rest),
             };
             (key, statements)
         })
@@ -1160,6 +1214,7 @@ fn went_on(
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
+            wiring_only: false,
             key,
             statements,
             value: None,
@@ -1199,7 +1254,7 @@ fn returned_value(
     for branch in branches {
         let (statements, value) = branch.unwrap_or((&[], None));
         let mut statements = statements.to_vec();
-        if !always_returns(site.program, &statements) {
+        if !always_returns(&statements) {
             let Some(value) = value else {
                 return Err(Unwritten {
                     at,
@@ -1220,7 +1275,7 @@ fn returned_value(
         .into_iter()
         .zip(own)
         .map(|(key, own)| {
-            let statements = continue_block(site.program, own, rest, at);
+            let statements = continue_block(own, rest, at);
             (Key::Condition(key), statements)
         })
         .collect();
@@ -1239,11 +1294,13 @@ fn assigned(
     site: &Site,
     (key, form): (&Expr, Form),
     branches: Vec<(Key, Vec<Stmt>)>,
+    covered: bool,
     at: Location,
 ) -> Result<Vec<Step>, Unwritten> {
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
+            wiring_only: covered && matches!(key, Key::Default),
             key,
             statements,
             value: None,
@@ -1292,13 +1349,14 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             }) => {
                 // An unmatched selector fails and cannot reach the exit (CTRL-6).
                 let mut arms = cases
                     .iter()
                     .map(|case| case.body.as_slice())
-                    .chain(default.as_deref())
+                    .chain(default.as_deref().filter(|_| !*covered))
                     .peekable();
                 binds(selector)
                     || (arms.peek().is_some() && arms.all(|arm| binds_on_exit(var, arm, None)))
@@ -1319,7 +1377,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
 /// of this pass, including first bindings on both arms of a selection.
-pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+pub(crate) fn bind_statement(bound: &mut Vec<usize>, statement: &Stmt) {
     // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
     // including nested cases. A temporal switch has separate child graphs.
     match statement {
@@ -1327,13 +1385,14 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
             selector,
             cases,
             default,
+            covered,
             ..
         } if !selector.is_connection() => {
             let arms = cases
                 .iter()
                 .map(|case| case.body.as_slice())
-                .chain(default.as_deref());
-            return bind_arms(program, bound, selector, arms);
+                .chain(default.as_deref().filter(|_| !*covered));
+            return bind_arms(bound, selector, arms);
         }
         // CTRL-11: a missing `else` reaches the end with the bindings before.
         Stmt::Expr(Expr {
@@ -1350,7 +1409,7 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
                 alternative_statements(Some(then)),
                 alternative_statements(otherwise.as_deref()),
             ];
-            return bind_arms(program, bound, condition, arms.iter().map(Vec::as_slice));
+            return bind_arms(bound, condition, arms.iter().map(Vec::as_slice));
         }
         // CTRL-10: a block's statements run in the graph around it.
         Stmt::Expr(
@@ -1360,7 +1419,7 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
             },
         ) => {
             for statement in &alternative_statements(Some(block)) {
-                bind_statement(program, bound, statement);
+                bind_statement(bound, statement);
             }
             return;
         }
@@ -1385,18 +1444,13 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
 /// CTRL-6, CTRL-11: after one of `arms` is composed for the ordinary value
 /// `on`, a local is bound if every arm that reaches its end binds it. An
 /// unmatched selector without a default fails.
-fn bind_arms<'s>(
-    program: &Program,
-    bound: &mut Vec<usize>,
-    on: &Expr,
-    arms: impl Iterator<Item = &'s [Stmt]>,
-) {
+fn bind_arms<'s>(bound: &mut Vec<usize>, on: &Expr, arms: impl Iterator<Item = &'s [Stmt]>) {
     let mut entry = Cow::Borrowed(bound.as_slice());
     bind_expression(&mut entry, on);
-    let exits = arms.filter(|arm| !always_returns(program, arm)).map(|arm| {
+    let exits = arms.filter(|arm| !always_returns(arm)).map(|arm| {
         let mut bound = entry.to_vec();
         for statement in arm {
-            bind_statement(program, &mut bound, statement);
+            bind_statement(&mut bound, statement);
         }
         bound
     });
@@ -1461,11 +1515,10 @@ fn selection(
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
         }
-        let writes = assigned_outside(&branch.statements, branch.value.as_ref());
-        if !continues {
-            assigned.extend_from_slice(&writes);
+        if !continues && !branch.wiring_only {
+            assigned.extend(escaping_writes(&branch.statements, branch.value.as_ref()));
         }
-        branch_writes.push(writes);
+        branch_writes.push(assigned_outside(&branch.statements, branch.value.as_ref()));
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.
@@ -1483,7 +1536,8 @@ fn selection(
         }
         if bound.contains(&var)
             || branches.iter().all(|branch| {
-                matches!(branch.key, Key::Unmatched)
+                branch.wiring_only
+                    || matches!(branch.key, Key::Unmatched)
                     || binds_on_exit(var, &branch.statements, branch.value.as_ref())
             })
         {
@@ -1493,7 +1547,7 @@ fn selection(
     }
     if returns
         && branches.iter().any(|branch| {
-            !matches!(branch.key, Key::Unmatched) && !always_returns(program, &branch.statements)
+            !matches!(branch.key, Key::Unmatched) && !always_returns(&branch.statements)
         })
     {
         return Err(Unwritten {
@@ -1552,6 +1606,11 @@ fn selection(
             let (body, sources) = child(site, &given, &branch, &gives, at);
             Branch {
                 key: branch.key,
+                discarded: (branch.wiring_only && may_return(&branch.statements)).then(|| {
+                    DiscardedReturn {
+                        result: site.result.cloned(),
+                    }
+                }),
                 declares,
                 sources,
                 body: Graph {
@@ -1596,10 +1655,8 @@ fn child(
     let site = Site {
         bound,
         hoisted: &[],
-        result: match gives {
-            [output] => Some(output.ty(site.locals)),
-            _ => None,
-        },
+        // CTRL-6, FN-3: even a child with no outputs can wire a nested
+        // default that returns from the enclosing function.
         ..*site
     };
     let (mut body, bound) =
@@ -1620,7 +1677,7 @@ fn child(
         let ty = output.ty(site.locals);
         sources.push(match (output, &branch.value) {
             (Output::Returned(_), _) => continue,
-            _ if refused => last.silent(at, ty),
+            _ if refused || branch.wiring_only => last.silent(at, ty),
             (Output::Var(local), _) => Operand::Local { local: *local },
             (Output::Value { .. }, Some(value)) => {
                 if gives.len() == 1 {

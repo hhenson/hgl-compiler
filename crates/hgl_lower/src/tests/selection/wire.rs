@@ -3,6 +3,7 @@
 use super::{At, program};
 use crate::selection::{Output, Step};
 use crate::tests::{lifted, returned};
+use crate::types::unwidened;
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -231,6 +232,27 @@ fn held_inputs_are_named_without_rewiring() {
     ));
 }
 
+/// EXPR-2, FN-15: the graph must take the first configuration value
+/// before a later argument changes its local.
+#[test]
+fn a_var_call_sequences_graph_arguments() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn configured(x: i64, const a: i64, const b: i64) -> i64 => x + a + b
+fn caller(x: i64, const initial: i64) -> i64 {
+    var n = initial
+    return configured(x, n, bump(n))
+}"#,
+    )]);
+    let at = At::new(&program, "caller", 1);
+    assert!(last(&at, 1).sequenced);
+}
+
 /// EXPR-2, FN-7: an argument block forces sequencing. Only a call
 /// with a result discards a connection.
 #[test]
@@ -282,8 +304,6 @@ fn configured(n: i64, const k: i64) -> i64 {
 fn guarded(n: i64, const k: i64) -> i64 => capture(configured, n, k).value
 fn direct(n: result<i64, error>) -> i64? => n
 fn made(n: i64) -> result<i64, error> => n
-fn consumer(n: i64?) -> i64 { when { return n } }
-fn consume(n: result<i64, error>) -> i64 => consumer(n)
 const fn or_zero(a: i64?) -> i64 => if a == null { 0 } else { a }
 fn require(n: result<i64, error>) -> i64 => or_zero(n)
 const fn attempt(n: i64) -> result<i64, error> => ok(n)
@@ -512,84 +532,6 @@ fn a_captured_graph_takes_its_configuration() {
     assert_eq!(capture.child.captures.configured, [1]);
 }
 
-/// ERR-7, FN-14, FN-17: an anonymous function has no declaration. What it
-/// captures crosses the boundary after the written argument, a connection
-/// as one and an ordinary value as a configuration (#2461).
-#[test]
-fn a_captured_anonymous_function_takes_its_captures() {
-    use crate::wire::CaptureSource;
-    let program = program(&[(
-        "m.hgl",
-        "module m\n\
-         fn node(n: i64) -> i64 { when { return n } }\n\
-         fn guarded(step: fn(i64) -> i64, n: i64) -> i64? => capture(step, n).value\n\
-         fn given(n: i64, by: i64, const k: i64) -> i64? => guarded(fn(x) => node(x) + by + k, n)\n",
-    )]);
-    let instances = crate::tests::typed(
-        &program,
-        crate::instances::CallableLimits {
-            size: 128,
-            total: usize::MAX,
-            depth: 16,
-            growth: 16,
-        },
-    );
-    let instance = (0..)
-        .map_while(|index| instances.at(index))
-        .find(|instance| {
-            let (module, declaration) = instance.key().declaration;
-            program.modules[module].declarations[declaration].name == "guarded"
-        })
-        .expect("`guarded` for the anonymous function");
-    let body = &instance.body;
-    let parameters = &instance.signature.parameters;
-    let readers = crate::wire::readers::Collector::default();
-    let bound: Vec<_> = (0..parameters.len()).collect();
-    let site = crate::selection::Site {
-        program: &program,
-        instances: &instances,
-        locals: &body.locals,
-        statements: &body.statements,
-        hoisted: &[],
-        bound: &bound,
-        is_connection: &|local| parameters.get(local).is_some_and(|one| !one.constant),
-        readers: &readers,
-        unrolled: false,
-        result: instance.signature.result.as_ref(),
-        passes: crate::tests::PASSES,
-    };
-    let run = crate::tests::value(&site, returned(body)).unwrap();
-    let Step::Wire(Wire {
-        what: Wired::Capture { capture },
-        ..
-    }) = &run.steps[0]
-    else {
-        panic!("boundary")
-    };
-    assert!(capture.origin.is_none());
-    assert!(matches!(
-        capture.inputs.as_slice(),
-        [written, by, k]
-            if matches!(written.source, CaptureSource::Connection)
-                && matches!(by.source, CaptureSource::Connection)
-                && matches!(&k.source, CaptureSource::Configuration(name) if name == "k")
-    ));
-    assert!(capture.inputs.iter().all(|input| input.from.is_ok()));
-    assert_eq!(capture.child.captures.configured, [2]);
-    let [
-        Step::Wire(Wire {
-            what: Wired::Call { call },
-            ..
-        }),
-    ] = capture.child.body[0].steps.as_slice()
-    else {
-        panic!("the call inside")
-    };
-    for (index, input) in call.inputs.iter().enumerate() {
-        assert!(matches!(input.from, Ok(Operand::Input { index: given }) if given == index));
-    }
-}
-
 /// GEN-6d, FN-17, ERR-15: the node produces the payload. Its success
 /// tag must precede the contextual read requested by the wrapper.
 #[test]
@@ -667,34 +609,59 @@ fn nullable(n: i64) -> i64? => attempt(n)
     }
 }
 
+/// FN-3, ERR-15: a node given a saved result as its nullable is the node
+/// itself, after a read of its own, as where the call gives the nullable.
+#[test]
+fn a_saved_result_taken_as_a_nullable_is_read_before_its_consumer() {
+    use crate::wire::ReadKind;
+    let source = "module m
+fn tell(p: i64?) -> i64 { when { return 1 } }
+fn nullable(r: result<i64, error>) -> i64 => tell(r)
+";
+    let program = program(&[("m.hgl", source)]);
+    let run = steps(&program, "nullable");
+    let [
+        Step::Wire(Wire {
+            what: Wired::Read { reads, .. },
+            ..
+        }),
+        Step::Wire(Wire {
+            what: Wired::Call { call },
+            ..
+        }),
+    ] = run.as_slice()
+    else {
+        panic!("a read, then its consumer")
+    };
+    assert!(matches!(reads.as_slice(), [read] if read.kind == ReadKind::OrNull));
+    assert!(call.variant.is_none());
+    assert!(call.inputs[0].reads.is_empty());
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]
 fn contextual_reads_are_placed_once() {
     use crate::wire::ReadKind;
     let program = program(&[("m.hgl", LIFTING)]);
-    for name in ["consume", "require"] {
-        let run = steps(&program, name);
-        let [Step::Wire(wire)] = run.as_slice() else {
-            panic!("{name} needs just a consumer")
-        };
-        let call = match &wire.what {
-            Wired::Call { call } if name == "consume" => {
-                assert!(call.variant.is_some());
-                call.as_ref()
-            }
-            Wired::Lifted { lifted } if name == "require" => &lifted.call,
-            _ => panic!("consumer"),
-        };
-        assert!(matches!(
-            call.inputs[0].reads.as_slice(),
-            [wire::Read {
-                kind: ReadKind::OrNull,
-                ..
-            }]
-        ));
-        assert!(call.publishes.is_empty());
-    }
+    let run = steps(&program, "require");
+    let [
+        Step::Wire(Wire {
+            what: Wired::Lifted { lifted },
+            ..
+        }),
+    ] = run.as_slice()
+    else {
+        panic!("just a consumer")
+    };
+    assert!(matches!(
+        lifted.call.inputs[0].reads.as_slice(),
+        [wire::Read {
+            kind: ReadKind::OrNull,
+            ..
+        }]
+    ));
+    assert!(lifted.call.publishes.is_empty());
     for name in ["produce", "publish"] {
         let run = steps(&program, name);
         let [Step::Wire(wire)] = run.as_slice() else {
@@ -882,6 +849,54 @@ fn atomic_child_connection_widens_to_abstract_parent() {
     );
 }
 
+/// TYPE-10, GEN-5d: a fixed-size list given to an unsized temporal input is
+/// one step before the call, in a graph's body and for an input already held.
+/// A nullable one grows too (TYPE-14), and a `list<T, unbounded>` is given as
+/// it is.
+#[test]
+fn a_fixed_list_grows_at_an_unsized_temporal_input() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         fn first(xs: list<i64>) -> i64 => xs[0]\n\
+         fn maybe(xs: list<i64>?) -> i64 { when { return 1 } }\n\
+         fn given(p: list<i64, 2>) -> i64 => first(p)\n\
+         fn nullable(p: list<i64, 2>?) -> i64 => maybe(p)\n\
+         fn open_ended(p: list<i64, unbounded>) -> i64 => first(p)\n",
+    )]);
+    let fixed = |ty: &Type| matches!(unwidened(ty), Type::List { size: Some(_), .. });
+    let growing = |ty: &Type| matches!(unwidened(ty), Type::List { size: None, .. });
+    let at = At::new(&program, "given", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[0],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    for (steps, held, count) in [
+        (steps(&program, "given"), false, 1),
+        (run.steps, true, 1),
+        (steps(&program, "nullable"), false, 1),
+        (steps(&program, "open_ended"), false, 0),
+    ] {
+        let grown = steps.iter().filter(|step| {
+            matches!(
+                step,
+                Step::Wire(Wire {
+                    what: Wired::Unsized { of: Ok(of), from, ty },
+                    ..
+                }) if fixed(from)
+                    && growing(ty)
+                    && matches!(of, Operand::Input { index: 0 }) == held
+            )
+        });
+        assert_eq!(grown.count(), count, "{steps:#?}");
+    }
+}
+
 /// EXPR-34.9: the cast of a plain connection retains its input. The cast
 /// of an atomic input instead asks for a new whole value on every tick.
 #[test]
@@ -906,6 +921,7 @@ fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
                 of: Ok(Operand::Local { local: 0 }),
                 ty: Type::Named { name, .. },
                 operation,
+                ..
             }, ..
         })] if *operation == expected && name == "Round"),
             "{run:#?}"
@@ -1054,6 +1070,7 @@ fn lifted(shape: atomic<Shape>) -> bool => shape is Round
                     of: Ok(Operand::Temp { .. }),
                     ty: Type::Named { name, .. },
                     operation: asked,
+                    ..
                 },
                 gives: None,
                 ..

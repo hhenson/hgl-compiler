@@ -19,10 +19,10 @@ mod markdown;
 mod rules;
 
 use checked::{
-    Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
+    Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, shown_places, sources_accepted,
-    table_code, unregistered,
+    examples_index, index, links, pages, part_links, run_commands, shown_code, shown_places,
+    sources_accepted, table_code, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use markdown::read_text;
@@ -32,10 +32,13 @@ fn assert_none(problems: Vec<String>) {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
-/// Gathers the problems `check` finds in each checked document.
+/// Gathers the problems `check` finds in each checked document, and in
+/// each topic's page of the cheat sheet.
 fn every_document(check: impl Fn(&Document) -> Vec<String>) -> Vec<String> {
     checked_documents()
         .iter()
+        // The first page is the index, which `checked_documents` has.
+        .chain(&cheat_sheet_pages()[1..])
         .flat_map(|checked| check(&Document::read(checked)))
         .collect()
 }
@@ -63,6 +66,30 @@ fn listed_rejection_cases_stand_where_shown() {
 fn the_cheat_sheets_rejection_cases_pass() {
     let output = hgl(&["check", &argument(&cheat_sheet().sources)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+}
+
+/// LIB-10, LIB-12, LIB-16: the cheat sheet's own manifest and lock, with a
+/// library in a directory beside the sources.
+#[test]
+fn the_cheat_sheets_manifest_and_library_are_accepted() {
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(cheat_sheet().sources)
+            .args(arguments)
+            .output()
+            .expect("the hgl binary runs");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    run(&["check"]);
+    let listed = run(&["libraries"]);
+    for part in [
+        "curves",
+        "named by   hgl.toml [dependencies]",
+        "state      path",
+    ] {
+        assert!(listed.contains(part), "{listed}");
+    }
 }
 
 #[test]
@@ -93,7 +120,13 @@ fn the_index_links_every_example_once() {
 
 #[test]
 fn the_cheat_sheets_tables_show_its_sources() {
-    assert_none(table_code(&cheat_sheet()));
+    assert_none(cheat_sheet_pages().iter().flat_map(table_code).collect());
+}
+
+#[test]
+fn the_cheat_sheet_links_every_page() {
+    let sheet = cheat_sheet();
+    assert_none(part_links(&sheet.document, &sheet.sources));
 }
 
 #[test]
@@ -104,7 +137,7 @@ fn documentation_links_and_headings_resolve() {
 #[test]
 fn architecture_index_links_every_stage_document() {
     let docs = workspace().join("docs");
-    assert_none(architecture_stage_links(
+    assert_none(part_links(
         &docs.join("architecture.md"),
         &docs.join("architecture"),
     ));
@@ -181,6 +214,25 @@ $ hgl test .
     rejects(
         &index(&root.join("README.md"), &[demo]),
         "demo is linked 0 times",
+    );
+}
+
+/// #4637: a row fails in the page of a topic as in the index, and a page
+/// that the index does not link fails too.
+#[test]
+fn a_stale_row_in_the_page_of_a_topic_fails() {
+    let root = scratch("stale-topic");
+    let table = |code: &str| format!("| Write | Get |\n| --- | --- |\n| `{code}` | |\n");
+    write(&root, "sheet/demo.hgl", "module demo\n");
+    write(&root, "sheet/topic.md", &table("module old"));
+    write(&root, "sheet.md", &table("module demo"));
+    let sheet = Checked::new(root.join("sheet.md"), root.join("sheet"));
+    let problems: Vec<String> = pages(&sheet).iter().flat_map(table_code).collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    rejects(&problems, "topic.md:3: `module old` is in no source");
+    rejects(
+        &part_links(&sheet.document, &sheet.sources),
+        "topic.md is not linked from",
     );
 }
 

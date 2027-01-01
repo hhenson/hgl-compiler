@@ -564,12 +564,12 @@ impl<'a> Site<'a> {
                         generic_table(output, interface, section_level, &comment.sections, link);
                         wrote_generics = true;
                     }
-                    render(
-                        output,
-                        section.prose.as_ref().unwrap_or(&section.text),
-                        section_level,
-                        link,
-                    );
+                    let listed: Vec<_> = interface
+                        .generic_parameters
+                        .iter()
+                        .map(|parameter| parameter.name)
+                        .collect();
+                    entries_and_prose(output, section, &listed, section_level, link);
                 }
                 (Some("Args:"), Some(interface))
                     if section.recognized
@@ -580,12 +580,13 @@ impl<'a> Site<'a> {
                         parameter_tables(output, interface, section_level, &comment.sections, link);
                         wrote_parameters = true;
                     }
-                    render(
-                        output,
-                        section.prose.as_ref().unwrap_or(&section.text),
-                        section_level,
-                        link,
-                    );
+                    let listed: Vec<_> = interface
+                        .parameters
+                        .iter()
+                        .chain(&interface.configuration_parameters)
+                        .map(|parameter| parameter.name)
+                        .collect();
+                    entries_and_prose(output, section, &listed, section_level, link);
                 }
                 _ => {
                     let parent_level = if let Some(heading) = &section.heading {
@@ -596,7 +597,7 @@ impl<'a> Site<'a> {
                     } else {
                         level
                     };
-                    render(output, &section.text, parent_level, link);
+                    entries_and_prose(output, section, &[], parent_level, link);
                 }
             }
         }
@@ -609,6 +610,45 @@ impl<'a> Site<'a> {
             }
         }
     }
+}
+
+/// Renders what the parameter table leaves of a section: each entry whose
+/// key is not among the `listed` rows, such as the `path` of a service
+/// (SVC-3), then the prose. An entry is rendered from its own Markdown, whose
+/// fences the section's full text can hold as indented code (SDOC-7).
+fn entries_and_prose(
+    output: &mut Markup,
+    section: &Section,
+    listed: &[&str],
+    level: usize,
+    link: impl Fn(&str) -> Vec<String> + Copy,
+) {
+    let mut unlisted = section
+        .entries
+        .iter()
+        .filter(|entry| !listed.contains(&entry.key.as_str()))
+        .peekable();
+    if unlisted.peek().is_some() {
+        output.html.push_str("<dl>\n");
+        for entry in unlisted {
+            write!(
+                output.html,
+                "<dt><code>{}</code></dt>\n<dd>",
+                escaped(&entry.key)
+            )
+            .unwrap();
+            render(output, &entry.text, level, link);
+            output.html.push_str("</dd>\n");
+        }
+        output.html.push_str("</dl>\n");
+    }
+    // A section without entries has all its Markdown in `text`.
+    render(
+        output,
+        section.prose.as_ref().unwrap_or(&section.text),
+        level,
+        link,
+    );
 }
 
 /// Encodes a module error code into a unique, safe HTML fragment id

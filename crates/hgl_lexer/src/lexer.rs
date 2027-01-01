@@ -1987,6 +1987,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dictionary_separator_can_follow_a_complete_offset() {
+        // LEX-11, LEX-18, EXPR-9: minutes are optional, and a colon
+        // after a complete literal can separate a key from its value.
+        for (key, value) in [
+            ("@2026-09-03T09:30+01:05", "30"),
+            ("@2026-09-03T09:30+01", "5"),
+        ] {
+            let text = format!("[{key}:{value}]");
+            assert_eq!(
+                tokens_of(&text),
+                [
+                    (LBracket, "["),
+                    (Temporal, key),
+                    (Colon, ":"),
+                    (Int, value),
+                    (RBracket, "]")
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn malformed_offsets_stay_in_the_temporal_token() {
         // LEX-18: a sign and two digits begin an offset.
         for literal in [

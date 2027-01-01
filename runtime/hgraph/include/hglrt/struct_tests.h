@@ -60,11 +60,11 @@ bool is_struct(const V& value) {
 
 /// `value as S`: the value as an `S`, or null where it is none. `R` is the
 /// `S?` it gives, an optional or a `recursive` (TYPE-6).
-template <class R, class V>
+/// TYPE-14: S itself can be nullable, so R does not determine S.
+template <class S, class R, class V>
 R as_struct(const V& value) {
-    using S = typename R::value_type;
     if constexpr (detail::nullable_value<V>) {
-        return value.has_value() ? ::hglrt::as_struct<R>(*value) : R{};
+        return value.has_value() ? ::hglrt::as_struct<S, R>(*value) : R{};
     } else if constexpr (std::same_as<V, S>) {
         return R{value};
     } else if constexpr (abstract_value<V>) {
@@ -94,7 +94,7 @@ decltype(auto) proved_struct(V&& value) {
         return ::hglrt::proved_struct<S>(*std::forward<V>(value));
     } else if constexpr (abstract_value<S> && !std::same_as<U, S>) {
         // `S(...)`: a value, where `*` of the temporary gives a reference to it.
-        return S(*::hglrt::as_struct<std::optional<S>>(value));
+        return S(*::hglrt::as_struct<S, std::optional<S>>(value));
     } else {
         const S* held = nullptr;
         if constexpr (std::same_as<U, S>) {

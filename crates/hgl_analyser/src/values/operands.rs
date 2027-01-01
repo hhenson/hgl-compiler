@@ -1,6 +1,8 @@
 //! Arguments and call operands retained through trials and deferred reads.
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
+//! Context-dependent lookups live here so `written` can inspect a use
+//! without depending on the typing state.
 
 use super::read_state::{ExpressionFit, ValueUse};
 pub(crate) use crate::program_tables::SourceUse;
@@ -13,13 +15,84 @@ use hgl_source::Span;
 
 use super::{Typer, Written};
 use crate::body::terms::{
-    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
+    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Predicate,
+    Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
+use crate::hir::LocalId;
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
 use crate::signals::is_signal;
 use crate::types::Type;
+
+impl<'a> Typer<'a> {
+    /// ERR-7 and ERR-8: this application supplies the boundary's callable
+    /// and options. An application nested inside an argument does not.
+    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
+        self.modes.callable().is_some_and(|site| {
+            call.arguments()
+                .next()
+                .is_some_and(|(_, first)| first.site() == site)
+        })
+    }
+
+    /// EXPR-2: omit the callable already supplied by a capture.
+    pub(super) fn supplied<'b>(
+        &self,
+        call: Written<'b>,
+    ) -> impl Iterator<Item = (Option<&'b TokenSite>, Written<'b>)> + use<'b> {
+        let callable = self.modes.callable();
+        call.arguments()
+            .filter(move |(_, value)| callable != Some(value.site()))
+    }
+
+    /// The outermost site with the extent of `source`: the argument or the
+    /// statement an expression is the whole of (EXPR-2, CTRL-10). In
+    /// preorder it immediately precedes its child. A read of the
+    /// expression itself starts at its own site, [`Self::operation`].
+    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
+        let root = self.env.read_root();
+        source.map(|site| self.env.tree().outer_site(root, site))
+    }
+    /// The operation at an exact written occurrence, without unwrapping it.
+    /// ERR-7, TIME-1: an argument or statement can have exactly the same
+    /// span, but it has no argument list or base of its own.
+    pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
+        let value = self.env.program.at_site(site)?.own();
+        (value.body().term_site(value.used.term) == site.origin).then_some(value)
+    }
+}
+
+impl Typer<'_> {
+    /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
+    /// has already been reported and supplies no local value. ERR-14: the
+    /// name of a `let` that holds a whole input is that input.
+    pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let local = self.name_use(node)?;
+        Some(self.held_input(local).unwrap_or(local))
+    }
+
+    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
+    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
+        match self.flow.locals()[local].holds.as_ref()? {
+            crate::hir::Held::Input(input) => self.flow.declared().get(input).copied(),
+            crate::hir::Held::Child | crate::hir::Held::Entry(_) => None,
+        }
+    }
+
+    /// The local whose name is written, a `let` that holds a whole input
+    /// among them ([`Typer::held_input`]).
+    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let crate::program::Binding::Local { at, kind } =
+            self.env.program.binding_of(node.owner, node.used)?
+        else {
+            return None;
+        };
+        self.flow.declared().get(at).copied().filter(|&local| {
+            !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
+        })
+    }
+}
 
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
@@ -37,6 +110,36 @@ impl<'a> Typer<'a> {
         debug_assert_eq!(*saved, site);
     }
 
+    /// The name by which `node` reads the temporal input `local`: a `let`
+    /// that holds it (ERR-14), or `local` itself. The read is kept, for a
+    /// test of it to find that name again ([`Typer::kept_name`]).
+    pub(super) fn read_name(&mut self, local: LocalId, node: &SourceUse) -> LocalId {
+        let Some(name) = self.holder(local, node.view()) else {
+            return local;
+        };
+        // A group and an argument share the term, and so its one site.
+        let own = node.view().own();
+        let site = Site {
+            owner: own.owner,
+            origin: own.body().term_site(own.used.term),
+        };
+        self.retain_site(Read::Held, node.at(), site);
+        name
+    }
+
+    /// The name that the read of `local` at `at` was written with.
+    pub(super) fn kept_name(&self, local: LocalId, at: Location) -> LocalId {
+        self.retained_operand(Read::Held, at)
+            .and_then(|node| self.holder(local, node))
+            .unwrap_or(local)
+    }
+
+    /// The `let` that `node` names, where it holds the input `local`.
+    fn holder(&self, local: LocalId, node: Written<'_>) -> Option<LocalId> {
+        self.name_use(node)
+            .filter(|&name| self.held_input(name) == Some(local))
+    }
+
     /// Use only when the caller has HIR alone. The current owner distinguishes
     /// an instance's source from any operand supplied by another declaration.
     /// A leaf, a tail and generic arguments are recorded only where a later
@@ -50,8 +153,9 @@ impl<'a> Typer<'a> {
             .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
         // ERR-7, ERR-14, TIME-1: a pack read or a capture is the operation
         // that was retained, and not a statement or an argument that has
-        // the same span and no operation of its own.
-        if matches!(role, Read::Pack | Read::Capture) {
+        // the same span and no operation of its own. ERR-14: so is the name
+        // that an input is read by.
+        if matches!(role, Read::Pack | Read::Capture | Read::Held) {
             return self.operation(site?);
         }
         let site = self.carried_site(site)?;
@@ -150,11 +254,14 @@ impl Declaration {
 pub(crate) fn native_relation(
     program: &Program,
     declaration: &Declaration,
+    slot: Slot,
 ) -> Vec<crate::signatures::Relation> {
-    use crate::body::terms::Predicate;
     use crate::signatures::Relation;
 
-    let Some(condition) = declaration.written_condition(program) else {
+    let Some(condition) = declaration
+        .source_root(program, slot)
+        .filter(|node| node.store.origin(node.site()).is_written())
+    else {
         return Vec::new();
     };
     let mut clauses = Vec::new();
@@ -165,35 +272,29 @@ pub(crate) fn native_relation(
     );
     clauses
         .into_iter()
-        .map(
-            |condition| match (condition.predicate(), condition.predicate_pair()) {
+        .map(|condition| {
+            // Preserve the whole condition for folding and written comparisons.
+            let used = condition.used;
+            let (predicate, relation) = condition.matching_predicate();
+            match (predicate, relation.predicate_pair()) {
                 (Some(Predicate::Membership), Some((left, right))) => {
                     let right = right.ungrouped();
                     if right.constraint_set() {
                         Relation::Membership(
-                            condition.used,
+                            used,
                             left.ungrouped().used,
                             right.parts().map(|part| part.ungrouped().used).collect(),
                         )
                     } else {
-                        Relation::Other(condition.used, condition.predicate(), None)
+                        Relation::Other(used, predicate, None)
                     }
                 }
                 (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
-                    Relation::Comparison(
-                        op,
-                        left.ungrouped().used,
-                        right.ungrouped().used,
-                        condition.used,
-                    )
+                    Relation::Comparison(op, left.ungrouped().used, right.ungrouped().used, used)
                 }
-                _ => Relation::Other(
-                    condition.used,
-                    condition.predicate(),
-                    existential_type_operand(&condition),
-                ),
-            },
-        )
+                _ => Relation::Other(used, predicate, existential_type_operand(&relation)),
+            }
+        })
         .collect()
 }
 
@@ -208,7 +309,7 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     }
     let bound = condition.quantifier_name()?.text.as_ref();
     let body = condition.iteration_body()?.condition_term();
-    if body.predicate()? != crate::body::terms::Predicate::Equal {
+    if body.predicate()? != Predicate::Equal {
         return None;
     }
     let (left, right) = body.predicate_pair()?;
@@ -241,8 +342,6 @@ pub(super) fn conjoined_terms(
     take: &dyn Fn(&SourceUse) -> bool,
     terms: &mut Vec<SourceUse>,
 ) {
-    use crate::body::terms::Predicate;
-
     let node = &node.condition_term();
     if take(node) {
         terms.push(node.clone());
@@ -569,11 +668,26 @@ impl SourceUse {
         self.child(arm.body)
     }
 
+    /// GEN-36: match `!(a == b)` as a nonbinding inequality. Only the
+    /// operands come from the equality, never its binding predicate.
+    pub(crate) fn matching_predicate(self) -> (Option<Predicate>, SourceUse) {
+        let predicate = self.predicate();
+        if predicate == Some(Predicate::Not)
+            && let Some(inner) = self.operand(Operand::Sole)
+        {
+            let inner = inner.condition_term();
+            if inner.predicate() == Some(Predicate::Equal) {
+                return (Some(Predicate::NotEqual), inner);
+            }
+        }
+        (predicate, self)
+    }
+
     /// GEN-3: membership uses element and domain. Other relations and
     /// connectives use the left and right slots.
     pub(crate) fn predicate_pair(&self) -> Option<(SourceUse, SourceUse)> {
         let (left, right) = match self.predicate()? {
-            crate::body::terms::Predicate::Membership => (Operand::Element, Operand::Domain),
+            Predicate::Membership => (Operand::Element, Operand::Domain),
             _ => (Operand::Left, Operand::Right),
         };
         Some((self.operand(left)?, self.operand(right)?))
@@ -706,6 +820,14 @@ impl SourceUse {
             .any(|b| b.parts().any(|part| !part.literal()))
     }
 
+    /// CTRL-10: a block that does something before its value. Reading it
+    /// again would declare or assign again; a block of a value alone would not.
+    pub(crate) fn stateful_block(&self) -> bool {
+        self.operations()
+            .filter(Self::block)
+            .any(|block| matches!(block.term(), Term::Region { steps, .. } if !steps.is_empty()))
+    }
+
     /// CTRL-10: an expression conditional, excluding static alternatives.
     pub(crate) fn conditional(&self) -> bool {
         matches!(self.term(), Term::Select {arms,..} if arms.first().is_some_and(|arm|matches!(arm.test, Match::Boolean(_))))
@@ -760,7 +882,7 @@ impl SourceUse {
     }
 
     /// GEN-3: an operation in a requirement.
-    pub(crate) fn predicate(&self) -> Option<crate::body::terms::Predicate> {
+    pub(crate) fn predicate(&self) -> Option<Predicate> {
         match self.term() {
             Term::Apply {
                 head: Head::Primitive(Primitive::Predicate(p)),
@@ -799,7 +921,7 @@ impl SourceUse {
 
     /// GEN-3: a named predicate.
     pub(crate) fn constraint_call(&self) -> bool {
-        self.predicate() == Some(crate::body::terms::Predicate::Call)
+        self.predicate() == Some(Predicate::Call)
     }
 
     /// EXPR-6: the operands of an `&&` or `||` of two values, after the
@@ -948,29 +1070,40 @@ pub(super) fn field_needs_argument_place(node: &SourceUse) -> bool {
     written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
-/// CTRL-10, EXPR-9: a branch needs an outer type when none of its
-/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
-/// can take a sibling's type.
+/// CTRL-10, EXPR-9, GEN-2: one complete arm or collection entry can
+/// supply the type of its siblings. A tuple or pair needs every position.
+/// Look through blocks and conditionals at each level of nesting.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
     !branch_has_tail(branch, |tail| {
-        !(takes_its_type(tail) || tail.empty_collection())
+        let value = tail.view();
+        let supplies_type = |entry: Written<'_>| !branch_needs_context(&entry.retain());
+        match value.aggregate() {
+            Some(Aggregate::Product) => value.entries().all(supplies_type),
+            Some(Aggregate::Sequence | Aggregate::Braces) => value.entries().any(supplies_type),
+            None => !takes_its_type(tail),
+        }
     })
 }
 
 /// Looks through grouping, blocks and conditional branches to their values.
 pub(super) fn branch_has_tail(
     branch: &SourceUse,
-    test: impl Fn(&SourceUse) -> bool + Copy,
+    mut test: impl FnMut(&SourceUse) -> bool,
 ) -> bool {
+    visit_tails(branch, &mut test)
+}
+
+/// CTRL-10: share the visitor across both arms and stop on the first match.
+fn visit_tails(branch: &SourceUse, test: &mut impl FnMut(&SourceUse) -> bool) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Region { .. } if branch.block() => {
+            branch.tail().is_some_and(|value| visit_tails(&value, test))
+        }
         Term::Select { .. } if branch.conditional() => [true, false]
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_has_tail(&inner, test)),
+            .any(|inner| visit_tails(&inner, test)),
         _ => test(branch),
     }
 }
@@ -1050,18 +1183,26 @@ impl Typer<'_> {
     }
 
     /// The same with the fit of the operand around it, as a part of a
-    /// literal is read. Retained operands and literal parts are read again
-    /// through here (R1, EXPR-5). A caller that also needs the source
-    /// occurrence calls [`Typer::expression_with_fit`] itself, as
-    /// `enum_from` does.
+    /// literal is read.
     pub(super) fn read_source_with_fit(
         &mut self,
         node: &SourceUse,
         expected: Option<&crate::Type>,
         fit: ExpressionFit,
     ) -> crate::hir::Expr {
+        self.read_source_use(node, expected, fit).0
+    }
+
+    /// The same, with the source occurrence that produced the value
+    /// ([`Typer::expression_with_fit`]). Retained operands, literal parts and
+    /// what a form of a lower layer holds are read through here (R1, EXPR-5).
+    pub(super) fn read_source_use(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&crate::Type>,
+        fit: ExpressionFit,
+    ) -> (crate::hir::Expr, Use) {
         self.expression_with_fit(node, expected, ValueUse::Required, fit)
-            .0
     }
 
     /// Dispatch a borrowed operand with the same expected type.

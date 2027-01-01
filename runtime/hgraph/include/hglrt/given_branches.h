@@ -126,6 +126,9 @@ class GivenBranches {
         : wiring_(wiring), shaped_(branch_inputs(std::vector<hgraph::WiringPortRef>{inputs.erased()...})),
           given_{given(inputs)...} {}
 
+    /// SVC-13: name the switch before the individual samples hide its node.
+    std::function<void(const hgraph::Port<std::conditional_t<std::is_void_v<S>, hgraph::SIGNAL, S>>&)> on_selection;
+
     /// The branch `G` that `key` selects, with its configurations.
     template <class G, class... A>
     void add(hgraph::Value key, const A&... scalars) {
@@ -232,15 +235,7 @@ class GivenBranches {
                                     : shaped_.shapes.at(at);
                 if constexpr (detail::holds_abstract<typename P::schema>) {
                     const auto& input = given_.at(at - (takes_key ? 1 : 0));
-                    // A part is captured as it is read.
-                    const detail::Reach reach = [child = made.child.get()](const hgraph::WiringPortRef& part) {
-                        return child->capture_outer_source(part);
-                    };
-                    P port{*made.child, GivenSource{boundary, detail::reached(input.facts, reach)}};
-                    port.defer_own([child = made.child.get(), own = input.own, boundary, schema] {
-                        return detail::within_child(*child, own(), boundary, schema);
-                    });
-                    return port;
+                    return detail::given_inside<typename P::schema>(*made.child, boundary, input.own, input.facts);
                 } else {
                     return P{*made.child, std::move(boundary)};
                 }
@@ -273,28 +268,32 @@ class GivenBranches {
     /// The struct that every connection a branch gives has, none where they
     /// have more than one or the declared one.
     void settle() {
-        if constexpr (!sink) {
-            if constexpr (detail::plain_abstract<S>) {
-                for (const auto& branch : open_) {
-                    selected_.take(branch->result);
-                }
-                if (fallback_ != nullptr) {
-                    selected_.take(fallback_->result);
-                }
-                joined_ = selected_.whole();
+        if constexpr (detail::holds_abstract<S>) {
+            std::vector<GivenSource> alternatives;
+            for (const auto& branch : open_) {
+                alternatives.push_back(branch->result.given());
             }
+            if (fallback_) {
+                alternatives.push_back(fallback_->result.given());
+            }
+            shape_ = detail::SelectionShape::join(declared(), alternatives);
         }
     }
 
     hgraph::SwitchBranchGraph close(Open& branch) {
+        // TIME-9a.1, FN-3: packing wires nodes in the branch, after the calls of its
+        // body have left theirs. They are no calls of the graph around: an equal
+        // constant there would be a connection of another wiring.
+        Calls scope(Calls::inputs(shaped_.sources, branch.takes_key));
         const hgraph::WiringPathScope path{*branch.child, branch.label};
         std::optional<hgraph::WiringPortRef> result;
-        if constexpr (!sink) {
-            if constexpr (detail::plain_abstract<S>) {
-                result = selected_.source(*branch.child, branch.result);
-            } else {
-                result = branch.result.erased();
+        if constexpr (detail::holds_abstract<S>) {
+            if (branch.result.stands_for_none()) {
+                keep(*branch.child, branch.result);
             }
+            result = shape_->pack(*branch.child, branch.result.given());
+        } else if constexpr (!sink) {
+            result = branch.result.erased();
         }
         auto graph = std::move(*branch.child).finish_subgraph(std::move(result), std::move(branch.schemas));
         graph.graph_builder.label(branch.label);
@@ -311,18 +310,20 @@ class GivenBranches {
 
     /// CTRL-2: the branch of a condition or a selector that has no value.
     hgraph::SwitchBranchGraph absent() {
-        if (joined_ == nullptr) {
+        if constexpr (!detail::holds_abstract<S>) {
             return detail::absent_branch<S>(wiring_, shaped_.sources);
+        } else {
+            Calls scope(Calls::inputs(shaped_.sources));
+            auto child = wiring_.child_wiring();
+            std::vector<const detail::SchemaMeta*> schemas;
+            // No spare room, as in `compose`: hgraph appends to it.
+            schemas.reserve(shaped_.sources.size());
+            for (const auto& input : shaped_.sources) {
+                schemas.push_back(input.schema);
+            }
+            auto silent = shape_->pack(child, never<S>(child).given());
+            return {{}, std::move(child).finish_subgraph(std::move(silent), std::move(schemas))};
         }
-        auto child = wiring_.child_wiring();
-        std::vector<const detail::SchemaMeta*> schemas;
-        // No spare room, as in `compose`: hgraph appends to it.
-        schemas.reserve(shaped_.sources.size());
-        for (const auto& input : shaped_.sources) {
-            schemas.push_back(input.schema);
-        }
-        auto silent = detail::struct_wiring(joined_).never(child);
-        return {{}, std::move(child).finish_subgraph(std::move(silent), std::move(schemas))};
     }
 
     template <class Key>
@@ -335,18 +336,38 @@ class GivenBranches {
         } else {
             auto selected = hgraph::compiled::switch_(wiring_, std::move(key), shaped_.sources, std::move(branches),
                                                       std::move(fallback));
-            selected.schema = joined_ != nullptr ? joined_ : hgraph::schema_descriptor<S>::ts_meta();
-            if (keeps) {
+            selected.schema = shape_ ? shape_->transport : declared();
+            if (on_selection) {
+                // SVC-13: name the switch node before a projection of a
+                // concrete struct turns the declared view into separate ports.
+                auto host = selected;
+                host.schema = declared();
+                on_selection(hgraph::Port<S>{wiring_, std::move(host)});
+            }
+            if (keeps && !detail::holds_abstract<S>) {
                 keep(wiring_, hgraph::Port<S>{wiring_, selected});
             }
-            if constexpr (several) {
+            if constexpr (detail::holds_abstract<S>) {
+                if constexpr (several) {
+                    if (shape_->children.empty() && !shape_->facts) {
+                        auto outputs = selected_results(wiring_, selector, hgraph::Port<S>{wiring_, selected});
+                        return keeps ? keep(wiring_, outputs) : outputs;
+                    }
+                }
+                const auto sample = [&](hgraph::WiringPortRef part, i64 index) {
+                    if (!shape_->children.empty()) {
+                        const auto* ref = hgraph::TypeRegistry::instance().ref(part.schema);
+                        part = hgraph::graph_wiring_detail::adapt_source_for_input(wiring_, ref, part);
+                    }
+                    return detail::selected_result(wiring_, selector.erased(), selected, part, index);
+                };
+                hgraph::Port<S> result{wiring_, shape_->unpack(selected, sample, several)};
+                return keeps ? keep(wiring_, result) : result;
+            } else if constexpr (several) {
                 return selected_results(wiring_, selector, hgraph::Port<S>{wiring_, selected});
             } else {
                 hgraph::Port<S> result{wiring_,
                                        detail::selected_result(wiring_, selector.erased(), selected, selected, 0)};
-                if constexpr (detail::plain_abstract<S>) {
-                    result.set_facts(selected_.facts());
-                }
                 return result;
             }
         }
@@ -365,10 +386,7 @@ class GivenBranches {
     std::vector<Input> given_;
     std::vector<std::shared_ptr<Open>> open_;
     std::shared_ptr<Open> fallback_;
-    /// The struct of what the branches give, and that struct where each gives
-    /// every field of it.
-    detail::JoinedStruct selected_{declared()};
-    const detail::SchemaMeta* joined_ = nullptr;
+    std::optional<detail::SelectionShape> shape_;
 };
 
 } // namespace hglrt

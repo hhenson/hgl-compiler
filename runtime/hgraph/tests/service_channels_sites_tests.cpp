@@ -83,6 +83,15 @@ Left left_of_two(i64 arrivals, const std::function<void(Wiring&)>& calls, bool n
     return {books[0]->held(), books[1]->held()};
 }
 
+TEST_CASE("a skipped member slot does not register a caller (SVC-13, SVC-17)") {
+    left_of_two(1, [](Wiring&) {
+        const channels::CallSites sites{{.name = "test::a", .form = Form::plain, .member_only = true},
+                                       {"test::b", Form::plain}};
+        CHECK(services::detail::site_of("test::a", 0) == nullptr);
+        CHECK(services::detail::site_of("test::b", 1) != nullptr);
+    });
+}
+
 /// A child that composes the site `place`, which is of `test::a` or of `test::b`.
 template <Form F, std::size_t place, bool of_b>
 struct SiteOfTwo {

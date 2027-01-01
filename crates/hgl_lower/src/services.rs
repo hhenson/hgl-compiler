@@ -41,6 +41,7 @@ use hgl_analyser::ConstInputs;
 use hgl_analyser::ServiceInstances;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use hgl_analyser::hir::{
     Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value, ValueCategory,
@@ -56,7 +57,6 @@ use crate::wire::Call;
 
 mod adaptor;
 mod admission;
-mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
@@ -85,6 +85,8 @@ use bodies::{Bodies, Table};
 pub struct Services {
     /// The instances, by their numbers.
     table: Table,
+    /// SVC-3 display names, filled on first use after admission.
+    names: OnceLock<Vec<String>>,
     /// What each body that composes a graph calls.
     bodies: BTreeMap<BodyId, Sites>,
     /// By the module's position and the test's, each eval or run of the
@@ -93,8 +95,7 @@ pub struct Services {
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
     /// The first report of each run that has no plan for it, by where the
-    /// run is: it fails admission (RUN-2), or passes and is not written yet
-    /// (#2601).
+    /// run is: it fails admission (RUN-2).
     refused: Vec<(Location, Diagnostic)>,
 }
 
@@ -185,6 +186,9 @@ pub struct AdaptorGraph {
     pub applied: Option<Box<Bind>>,
     /// Each interface its adaptor serves, in the order of its `serves`.
     pub serves: Vec<Served>,
+    /// SVC-16: the bound instance, if any, for each skipped burst limit
+    /// of the adaptor body. These checks create no sends.
+    pub burst_checks: Vec<Option<usize>>,
 }
 
 /// One interface of an adaptor graph.
@@ -482,9 +486,9 @@ impl Services {
         timing::settle(self, program, instances, meshes, diagnostics);
     }
 
-    /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11),
-    /// or is not written yet. A target does not write it, and gives this
-    /// report for it. `None` for any other run.
+    /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11).
+    /// A target does not write it, and gives this report for it. `None` for
+    /// any other run.
     pub fn refused(&self, at: Location) -> Option<&Diagnostic> {
         let mut refused = self.refused.iter();
         refused.find(|(run, _)| *run == at).map(|(_, why)| why)
@@ -536,21 +540,31 @@ impl Services {
     /// The name of the instance `number`, which no other has: its module,
     /// its interface with its generic arguments, and its path (SVC-3).
     pub fn name(&self, program: &Program, number: usize) -> String {
-        let text = |number: usize| {
-            let instance = &self.table.all[number];
-            let name =
-                program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
-            let module = &program.modules[instance.interface.0].path;
-            let path = instance.path.as_ref();
-            let path = path.map_or(String::new(), |path| format!(" at {path:?}"));
-            format!("{module}::{name}{path}")
-        };
-        let name = text(number);
-        // Two types that are written alike are told apart by the number.
-        match (0..number).any(|other| text(other) == name) {
-            true => format!("{name} #{number}"),
-            false => name,
-        }
+        let names = self.names.get_or_init(|| {
+            // Number order decides which of two identically written types
+            // keeps the unsuffixed name, regardless of emission order.
+            let mut seen = HashSet::new();
+            let mut names = Vec::with_capacity(self.table.all.len());
+            for (index, instance) in self.table.all.iter().enumerate() {
+                crate::work::note(crate::work::Work::InstanceName);
+                let name = program.instance_text(
+                    instance.interface,
+                    &instance.generics,
+                    &instance.type_packs,
+                );
+                let module = &program.modules[instance.interface.0].path;
+                let mut text = format!("{module}::{name}");
+                if let Some(path) = &instance.path {
+                    text.push_str(&format!(" at {path:?}"));
+                }
+                if !seen.insert(text.clone()) {
+                    text.push_str(&format!(" #{index}"));
+                }
+                names.push(text);
+            }
+            names
+        });
+        names[number].clone()
     }
 
     /// The generic arguments of the adaptor whose graph composes `body`:

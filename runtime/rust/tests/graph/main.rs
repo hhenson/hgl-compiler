@@ -9,6 +9,7 @@
 #[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
 mod activity;
+mod branch_parts;
 mod branches;
 mod capture;
 mod composites;
@@ -18,13 +19,16 @@ mod given;
 mod hooks;
 mod keys;
 mod map_ends;
+mod map_forms;
 mod maps;
+mod mesh;
 mod misuse;
 mod nodes;
 mod order;
 mod panics;
 mod programs;
 mod reduce;
+mod reduce_graphs;
 mod refs;
 mod rewalk;
 mod selections;

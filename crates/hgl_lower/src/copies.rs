@@ -464,6 +464,7 @@ impl Copies {
             ExprKind::Block {
                 statements,
                 value: last,
+                ..
             } => self.block(program, locals, statements, last.as_deref(), loops),
             _ => {
                 // Every other expression: the blocks directly inside
@@ -498,9 +499,9 @@ fn can_continue(statements: &[Stmt]) -> bool {
 /// An `if` can continue through either branch, including an omitted `else`.
 fn expression_can_continue(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => {
-            can_continue(statements) && value.as_deref().is_none_or(expression_can_continue)
-        }
+        ExprKind::Block {
+            statements, value, ..
+        } => can_continue(statements) && value.as_deref().is_none_or(expression_can_continue),
         ExprKind::If {
             then, otherwise, ..
         } => {
@@ -601,7 +602,7 @@ pub fn is_place(locals: &[Local], local: usize) -> bool {
 
 /// The place a written place is inside: `rows` for `rows[0].orders`.
 pub fn place_of(locals: &[Local], place: &Expr) -> Option<usize> {
-    match place.place_root().kind {
+    match place.assigned_root().kind {
         ExprKind::Local(local) | ExprKind::Narrowed(local) if is_place(locals, local) => {
             Some(local)
         }
