@@ -10,6 +10,8 @@ use crate::common;
 use common::{Checked, check, example_modules, marked};
 
 use hgl_analyser::hir::{Bind, ExprKind, Stmt};
+use hgl_analyser::{Argument, Scalar, ServiceInstances, Type};
+use hgl_diagnostics::Diagnostics;
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -234,6 +236,49 @@ run strategy()
 "#,
         ),
     ]);
+}
+
+/// SVC-35, SVC-42 and ERR-9: what an open `bind` does not admit is
+/// refused each time it is asked, into a sink that has the report too, and
+/// is told once.
+#[test]
+fn an_open_bind_refuses_the_same_arguments_each_time() {
+    let checked = marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export subscribe keyed<K>(symbol: K) -> i64
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
+"#,
+        ),
+        (
+            "live.hgl",
+            r#"application live
+use m as m
+fn strategy() -> i64 => 1
+bind m::keying
+run strategy()
+"#,
+        ),
+    ]);
+    let program = &checked.program;
+    let live = (program.modules.iter())
+        .position(|module| module.path == "live")
+        .expect("the application exists");
+    let codes = |diagnostics: &Diagnostics| -> Vec<String> {
+        (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str().to_string())
+            .collect()
+    };
+
+    let float = [Argument::Type(Type::Scalar(Scalar::F64))];
+    let mut diagnostics = Diagnostics::new();
+    for ask in 1..=2 {
+        let applied = program.applied_bind(live, 0, &float, &mut diagnostics);
+        assert!(applied.is_none(), "ask {ask}");
+        assert_eq!(codes(&diagnostics), ["key.unstable"], "ask {ask}");
+    }
 }
 
 /// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is

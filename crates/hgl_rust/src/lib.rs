@@ -30,8 +30,8 @@
 //!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
 //!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
-//! - `reasons`: the named refusals. `graphs.rs` refuses with them alone, but for what
-//!   its submodules give it as text.
+//! - `reasons`: the named refusals. `graphs`, `graphs::loops` and `nodes::values` refuse with
+//!   them alone, but for what the other submodules give as text.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
@@ -170,7 +170,7 @@ impl Test {
 
 /// Writes the lowered program as Rust.
 ///
-/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
+/// `lowered` is made under the limits that its caller gives ([`Lowered::limits`]). Each
 /// form that is not written is reported to `diagnostics` where it stands, and
 /// blocks the tests that reach it. One in a function of core is reported at the
 /// call that a program or a test of core makes (UNIT-11).

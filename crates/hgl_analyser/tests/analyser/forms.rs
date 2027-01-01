@@ -989,6 +989,27 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
             "p<v>(x: i64) -> i64 requires type(v) in {i64, str} && !(type(v) == i64) => 1",
             Some("operator/impl.parameter GEN-6"),
         ),
+        // GEN-6d: so it does for a parameter that says the value's type.
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {U, str} && U in {i64, str} && !(type(v) == i64) => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {U, str} && U in {i64, str} && !(type(v) == str) => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> i64",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && U in {i64, str} && !(U == i64) => 1",
+            Some("operator/impl.parameter GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> T",
+            "p<N, U>(x: U) -> str requires type(N) == i64 && U in {i64, str} && !(U == i64) => \"a\"",
+            None,
+        ),
         // GEN-6b.5: what the operator requires is no proof that it is met.
         (
             "p<const N: i64, T>(x: T) -> i64 requires T == str",
@@ -1052,6 +1073,34 @@ fn many_values_of_listed_types_hide_no_other_type() {
                 checked.report
             );
         }
+    }
+}
+
+/// GEN-3c, GEN-6b.1, GEN-13 (#5649): a condition that leaves one of many values
+/// only another type than its operator's rejects at that value.
+#[test]
+fn a_type_ruled_out_beside_many_values_rejects() {
+    let values = |write: &dyn Fn(usize) -> String, separator: &str| {
+        (0..11).map(write).collect::<Vec<_>>().join(separator)
+    };
+    let public = values(&|n| format!("const v{n}: i64"), ", ");
+    let given = values(&|n| format!("v{n}"), ", ");
+    let listed = values(&|n| format!("type(v{n}) in {{i64, str}}"), " && ");
+    for (excluded, at) in [
+        ("type(v0) == i64", 0),
+        ("type(v10) == i64", 10),
+        ("type(v0) == i64 && type(v10) == i64", 10),
+    ] {
+        let checked = module(&format!(
+            "operator p<{public}>(x: i64) -> i64\nimpl const fn p<{given}>(x: i64) -> i64 requires {listed} && !({excluded}) => 1\n"
+        ));
+        let expected = format!("m.hgl:3:{} operator/impl.parameter GEN-6", 17 + 4 * at);
+        assert_eq!(
+            checked.summary(),
+            [expected],
+            "{excluded}: {}",
+            checked.report
+        );
     }
 }
 
