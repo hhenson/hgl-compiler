@@ -9,8 +9,11 @@
 //! so a constant and what it is computed by are one value. GEN-8c also
 //! allows the computation in a struct's generic value argument.
 //!
-//! It follows non-generic functions without `requires` or `expect`,
-//! binding configuration and ordinary arguments before reading the body.
+//! It follows functions without `requires` or `expect`, binding
+//! configuration and ordinary arguments before reading the body. A generic
+//! one is followed where the call says what each generic parameter is,
+//! `count<i64>(3)`, and not where the arguments have to give a type. The
+//! constant that such a call is declared as is still held by its name.
 //! What it does not follow, a loop or a native function among them, is a
 //! constant whose value this compiler does not work out. An `if` whose guard
 //! waits for a generic value parameter is held with both its values
@@ -30,9 +33,10 @@ use crate::body::terms::{
     Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
-use crate::constant_terms::default_of;
+use crate::constant_terms::{Form, default_of, generic_forms};
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
+use crate::substitution::{stored_type_weight, substitute_within};
 use crate::type_facts::symbolic;
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use hgl_source::FileId;
@@ -61,6 +65,8 @@ struct Spent {
     steps: Rc<Cell<usize>>,
     nodes: Rc<Cell<usize>>,
     copied: Rc<Cell<usize>>,
+    /// Whether the type a signature writes is being read ([`Calls::signature`]).
+    signature: Rc<Cell<bool>>,
 }
 
 /// That the operands of a read are being judged ([`or_failed`]).
@@ -89,6 +95,9 @@ pub(super) struct Calls {
     pub(super) checked_owner: Option<OwnerId>,
     /// CTRL-10, EXPR-6: expressions skipped while checking a generic argument.
     skipped: Option<Rc<RefCell<Vec<Location>>>>,
+    /// Whether a call of a generic function is followed: one that an argument
+    /// writes, and none that a module's constant is declared with ([`by_name`]).
+    generic: Cell<bool>,
     spent: Spent,
     /// The defaults being evaluated, so that one that leads back to itself,
     /// which is reported as that (UNIT-8), ends here.
@@ -103,6 +112,26 @@ impl Calls {
         {
             skipped.borrow_mut().push(at.location(file));
         }
+    }
+
+    /// Runs `read`, which reads a type of `nodes` written nodes in the
+    /// signature of a function that is followed. A list's size there may call
+    /// a function, whose own signature is read before the call is counted
+    /// (`invoke`), and may lead back here. So one read inside another is
+    /// counted as a call is, and `None` past the limits.
+    fn signature<R>(&self, nodes: usize, read: impl FnOnce() -> Option<R>) -> Option<R> {
+        let inside = self.spent.signature.replace(true);
+        let outer = self.spent.nodes.get();
+        let counted = if inside {
+            Self::spend(&self.spent.steps, 1, STEPS)
+                .and_then(|()| Self::spend(&self.spent.nodes, nodes.saturating_add(CALL), NODES))
+        } else {
+            Ok(())
+        };
+        let given = counted.ok().and_then(|()| read());
+        self.spent.nodes.set(outer);
+        self.spent.signature.set(inside);
+        given
     }
 
     /// Adds `count` to `used`, or ends the reading past `limit`.
@@ -130,6 +159,36 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
         Calls::spend(&calls.spent.copied, own, COPIED)?;
     }
     Ok(())
+}
+
+/// Runs `read`, which reads the declaration of a module's constant. One that
+/// calls a generic function is held by its name, in a reading that follows
+/// calls too, so that it is the same constant wherever it is read.
+pub(super) fn by_name<R>(scope: &Scope, read: impl FnOnce() -> R) -> R {
+    let Some(calls) = &scope.constants.followed else {
+        return read();
+    };
+    let outer = calls.generic.replace(false);
+    let given = read();
+    calls.generic.set(outer);
+    given
+}
+
+/// `ty` with what `given` gives the generic parameters it names. Where
+/// `scope` follows calls the copies are counted: a function that calls itself
+/// with `tuple<T, T>` doubles the type each time. `None` past the limit.
+pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scope) -> Option<Type> {
+    if given.is_empty() {
+        return Some(ty);
+    }
+    // Most types name no parameter, and are not weighed.
+    let copied = || parts::names_parameter(&ty) || super::type_has_instance_query(&ty);
+    if let Some(calls) = &scope.constants.followed
+        && copied()
+    {
+        Calls::spend(&calls.spent.copied, stored_type_weight(&ty, given), COPIED).ok()?;
+    }
+    Some(substitute_within(&ty, given))
 }
 
 /// The payloads copied with a constant, including the outer value.
@@ -203,6 +262,7 @@ fn compute(
         scope,
         Calls {
             checked_owner: default_owner,
+            generic: Cell::new(true),
             ..Calls::default()
         },
         dictionary,
@@ -232,6 +292,7 @@ pub(crate) fn skipped_in_argument(
     let calls = Calls {
         checked_owner: Some(used.0),
         skipped: Some(skipped.clone()),
+        generic: Cell::new(true),
         ..Calls::default()
     };
     let _ = follow_calls(used, expected, scope, calls, false);
@@ -531,26 +592,24 @@ fn chain_fails(
     scope: &Scope,
     waiting: &mut Vec<ConstantValue>,
 ) -> bool {
-    // Each link, outermost first, with its left and right operands.
-    let mut links = Vec::new();
-    let mut link = at;
-    let mut expected = expected.cloned();
-    let (innermost, hint) = loop {
-        let Ok((left, right, op)) = super::operands(link) else {
-            return false;
-        };
-        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
-        let hints = super::operand_hints(op, expected.as_ref(), left, right, scope);
+    // GEN-5h, NUM-2: each link has the types that constant folding gives it. A
+    // group is followed too: `(a + b) + c` evaluates as `a + b + c` does.
+    let links = super::links(at, expected, scope, |left| {
         let left = left.to(walk::ungrouped(left.body, left.used)).own();
-        links.push((link, op, [left, right], hints));
-        let hint = hints[0].expected();
-        if super::operands(left).is_err() {
-            break (left, hint);
-        }
-        link = left;
-        expected = hint;
+        super::operands(left).is_ok().then_some(left)
+    });
+    let Ok(links) = links else {
+        return false;
     };
-    let constants = following(scope, Calls::default());
+    let Some(first) = links.last() else {
+        return false;
+    };
+    let (innermost, hint) = (first.left, first.hints[0].expected());
+    let calls = Calls {
+        generic: Cell::new(true),
+        ..Calls::default()
+    };
+    let constants = following(scope, calls);
     let calling = Scope {
         constants: &constants,
         ..*scope
@@ -571,8 +630,9 @@ fn chain_fails(
     if known.is_none() && fails_within(innermost, hint.as_ref(), alone, scope, waiting) {
         return true;
     }
-    for (link, op, [left, right], hints) in links.into_iter().rev() {
-        let skip = super::skipping(op).filter(|_| !walk::configured(link.body, link.used));
+    for link in links.into_iter().rev() {
+        let (at, right, hints) = (link.at, link.right, link.hints);
+        let skip = super::skipping(link.operator).filter(|_| !walk::configured(at.body, at.used));
         let guard = match &known {
             Some(Typed {
                 value: ConstantValue::Bool(value),
@@ -588,7 +648,7 @@ fn chain_fails(
         }
         if let Some(read) = known.take() {
             if readable(right) {
-                let Ok(next) = reached(super::joined(link, read, hints, &calling), right, scope)
+                let Ok(next) = reached(super::joined(at, read, hints, &calling), right, scope)
                 else {
                     return true;
                 };
@@ -598,7 +658,7 @@ fn chain_fails(
                 }
             }
             // The reading ends here, once. An instance decides what it came to.
-            judged(left, hints[0].expected().as_ref(), scope, waiting);
+            judged(link.left, hints[0].expected().as_ref(), scope, waiting);
         }
         // An operand that is not known may skip the right one.
         if skip.is_some() && guard.is_none() {
@@ -632,44 +692,76 @@ fn names_a_failure(at: At, scope: &Scope) -> bool {
 
 /// Whether a field that a constructor writes fails. Where it stands `alone`,
 /// one whose type is open in a generic parameter that the constructor leaves
-/// out takes that from what the fields give (GEN-2). Beside another field of
-/// the same parameter an integer literal may be an `f64` (EXPR-5), and the
-/// field has to fail as that too.
+/// out takes that from what the fields give (GEN-2). Each part of a field is
+/// judged as its own type: in `tuple<T, f64>` the first alone is open.
 fn fields_fail(
     written: parts::Constructed<'_>,
     alone: bool,
     scope: &Scope,
     waiting: &mut Vec<ConstantValue>,
 ) -> bool {
+    let mut places = Vec::new();
+    for (field, ty) in written.fields {
+        // One whose type is not known here is not judged.
+        if let Some(ty) = ty {
+            parts::typed_parts(field, ty, scope, &mut places);
+        }
+    }
+    (0..places.len()).any(|index| {
+        let (at, ty) = &places[index];
+        if !parts::names_a_type(ty) {
+            return fails_within(*at, Some(ty), false, scope, waiting);
+        }
+        alone && open_fails(index, &places, scope, waiting)
+    })
+}
+
+/// Whether the one at `index` of `places`, the parts of a constructor's
+/// fields, fails, where its type is open. Beside another place of the same
+/// parameter an integer literal may be an `f64` (EXPR-5), and it has to fail
+/// as that too.
+fn open_fails(
+    index: usize,
+    places: &[(At, Type)],
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
     let float = Type::Scalar(Scalar::F64);
-    // One whose type is not known here is not judged.
-    let (open, known): (Vec<_>, Vec<_>) = (written.fields.into_iter())
-        .filter_map(|(field, ty)| Some((field, ty?)))
-        .partition(|(_, ty)| parts::names_a_type(ty));
-    if (known.iter()).any(|(field, ty)| fails_within(*field, Some(ty), false, scope, waiting)) {
+    let (at, ty) = &places[index];
+    if takes_no_type(*at, scope) {
+        return fails_within(*at, None, true, scope, waiting);
+    }
+    // A choice between two of `tuple<T, f64>` is not taken apart here.
+    if ty.any_part(&|part| *part == float, &|_| false) {
+        return false;
+    }
+    let may_be_float = places.iter().enumerate().any(|(other, (at, given))| {
+        other != index
+            && parts::share_a_type(given, ty)
+            && !computed((at.owner, at.used), None, scope)
+                .is_ok_and(|read| matches!(&read.ty, Some(Type::Scalar(ty)) if *ty != Scalar::F64))
+    });
+    fails_within(*at, None, true, scope, waiting)
+        && (!may_be_float
+            || super::unknown(super::non_null(ty))
+                && fails_within(*at, Some(&float), false, scope, waiting))
+}
+
+/// Whether nothing in the expression `at` takes a type from its place: a read
+/// of a part, a call, and a constructor that writes its generic arguments.
+fn takes_no_type(at: At, scope: &Scope) -> bool {
+    if read_operands(at, scope).is_some() {
         return true;
     }
-    let may_be_float = |index: usize| {
-        open.iter().enumerate().any(|(other, (field, ty))| {
-            other != index
-                // A parent's parameter can be the struct's own.
-                && (written.inherits || parts::share_a_type(ty, &open[index].1))
-                && !computed((field.owner, field.used), None, scope).is_ok_and(
-                    |read| matches!(&read.ty, Some(Type::Scalar(ty)) if *ty != Scalar::F64),
-                )
-        })
+    let Term::Apply {
+        head: Head::Callable(_),
+        inputs,
+    } = at.term()
+    else {
+        return false;
     };
-    alone
-        && open.iter().enumerate().any(|(index, (field, ty))| {
-            // `dict<K, f64>` says what a part of it is, which is not read here.
-            let told = ty.any_part(&|part| *part == float, &|_| false);
-            !told
-                && fails_within(*field, None, true, scope, waiting)
-                && (!may_be_float(index)
-                    // An entry takes the type too, and is not judged.
-                    || parts::entries(field.to(walk::ungrouped(field.body, field.used))).is_none()
-                        && fails_within(*field, Some(&float), true, scope, waiting))
-        })
+    inputs.iter().any(|input| input.role == Role::Generic)
+        || parts::constructed_fields(at, None, scope).is_none()
 }
 
 /// What a read of a part, a slice or a call of core's `len` evaluates before
@@ -782,7 +874,8 @@ fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s
     Some(
         given
             .filter_map(|(parameter, given)| {
-                Some((at.to(given?), function.type_of(parameter.annotation, scope)))
+                let ty = function.type_of(parameter.annotation, scope);
+                Some((at.to(given?), ty.filter(|ty| !parts::names_parameter(ty))))
             })
             .collect(),
     )
@@ -1049,8 +1142,59 @@ fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
     })
 }
 
+/// What a call gives one generic parameter of its function (GEN-8).
+struct Generic {
+    /// Where the parameter is declared.
+    at: Location,
+    given: Argument,
+    /// The type of a generic value parameter.
+    ty: Option<Type>,
+}
+
+/// GEN-8c: the generic value parameter of `body`, by its position, that an
+/// input of the role `role` gives by name, among the arguments or in braces.
+/// It comes before an ordinary parameter of that name. EXPR-10: a name in
+/// braces is a configuration parameter's first.
+fn named_generic(body: &OwnerBody, role: &Role) -> Option<usize> {
+    let declaration = &body.declaration;
+    let label = match role {
+        Role::Labelled(label) => label,
+        Role::Configuration(label) if named(&declaration.configuration, &label.text).is_none() => {
+            label
+        }
+        _ => return None,
+    };
+    named(&declaration.generics, &label.text)
+        .filter(|(_, generic)| generic.policy == Policy::GenericValue)
+        .map(|(index, _)| index)
+}
+
+/// What a call writes for each generic parameter of `body`, in their order:
+/// after the function's name, or by name ([`named_generic`]). `None` where it
+/// leaves one out, gives one twice or writes one too many.
+fn generic_inputs(inputs: &[Input], body: &OwnerBody) -> Option<Vec<Use>> {
+    let mut given = vec![None; body.declaration.generics.len()];
+    let mut next = 0..given.len();
+    for input in inputs {
+        let slot = match &input.role {
+            Role::Generic => next.next()?,
+            role => match named_generic(body, role) {
+                Some(slot) => slot,
+                None => continue,
+            },
+        };
+        if given[slot].replace(input.value).is_some() {
+            return None;
+        }
+    }
+    given.into_iter().collect()
+}
+
 /// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
+    /// What the call gives the generic parameters: the types as soon as it is
+    /// bound, and the values once they are read ([`Function::bind_values`]).
+    generics: Vec<Generic>,
     interface: (OwnerId, &'b OwnerBody),
     owner: OwnerId,
     body: &'b OwnerBody,
@@ -1066,6 +1210,7 @@ impl<'b> Function<'b> {
         let body = body_of(scope.program, owner)?;
         Some(Self {
             owner,
+            generics: Vec::new(),
             interface: (owner, body),
             body,
             file: unit.files[declared.file].file,
@@ -1113,20 +1258,131 @@ impl<'b> Function<'b> {
         let body = function.body;
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
-        let followed = body.declaration.generics.is_empty()
-            && body.declaration.recovered_configuration.is_empty()
+        let followed = body.declaration.recovered_configuration.is_empty()
             && !body.roots.iter().any(conditional);
-        followed.then_some((function, call.inputs))
+        if !followed {
+            return None;
+        }
+        if !body.declaration.generics.is_empty() {
+            let calls = scope.constants.followed.as_ref()?;
+            if target != call.id || !calls.generic.get() {
+                return None;
+            }
+            function.bind_types(at, call.inputs, scope)?;
+        }
+        Some((function, call.inputs))
     }
 
-    /// The type written at `written` of the declaration.
+    /// GEN-8: binds each generic type parameter to the type the call `at`
+    /// writes for it. `None` where one is left out, or is a parameter of a
+    /// function around the call, which only an instance gives a type.
+    fn bind_types(&mut self, at: At, inputs: &[Input], scope: &Scope) -> Option<()> {
+        let body = self.body;
+        let forms = generic_forms(body);
+        if forms.len() != body.declaration.generics.len() {
+            return None;
+        }
+        let given = generic_inputs(inputs, body)?;
+        for ((_, name, form), used) in forms.into_iter().zip(given) {
+            match form {
+                Form::Value => {}
+                Form::Pack(..) => return None,
+                Form::Plain => {
+                    let written = (at.owner, at.body, used);
+                    let ty = written_type(written, scope.program, scope.file, scope.constants)?;
+                    let ty = with_given(ty, scope.arguments, scope)?;
+                    if parts::names_parameter(&ty) {
+                        return None;
+                    }
+                    self.generics.push(Generic {
+                        at: Location::new(self.file, name.span),
+                        given: Argument::Type(ty),
+                        ty: None,
+                    });
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// GEN-8, GEN-13: binds each generic value parameter to what the call `at`
+    /// gives it, read as a value of the parameter's type. That may name a
+    /// parameter declared after it, `<const xs: list<i64, N>, const N: i64>`,
+    /// so each waits until its type is known. Gives the reading that ends the
+    /// call, where one fails or needs a zone's offset.
+    fn bind_values(
+        &mut self,
+        at: At,
+        inputs: &[Input],
+        scope: &Scope,
+    ) -> Result<Option<Typed>, Fault> {
+        let body = self.body;
+        if body.declaration.generics.is_empty() {
+            return Ok(None);
+        }
+        let given = generic_inputs(inputs, body).ok_or(Fault::NotConstant)?;
+        let mut waiting: Vec<_> = (generic_forms(body).into_iter().zip(given))
+            .filter(|((_, _, form), _)| matches!(form, Form::Value))
+            .collect();
+        while !waiting.is_empty() {
+            let mut left = Vec::new();
+            let before = waiting.len();
+            for ((binder, name, form), used) in waiting {
+                let written = crate::constant_terms::written_type(body, binder.annotation);
+                let ty = self.type_of(written, scope).ok_or(Fault::NotConstant)?;
+                if parts::names_parameter(&ty) {
+                    left.push(((binder, name, form), used));
+                    continue;
+                }
+                let read = held(at.to(used), Some(&ty), scope)?;
+                if read.failed || read.needs_offset {
+                    return Ok(Some(read));
+                }
+                if !worked_out(&read.value) {
+                    return Err(Fault::NotConstant);
+                }
+                self.generics.push(Generic {
+                    at: Location::new(self.file, name.span),
+                    given: constant(read.value),
+                    ty: Some(ty),
+                });
+            }
+            // Those left name one another, or what only an instance gives.
+            if left.len() == before {
+                return Err(Fault::NotConstant);
+            }
+            waiting = left;
+        }
+        Ok(None)
+    }
+
+    /// What the call gives the generic parameters, by where each is declared.
+    fn generic_arguments(&self) -> Vec<(Location, &Argument)> {
+        (self.generics.iter())
+            .map(|generic| (generic.at, &generic.given))
+            .collect()
+    }
+
+    /// The type written at `written` of the declaration, with what the call
+    /// gives the generic parameters in it.
     fn type_of(&self, written: Option<Use>, scope: &Scope) -> Option<Type> {
-        written_type(
-            (self.owner, self.body, written?),
-            scope.program,
-            self.file,
-            scope.constants,
-        )
+        let written = written?;
+        let read = || {
+            let ty = written_type(
+                (self.owner, self.body, written),
+                scope.program,
+                self.file,
+                scope.constants,
+            )?;
+            with_given(ty, &self.generic_arguments(), scope)
+        };
+        match &scope.constants.followed {
+            Some(calls) => {
+                let nodes = self.body.origin(written.at).written_node_count as usize;
+                calls.signature(nodes, read)
+            }
+            None => read(),
+        }
     }
 
     /// GEN-6g: prefer the candidate's default, retaining the owner of
@@ -1172,6 +1428,14 @@ impl<'b> Function<'b> {
         let mut given = vec![None; configuration.len() + parameters.len()];
         let mut positional = configuration.len()..given.len();
         for input in inputs {
+            // GEN-8: these are bound apart from the ordinary arguments.
+            let generic = match &input.role {
+                Role::Generic => !self.body.declaration.generics.is_empty(),
+                role => named_generic(self.body, role).is_some(),
+            };
+            if generic {
+                continue;
+            }
             let slot = match &input.role {
                 Role::Configuration(label) => {
                     named(configuration, &label.text).map(|(index, _)| index)
@@ -1325,7 +1589,8 @@ pub(super) fn arm_type(at: At, scope: &Scope) -> super::OperandType {
                 scope.program,
                 scope.file,
                 scope.constants,
-            ),
+            )
+            .and_then(|ty| with_given(ty, scope.arguments, scope)),
             None => default_of(at.body, binder).and_then(|initial| {
                 let inner = Scope {
                     parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
@@ -1360,7 +1625,9 @@ pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
         );
     }
     let (function, _) = Function::called(at, scope)?;
-    function.type_of(function.body.root(Slot::Result), scope)
+    function
+        .type_of(function.body.root(Slot::Result), scope)
+        .filter(|ty| !parts::names_parameter(ty))
 }
 
 /// A parameter's value, by where it is declared.
@@ -1372,10 +1639,19 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    // The signature is not read for a call that is not followed: a size in it
+    // may call the function again, with nothing to count that.
+    if scope.constants.followed.is_none() {
+        return Err(Fault::NotConstant);
+    }
+    let (mut function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    let ended = function.bind_values(at, inputs, scope)?;
     let result = function
         .type_of(function.body.root(Slot::Result), scope)
         .ok_or(Fault::NotConstant)?;
+    if let Some(read) = ended {
+        return Ok(passed_on(&read, &result));
+    }
     let mut given = function.given(inputs)?;
     invoke(&function, &result, scope, |_, parameter| {
         let ty = function
@@ -1459,7 +1735,7 @@ fn invoke(
         + CALL;
     let outer = calls.spent.nodes.get();
     Calls::spend(&calls.spent.nodes, nodes, NODES)?;
-    let read = evaluated(root, function.file, (locals, left_out), result, scope);
+    let read = evaluated(root, function, (locals, left_out), result, scope);
     calls.spent.nodes.set(outer);
     read
 }
@@ -1537,19 +1813,24 @@ fn passed_on(read: &Typed, result: &Type) -> Typed {
     }
 }
 
-/// Evaluates the body at `root` of a function that gives `result`, with the
+/// Evaluates the body at `root` of `function`, which gives `result`, with the
 /// parameters the call gives and the defaults of those it leaves out.
 fn evaluated(
     root: At,
-    file: FileId,
+    function: &Function<'_>,
     (mut locals, left_out): (Vec<Local>, Vec<Omitted<'_>>),
     result: &Type,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
+    let generics = function.generic_arguments();
+    let generic_type = |at: Location| {
+        let generic = function.generics.iter().find(|generic| generic.at == at)?;
+        generic.ty.clone()
+    };
     let inside = Scope {
-        file,
-        parameter: &|_| None,
-        arguments: &[],
+        file: function.file,
+        parameter: &generic_type,
+        arguments: &generics,
         type_packs: &[],
         ..*scope
     };
@@ -1577,13 +1858,14 @@ fn evaluated(
     let given: Vec<(Location, Argument)> = (locals.iter())
         .map(|(at, read)| (*at, constant(read.value.clone())))
         .collect();
-    let arguments: Vec<(Location, &Argument)> =
-        given.iter().map(|(at, value)| (*at, value)).collect();
+    let arguments: Vec<(Location, &Argument)> = (generics.iter().copied())
+        .chain(given.iter().map(|(at, value)| (*at, value)))
+        .collect();
     let parameter = |at: Location| {
         locals
             .iter()
             .find(|(declared, _)| *declared == at)
-            .and_then(|(_, read)| read.ty.clone())
+            .map_or_else(|| generic_type(at), |(_, read)| read.ty.clone())
     };
     let scope = Scope {
         parameter: &parameter,
@@ -1813,6 +2095,7 @@ fn statements(
                             scope.file,
                             scope.constants,
                         )
+                        .and_then(|ty| with_given(ty, scope.arguments, scope))
                         .ok_or(Fault::NotConstant)?,
                     ),
                     None => None,
@@ -1889,7 +2172,8 @@ fn last(
     result: Option<&Type>,
     scope: &Scope,
 ) -> Result<End, Fault> {
-    match at.own().term() {
+    // GEN-14: `count<T>(n)` is written as two comparisons are.
+    match parts::constructor(at.own()).own().term() {
         Term::Leave {
             target: ReturnScope::Owner,
             value: Some(given),

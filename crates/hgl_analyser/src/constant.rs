@@ -1504,6 +1504,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if let Some(read) = parts::inline_struct(parts::constructor(at), expected, scope) {
         return read;
     }
+    // GEN-14: `count<K>(3)` is written as two comparisons are. Resolution has
+    // left one of the readings.
+    let at = parts::constructor(at).own();
     if let Term::Select {
         subject: None,
         arms,
@@ -1616,10 +1619,14 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => match at.term() {
-            // ERR-9: a slice, and a call that writes its generic arguments
-            // (GEN-8), are not worked out here, and what they read can fail.
+            // GEN-8: `count<i64>(3)`, a call with written generic arguments.
             Term::Apply {
-                head: Head::Callable(_) | Head::Identity(CoreName::Slice),
+                head: Head::Callable(_),
+                ..
+            } => computed::or_failed(at, scope, computed::call(at, scope)),
+            // ERR-9: a slice is not worked out here, and what it reads can fail.
+            Term::Apply {
+                head: Head::Identity(CoreName::Slice),
                 ..
             } => computed::or_failed(at, scope, Err(Fault::NotConstant)),
             _ => Err(Fault::NotConstant),
@@ -1986,15 +1993,21 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 if parameter == at
                     && let Argument::Constant(given) = argument
                 {
-                    Some(given.value.clone())
+                    Some(&given.value)
                 } else {
                     None
                 }
             });
-            let value = given.unwrap_or_else(|| ConstantValue::Parameter {
-                name: name.text.to_string(),
-                at: *at,
-            });
+            let value = match given {
+                Some(given) => {
+                    computed::copies(given, scope)?;
+                    given.clone()
+                }
+                None => ConstantValue::Parameter {
+                    name: name.text.to_string(),
+                    at: *at,
+                },
+            };
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
         // CTRL-16: the scope supplies a concrete field name or a range's
@@ -2125,7 +2138,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
             continue;
         }
         // What it names is known, or is in a cycle with it.
-        let read = constant_expression(scope, top);
+        let read = computed::by_name(scope, || constant_expression(scope, top));
         constants.known.borrow_mut().insert(top, read);
         constants
             .following
@@ -3522,36 +3535,59 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
     expected.filter(|expected| is_float(expected))
 }
 
-/// `left op right`, and a chain of them, `a + b + c`, which is
-/// `(a + b) + c`.
-///
-/// A chain is read in a loop, from its innermost left operand out, and
-/// not by reading calls nested as deep as it is long: the parser nests
-/// a chain's links in the tree, though not in the source, and a chain
-/// may be as long as the tree is deep (`hgl_parser::Limits`). An
-/// operand that is itself nested, `(a + b)`, is read by a call, as deep
-/// as the source nests.
-fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    // Each link, outermost first, with the hints for its operands.
-    let mut links = Vec::new();
-    let mut link = at;
-    let mut expected = expected.cloned();
-    let innermost = loop {
-        let (left, right, operator) = operands(link)?;
-        let hints = operand_hints(operator, expected.as_ref(), left, right, scope);
-        links.push((link, hints));
-        let hint = hints[0].expected();
-        if left.form() != WrittenForm::Binary {
-            break value(left, hint.as_ref(), scope)?;
-        }
-        link = left.own();
-        expected = hint;
-    };
-    let mut read = innermost;
-    for (link, hints) in links.into_iter().rev() {
-        read = joined(link, read, hints, scope)?;
+/// One operation of a chain, `a + b + c`, with the hints for its operands.
+struct Link<'b> {
+    at: At<'b>,
+    left: At<'b>,
+    right: At<'b>,
+    operator: BinaryOperator,
+    hints: [NumericHint; 2],
+}
+
+/// The links of the chain `at`, a value of `expected`, outermost first. The
+/// left operand of the last is the innermost. `next` gives the link that a
+/// left operand is, if any. It is a loop, and not calls nested as deep as the
+/// tree, which a chain may fill (`hgl_parser::Limits`).
+fn links<'b>(
+    at: At<'b>,
+    expected: Option<&Type>,
+    scope: &Scope,
+    next: impl Fn(At<'b>) -> Option<At<'b>>,
+) -> Result<Vec<Link<'b>>, Fault> {
+    let mut links: Vec<Link> = Vec::new();
+    let mut following = Some(at);
+    while let Some(at) = following {
+        let (left, right, operator) = operands(at)?;
+        let outer = links.last().map(|link| link.hints[0].expected());
+        let expected = outer.as_ref().map_or(expected, Option::as_ref);
+        links.push(Link {
+            hints: operand_hints(operator, expected, left, right, scope),
+            at,
+            left,
+            right,
+            operator,
+        });
+        following = next(left);
     }
-    Ok(read)
+    Ok(links)
+}
+
+/// `left op right`, and a chain of them, which is `(a + b) + c`, read from its
+/// innermost left operand out. An operand that is itself nested, `(a + b)`, is
+/// read by a call, as deep as the source nests.
+fn binary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let links = links(at, expected, scope, |left| {
+        (left.form() == WrittenForm::Binary).then(|| left.own())
+    })?;
+    let mut read = None;
+    for link in links.into_iter().rev() {
+        let left = match read {
+            Some(left) => left,
+            None => value(link.left, link.hints[0].expected().as_ref(), scope)?,
+        };
+        read = Some(joined(link.at, left, link.hints, scope)?);
+    }
+    read.ok_or(Fault::Reported)
 }
 
 /// The left and the right operand of the binary operation `at`, and

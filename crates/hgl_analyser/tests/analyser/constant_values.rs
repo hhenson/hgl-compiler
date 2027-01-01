@@ -4438,6 +4438,45 @@ fn a_field_fails_as_the_type_its_own_parameter_takes() {
         &format!("{shared}const X: f64 = Sized(v: [1.0, 1 // 0]).v[0]\n"),
         &[],
     );
+    // TYPE-4: a parent's parameter is what the struct below gives it.
+    let shared = concat!(
+        "abstract struct Parent { id: i64 }\n",
+        "struct Child<T, U>: Parent {\n    a: T\n    b: U\n}\n",
+        "abstract struct Base<V> { a: list<V> }\n",
+        "struct Kid<T, U>: Base<T> { b: U }\n",
+    );
+    for failing in [
+        "Child(id: 0, a: 1 // 0, b: 1.0).b",
+        "Kid(a: [1 // 0], b: 1.0).b",
+    ] {
+        expect(
+            &format!("{shared}const X: f64 = {failing}\n"),
+            &["9 constant.failure"],
+        );
+    }
+    // Each part of a type that is open in part is judged as its own type.
+    let shared = "struct Hold<T> {\n    v: tuple<T, f64>\n    keep: i64\n}\n";
+    for (given, findings) in [
+        ("(7, (1 // 0) * 0.5)", &["6 constant.failure"][..]),
+        ("(1 // 0, 0.5)", &["6 constant.failure"][..]),
+        ("(7, 1 // 0)", &[][..]),
+    ] {
+        expect(
+            &format!("{shared}const X: i64 = Hold(v: {given}, keep: 1).keep\n"),
+            findings,
+        );
+    }
+}
+
+/// GEN-8, ERR-9: a call that writes its generic arguments is followed, and
+/// what its body reads is judged as in any other.
+#[test]
+fn an_unread_part_in_a_generic_function_is_a_constant_failure() {
+    expect_of_lengths(
+        "const fn pick<T>(x: T) -> i64 => [1 // 0, 7][1]\n\
+         const X: i64 = len([pick<i64>(3)])\n",
+        &["3 constant.failure"],
+    );
 }
 
 /// UNIT-13: retaining the shared name keeps the constant graph linear.
