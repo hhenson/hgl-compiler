@@ -99,21 +99,3 @@ test full_comparisons {
     assert flag<(M1 < M3)>()
     assert !flag<(M1 == M3)>()
 }
-
-# UNIT-8, GEN-3: the option that `==` leaves out has its default, and a
-# `requires` compares by the same candidate (#5750).
-struct Graded {
-    grade: i64
-    note: str
-}
-impl const fn compare_(lhs: Graded, rhs: Graded, bias: i64? = 1) -> CmpResult =>
-    if bias == null { .less } else { lhs.grade <=> rhs.grade }
-const G1: Graded = Graded(grade: 1, note: "a")
-const G2: Graded = Graded(grade: 1, note: "b")
-const fn alike<const a: Graded, const b: Graded>() -> bool requires a == b => true
-
-test omitted_options_and_requirements {
-    assert G1 == G2
-    assert flag<(G1 == G2)>()
-    assert alike<G1, G2>()
-}

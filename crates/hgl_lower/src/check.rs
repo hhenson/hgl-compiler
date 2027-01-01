@@ -49,7 +49,7 @@
 //! broken rule; `cargo test --workspace` runs the check over every
 //! fixture and golden. A release build checks nothing.
 
-use hgl_analyser::EndpointShapes;
+use hgl_analyser::{EndpointShapes, Program, Type};
 use std::fmt;
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};
@@ -345,6 +345,35 @@ pub(crate) fn debug_graph(value: &Graph, site: &Site) {
                 .graph(value)
         });
     }
+}
+
+/// TYPE-3: whether a struct `of` may stand where a `wanted` is expected: it is
+/// one, or inherits from it. Any other pair of types is for the checker of the
+/// converted value, which has no program to ask for the parents.
+pub(crate) fn widens(program: &Program, of: &Type, wanted: &Type) -> bool {
+    use hgl_analyser::NamedKind;
+    let is_struct = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    };
+    !is_struct(of)
+        || !is_struct(wanted)
+        || of == wanted
+        || crate::types::inherits(program, of, wanted)
+}
+
+/// In a debug build, panics where a struct is converted to one that is not its
+/// parent.
+pub(crate) fn debug_widening(program: &Program, of: &Type, wanted: &Type) {
+    debug_assert!(
+        widens(program, of, wanted),
+        "{of:?} does not inherit from {wanted:?}"
+    );
 }
 
 fn fail(checked: Result<(), Vec<Violation>>, printed: impl FnOnce() -> String) {
@@ -1543,7 +1572,8 @@ fn expression(
                 Type::Result { value, error } => **error == Type::Error && **value == of.ty,
                 _ => false,
             };
-            // TYPE-3: a struct given where its parent is expected.
+            // TYPE-3: a struct given where its parent is expected. Whether it
+            // is its parent is asked as it is lowered ([`debug_widening`]).
             let inherited = of.ty != value.ty
                 && [&of.ty, &value.ty].into_iter().all(|ty| {
                     matches!(

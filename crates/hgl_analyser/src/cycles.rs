@@ -691,8 +691,9 @@ impl AnswerReads<'_> {
                 reads.push(Part::Default(called, position));
             } else if let Some((_, Some(owner))) = declaration.kind.candidate() {
                 let operator = (owner.module, owner.declaration);
-                if let Some((slot, initializer)) =
-                    program.operator_parameter_default(operator, called, position, false)
+                if let Some((slot, initializer)) = program
+                    .operator_parameter_default(operator, called, position, false)
+                    .given()
                 {
                     reads.push(Part::Default(operator, slot));
                     if let Some(arguments) = public {

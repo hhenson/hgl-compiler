@@ -405,6 +405,27 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
     });
 }
 
+/// GEN-4c, GEN-6g: what a candidate's parameter inherits from its operator
+/// where a call leaves it out.
+pub(crate) enum InheritedDefault<'a> {
+    /// The operator writes none, or the parameter takes none of it.
+    Absent,
+    /// The operator writes one, and its expression is not read yet (UNIT-8).
+    Pending,
+    /// The operator's parameter that declares it, and the expression.
+    Given(usize, &'a DefaultExpr),
+}
+
+impl<'a> InheritedDefault<'a> {
+    /// The declaring parameter and the expression, once it is read.
+    pub(crate) fn given(self) -> Option<(usize, &'a DefaultExpr)> {
+        match self {
+            Self::Given(index, default) => Some((index, default)),
+            Self::Absent | Self::Pending => None,
+        }
+    }
+}
+
 /// A configuration default an implementation inherits.
 #[ext(ConfigurationDefaults)]
 impl Program {
@@ -416,17 +437,7 @@ impl Program {
         callee: &Callee,
         slot: usize,
     ) -> Option<&DefaultExpr> {
-        let Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            ..
-        } = callee
-        else {
-            return None;
-        };
-        let (_, default) =
-            self.operator_parameter_default(*operator, (*module, *declaration), slot, true)?;
+        let (_, default) = self.callee_default(callee, slot, true).given()?;
         Some(default)
     }
 }
@@ -442,46 +453,32 @@ impl Program {
     /// (TYPE-12) or one written `T?`, which has that of itself (UNIT-8).
     /// [`Program::inherited_default`] holds it to the type the call gives.
     pub(crate) fn operators_default(&self, callee: &Callee, slot: usize) -> Option<&DefaultExpr> {
-        let Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            ..
-        } = callee
-        else {
-            return None;
-        };
-        let (_, default) =
-            self.operator_parameter_default(*operator, (*module, *declaration), slot, false)?;
+        let (_, default) = self.callee_default(callee, slot, false).given()?;
         Some(default)
     }
 
-    /// GEN-6g, UNIT-8: whether the operator of `callee` writes a default for
-    /// the option at `slot` and its module's defaults are not read yet.
-    pub(crate) fn awaits_operators_default(&self, callee: &Callee, slot: usize) -> bool {
-        let Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            ..
-        } = callee
-        else {
-            return false;
-        };
-        let owner = &self.modules[operator.0];
-        let (Some(Detail::Callable(public)), Some(Detail::Callable(candidate))) = (
-            owner.details.get(operator.1),
-            self.modules[*module].details.get(*declaration),
-        ) else {
-            return false;
-        };
-        owner.defaults.is_empty()
-            && (candidate.parameters.get(slot)).is_some_and(|taken| taken.configuration)
-            && public
-                .candidate_parameters(candidate)
-                .position(|index| index == Some(slot))
-                .and_then(|index| public.parameters.get(index))
-                .is_some_and(|parameter| parameter.has_default)
+    /// [`Program::operator_parameter_default`] of the candidate that `callee`
+    /// names. Any other callee inherits none.
+    pub(crate) fn callee_default(
+        &self,
+        callee: &Callee,
+        slot: usize,
+        configuration_only: bool,
+    ) -> InheritedDefault<'_> {
+        match callee {
+            Callee::Candidate {
+                operator,
+                module,
+                declaration,
+                ..
+            } => self.operator_parameter_default(
+                *operator,
+                (*module, *declaration),
+                slot,
+                configuration_only,
+            ),
+            _ => InheritedDefault::Absent,
+        }
     }
 
     /// GEN-6g, UNIT-8: the public slot and initializer actually inherited
@@ -493,24 +490,45 @@ impl Program {
         called: (usize, usize),
         slot: usize,
         configuration_only: bool,
-    ) -> Option<(usize, &DefaultExpr)> {
-        let owner = self.modules.get(operator.0)?;
-        let Detail::Callable(public) = owner.details.get(operator.1)? else {
-            return None;
+    ) -> InheritedDefault<'_> {
+        use InheritedDefault::{Absent, Given, Pending};
+        let signature = |(module, declaration): (usize, usize)| match self
+            .modules
+            .get(module)?
+            .details
+            .get(declaration)?
+        {
+            Detail::Callable(signature) => Some(signature),
+            _ => None,
         };
-        let Detail::Callable(candidate) = self.modules.get(called.0)?.details.get(called.1)? else {
-            return None;
+        let (Some(public), Some(candidate)) = (signature(operator), signature(called)) else {
+            return Absent;
         };
-        let taken = candidate.parameters.get(slot)?;
+        let Some(taken) = candidate.parameters.get(slot) else {
+            return Absent;
+        };
         if taken.has_default || !taken.configuration && (configuration_only || taken.var) {
-            return None;
+            return Absent;
         }
-        let index = public
+        let Some(index) = public
             .candidate_parameters(candidate)
-            .position(|index| index == Some(slot))?;
-        let default = owner.defaults.get(operator.1)?.get(index)?.as_ref()?;
+            .position(|index| index == Some(slot))
+        else {
+            return Absent;
+        };
+        let read = (self.modules[operator.0].defaults.get(operator.1))
+            .and_then(|defaults| defaults.get(index)?.as_ref());
+        let Some(default) = read else {
+            return match public.parameters[index].has_default {
+                true => Pending,
+                false => Absent,
+            };
+        };
         let null = matches!(default.value.kind, ExprKind::Literal(Value::Null));
-        (taken.configuration || !null || taken.ty == Type::Signal).then_some((index, default))
+        match taken.configuration || !null || taken.ty == Type::Signal {
+            true => Given(index, default),
+            false => Absent,
+        }
     }
 
     /// GEN-6/10/17: inherited defaults use the public operator's packs,

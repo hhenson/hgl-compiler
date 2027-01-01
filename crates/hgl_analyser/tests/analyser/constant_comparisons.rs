@@ -985,6 +985,30 @@ const ONE: Ranked = Ranked(rank: 1)
     assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
 }
 
+/// GEN-4c, GEN-6g, UNIT-8: a parameter in the parentheses inherits its
+/// operator's default as an option does. While that is not read, a comparison
+/// whose body leaves it out has no value, and not the one that null gives.
+#[test]
+fn a_comparison_waits_for_a_default_that_its_operator_gives() {
+    for (operator, candidate) in [
+        ("(rank: i64, bias: i64? = 1)", "(rank: i64, bias: i64?)"),
+        ("{bias: i64? = 1}(rank: i64)", "{bias: i64?}(rank: i64)"),
+    ] {
+        let text = format!(
+            r#"{SHARED}
+struct Ranked {{ rank: i64 }}
+operator biased{operator} -> bool
+impl const fn biased{candidate} -> bool => bias != null
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult =>
+    if biased(lhs.rank) {{ .equivalent }} else {{ .less }}
+const ONE: Ranked = Ranked(rank: 1)
+const fn bad() -> i64 => flag<(ONE == ONE)>().value
+"#
+        );
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
 /// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
 /// list, a tuple or another struct, by the candidate that `==` selects, and by
 /// their fields where the program declares none (#5750).
@@ -1030,6 +1054,40 @@ const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
                 true => &NONE[..],
                 false => &["constraint/requires.unmet"][..],
             };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, OPS-12: a collection held by its name, and one that is a field of a
+/// constant, is compared by the candidate for its parts, and is not equal to
+/// itself where that says so (#5750).
+#[test]
+fn a_requirement_compares_a_named_collection_by_its_parts() {
+    let declarations = r#"
+struct Item { n: i64 }
+struct Book { items: list<Item> }
+const ITEMS: list<Item> = [Item(n: 1)]
+const PAIR: tuple<Item, i64> = (Item(n: 1), 2)
+const BOOK: Book = Book(items: [Item(n: 1)])
+const fn lists<const a: list<Item>, const b: list<Item>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Item, i64>, const b: tuple<Item, i64>>() -> bool requires a == b => true
+"#;
+    let never = "impl const fn compare_(lhs: Item, rhs: Item) -> CmpResult => .less\n";
+    let by_number =
+        "impl const fn compare_(lhs: Item, rhs: Item) -> CmpResult => lhs.n <=> rhs.n\n";
+    for call in [
+        "lists<ITEMS, ITEMS>()",
+        "lists<BOOK.items, BOOK.items>()",
+        "lists<ITEMS, BOOK.items>()",
+        "pairs<PAIR, PAIR>()",
+    ] {
+        for (declared, expected) in [
+            (never, &["constraint/requires.unmet"][..]),
+            (by_number, &NONE[..]),
+            ("", &NONE[..]),
+        ] {
+            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
             assert_eq!(codes(&text), expected, "{text}");
         }
     }

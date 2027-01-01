@@ -101,6 +101,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
   with `requires eq_(U, U) -> bool`: tagged lots are compared without their
   tags ([GEN-10][generics], [GEN-16][generics]).
+- An operator, `from_prices`, that takes a calculation and its prices by name,
+  in any order ([FN-8][functions], [FN-17][functions]).
 - A graph over a live `Offer`, an abstract struct with a nullable struct
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
@@ -920,6 +922,32 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert no_quote() == null
     assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
+}
+```
+
+`from_prices` gives each named price to the input of the calculation with
+that name ([FN-8][functions]). The gap between bid and ask keeps its sign
+when the call writes the ask first.
+
+```hgl
+/** Apply a calculation to prices given by the names of its inputs. */
+operator from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64
+
+impl const fn from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64 => calculate(...prices)
+
+const fn price_gap(bid: Money, ask: Money) -> i64 => ask.minor - bid.minor
+
+test the_gap_keeps_its_sign_in_either_order {
+    let bid = Money(currency: "GBP", minor: 150)
+    let ask = Money(currency: "GBP", minor: 175)
+    assert from_prices(price_gap, bid: bid, ask: ask) == 25
+    assert from_prices(price_gap, ask: ask, bid: bid) == 25
 }
 ```
 

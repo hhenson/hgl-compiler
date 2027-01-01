@@ -10,8 +10,8 @@
 
 use super::{
     CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
-    fails_when_given, given_type, has_deferred_type_query, needs_evaluation, operator_calls,
-    ordinary_type, parts, typed_operand,
+    fails_when_given, given_type, has_deferred_type_query, needs_evaluation, non_null,
+    operator_calls, ordinary_type, parts, typed_operand,
 };
 use crate::hir::BinaryOperator;
 use crate::program::Program;
@@ -42,9 +42,22 @@ pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
 /// answer ([`equal`](super::equal)): the program declares a candidate that may take
 /// the type of a scalar or an enum member, or any at all for a struct, a list, a
 /// tuple or a dictionary, whose parts it may take. A set finds its members by key
-/// (COLL-11).
+/// (COLL-11). One held by its name, and a part of one, is of its declared type.
 pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Named { .. } | ConstantValue::Field(..) | ConstantValue::Entry(..) => {
+            let ty = parts::type_from_its_name(value, program, &Constants::unscoped());
+            ty.is_some_and(|ty| match non_null(&ty) {
+                Type::List { .. }
+                | Type::Tuple(_)
+                | Type::Dict { .. }
+                | Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                } => operator_calls::declares_equality(program),
+                ty => operator_calls::may_select(program, true, Some(ty)),
+            })
+        }
         ConstantValue::Struct(..)
         | ConstantValue::List(_)
         | ConstantValue::Tuple(_)
