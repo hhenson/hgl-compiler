@@ -22,7 +22,7 @@ impl Emitter<'_> {
         // FN-14, FN-16, TIME-10: a captured connection that reaches a
         // reference input is captured as `REF<S>`, with a value port beside
         // it where the callback also projects it.
-        let routes = hgl_lower::references::reduction_references(
+        let routes = hgl_hgraph_plan::references::reduction_references(
             self.program,
             self.instances,
             scope.body,
