@@ -8,8 +8,8 @@
 //! left out, and [`Discovery::check_cases`] checks each owner put back.
 //!
 //! TST-13 checks an owner "alongside the surviving module". Each case is
-//! checked beside the whole surviving source, every module, test and
-//! documentation example of it: what a case meets is the program's to
+//! checked beside the whole surviving source, every module (TST-23), test
+//! and documentation example of it (TST-24): what a case meets is the program's to
 //! say (imports, candidates, store keys and the tests that use them,
 //! UNIT-2, GEN-4b, GEN-6, TIME-12), and the whole of it is analysed once
 //! and shared. The cases are checked on several threads.

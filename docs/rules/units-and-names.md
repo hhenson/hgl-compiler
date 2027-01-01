@@ -229,8 +229,9 @@ parser: partial
 - `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps generic calls, assignments, `let` and `if` in an application for the analyser to reject, including after a malformed item.
 - Left to handle with `application.statement` are expressions such as `1 + 2` and `put(store, "a", 1) + 2`. They still report `syntax.expected_token`.
 
-analyser: done
+analyser: partial
 
+- Left: an application's file may declare no candidate. The compiler still accepts one and reads the modules with it, as the entries below say (#5575).
 - An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
@@ -259,3 +260,23 @@ analyser: partial
 
 - An import alias named `scheduled` reports `name.duplicate`.
 - Left: the proposed reservation on other declaration kinds.
+
+## UNIT-16
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.implementation`
+
+analyser: planned
+
+- Report it at the name of a candidate in an application's file, before every other fault of the candidate (#5575)
+
+## UNIT-17
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.operator`
+
+analyser: planned
+
+- Report it at the name of an operator, a dispatch or a mesh that an application's file declares (#5575)

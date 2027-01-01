@@ -301,7 +301,7 @@ parser: done
 
 runner: done
 
-- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (#1940, hgl_spec#504); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (TST-14, #1940); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
 - A case leaves unread the surviving bodies that its item neither reaches nor changes; its errors are those of the whole check (#5260)
 
 ## TST-14
@@ -444,3 +444,28 @@ runner: done
 analyser: done
 
 - Proposed: an `assert` in a block outside a test's own statements has the code `assert.position`, at the word
+
+## TST-23
+
+runner: done
+
+- Proposed: each case is checked beside every module and application of the surviving source, whether or not a `use` connects it to the owner's. Tests: `rejection_owners`.
+
+## TST-24
+
+runner: partial
+
+- Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An example's own error rejects neither `build` nor `emit`. Tests: `rejection_owners`.
+- Left: an error that an owner causes in an example still fails its case for `build` and `emit` (#5660)
+
+## TST-25
+
+driver: done
+
+- Proposed: a file that fails rejects `run` of an application whose program does not have that file, and `check` and `build` of everything beside it. Tests: `rejection_owners`.
+
+## TST-26
+
+analyser: planned
+
+- Proposed: a module's defaults and its constant arguments have the values they have without the candidates of tests, also where a test's call leaves the argument out (#5575)
