@@ -278,7 +278,7 @@ test second { assert eval held([2]) == [2] }
     );
     assert_eq!(
         not_passed(&record),
-        "m::first\nnot run\n\nm::second\nnot run\n"
+        "m::first\nnot run\nm::second\nnot run\n"
     );
     let said = reasons(directory.path());
     assert!(said.starts_with("m::first, m::second: "), "{said}");
