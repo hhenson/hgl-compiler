@@ -571,7 +571,7 @@ hgraph: partial
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
 - Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
-  argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
+  argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
   dictionary (a field that is the window holds it whole, TYPE-11),
