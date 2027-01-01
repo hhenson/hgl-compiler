@@ -55,7 +55,7 @@ fn told(step: i64) -> list<i64> {
     }
 }
 fn passed(values: list<i64>) -> list<i64> { when { return values } }
-fn sum_at(values: list<i64>) -> list<i64> { when { return [values[0] * 10] } }
+fn sum_at(values: list<i64>) -> list<i64> { when all_valid(values) { return [values[0] * 10] } }
 
 fn by_switch(way: i64, values: list<i64>, late: list<i64>) -> list<i64> {
     switch way {
