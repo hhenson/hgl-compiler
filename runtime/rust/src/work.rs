@@ -1,12 +1,12 @@
 //! How much work a run does, in numbers that no clock and no load of the host changes.
 //!
 //! The feature `work-counts` turns them on, and so do the engine's own tests. A
-//! production build has neither: [`Cx::count`] and [`Given::count`] are empty there, and a
-//! run has no place for the numbers. Each run counts for itself, in its [`Given`], which
-//! every graph of it reaches. What only the engine's own tests count is in `trial`.
+//! production build has neither: [`Cx::count`] and [`RunState::count`] are empty there, and a
+//! run has no place for the numbers. Each run counts for itself, in its [`RunState`],
+//! which every graph of it reaches. What only the engine's own tests count is in `trial`.
 
-use crate::given::Given;
 use crate::piece::Cx;
+use crate::sched::RunState;
 
 /// What a run did since it was made: what `Run::work` gives with the feature `work-counts`.
 ///
@@ -30,7 +30,7 @@ pub struct Work {
     pub stopped: u64,
 }
 
-impl Given {
+impl RunState {
     /// Adds to the work of the run.
     #[inline(always)]
     pub(crate) fn count(&self, add: impl FnOnce(&mut Work)) {
@@ -50,7 +50,7 @@ impl Cx<'_> {
     #[inline(always)]
     pub(crate) fn count(&self, add: impl FnOnce(&mut Work)) {
         #[cfg(any(test, feature = "work-counts"))]
-        self.given().count(add);
+        self.state().count(add);
         #[cfg(not(any(test, feature = "work-counts")))]
         let _ = add;
     }

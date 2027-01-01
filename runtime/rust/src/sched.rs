@@ -7,14 +7,16 @@
 //! gives its time. Only where a node reads how long a cycle takes is the clock of the run
 //! read as each begins.
 
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::failure::{Failure, Phase};
+use crate::failure::{Failure, Phase, Step};
 use crate::given::Given;
 use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
+use crate::services::{Books, OwnBooks};
 use crate::views::Time;
 use crate::wakes::Found;
 
@@ -122,10 +124,104 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     }
 }
 
-/// What the instances of a run share: the time, the hints of all wakes, and what the run
-/// is given.
+/// What a run notes as it goes, for all its graphs. It lies in cells, as every body has it
+/// shared.
+#[derive(Default)]
+pub(crate) struct RunState {
+    /// The books of the instance that is walked. Between two walks there are none, nor in
+    /// the walk of one without services.
+    books: RefCell<Option<Arc<OwnBooks>>>,
+    /// Each failure as a graph stopped, in their order: see [`stop_failed`](Self::stop_failed).
+    stops: RefCell<Vec<Failure>>,
+    /// Which of these the run reports, where it reports one of them first.
+    leading: Cell<usize>,
+    /// What the run did so far.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub(crate) work: Cell<crate::work::Work>,
+}
+
+impl RunState {
+    /// A walk of an instance begins that has these books.
+    pub(crate) fn enter(&self, books: Arc<OwnBooks>) {
+        self.books.replace(Some(books));
+    }
+
+    /// That walk is over.
+    pub(crate) fn leave(&self) {
+        self.books.replace(None);
+    }
+
+    /// Does `act` with the books of the instance that is walked, for a node at any depth
+    /// of it. Gives `None` outside a walk, so also as the run ends (CRUN-6).
+    pub(crate) fn in_books<R>(&self, act: impl FnOnce(&mut Books) -> R) -> Option<R> {
+        let books = self.books.borrow();
+        Some(act(&mut books.as_ref()?.lock()))
+    }
+
+    /// How many failures [`stop_failed`](Self::stop_failed) noted so far.
+    pub(crate) fn failed_stops(&self) -> usize {
+        self.stops.borrow().len()
+    }
+
+    /// ERR-17.6. Notes a failure as a graph stops: of the `stop` of a node, of the key
+    /// lookup of a map whose members stop, or of the cleanup of a member of a mesh. The
+    /// graphs around it let only the first such failure out.
+    pub(crate) fn stop_failed(&self, failure: &Failure) {
+        self.stops.borrow_mut().push(failure.clone());
+    }
+
+    /// ERR-4. Puts `step` before the paths of those that were noted in the graph that
+    /// `step` names: since `before` of them had failed. A host calls it after each call
+    /// into a graph of its own, as it adds the step to what the call gave.
+    pub(crate) fn stops_inside(&self, before: usize, step: impl FnOnce() -> Step) {
+        if self.failed_stops() > before {
+            let step = step();
+            for failure in &mut self.stops.borrow_mut()[before..] {
+                failure.path.steps.insert(0, step.clone());
+            }
+        }
+    }
+
+    /// CRUN-6. Notes that a panic in a `stop` leaves a host before a failure that the host
+    /// kept. It came out of a call before which `before` had failed, so it is the first
+    /// since then, unless a host further in noted a later one.
+    pub(crate) fn stop_leads(&self, before: usize) {
+        self.leading.set(self.leading.get().max(before));
+    }
+
+    /// The first failure of a `stop` after the one that the run reports.
+    pub(crate) fn later_stop(&self) -> Option<Box<Failure>> {
+        let stops = self.stops.borrow();
+        stops.get(self.leading.get() + 1).cloned().map(Box::new)
+    }
+}
+
+/// What every body of a run reaches, also a `stop`: what the run is given, and what it
+/// notes as it goes. [`Instance::end`] takes it from [`Sched::given`].
+pub struct Shared {
+    /// The number of the scheduler, by which an instance knows its own.
+    pub(crate) identity: u64,
+    pub(crate) given: Given,
+    pub(crate) state: RunState,
+}
+
+impl Shared {
+    /// For a run that begins.
+    pub(crate) fn new(given: Given) -> Self {
+        let identity = IDENTITIES
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("scheduler number overflow");
+        Shared {
+            identity,
+            given,
+            state: RunState::default(),
+        }
+    }
+}
+
+/// What the instances of a run share: the time, the hints of all wakes, what the run is
+/// given and what it notes.
 pub struct Sched {
-    identity: u64,
     hints: OnceLock<Arc<RunHints>>,
     /// How many instances have a number.
     numbered: u64,
@@ -135,7 +231,7 @@ pub struct Sched {
     /// The cycle that is under way: from [`begin`](Self::begin) until the
     /// caller asks what follows.
     began: Option<Time>,
-    given: Given,
+    shared: Shared,
 }
 
 impl Sched {
@@ -152,23 +248,19 @@ impl Sched {
             "a graph starts at a time above 0"
         );
         assert!(end <= FOREVER, "a run ends before `forever`");
-        let identity = IDENTITIES
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("scheduler number overflow");
         Sched {
-            identity,
             hints: OnceLock::new(),
             numbered: 0,
             earliest: start,
             end,
             began: None,
-            given,
+            shared: Shared::new(given),
         }
     }
 
-    /// What the run is given, for [`Instance::end`].
-    pub fn given(&self) -> &Given {
-        &self.given
+    /// What the run is given, with what it noted so far, for [`Instance::end`].
+    pub fn given(&self) -> &Shared {
+        &self.shared
     }
 
     /// Says that a graph of this plan may start in a cycle to come. Whoever starts one in
@@ -177,7 +269,7 @@ impl Sched {
     /// graph that starts between two cycles there is no need to.
     pub fn may_hold(&mut self, plan: &Plan) {
         if plan.clocked {
-            self.given.times_cycles();
+            self.shared.given.times_cycles();
         }
     }
 
@@ -188,7 +280,7 @@ impl Sched {
 
     /// Identifies the scheduler even before its first hint.
     pub(crate) fn identity(&self) -> u64 {
-        self.identity
+        self.shared.identity
     }
 
     /// The number of a new instance.
@@ -220,20 +312,20 @@ impl Sched {
         }
         if self.began.is_some() {
             assert!(
-                self.given.is_timed(),
+                self.shared.given.is_timed(),
                 "a graph that reads how long a cycle takes starts in the middle of one: \
                  `Sched::may_hold` was to say so before"
             );
             return Ok(());
         }
-        self.given.times_cycles();
-        self.given.begins(Phase::Start)
+        self.shared.given.times_cycles();
+        self.shared.given.begins(Phase::Start)
     }
 
-    /// What the nodes of an instance use: the queue, for their wakes, and what the run is
-    /// given.
-    pub(crate) fn shared(&self) -> (&OnceLock<Arc<RunHints>>, &Given) {
-        (&self.hints, &self.given)
+    /// What the nodes of an instance use: the queue, for their wakes, and what all bodies
+    /// of the run reach.
+    pub(crate) fn shared(&self) -> (&OnceLock<Arc<RunHints>>, &Shared) {
+        (&self.hints, &self.shared)
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -280,7 +372,7 @@ impl Sched {
         self.check_end(now);
         self.earliest = now + 1;
         self.began = Some(now);
-        self.given.begins(Phase::Run)?;
+        self.shared.given.begins(Phase::Run)?;
         let Some(queue) = self.hints.get() else {
             return Ok(());
         };

@@ -670,12 +670,7 @@ impl Emitter<'_> {
             });
         }
         if let Some(name) = self.configured_capability(scope, configured) {
-            self.unsupported(
-                at,
-                &super::reasons::CHILD_CAPABILITY
-                    .text
-                    .replace("{name}", &name),
-            );
+            self.refuse(at, reasons::with(&reasons::CHILD_CAPABILITY, &[&name]));
             return None;
         }
         // What each is in the C++ written: the key's schema and type, each

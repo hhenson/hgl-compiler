@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, Cx, Dict, Driver, FOREVER, Failure, Failures, Fault, Given, In, Instance, Join, Next,
-    NodeDesc, Out, Piece, Place, Sched, Stored, Time, Wakes, Wire, Wiring, stored,
+    NodeDesc, Out, Piece, Place, Sched, Shared, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
 use super::START;
@@ -294,18 +294,18 @@ pub fn drive_given<T: Stored>(
     before: impl FnMut(Time),
     mut after: impl FnMut(Time, In<'_, T>),
 ) -> Result<(), Failures> {
-    let after = |_: &Given, time, result: In<'_, T>| after(time, result);
+    let after = |_: &Shared, time, result: In<'_, T>| after(time, result);
     drive_seeing(bounds, driver, given, wiring, before, after)
 }
 
-/// The same, where `after` sees what the run is given as well.
+/// The same, where `after` sees what the run shares as well.
 pub fn drive_seeing<T: Stored>(
     bounds: Bounds,
     driver: Driver,
     given: Given,
     wiring: Wiring,
     mut before: impl FnMut(Time),
-    mut after: impl FnMut(&Given, Time, In<'_, T>),
+    mut after: impl FnMut(&Shared, Time, In<'_, T>),
 ) -> Result<(), Failures> {
     let Bounds { start, end } = bounds;
     let plan = Arc::new(wiring.plan());

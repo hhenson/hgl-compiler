@@ -12,7 +12,7 @@ use crate::common::START;
 use crate::common::members::drive_seeing;
 use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
-use crate::{Bounds, Driver, FOREVER, Failures, Given, In, Stored, Time, Wiring, Work};
+use crate::{Bounds, Driver, FOREVER, Failures, Given, In, Shared, Stored, Time, Wiring, Work};
 
 /// What the walks of this thread did, beside the work that each run counts
 /// ([`Work`](crate::Work)).
@@ -232,7 +232,8 @@ pub(crate) fn drive_working<T: Stored>(
         end: FOREVER,
     };
     let given = Given::simulation();
-    let after = |given: &Given, time, result: In<'_, T>| after(given.work.get(), time, result);
+    let after =
+        |shared: &Shared, time, result: In<'_, T>| after(shared.state.work.get(), time, result);
     drive_seeing(bounds, Driver::Simulation, given, wiring, before, after)
 }
 

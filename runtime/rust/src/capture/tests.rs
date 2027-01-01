@@ -30,12 +30,15 @@ fn permanent_failure_retires_the_host() {
         error.value().unwrap().failure.code,
         "numeric.division_by_zero"
     );
-    let before = run.given().work.get().evaluated;
+    let before = run.given().state.work.get().evaluated;
     for now in 2..=later + 1 {
         run.wake(tick.node());
         run.cycle(now).unwrap();
     }
-    assert_eq!(run.given().work.get().evaluated - before, later as u64);
+    assert_eq!(
+        run.given().state.work.get().evaluated - before,
+        later as u64
+    );
     assert_eq!(
         run.result::<CapturedError>().unwrap().last_modified(),
         Some(1)
