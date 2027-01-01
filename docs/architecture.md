@@ -331,7 +331,8 @@ After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
 source steps. This copies the limits, filters and commands from the full
-steps and changes the trigger, archive, flags and step references.
+steps and changes the trigger, archive, flags and step references. It also
+makes `macos-runtime-changed-test` of `runtime-changed-test`.
 On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 

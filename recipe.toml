@@ -549,10 +549,10 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 
 # A single change compiles the runtime with the C++ test files that it adds or edits (#5317).
 # Without a base, each builds every test, so the limits are those of the plain steps. A change
-# that edits no such file waits for main. No step of tests.toml runs the archives yet: a Ready
-# builds with main's recipe, so these steps have to be on main before one that unpacks them.
-# For the same reason a branch from before #5317 comes here without build-changed-runtime: what
-# follows the `if` builds every test for it. Remove that once no such branch is open.
+# that edits no such file waits for main. `runtime-changed-test` and `macos-runtime-changed-test`
+# of tests.toml run the archives (#5426). A Ready builds with main's recipe, so a branch from
+# before #5317 comes here without build-changed-runtime: what follows the `if` builds every test
+# for it. Remove that once no such branch is open.
 [[step]]
 name = "runtime-changed"
 compile = "build"
