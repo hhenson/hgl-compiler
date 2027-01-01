@@ -32,6 +32,8 @@ hgl_targets.workspace = true
 hgl_fetch.workspace = true
 hgl_manifest.workspace = true
 clap.workspace = true
+pulldown-cmark.workspace = true
+strsim.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
@@ -39,7 +41,6 @@ hgl_fetch = { workspace = true, features = ["test_hooks"] }
 hgl_test_paths.workspace = true
 blake3.workspace = true
 hgl_hgraph.workspace = true
-pulldown-cmark.workspace = true
 shlex.workspace = true
 walkdir.workspace = true
 which.workspace = true

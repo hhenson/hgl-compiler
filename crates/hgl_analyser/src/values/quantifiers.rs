@@ -22,12 +22,14 @@ use hgl_diagnostics::Location;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::unification::{bare_parameter, infer};
-use crate::declared::{names_parameter, same_type};
+use crate::declared::{names_parameter, same_type, substitute_with_members};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
 use crate::program::{Binding, Declaration, Program, WitnessAllowance};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type,
+};
 
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
@@ -154,6 +156,26 @@ pub(super) fn binding_any(term: &SourceUse) -> bool {
             .is_some_and(|(_, set)| set.constraint_set()),
         _ => false,
     }
+}
+
+/// GEN-6f.3, GEN-10b.1: whether `generic` is an option of the candidate
+/// `declaration`, which its operator does not declare, and has a default. No
+/// `any` binds one: where the call leaves it out, the `any` tests the default.
+pub(super) fn tests_default(
+    program: &Program,
+    declaration: &Declaration,
+    generic: &GenericParameter,
+) -> bool {
+    let Some((_, Some(operator))) = declaration.kind.candidate() else {
+        return false;
+    };
+    let details = &program.modules[operator.module].details;
+    let Some(Detail::Callable(public)) = details.get(operator.declaration) else {
+        return false;
+    };
+    matches!(generic.kind, GenericKind::Value(_))
+        && public.generics.iter().all(|own| own.name != generic.name)
+        && super::operands::generic_default(program, declaration, generic).is_some()
 }
 
 /// Whether a positive `any` of the `requires` of `declaration` may bind one
@@ -289,6 +311,7 @@ pub(super) fn pending_pack_generics(
         for (generic, current) in generics.iter().zip(found) {
             if current.is_none()
                 && !matches!(generic.kind, GenericKind::Pack { .. })
+                && !tests_default(program, declaration, generic)
                 && body_mentions_generic(program, &body, generic.at)
                 && !pending.contains(&generic.at)
             {
@@ -646,6 +669,18 @@ impl Witnesses<'_, '_> {
             })
     }
 
+    /// The slots that no `any` binds: those reserved for a later argument,
+    /// and the options whose default it tests (GEN-6f.3).
+    fn held_from_any(&self) -> Cow<'_, [Location]> {
+        let mut held = Cow::Borrowed(self.held);
+        for generic in self.generics {
+            if tests_default(self.program, self.declaration, generic) {
+                held.to_mut().push(generic.at);
+            }
+        }
+        held
+    }
+
     /// GEN-10b.1–2: keep the first element and alternative of each
     /// distinct offer, including an exact match with the current state.
     pub(super) fn offers(
@@ -661,6 +696,7 @@ impl Witnesses<'_, '_> {
             mut complete,
         } = self.visited(condition, state)?;
         let types = PackTypes::new(self.generics, &sequences);
+        let held = self.held_from_any();
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
         let mut first_possible = None;
@@ -697,9 +733,8 @@ impl Witnesses<'_, '_> {
                 if let Argument::Constant(constant) = &value {
                     tied_identity |= contains_float_zero(&constant.value);
                 }
-                let binding = (state[index].is_none()
-                    && !self.held.contains(&self.generics[index].at))
-                .then_some((index, value));
+                let binding = (state[index].is_none() && !held.contains(&self.generics[index].at))
+                    .then_some((index, value));
                 (
                     vec![AnyOffer {
                         element,
@@ -713,7 +748,7 @@ impl Witnesses<'_, '_> {
                     (self.program, self.typer),
                     &body,
                     self.generics,
-                    (&types, self.held),
+                    (&types, &held),
                     &keys,
                     state,
                 )
@@ -849,6 +884,9 @@ impl Witnesses<'_, '_> {
     }
 
     pub(super) fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
+        if tests_default(self.program, self.declaration, &self.generics[i]) {
+            return false;
+        }
         // GEN-3c.2–3: reading an input to a value expression
         // does not let this quantifier supply that input.
         if let Some(typer) = self.typer
@@ -1602,8 +1640,18 @@ fn first_possible_alternative(
             };
             right.parts().position(|part| {
                 // GEN-10b.5: same_type opens type parameters, so a
-                // list<K> can still be ruled out for an integer.
-                projected(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+                // list<K> can still be ruled out for an integer. It opens
+                // no member of a pack, and one of a pack that is still to be
+                // found may be any type: the `Ps[a]` of a callback not read.
+                projected(&part).is_none_or(|alt| {
+                    let alt = substitute_with_members(
+                        &alt,
+                        &[],
+                        &|pack, _, _| own.contains(&pack).then_some(Type::Unknown),
+                        1,
+                    );
+                    same_type(&l, &alt) != Some(false)
+                })
             })
         }
         _ => Some(0),

@@ -47,7 +47,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
   [TYPE-18][types], [FMT-5][core-formatting]).
-- Explicit generic arguments on a call, `summary<Money>(...)`
+- Explicit generic arguments on a call, `summary<Money>(...)`, and a list of
+  constants given as a setting in the call's braces, `opening_batch{X: [...]}()`
   ([GEN-8][generics]).
 - A generic loop over a struct's fields, `for name in before`, that
   reads the same field of a second value with `getattr_(after, name)`
@@ -411,6 +412,20 @@ The currency must match the one in the signature ([GEN-8][generics]).
 ```hgl
 const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
 const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+```
+
+An opening batch holds exactly one amount, and is a constant too. A call
+gives it by a constant's name, or writes the list as a setting in braces
+after the function's name ([GEN-8][generics], [TYPE-10][types]).
+
+```hgl
+const OPENING: list<Money> = [Money(currency: "GBP", minor: 100)]
+const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
+
+test opening_batch_keeps_the_amount {
+    assert opening_batch<OPENING>()[0].minor == 100
+    assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
+}
 ```
 
 The sterling report reads minor units from either a `Money` value or an
@@ -1296,6 +1311,17 @@ $ hgl check
 checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+The annotation of `mixed_currencies` names the code `type.mismatch`. The
+compiler itself says what a code means and which rules are behind it,
+with no network:
+
+```console
+$ hgl explain type.mismatch
+type/type.mismatch: the source is rejected
+Category: type
+...
 ```
 
 To try adding a library, work in a copy of this example. The first

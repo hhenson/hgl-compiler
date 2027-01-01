@@ -1607,15 +1607,19 @@ test a_comparison_as_a_generic_argument {
     assert is_on<((TIGHT <=> 3) == .less)>()
 }
 
-# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+# GEN-8, EXPR-9: a generic value parameter takes a dictionary, a set or a list.
 const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
 const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+const fn best_of<const prices: list<i64>>() -> i64 => prices[0]
 
 test braces_as_generic_values {
     assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
     assert price_of("bid", book: {"bid": 3}) == 3
     assert levels<{1, 2}>() == 2
     assert levels<{1,}>() == 1
+    assert levels{sizes: {1,}}() == 1 && levels{sizes: {1, 2}}() == 2
+    assert price_of{book: {"bid": 3, "ask": 4}}("ask") == 4
+    assert best_of{prices: [102, 101]}() == 102
 }
 
 test collections_in_value_code {
