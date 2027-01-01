@@ -120,6 +120,7 @@ macro_rules! registered {
         $(Self $(::$variant:ident)? $(($($at:ident),* $(,)?))? $({ $($field:ident),* $(,)? })?),* $(,)?
     } $( $method:item )*) => {
         const _: () = {
+            #[allow(dead_code, reason = "a type with no field has none to check")]
             fn part<T: $crate::stored::Part>(_: &T) {}
 
             #[allow(dead_code, reason = "only the type check is needed")]

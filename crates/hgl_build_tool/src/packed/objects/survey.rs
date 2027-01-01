@@ -281,7 +281,7 @@ mod tests {
                 "-include".into(),
                 forced.clone().into_os_string(),
             ];
-            super::super::key(store, &args, &source).unwrap().unwrap()
+            super::super::key(store, &args, &source).unwrap().unwrap().0
         };
         let original = key("-O1");
         let flags = key("-O2");
