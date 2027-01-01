@@ -619,10 +619,14 @@ struct ReadsWithin {
 
 TEST_CASE("an evaluation reads the key held, not the one that its write names (TYPE-25.4, TIME-1)") {
     held_within.clear();
+    strikes_seen.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
-        hgraph::wire<ReadsWithin>(wiring, hglrt_test::replayed(wiring, hglrt::testing::Dense<i64>{0, 1}));
+        const auto step = hglrt_test::replayed(wiring, hglrt::testing::Dense<i64>{0, 1});
+        // hgraph leaves out a node whose output has no reader.
+        hgraph::wire<Strikes<PartedEntries>>(wiring, step, hgraph::wire<ReadsWithin>(wiring, step));
     });
     CHECK(held_within == std::vector<f64>{1.0, 1.0});
+    CHECK(strikes_seen == std::vector<f64>{1.0, 1.0});
 }
 
 TEST_CASE("a key inside an abstract struct is the one that last came (TYPE-1, TYPE-3, END-5)") {
