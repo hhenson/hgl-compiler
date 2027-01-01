@@ -75,10 +75,12 @@ void runs_past_its_limit() {
 }
 
 /// A run started after the test's limit has passed, which is stopped as it
-/// starts.
+/// starts. The run before it has no end of its own: that it ended says that the
+/// host has stopped the test's runs.
 void starts_a_run_after_its_limit() {
     hglrt::testing::statement();
-    std::this_thread::sleep_for(200ms);
+    (void)hglrt::testing::evaluate<i64>(hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}), {},
+                                        Mode::real_time);
     hglrt::testing::statement();
     (void)hglrt::testing::evaluate<i64>(hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}), {},
                                         Mode::real_time);
@@ -92,11 +94,12 @@ void never_ends() {
     }
 }
 
-/// A run in real time that ends of itself within the test's limit.
+/// A run in real time that ends of itself within the test's limit. Its ticks
+/// are a microsecond apart, each at its own time however late (CRUN-5).
 void runs_within_its_limit() {
     hglrt::testing::statement();
     const auto ran = hglrt::testing::evaluate<i64>(
-        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7, 7}), {.length = 500ms}, Mode::real_time);
+        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7, 7}), {.length = 2us}, Mode::real_time);
     hglrt::testing::check(ran.entries.size() == 2 && std::get<1>(ran.entries[1]) == 2);
 }
 
@@ -262,19 +265,19 @@ TEST_CASE("completion at or after the deadline fails a test (TST-17)") {
 
 TEST_CASE("a run a test starts after its limit is stopped as it starts (TST-17)") {
     const auto [status, lines] =
-        hosted({"host.cases::starts_a_run_after_its_limit@50000", "host.cases::passes"}, 2'000);
+        hosted({"host.cases::starts_a_run_after_its_limit@1000", "host.cases::passes"}, 2'000);
     CHECK(status == 0);
     REQUIRE(lines.size() == 4);
     CHECK(lines[1].starts_with("failed 0 "));
-    CHECK(lines[1].ends_with(" timed out: it was still running after its limit of 50ms"));
+    CHECK(lines[1].ends_with(" timed out: it was still running after its limit of 1ms"));
     CHECK(lines[3] == "passed 1");
 }
 
 TEST_CASE("a test that cannot be stopped ends the process at its limit and grace (TST-17)") {
-    const auto [status, lines] = hosted({"host.cases::never_ends@50000", "host.cases::passes"}, 200);
+    const auto [status, lines] = hosted({"host.cases::never_ends@1000", "host.cases::passes"}, 1);
     CHECK(status == 3);
     REQUIRE(lines.size() == 2);
     CHECK(lines[0] == "start 0");
     CHECK(lines[1].starts_with("failed 0 "));
-    CHECK(lines[1].ends_with(" timed out: it was still running after its limit of 50ms"));
+    CHECK(lines[1].ends_with(" timed out: it was still running after its limit of 1ms"));
 }
