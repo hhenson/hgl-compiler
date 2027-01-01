@@ -115,4 +115,50 @@ test bound_to_a_name {
     assert eval quoted(["a"], [1.0], [3.0]) == [held]
 }
 
-# eval-run: compiler, 7 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets
+# TIME-7g: a change that gives an absent entry nothing adds no key, and gives an unset
+# dictionary no value. A second write, in a branch not taken, changes none of it (#5881).
+fn relayed(id: str, quote: Quote) -> dict<str, Quote> {
+    inject out
+    when modified(id) && valid(quote) { out[id] = quote }
+}
+fn relayed_twice(id: str, quote: Quote) -> dict<str, Quote> {
+    inject out
+    when modified(id) && valid(quote) {
+        out[id] = quote
+        if id == "z" { out["y"] = quote }
+    }
+}
+fn is_set(id: str, book: dict<str, Quote>) -> bool { when modified(id) { return valid(book) } }
+fn set_once(id: str, quote: Quote) -> bool => is_set(id, relayed(id, quote))
+fn set_twice(id: str, quote: Quote) -> bool => is_set(id, relayed_twice(id, quote))
+fn placed(id: str, x: f64) -> dict<str, list<f64, 2>> {
+    inject out
+    when {
+        if x > 0.0 {
+            out[id] = delta<list<f64, 2>>(updated: {0: x})
+        } else {
+            out[id] = delta<list<f64, 2>>()
+        }
+    }
+}
+fn placed_twice(id: str, x: f64) -> dict<str, list<f64, 2>> {
+    inject out
+    when {
+        out[id] = delta<list<f64, 2>>()
+        if x > 0.0 { out[id] = delta<list<f64, 2>>(updated: {0: x}) }
+    }
+}
+fn has_rows(x: f64, rows: dict<str, list<f64, 2>>) -> bool { when modified(x) { return valid(rows) } }
+fn rows_once(id: str, x: f64) -> bool => has_rows(x, placed(id, x))
+fn rows_twice(id: str, x: f64) -> bool => has_rows(x, placed_twice(id, x))
+test nothing_for_an_absent_entry {
+    let first = Quote(bid: 1.0, ask: 3.0)
+    assert eval relayed(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval relayed_twice(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval set_once([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval set_twice([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval rows_once(["a", "b", "a"], [0.0, 1.0, 0.0]) == [false, true, true]
+    assert eval rows_twice(["a", "b", "a"], [0.0, 1.0, 0.0]) == [false, true, true]
+}
+
+# eval-run: compiler, 8 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets
