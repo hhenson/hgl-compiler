@@ -22,6 +22,11 @@ impl Member {
         Self { index, name }
     }
 
+    /// Its place in the declaration.
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
     /// Its name.
     pub const fn name(self) -> &'static str {
         self.name

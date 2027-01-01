@@ -546,9 +546,38 @@ impl Writer<'_> {
                     let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                     if checked { read } else { format!("{read}?") }
                 }
+                // ERR-2, ERR-4. The payload of a result that is made here.
+                ResultOp::Success(_) | ResultOp::Failure { .. } => {
+                    let Some(&Repr::Checked(ty)) = intrinsic else {
+                        return self.missing(at, "a result of this type");
+                    };
+                    match op {
+                        ResultOp::Success(of) => {
+                            let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
+                            format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
+                        }
+                        ResultOp::Failure { code, message } => {
+                            let at = place(self.lowered, self.module, at);
+                            format!(
+                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
+                            )
+                        }
+                        _ => unreachable!("the two that are matched"),
+                    }
+                }
             },
             K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({})?", self.value(of, depth))
+            }
+            // ERR-3, ERR-5. Another function than one that gives a result itself fails
+            // where the result is read.
+            K::Take(Taken::Result, of)
+                if matches!(self.repr(&of.ty), Some(Repr::Checked(_)))
+                    && !matches!(self.result, Some(Type::Result { .. })) =>
+            {
+                let read = self.value(of, depth);
+                let at = place(self.lowered, self.module, at);
+                format!("({read}).map_err(|fault| ::hgl_engine::Fault {{ at: {at}, ..fault }})?")
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({}).ok()", self.value(of, depth))
@@ -680,18 +709,13 @@ impl Writer<'_> {
         {
             return self.structural(call, ty, depth);
         }
-        // OPS-12, OPS-14, COLL-11: core's set order gives equivalent
-        // exactly for the same members. Respect a program's compare_.
+        // OPS-12, OPS-14: a program's compare_ is still called.
         if self.names.core == Some(module)
             && name == "eq_"
-            && let [hgl_analyser::Argument::Type(ty @ Type::Set(_))] = call.generics.as_slice()
-            && let hgl_lower::code::Instance::Made(position) = call.instance
-            && let Some(instance) = self.lowered.instances.at(position)
-            && matches!(instance.key().answers.as_slice(),
-                [hgl_analyser::instance_set::AnswerKey::Candidate { declaration: (owner, _), .. }]
-                    if *owner == module)
+            && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
+            && let Some(plan) = self.collection_plan(call, ty)
         {
-            return self.structural(call, ty, depth);
+            return self.compared(call, ty, Some(&plan), depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
@@ -701,6 +725,12 @@ impl Writer<'_> {
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
             return self.key_set(call, value, depth);
+        }
+        if let Some(text) = self.text_of(call, value, depth) {
+            return text;
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_write(*id)) {
+            return self.write_text(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(
@@ -727,7 +757,13 @@ impl Writer<'_> {
             },
             _ => &natives::BOOL_EQUAL,
         };
-        if !matches!(self.repr(&value.ty), Some(Repr::Scalar(_))) {
+        // ERR-15. A failure that is the value of the call stays in the result.
+        let held = match self.repr(&value.ty) {
+            Some(Repr::Scalar(_)) => true,
+            Some(Repr::Checked(_)) => native.gives_result(),
+            _ => false,
+        };
+        if !held {
             return self.missing(
                 at,
                 format_args!("the result type `{}` of `{name}`", value.ty),
@@ -938,8 +974,16 @@ impl Writer<'_> {
             let at = place(self.lowered, self.module, at);
             result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
         }
-        if native.result == "str" {
-            result = format!("::hgl_engine::types::Str::from({result})");
+        if native.gives_result() {
+            // OPS-7, NUM-10. The failure that is a value keeps the place of its operation.
+            self.piece.fails = true;
+            let at = place(self.lowered, self.module, at);
+            result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))");
+        }
+        match native.result {
+            "str" => result = format!("::hgl_engine::types::Str::from({result})"),
+            "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
+            _ => {}
         }
         format!("{{ {before}{result} }}")
     }
@@ -1075,7 +1119,7 @@ fn widens(from: &Repr, to: &Repr) -> bool {
 }
 
 /// EXPR-18. Read the compound assignment receiver after the right operand.
-fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
+pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
     let args = call.arguments.iter().enumerate();
     args.clone()
         .filter(|(_, a)| !a.last)

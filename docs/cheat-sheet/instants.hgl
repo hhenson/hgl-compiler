@@ -290,6 +290,25 @@ test one_field_of_an_entry {
     ]
 }
 
+/** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
+fn narrowed(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name] = Sides(bid: bid, ask: ask)
+        if all_valid(out[name]) {
+            let sides = out[name]
+            if sides.ask - sides.bid > 2.0 { out[name].ask = sides.bid + 2.0 }
+        }
+    }
+}
+
+test a_whole_entry_just_written {
+    assert eval narrowed(name: ["a", "b"], bid: [1.0, 2.0], ask: [9.0, 3.0]) == [
+        {"a": Sides(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: 2.0, ask: 3.0)}),
+    ]
+}
+
 /** The price while it is one: a negative price clears the result. */
 fn priced(price: f64) -> f64 {
     inject out

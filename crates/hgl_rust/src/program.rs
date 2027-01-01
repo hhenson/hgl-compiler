@@ -24,7 +24,7 @@ use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
-use crate::names::{Names, ProgramNames};
+use crate::names::{Names, ProgramNames, writes_text};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
@@ -422,7 +422,7 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
                             unit.declarations[declaration].kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
-                        )
+                        ) || writes_text(names.core, module, &unit.declarations[declaration])
                     })
                     .map(|instance| {
                         let piece = declared(lowered, names, (module, declaration), Some(instance));
@@ -478,6 +478,12 @@ fn declared(
     }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
+            phase
+        }
+        // GEN-5. A graph calls the candidate that was selected for it as it does a function.
+        (_, Some(phase @ (Phase::Node | Phase::Graph)))
+            if writes_text(names.core, module, written) =>
+        {
             phase
         }
         // TIME-9a: a struct is no Rust type here. Its connections name it.

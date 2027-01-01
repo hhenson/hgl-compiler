@@ -1045,6 +1045,12 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     }
 }
 
+/// True where a temporal value of `ty` is a struct or a tuple with an endpoint for
+/// each field or position (TYPE-9).
+pub(super) fn has_parts(emitter: &mut Emitter, ty: &Type) -> bool {
+    matches!(form(emitter, ty), Some(Form::Struct(_) | Form::Tuple(_)))
+}
+
 impl Family for Structs {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         match form(emitter, ty)? {

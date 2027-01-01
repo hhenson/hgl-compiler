@@ -8,7 +8,7 @@ hgl-rust: partial
 
 - Generated code reduces the values of a dictionary of scalars, and a list of a fixed size
   whose members and result are scalars of any two types (`hgl_rust`'s `graphs::reductions`,
-  #5193). Tests: `reductions_tests`, `generated::reductions`, `reductions_on_the_sdk`.
+  #5193). Tests: `tests::reductions`, `generated::reductions`, `reductions_on_the_sdk`.
 - Left: a list that grows, a set, and a struct or a collection as a member or a result.
 
 ## RED-2
