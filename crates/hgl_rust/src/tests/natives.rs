@@ -520,6 +520,10 @@ const fn told(by: tenor?) -> str => format(\"{}\", by)
     );
     let (_, said) = module("module m\nfn kept(by: tenor) -> tenor => by\n");
     assert_eq!(said, ["2: the type `tenor`"]);
+    // A tenor is no setting of a lifted call either.
+    let (_, said) =
+        module("module m\nfn show(span: duration) -> str => format(\"{} {}\", span, 3M)\n");
+    assert_eq!(said, ["2: the type `tenor`"]);
 }
 
 /// TYPE-7, OPS-6, OPS-7: a number that is written in the declaration is no place, and each
