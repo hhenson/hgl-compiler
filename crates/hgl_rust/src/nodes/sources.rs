@@ -42,7 +42,7 @@ use super::repr::{BYTES, Repr};
 use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
-use crate::graphs::{Piece, STR};
+use crate::graphs::Piece;
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
 use crate::roles::MOST_SETTINGS;
@@ -171,9 +171,9 @@ pub(super) fn source(
     let mut settings = Vec::new();
     for &local in &node.settings {
         let at = signature.parameters[local].at;
-        let ty = writer.scalar(&node.locals[local].ty, at, "setting");
-        parameters.push(format!("{}: {ty}", writer.locals[local]));
-        settings.push((local, ty));
+        let setting = writer.setting(&node.locals[local].ty, at);
+        parameters.push(format!("{}: {}", writer.locals[local], setting.ty));
+        settings.push((local, setting));
     }
     // FN-20, ERR-17.3. The place of the call, for a check that is false.
     let placed = super::takes_its_call(node);
@@ -196,10 +196,11 @@ pub(super) fn source(
         };
         writer.decline(refusal.at, what);
     }
-    if settings.len() > MOST_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
+    let key = writer.shared(&settings);
+    if settings.len() > MOST_SETTINGS && key.is_some() {
         writer.decline(
             node.at,
-            "a source with a text and more than twelve settings",
+            "a source with a text or a list and more than twelve settings",
         );
     }
     if writer.piece.reach.broken.is_some() {
@@ -207,13 +208,13 @@ pub(super) fn source(
     }
 
     let mut given = String::new();
-    for &(local, ty) in &settings {
-        let name = &writer.locals[local];
-        let from = match (settings.len(), ty) {
-            (1, STR) if !placed => "temp1".to_owned(),
-            (1, _) if !placed => "*temp1".to_owned(),
-            (_, STR) => format!("&temp1.{name}"),
-            _ => format!("temp1.{name}"),
+    for (local, setting) in &settings {
+        let name = &writer.locals[*local];
+        let from = match (settings.len(), setting.is_bits()) {
+            (1, false) if !placed => "temp1".to_owned(),
+            (1, true) if !placed => "*temp1".to_owned(),
+            (_, false) => format!("&temp1.{name}"),
+            (_, true) => format!("temp1.{name}"),
         };
         let _ = writeln!(given, "            let {name} = {from};");
     }
@@ -221,7 +222,6 @@ pub(super) fn source(
     let hooks = writer.hooks(&given);
     let mut text = String::new();
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
-    let key = writer.shared(&settings);
     let loops = loops(source);
     let fields = writer.keep(source, &loops);
     let mut stages = String::new();
@@ -285,7 +285,7 @@ pub(super) fn source(
         None => {
             let bits = settings
                 .iter()
-                .map(|&(local, _)| format!("Wiring::setting_bits({})", writer.locals[local]))
+                .map(|(local, setting)| setting.key(&writer.locals[*local]))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("wiring.written::<{piece_type}, _, _>({const_values}, (), [], [{bits}])")

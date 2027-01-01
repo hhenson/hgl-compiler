@@ -14,7 +14,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, STR, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -35,6 +35,7 @@ mod ordinary;
 mod outcomes;
 mod parts;
 mod repr;
+mod settings;
 mod sources;
 mod statements;
 mod texts;
@@ -43,15 +44,23 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
+    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
+    test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
+pub(crate) use settings::{Setting, setting};
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
+}
+
+/// Whether Rust moves an ordinary value of `ty` where that is named, so that a second read
+/// needs a clone: a text, a list and what holds one.
+pub(crate) fn moved(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    repr::Repr::of(program, ty).is_some_and(|repr| !repr.copied())
 }
 
 /// TYPE-5. Whether value code can hold the struct at `declaration`, which has no generic
@@ -134,16 +143,16 @@ pub(crate) fn write(
     let mut passive = 0u64;
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
-        let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
+        let setting = writer.setting(&node.locals[local].ty, parameter.at);
         let name = &writer.locals[local];
-        parameters[local] = format!("{name}: {ty}");
-        settings.push((local, ty));
+        parameters[local] = format!("{name}: {}", setting.ty);
+        settings.push((local, setting));
     }
     let key = writer.shared(&settings);
     if key.is_some() && settings.len() > MOST_SETTINGS {
         writer.decline(
             node.at,
-            "a node with a text among more than twelve settings",
+            "a node with a text or a list among more than twelve settings",
         );
     }
     for (slot, input) in node.inputs.iter().enumerate() {
@@ -302,14 +311,14 @@ pub(crate) fn write(
     let desc = place(lowered, module, node.at);
     let name = &declared.name;
     let mut given = String::new();
-    for &(local, ty) in &settings {
-        let name = &writer.locals[local];
-        let from = match (settings.len(), ty) {
-            (1, STR) if !placed => "temp1".to_owned(),
-            (1, _) if !placed => "*temp1".to_owned(),
+    for (local, setting) in &settings {
+        let name = &writer.locals[*local];
+        let from = match (settings.len(), setting.is_bits()) {
+            (1, false) if !placed => "temp1".to_owned(),
+            (1, true) if !placed => "*temp1".to_owned(),
             _ => format!("temp1.{name}"),
         };
-        let clone = if ty == STR { ".clone()" } else { "" };
+        let clone = if setting.is_bits() { "" } else { ".clone()" };
         let _ = writeln!(given, "            let {name} = {from}{clone};");
     }
     let lifecycle = writer.lifecycle(node, &given, &input_names);
@@ -376,10 +385,9 @@ pub(crate) fn write(
             "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
         )
     } else {
-        let bits = settings.iter().map(|&(local, _)| {
-            let name = &writer.locals[local];
-            format!("Wiring::setting_bits({name})")
-        });
+        let bits = settings
+            .iter()
+            .map(|(local, setting)| setting.key(&writer.locals[*local]));
         let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
             "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
@@ -519,19 +527,24 @@ impl Writer<'_> {
         name.starts_with("_format_on_")
     }
 
-    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
-    /// `None` where the bits of the settings are enough.
-    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
-        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
+    /// FN-3. The fields of the key that two equal calls share, where a setting is a text
+    /// or a list. `None` where the bits of the settings are enough.
+    fn shared(&self, settings: &[(LocalId, Setting)]) -> Option<String> {
+        let bits = settings.iter().all(|(_, setting)| setting.is_bits());
+        (!bits).then(|| {
             let mut key = String::new();
-            for &(local, ty) in settings {
-                let name = &self.locals[local];
-                let _ = match ty {
-                    STR => write!(key, "{name}.clone(), "),
-                    _ => write!(key, "Wiring::setting_bits({name}), "),
-                };
+            for (local, setting) in settings {
+                let _ = write!(key, "{}, ", setting.key(&self.locals[*local]));
             }
             key
+        })
+    }
+
+    /// The form of a setting of the type `ty`, which is declined at `at` where it has none.
+    fn setting(&mut self, ty: &Type, at: Location) -> Setting {
+        setting(ty).unwrap_or_else(|| {
+            self.decline(at, format_args!("the type `{ty}` of the setting"));
+            Setting::NONE
         })
     }
 
@@ -553,16 +566,16 @@ impl Writer<'_> {
     fn settings(
         &self,
         text: &mut String,
-        settings: &[(LocalId, &str)],
+        settings: &[(LocalId, Setting)],
         placed: bool,
     ) -> (String, String) {
         match settings {
             [] if !placed => ("()".into(), "()".into()),
-            [(local, ty)] if !placed => ((*ty).into(), self.locals[*local].clone()),
+            [(local, setting)] if !placed => (setting.ty.clone(), self.locals[*local].clone()),
             several => {
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, ty)| format!("{}: {ty}", self.locals[local]))
+                    .map(|(local, setting)| format!("{}: {}", self.locals[*local], setting.ty))
                     .collect();
                 if placed {
                     fields.push(format!("{}: Place", checks::CALLED));
@@ -574,7 +587,7 @@ impl Writer<'_> {
                 );
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, _)| self.locals[local].as_str())
+                    .map(|(local, _)| self.locals[*local].as_str())
                     .collect();
                 if placed {
                     fields.push(checks::CALLED);
