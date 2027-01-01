@@ -7,6 +7,10 @@ use super::of_callee::conjuncts_of_spreads;
 use super::*;
 use crate::declared::{substitute_with_members, weight};
 
+/// The types that one trial gives the values passed on, each by its position
+/// among the callee's generic arguments.
+type ValueTypes = Vec<(usize, Type)>;
+
 /// GEN-7c: what the caller's `requires` makes known of a callee's condition.
 #[derive(Clone, Copy)]
 struct StatedOfCallee<'s> {
@@ -310,7 +314,7 @@ impl<'a> Typer<'a> {
                     {
                         break;
                     }
-                    let trials: Option<Cow<'_, [Vec<(usize, Type)>]>> = if linked {
+                    let trials: Option<Cow<'_, [ValueTypes]>> = if linked {
                         let trials = domains.value_type_trials(
                             &values_given,
                             &self.env.signature.generics,
@@ -508,7 +512,7 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
-        trials: &[Vec<(usize, Type)>],
+        trials: &[ValueTypes],
         laws: &[LawAnswer],
         (stated, pending): (StatedOfCallee<'_>, &Reflection),
     ) -> bool {
