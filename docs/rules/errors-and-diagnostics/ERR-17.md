@@ -46,6 +46,7 @@ hgl-rust: partial
 - The `.error` of a generated `capture` keeps the line of the operation that failed, and
   one raised again keeps its first line (items 3 and 7, #5191).
 - A false `expect` of a value function is at its call, and the report names the line of the
-  `expect` too (item 3, #5191). So is one of a `convert` that gives the text of a part (#5268).
+  `expect` too (item 3, #5191). So is one of a `convert` that gives the text of a part (#5268),
+  and one of a node or a source, at the first of its equal calls (item 5, #5304).
 - Left: locations for other native nodes and adaptors.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.
