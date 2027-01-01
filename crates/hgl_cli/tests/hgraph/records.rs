@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Output;
 
 use super::common::workspace;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 fn record_on_sdk(source: &str, record: &Path) -> Output {
@@ -514,19 +515,9 @@ fn sources_on_the_sdk() {
 fn source_log_on_the_sdk() {
     let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
     let source = fs::read_to_string(golden).unwrap();
-    let root = scratch("records_source_log");
-    let file = write(&root, "source_log.hgl", &source);
-    let kept = root.join("build");
-    let kept_at = argument(&kept);
-    let arguments = ["test", &file, "--target", "hgraph", "--keep", &kept_at];
-    let output = hgl_in(&arguments, &[], &[]);
-    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    assert_eq!(output.status.code(), Some(0), "{said}");
-    let results = root.join("results");
-    let output = super::formatting::run_test_case(&kept, &results, "demo.source_log", "told");
+    let run = printed_cases("records_source_log", "demo.source_log", &source, 1);
     // hgraph's log is on the standard output of a test program. Each line begins with a time.
-    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    assert!(output.status.success(), "{said}");
+    let said = run("told");
     let noted: Vec<_> = said
         .lines()
         .filter_map(|line| line.split_once("noted: "))

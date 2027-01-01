@@ -23,16 +23,7 @@ fn streams_and_failures_are_those_of_hgraph() {
         assert!(said(outcome).contains(&place), "{outcome:?}");
     }
 
-    let built = Workspace::open(Some(&workspace), &[])
-        .unwrap()
-        .build(&made.output, None, Optimisation::None)
-        .unwrap();
-    let output = std::process::Command::new(built.executable)
-        .arg(directory.path().join("results"))
-        .arg("demo.lines::streams")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let output = streams_of(&made, &workspace, "demo.lines::streams");
     assert_eq!(output.stdout, b"abcd\n\0ef\nvalue 7\nat *1\nat *2\nRL\n");
     assert_eq!(output.stderr, b"ijkl\nseen\n");
 }

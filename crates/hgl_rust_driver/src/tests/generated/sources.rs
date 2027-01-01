@@ -68,16 +68,7 @@ fn a_source_logs_from_each_hook() {
     let keep = directory.path().join("w");
     shared_runtime::write_to(&keep);
     let made = Checked::from_source(directory.path(), source);
-    let built = Workspace::open(Some(&keep), &[])
-        .unwrap()
-        .build(&made.output, None, Optimisation::None)
-        .unwrap();
-    let output = std::process::Command::new(built.executable)
-        .arg(directory.path().join("results"))
-        .arg("demo.source_log::told")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let output = streams_of(&made, &keep, "demo.source_log::told");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "1us warning tells: noted: starts\n\
