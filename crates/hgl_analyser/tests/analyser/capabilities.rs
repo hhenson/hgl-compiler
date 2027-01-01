@@ -911,11 +911,11 @@ fn a_direct_anonymous_store_write_uses_the_instance_type() {
         ),
         (
             "given",
-            format!("run(fn(x: i64) {{\n        {put}\n    }}, 7)"),
+            format!("visit(fn(x: i64) {{\n        {put}\n    }}, 7)"),
         ),
     ] {
         let source = format!(
-            "module m\nfn run(f: fn(i64), x: i64) {{ f(x) }}\n\
+            "module m\nfn visit(f: fn(i64), x: i64) {{ f(x) }}\n\
              fn saves<T>(const v: T) {{\n    {write}\n}}\n\
              fn both() {{\n    saves(1)\n    saves(\"a\")\n}}\n"
         );
@@ -925,12 +925,22 @@ fn a_direct_anonymous_store_write_uses_the_instance_type() {
         if checked.summary() != [conflict] {
             let program = &checked.program;
             let module = program.module("m").expect("the module");
+            // The instances whose bodies hold the key.
+            let instances: Vec<String> = program
+                .instances()
+                .instances()
+                .iter()
+                .map(|instance| format!("{:?}", instance.checked.body))
+                .filter(|body| body.contains("Str(\"k\")"))
+                .collect();
             wrong += &format!(
-                "{form}: {:?}\n{}\npayload bodies {:?}\nsaves {:?}\nkept {:?}\n",
+                "{form}: {:?}\n{}\npayload bodies {:?}\nsaves {:?}\nselecting {:?}\n\
+                 kept {:?}\ninstances {instances:?}\n",
                 checked.summary(),
                 checked.report,
                 program.generic_payload_bodies,
                 module.bodies[1],
+                module.selecting[1],
                 module.direct_anonymous,
             );
         }

@@ -37,14 +37,14 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let length = match &entry.gives {
-            Output::Value { ty, .. } => match Shape::of(self.lowered.program, ty) {
-                Some(Shape::List(_, length)) => Ok(length),
+            Output::Value { ty, .. } => match (Shape::of(self.lowered.program, ty), ty) {
+                (Some(Shape::List(_, length)), Type::List { element, .. }) => Ok((length, element)),
                 _ => Err(ty.clone()),
             },
             _ => Err(Type::Unknown),
         };
-        let length = match length {
-            Ok(length) => length,
+        let (length, element) = match length {
+            Ok(found) => found,
             Err(ty) => {
                 self.decline(each.at, format!("a list comprehension of the type `{ty}`"));
                 return String::new();
@@ -58,6 +58,8 @@ impl Writer<'_> {
         self.borrowed_temps.clear();
         let mut pass = self.statements(&each.pass, depth + 1, false);
         let given = self.operand(&entry.from, each.at);
+        // TYPE-5: a struct is its wires in a list.
+        let given = self.wires_of(given, element, each.at);
         pass.push_str(&self.noted(depth + 1));
         let tab = indent(depth);
         let mut text = format!("{tab}let mut {entries} = ::std::vec::Vec::new();\n");
