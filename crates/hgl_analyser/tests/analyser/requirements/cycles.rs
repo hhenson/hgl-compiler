@@ -829,6 +829,37 @@ fn a_repeat_met_at_two_depths_rejects_in_either_order() {
     }
 }
 
+/// GEN-16, GEN-10g: a requirement above the test that a repeat comes back
+/// to is not on the way to it, also where another branch meets the repeat
+/// nearer the start. `q` ties because `b(i64, i64)` holds, and no cycle
+/// returns to `q`. Through no view `b(i64, i64)` does not hold, so `q` does.
+#[test]
+fn a_flip_above_one_meeting_of_a_repeat_is_no_cycle_of_another() {
+    let beside = "b(i64, i64) -> str";
+    let above = "!(q(T, T) -> str)";
+    for (view, expected) in UNTOLD_VIEWS
+        .into_iter()
+        .zip([Some("operator/operator.no_candidate"), None])
+    {
+        let both = untold_b(view);
+        let declarations = both
+            .replace("impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n", "")
+            .replace("impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n", "");
+        assert_eq!(declarations.lines().count() + 2, both.lines().count());
+        for (left, right) in [(above, beside), (beside, above)] {
+            let text = format!(
+                "{declarations}operator p<T>(x: T) -> str\n\
+                 operator q<A, B>(x: A, y: B) -> str\n\
+                 impl const fn q<B>(x: i64, y: B) -> str => \"q1\"\n\
+                 impl const fn q<A>(x: A, y: i64) -> str requires {beside} => \"q2\"\n\
+                 impl const fn p<T>(x: T) -> str requires {left} && {right} => \"p\"\n\
+                 const fn called() -> str => p(1)\n"
+            );
+            rejects_with(&text, expected);
+        }
+    }
+}
+
 /// GEN-10: the other direction stays accepted: a repeat through the
 /// view that counts flips nothing on the way. `show(n)` comes back to
 /// itself through `show`'s `each` over the fields, which holds, and the

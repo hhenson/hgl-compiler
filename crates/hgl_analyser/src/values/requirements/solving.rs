@@ -1253,10 +1253,9 @@ impl<'a> Typer<'a> {
     /// of its sides. That run can read a side the whole test did not come
     /// to, and a repeat in it is checked in turn, until none is left.
     fn flip_check(&mut self, at: Location) {
-        let Some(ReplayPlan { root, records }) = self.solver.take_repeats() else {
+        let Some(ReplayPlan { root, mut records }) = self.solver.take_repeats() else {
             return;
         };
-        let mut records = records.to_vec();
         let mut withheld: Rc<Vec<UntoldPath>> = Rc::default();
         loop {
             let known = withheld.len();
@@ -1297,7 +1296,7 @@ impl<'a> Typer<'a> {
             }
             // A requirement left untold opens the sides after it, where
             // a repeat checked before can flip another requirement, or
-            // is met again less deep.
+            // is met again on another branch.
             if withheld.len() == known && !met_more {
                 return;
             }

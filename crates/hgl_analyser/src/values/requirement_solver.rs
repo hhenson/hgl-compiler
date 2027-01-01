@@ -308,16 +308,19 @@ pub(in crate::values) struct SolverMark {
     held: Option<Location>,
 }
 
+/// A repeat met, and the ways to the tests it comes back to ([`FlipRecord`]).
+type MetRepeat = (Tested, Rc<Vec<Way>>);
+
 /// The requirement tests a reading stands under (`Solver::reading_context`).
 pub(in crate::values) struct SolverContext {
     under_test: Vec<Tested>,
     requirements_testing: Vec<Testing>,
     test_root: Option<Location>,
     /// While a whole test is underway: whether it has kept its root, and
-    /// the repeats it has met, each with its depth. A reading reads them
-    /// only to keep the root once and each repeat once at its least depth
-    /// (`remember_root`, `repeat`).
-    root: Option<(bool, Vec<(Tested, usize)>)>,
+    /// the repeats it has met, each with the tests it comes back to. A
+    /// reading reads them only to keep the root once and each of those
+    /// once (`remember_root`, `repeat`).
+    root: Option<(bool, Vec<MetRepeat>)>,
     /// The repeats left out so far, which a reading reads only to record
     /// each once (`repeat`).
     left_out: Vec<Tested>,
@@ -352,8 +355,8 @@ pub(in crate::values) struct Observed {
     counts: Vec<(OperatorRef, usize)>,
     /// True once it found a test, a requirement or an answer below it.
     found_below: bool,
-    /// True once it met a repeat that `flip_check` reads, whose depth
-    /// counts the tests below the reading ([`FlipRecord`]).
+    /// True once it met a repeat that `flip_check` reads, whose record
+    /// names the tests below the reading ([`FlipRecord`]).
     repeated: bool,
 }
 
@@ -754,10 +757,15 @@ impl Solver {
             // It read nothing of the tests below it but by key: those
             // keys are not found here either, and no operator stands
             // more often.
-            // A repeat it met stands less deep under fewer tests, and is
-            // then to be recorded again.
+            // A repeat it met is to be recorded again where it comes back
+            // to its test by another way.
             Some(observed) if !observed.found_below => {
-                (!observed.repeated || self.requirements_testing.len() >= observed.testing)
+                (!observed.repeated
+                    || self
+                        .requirements_testing
+                        .iter()
+                        .map(Testing::key)
+                        .eq(context.requirements_testing.iter().map(Testing::key)))
                     && observed.absent.iter().all(|absent| {
                         !self
                             .requirements_testing
@@ -852,14 +860,14 @@ impl Solver {
     /// underway: see [`SolverContext`]. Where none is underway they are
     /// read by none: the next test clears them where it begins
     /// (`enter_root`).
-    fn live_root(&self) -> Option<(bool, Vec<(Tested, usize)>)> {
+    fn live_root(&self) -> Option<(bool, Vec<MetRepeat>)> {
         self.test_root.map(|_| {
             (
                 self.progress.spec_root.is_some(),
                 self.progress
                     .flip_records
                     .iter()
-                    .map(|record| (record.key.clone(), record.depth))
+                    .map(|record| (record.key.clone(), Rc::clone(&record.returns)))
                     .collect(),
             )
         })
@@ -1262,44 +1270,85 @@ pub(super) struct FlipRecord {
     /// view, where the repeat counts (GEN-10); through no view it is
     /// left out (GEN-16).
     pub(super) through_fields: bool,
-    /// How deep the test it comes back to stands: the count of
-    /// requirements tested from the whole test's beginning to it, its
-    /// own included. A requirement tested above it is not on the way
-    /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
-    /// One whole test can meet the repeat at several depths, as in
-    /// `q(T) && b(T)` where `q` asks `b(T)` too. The least is kept: the
-    /// requirements on the way to any of them stand at or below it.
-    depth: usize,
+    /// Each test it comes back to, as the requirements tested from the
+    /// whole test's beginning to it, its own included. Only that test and
+    /// those below it are on the way to the repeat: the flip of one above
+    /// it, or on another branch, is no rejection (GEN-10, GEN-16). One
+    /// whole test can meet the repeat on several branches, as in
+    /// `q(T) && b(T)` where `q` asks `b(T)` too.
+    returns: Rc<Vec<Way>>,
+}
+
+/// The requirements that lead from the whole test's beginning to one of
+/// them, outermost first. The candidates asking them are left out: two
+/// candidates of one test that ask the same requirement can share its
+/// answer, and the second then meets no repeat of its own.
+type Way = Vec<Tested>;
+
+/// Whether the test at the end of `way` is the one at the end of `start`
+/// or stands below it. Every way begins at the whole test, which a call
+/// and its replay can key apart, so there the operator tells enough.
+fn leads_through(way: &[&Tested], start: &[Tested]) -> bool {
+    way.len() >= start.len()
+        && way
+            .iter()
+            .zip(start)
+            .enumerate()
+            .all(|(at, (step, known))| {
+                if at == 0 {
+                    step.0 == known.0
+                } else {
+                    *step == known
+                }
+            })
 }
 
 impl FlipRecord {
-    /// Whether `records` has this repeat, at this depth or a lesser one.
-    fn known_in(&self, records: &[Rc<Self>]) -> bool {
-        records
-            .iter()
-            .any(|known| known.key == self.key && known.depth <= self.depth)
+    /// A repeat of `key` at `site`, which comes back to the test at the
+    /// end of `way`.
+    fn new(key: Tested, site: Location, through_fields: bool, way: Way) -> Self {
+        Self {
+            key,
+            site,
+            through_fields,
+            returns: Rc::new(vec![way]),
+        }
     }
 
-    /// Adds this repeat to `records`, or gives the one there the lesser
-    /// depth. The place it was first met at stays the one reported. False
-    /// where that changes nothing.
-    pub(super) fn record_in(&self, records: &mut Vec<Rc<Self>>) -> bool {
-        if self.known_in(records) {
+    /// Whether a test reached by `way` is on the way to this repeat.
+    fn covers(&self, way: &[&Tested]) -> bool {
+        self.returns.iter().any(|start| leads_through(way, start))
+    }
+
+    /// Adds this repeat to `records`, or gives the one there the ways it
+    /// does not cover. The place it was first met at stays the one
+    /// reported. False where that changes nothing.
+    pub(super) fn record_in(&self, records: &mut Rc<Vec<Rc<Self>>>) -> bool {
+        let known = records.iter().position(|known| known.key == self.key);
+        let Some(known) = known else {
+            Rc::make_mut(records).push(Rc::new(self.clone()));
+            return true;
+        };
+        let missing: Vec<Way> = self
+            .returns
+            .iter()
+            .filter(|way| !records[known].covers(&way.iter().collect::<Vec<_>>()))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
             return false;
         }
-        match records.iter_mut().find(|known| known.key == self.key) {
-            // `make_mut` copies a record that a checkpoint still shares.
-            Some(known) => Rc::make_mut(known).depth = self.depth,
-            None => records.push(Rc::new(self.clone())),
-        }
+        // `make_mut` copies what a checkpoint still shares.
+        let record = Rc::make_mut(&mut Rc::make_mut(records)[known]);
+        Rc::make_mut(&mut record.returns).extend(missing);
         true
     }
 
     /// The requirements that hold with the repeat left out and do not
     /// hold with it counted, so have no answer (GEN-10g, GEN-16f).
     /// Verdicts are paired by their exact requirement chain, and only
-    /// tests at or below the repeat's depth are on the way to it. Where
-    /// the whole test itself flips, its path alone is given.
+    /// tests on the way to a meeting of the repeat count. Where the whole
+    /// test itself flips, its path alone is given.
     pub(super) fn flipped(
         &self,
         left_out: &[ReplayVerdict],
@@ -1308,10 +1357,12 @@ impl FlipRecord {
         // Compare each pair of shared subtrees once. The matching
         // parent has already established the prefix. Its candidate
         // (the edge leading to the child) still has to match.
-        let mut pending = vec![(left_out, counted, 0)];
+        // Each visit to a shared subtree comes by the same requirements,
+        // as its visitors differ only in the order of their candidates.
+        let mut pending = vec![(left_out, counted, 0, Vec::new())];
         let mut seen = std::collections::BTreeSet::new();
         let mut flipped = Vec::new();
-        while let Some((left, right, prefix)) = pending.pop() {
+        while let Some((left, right, prefix, above)) = pending.pop() {
             if !seen.insert((left.as_ptr(), right.as_ptr(), prefix)) {
                 continue;
             }
@@ -1321,11 +1372,13 @@ impl FlipRecord {
                     if path != b.chain.get(prefix..) {
                         continue;
                     }
-                    if a.chain.len() >= self.depth
-                        && a.verdict == Some(true)
-                        && b.verdict == Some(false)
-                        && let Some(path) = path
-                    {
+                    let path = path.unwrap_or_default();
+                    let way: Vec<&Tested> = above
+                        .iter()
+                        .copied()
+                        .chain(path.iter().map(|(key, _)| key))
+                        .collect();
+                    if a.verdict == Some(true) && b.verdict == Some(false) && self.covers(&way) {
                         if a.chain.len() == 1 {
                             return vec![path.to_vec()];
                         }
@@ -1333,7 +1386,9 @@ impl FlipRecord {
                     }
                     if !a.children.is_empty() && !b.children.is_empty() {
                         let next = a.chain.len().saturating_sub(1);
-                        pending.push((&a.children, &b.children, next));
+                        // The child's path begins with its parent's step.
+                        let above = way[..next.min(way.len())].to_vec();
+                        pending.push((&a.children, &b.children, next, above));
                     }
                 }
             }
@@ -1932,14 +1987,12 @@ impl Solver {
             for observed in &mut self.observers.stack {
                 observed.repeated = true;
             }
-            let met = FlipRecord {
-                key,
-                site: testing.site,
-                through_fields,
-                depth: earlier + 1,
-            };
-            if !met.known_in(&self.progress.flip_records) {
-                met.record_in(Rc::make_mut(&mut self.progress.flip_records));
+            let way = self.requirements_testing[..=earlier]
+                .iter()
+                .map(Testing::key)
+                .collect();
+            let met = FlipRecord::new(key, testing.site, through_fields, way);
+            if met.record_in(&mut self.progress.flip_records) {
                 self.progress.root_changed();
             }
         }
@@ -2325,12 +2378,7 @@ mod tests {
     // order. Match its incoming path and the candidate asking the child.
     #[test]
     fn replay_rebases_cached_children_on_the_visiting_chain() {
-        let record = FlipRecord {
-            key: key(0),
-            site: site(),
-            through_fields: false,
-            depth: 4,
-        };
+        let record = FlipRecord::new(key(0), site(), false, vec![key(0), key(0), key(0), key(1)]);
         let branch = |order: [usize; 2], candidate, verdict| {
             let mut path = order.map(|id| (key(0), Some((0, id)))).to_vec();
             path.push((key(0), Some((0, candidate))));
@@ -2364,12 +2412,7 @@ mod tests {
     fn rollback_discards_false_verdicts_from_a_replay_probe() {
         let chain = vec![(key(0), None), (key(1), None)];
         let left_out = [leaf(chain.clone(), Some(true))];
-        let record = FlipRecord {
-            key: key(1),
-            site: site(),
-            through_fields: false,
-            depth: 2,
-        };
+        let record = FlipRecord::new(key(1), site(), false, vec![key(0), key(1)]);
         let committed = leaf(vec![(key(0), None)], Some(true));
         let mut solver = Solver {
             flip_run: Some(vec![committed.clone()]),
@@ -2420,13 +2463,8 @@ mod tests {
 
     // GEN-16: only the same chain can reverse the verdict of a test on the way to a repeat.
     #[test]
-    fn replay_compares_the_same_chain_from_the_repeats_depth() {
-        let record = FlipRecord {
-            key: key(1),
-            site: site(),
-            through_fields: false,
-            depth: 2,
-        };
+    fn replay_compares_the_same_chain_below_the_repeats_test() {
+        let record = FlipRecord::new(key(1), site(), false, vec![key(0), key(1)]);
         let chain = vec![(key(0), Some((0, 3))), (key(1), None)];
         let left_out = [
             leaf(chain.clone(), Some(true)),
@@ -2448,6 +2486,30 @@ mod tests {
                 .flipped(&left_out, &[leaf(chain, Some(false))])
                 .is_empty()
         );
+    }
+
+    // GEN-16: a requirement above one meeting of a repeat is not on the
+    // way to it, however near the root another branch meets the repeat.
+    #[test]
+    fn a_repeat_on_two_branches_covers_only_their_tests() {
+        let met = |way| FlipRecord::new(key(1), site(), true, way);
+        let mut records = Rc::default();
+        assert!(met(vec![key(0), key(2), key(1)]).record_in(&mut records));
+        assert!(met(vec![key(0), key(1)]).record_in(&mut records));
+        assert!(!met(vec![key(0), key(1)]).record_in(&mut records));
+        assert_eq!(records.len(), 1);
+        let flips = |chain: &[usize]| {
+            let chain: Vec<ReplayStep> = chain.iter().map(|&id| (key(id), None)).collect();
+            let left_out = [leaf(chain.clone(), Some(true))];
+            let counted = [leaf(chain, Some(false))];
+            !records[0].flipped(&left_out, &counted).is_empty()
+        };
+        assert!(flips(&[0, 1]));
+        assert!(flips(&[0, 1, 3]));
+        assert!(flips(&[0, 2, 1]));
+        assert!(!flips(&[0, 2]));
+        assert!(!flips(&[0, 2, 3]));
+        assert!(!flips(&[0]));
     }
 
     // GEN-15b: a requirement is left untold only for the candidate that
@@ -2485,12 +2547,7 @@ mod tests {
             asking: Asking::default(),
             site,
         });
-        let flip = Rc::new(FlipRecord {
-            key: key(1),
-            site,
-            through_fields: true,
-            depth: 2,
-        });
+        let flip = Rc::new(FlipRecord::new(key(1), site, true, vec![key(0), key(1)]));
         let rejected = Rc::new(LeftOut {
             key: key(2),
             candidate: Some((0, 2)),
