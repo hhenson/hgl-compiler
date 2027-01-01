@@ -112,6 +112,13 @@ impl Writer<'_> {
                     }
                     text.push('\n');
                 }
+                // TIME-7, TYPE-11. Only an input passed on has the type of a window.
+                StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } if matches!(value.ty, Type::RollingWindow { .. }) => {
+                    self.decline(statement.at, "a window that is passed on");
+                }
                 StatementKind::Publish {
                     to,
                     change: Change::Whole(value),
