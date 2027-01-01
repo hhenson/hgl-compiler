@@ -863,6 +863,8 @@ pub(super) struct KnownPart {
     pub(super) base: Type,
     /// The type of the index, or the `str` that a member's name is.
     pub(super) key: Type,
+    /// The type that the place expects, which a candidate is asked for (GEN-5).
+    pub(super) expected: Option<Type>,
     /// Whether the part is assigned (GEN-20a).
     pub(super) writing: bool,
     /// The type of the part, `None` where nothing states it.

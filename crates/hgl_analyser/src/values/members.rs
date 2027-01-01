@@ -14,14 +14,14 @@ use std::collections::HashSet;
 use super::Written;
 use crate::body::{
     Site, Term, TermKey,
-    terms::{CoreName, Head, NameKey, Operand, Primitive},
+    terms::{Aggregate, CoreName, Head, NameKey, Operand, Primitive},
     walk,
 };
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::call_terms::GivenTerms;
-use super::candidates::{Given, typed_by_place};
+use super::candidates::{Given, Key};
 use super::constants::INTEGER;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
@@ -723,35 +723,25 @@ impl<'a> Typer<'a> {
         index: &Expr,
         at: Location,
     ) -> Option<(ExprKind, Type)> {
-        if !takes_brackets(&base.ty)
-            || !whole(&base.ty)
-            || self.category(base) == ValueCategory::Unsettled
-        {
-            return None;
-        }
         let kept = self.kept_brackets(at)?.clone();
         let node = self.retained_operand(Read::Member, at)?;
         let (source, key) = (
             node.operand(Operand::Base)?.retain(),
             node.operand(Operand::Key)?.retain(),
         );
-        let operator = self.bracket_operator(&base.ty, kept.writing)?;
-        let by_place = typed_by_place(&key);
-        let waits = if by_place {
-            self.contextual_operator_argument_pending(index, true) || self.still_settles(index)
-        } else {
-            !whole(&index.ty) || self.category(index) == ValueCategory::Unsettled
-        };
-        if waits {
+        if kept.writing || !self.asks_candidate(&source, base) {
             return None;
         }
-        let key = if by_place {
-            self.index_instance_locals();
-            self.operand(1, key)
-        } else {
-            Given::read(1, key, index.clone())
-        };
-        let given = vec![Given::read(0, source, base.clone()), key];
+        let operator = self.bracket_operator()?;
+        let given = vec![
+            self.given_as_read(0, source, base.clone()),
+            self.given_as_read(1, key, index.clone()),
+        ];
+        if given.iter().any(|given| self.operand_waits(given, true)) {
+            return None;
+        }
+        // What takes its type from the candidate is read again there.
+        self.index_instance_locals();
         let map: Vec<_> = (self.env.instance().iter())
             .map(|(at, argument)| (*at, argument))
             .collect();
@@ -997,7 +987,7 @@ impl<'a> Typer<'a> {
         } = whole
         else {
             let part = Part::Member(name, origin, writing);
-            let Some(stated) = self.known_part(&base, &part, at) else {
+            let Some(stated) = self.known_part(&base, &part, at, request.0) else {
                 return (ExprKind::Unread, Type::Unknown);
             };
             if self.defer_dependent_member(whole, origin, at)
@@ -1337,11 +1327,63 @@ impl<'a> Typer<'a> {
             };
             return (kind, ty);
         }
-        let base = self.projection_base(base);
+        let base = if self.modes.writing_member() == Some(node.at()) {
+            self.projection_base(base)
+        } else {
+            self.bracket_base(base)
+        };
         if !index_collection(owner_shape(&base.ty)) {
             self.keep_brackets(node, expected);
         }
         self.index_of(base, index, None, expected)
+    }
+
+    /// What brackets read, where no assignment writes them. GEN-5, GEN-19: a
+    /// container that takes its type from its place, `.buy` or
+    /// `Box(value: .buy)`, takes it from the candidate, as the argument of the
+    /// call by name does. It is then read with nothing expected of it. Any
+    /// other is read once.
+    fn bracket_base(&mut self, node: Written<'_>) -> Expr {
+        let source = node.retain();
+        let mark = self.mark();
+        let base = self.projection_base(node);
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        if clean && !self.typed_in_place(&source, &base)
+            || index_collection(owner_shape(&base.ty))
+            || written_row(&source)
+            || source.projection()
+            || self.bracket_operator().is_none()
+            || !self.may_reread()
+        {
+            return base;
+        }
+        self.take_back(mark, false);
+        let mark = self.mark();
+        let read = self.read_source(&source, Some(&Type::Unknown));
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            return read;
+        }
+        if self.typed_in_place(&source, &read) {
+            // The candidate's reading is the one that stands.
+            self.take_back(mark, true);
+            return read;
+        }
+        if self.asks_candidate(&source, &read) {
+            return read;
+        }
+        // What the first reading reported is no candidate's to settle.
+        self.take_back(mark, false);
+        self.projection_base(node)
+    }
+
+    /// GEN-19, condition 5: whether brackets of `base`, written as `source`,
+    /// ask the candidates of a program: its type is none of the language's
+    /// own, or only a candidate says it.
+    fn asks_candidate(&self, source: &SourceUse, base: &Expr) -> bool {
+        takes_brackets(&base.ty)
+            || matches!(base.ty, Type::Unknown)
+                && !written_row(source)
+                && self.typed_in_place(source, base)
     }
 
     /// GEN-7, GEN-19: keeps the brackets `node`, which a program's candidate
@@ -1373,13 +1415,8 @@ impl<'a> Typer<'a> {
         self.kept_brackets(at).is_some_and(|kept| kept.writing)
     }
 
-    /// Core's `getitem_`, where brackets of a value of `ty` ask the
-    /// candidates of a program (GEN-19, condition 5) and it has any. An
-    /// assignment reads nothing (GEN-20e).
-    fn bracket_operator(&mut self, ty: &Type, writing: bool) -> Option<OperatorRef> {
-        if writing || !takes_brackets(ty) {
-            return None;
-        }
+    /// Core's `getitem_`, where a program declares a candidate of it.
+    fn bracket_operator(&mut self) -> Option<OperatorRef> {
         let operator = self
             .selection
             .identity(self.env.program, CoreName::GetItem.identity())?;
@@ -1398,26 +1435,25 @@ impl<'a> Typer<'a> {
         read: Option<&Expr>,
         (expected, writing): (Option<&Type>, bool),
     ) -> Option<(ExprKind, Type)> {
-        let operator = self.bracket_operator(&base.ty, writing)?;
         let key = index.retain();
         let place = key.parent()?;
         let source = place.operand(Operand::Base)?;
+        // An assignment reads nothing (GEN-20e).
+        if writing || !self.asks_candidate(&source, base) {
+            return None;
+        }
+        let operator = self.bracket_operator()?;
         let mark = self.mark();
-        let given = match read {
-            Some(read) if !typed_by_place(&key) => Given::read(1, key, read.clone()),
-            _ => self.operand(1, key),
-        };
+        let given = [
+            self.given_as_read(0, source, base.clone()),
+            match read {
+                Some(read) => self.given_as_read(1, key, read.clone()),
+                None => self.give(Key::Position(1), key),
+            },
+        ];
         // GEN-7: an operand can gain its type from a selection that only an
         // instance of this graph makes. The brackets wait for it.
-        let waits = self.modes.graph()
-            && self.listed_value(&given.value).is_none()
-            && (!whole(&base.ty)
-                || if given.by_place {
-                    self.contextual_operator_argument_pending(&given.value, false)
-                } else {
-                    !whole(&given.value.ty)
-                });
-        if waits {
+        if self.modes.graph() && given.iter().any(|given| self.operand_waits(given, false)) {
             self.take_back(mark, false);
             let (key, source) = self.index_key(index, &base.ty);
             self.retain_read(Read::Key, key.at, index.to(source));
@@ -1427,9 +1463,8 @@ impl<'a> Typer<'a> {
             };
             return Some((kind, Type::Unknown));
         }
-        let given = vec![Given::read(0, source, base.clone()), given];
         let called = (operator, CoreName::GetItem.identity());
-        Some(self.call_part(called, given, place.at(), expected))
+        Some(self.call_part(called, given.into(), place.at(), expected))
     }
 
     /// `base[index]` with `base` already read. GEN-19d: a call of
@@ -1471,7 +1506,7 @@ impl<'a> Typer<'a> {
             key: &value,
             writing,
         };
-        let Some(stated) = self.known_part(&base, &part, base.at) else {
+        let Some(stated) = self.known_part(&base, &part, base.at, expected) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
@@ -1496,7 +1531,15 @@ impl<'a> Typer<'a> {
     /// type that the `requires` lists is judged as the body written with it,
     /// and each instance judges the one it has (GEN-7e). The answer is the type
     /// that a named requirement gives the part, unknown where none does.
-    fn known_part(&mut self, base: &Expr, part: &Part<'_>, at: Location) -> Option<Type> {
+    /// A candidate is asked for the type `expected` of the place (GEN-5).
+    fn known_part(
+        &mut self,
+        base: &Expr,
+        part: &Part<'_>,
+        at: Location,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let expected = expected.filter(|ty| !no_context(ty));
         let of = index_base_shape(&base.ty);
         let declared = match of {
             Type::Parameter { at, .. } => *at,
@@ -1528,7 +1571,7 @@ impl<'a> Typer<'a> {
         } else if let Some(found) = self.known_parts.get(&written).and_then(|found| {
             found
                 .iter()
-                .find(|found| found.answers(&base.ty, key, writing))
+                .find(|found| found.answers(&base.ty, key, expected, writing))
         }) {
             // The key of an element is read again as the key of each listed
             // type, and several conditions can lead to one type.
@@ -1555,6 +1598,7 @@ impl<'a> Typer<'a> {
             of,
             operator,
             key,
+            expected,
             member: matches!(part, Part::Member(..)),
             writing,
             assigned: writing || changing.is_some() && changing == place,
@@ -1602,6 +1646,7 @@ impl<'a> Typer<'a> {
         found.push(KnownPart {
             base: base.ty.clone(),
             key: key.clone(),
+            expected: expected.cloned(),
             writing,
             known: known.clone(),
             read_only,
@@ -1708,7 +1753,7 @@ impl<'a> Typer<'a> {
         let key = match part {
             Part::Element {
                 index, source, key, ..
-            } => Given::read(1, index.to(*source).retain(), (*key).clone()),
+            } => self.given_as_read(1, index.to(*source).retain(), (*key).clone()),
             Part::Member(name, origin, _) => {
                 let (_, written, _) = self.member_operands(operator, *origin)?;
                 Given::read(1, written.retain(), written_name(name, at))
@@ -1746,7 +1791,7 @@ impl<'a> Typer<'a> {
             (operator, part_identity(part, wanted.writing)),
             given,
             at,
-            None,
+            wanted.expected,
         );
         let takes = self.results.diagnostics.len() == reported;
         self.take_back(mark, false);
@@ -1800,10 +1845,12 @@ impl<'a> Typer<'a> {
                     Some((expected, _)) => expected.without_key_parts() == key.ty,
                     None => takes_brackets(&base.ty) && whole(&key.ty),
                 };
-                self.index_of(base.clone(), *index, fits.then(|| (*key).clone()), None)
+                let read = fits.then(|| (*key).clone());
+                self.index_of(base.clone(), *index, read, wanted.expected)
             }
             Part::Member(name, origin, writing) => {
-                self.member_value(base.clone(), name, at, false, *origin, (None, *writing))
+                let request = (wanted.expected, *writing);
+                self.member_value(base.clone(), name, at, false, *origin, request)
             }
         };
         let has = self.results.diagnostics.len() == reported;
@@ -2354,9 +2401,13 @@ fn named_key(value: &ConstantValue) -> bool {
 }
 
 impl KnownPart {
-    /// Whether this is the answer for a value of type `base`.
-    fn answers(&self, base: &Type, key: &Type, writing: bool) -> bool {
-        self.base == *base && self.key == *key && self.writing == writing
+    /// Whether this is the answer for a value of type `base`, in a place of
+    /// type `expected`.
+    fn answers(&self, base: &Type, key: &Type, expected: Option<&Type>, writing: bool) -> bool {
+        self.base == *base
+            && self.key == *key
+            && self.expected.as_ref() == expected
+            && self.writing == writing
     }
 
     /// The types that only read the part (GEN-20b) of those that `ty` can be,
@@ -2391,6 +2442,15 @@ impl KnownPart {
         };
         self.read_only.iter().map(through).collect()
     }
+}
+
+/// Whether `node` writes a list or a tuple out, whose brackets are the
+/// language's own whatever its entries are (GEN-19, condition 7).
+fn written_row(node: &SourceUse) -> bool {
+    matches!(
+        node.ungrouped().view().aggregate(),
+        Some(Aggregate::Sequence | Aggregate::Product)
+    )
 }
 
 /// Where `part` is written: its index, or its name at `at`.

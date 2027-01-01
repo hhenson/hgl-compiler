@@ -50,6 +50,55 @@ const fn nested(tracks: list<Track>) -> f64 => tracks[1][-1] + 1.0
     assert!(nested.contains(&"getitem_(Track, i64)".to_string()));
 }
 
+/// GEN-2, GEN-2e, GEN-5: a container or a key that takes its type from its
+/// place takes it from the candidate, as an argument of the call by name does:
+/// `.buy`, a constructor with one in it, and an operator's call whose result
+/// only its place says.
+#[test]
+fn operands_typed_by_the_candidate_select_as_in_the_call_by_name() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+struct Box<T> { value: T }
+struct Track { points: list<f64> }
+struct Tape { size: i64 }
+impl const fn getitem_(container: Side, key: i64) -> i64 => key
+impl const fn getitem_(container: Box<Side>, key: i64) -> str => "box"
+impl const fn getitem_(container: Track, key: i64) -> f64 => container.points[key]
+impl const fn getitem_(container: Tape, key: Box<Side>) -> i64 => container.size
+operator chosen<R>() -> R
+impl const fn chosen() -> i64 => 0
+impl const fn chosen() -> f64 => 8.0
+const fn implied() -> i64 => (.buy)[0]
+const fn implied_named() -> i64 => getitem_(.buy, 0)
+const fn built() -> str => Box(value: .buy)[0]
+const fn built_named() -> str => getitem_(Box(value: .buy), 0)
+const fn nested(track: Track) -> f64 => track[chosen()]
+const fn nested_named(track: Track) -> f64 => getitem_(track, chosen())
+const fn built_key(tape: Tape) -> i64 => tape[Box(value: .buy)]
+const fn built_key_named(tape: Tape) -> i64 => getitem_(tape, Box(value: .buy))
+fn lifted(tape: atomic<Tape>) -> i64 => tape[Box(value: .buy)]
+fn lifted_named(tape: atomic<Tape>) -> i64 => getitem_(tape, Box(value: .buy))
+const fn a_list() -> i64 => [1, 2][0]
+const fn unfit(track: Track) -> f64 => track[.buy] #! operator/operator.no_candidate GEN-19
+"#,
+    )]);
+    for name in ["implied", "built", "nested", "built_key", "lifted"] {
+        let found = selected(&checked, name);
+        assert!(
+            found.iter().any(|call| call.contains("getitem_(")),
+            "{name}: {found:?}"
+        );
+        assert_eq!(
+            found,
+            selected(&checked, &format!("{name}_named")),
+            "{name}"
+        );
+    }
+    assert!(selected(&checked, "a_list").is_empty());
+}
+
 /// GEN-19a, FN-6: in composition the brackets select the temporal candidate,
 /// or lift the value one where the type declares no other. A hook reads the
 /// container whole (TIME-1).
@@ -170,6 +219,34 @@ fn used(track: Track) -> f64 => graph(track)
     }
 }
 
+/// GEN-5, GEN-7b: a listed type is asked for the part with the type that the
+/// place expects, by brackets and by a dot. Two places ask twice.
+#[test]
+fn a_listed_type_is_asked_for_the_result_of_the_place() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+struct Pair { x: i64 }
+impl const fn getitem_(container: Pair, key: i64) -> i64 => container.x
+impl const fn getitem_(container: Pair, key: i64) -> str => "x"
+impl const fn getattr_(value: Side, const name: str) -> i64 => 1
+impl const fn getattr_(value: Side, const name: str) -> str => name
+const fn text<T>(x: T) -> str requires T in {Pair} => x[0]
+const fn number<T>(x: T) -> i64 requires T in {Pair} => x[0]
+const fn both<T>(x: T) -> str requires T in {Pair} {
+    let number: i64 = x[0]
+    let text: str = x[0]
+    return text
+}
+const fn dot<T>(x: T) -> str requires T in {Side} => x.label
+const fn neither<T>(x: T) -> bool requires T in {Pair} => x[0] #! operator/operator.no_candidate GEN-7, GEN-19
+const fn uses(pair: Pair, side: Side) -> str => text(pair) + both(pair) + dot(side)
+const fn counted(pair: Pair) -> i64 => number(pair)
+"#,
+    )]);
+}
+
 /// GEN-7, GEN-5: where a container or a key gains its type from a selection
 /// that the graph's instance makes, the brackets select there: a key that
 /// takes its type from the candidate, and a result that the place asks for.
@@ -180,6 +257,12 @@ enum Side { buy, sell }
 struct Track { points: list<f64> }
 struct Book { bid: f64 }
 struct Pair { x: i64 }
+struct Box<T> { value: T }
+struct Tape { size: i64 }
+impl const fn getitem_(container: Tape, key: Box<Side>) -> i64 => container.size
+operator chosen<R>() -> R
+impl const fn chosen() -> i64 => 0
+impl const fn chosen() -> f64 => 8.0
 impl const fn getitem_(container: Track, key: i64) -> f64 => container.points[key]
 impl const fn getitem_(container: Book, key: Side) -> f64 => container.bid
 impl const fn getitem_(container: Pair, key: i64) -> i64 => container.x
@@ -206,6 +289,16 @@ fn asked<T>(const input: T, const pair: Pair) -> str {
     let held = if predicate(input) { pair }
     return held[0]
 }
+fn built<T>(const input: T, const tape: Tape) -> i64 {
+    let held = if predicate(input) { tape }
+    return held[Box(value: .sell)]
+}
+fn nested<T>(const input: T, const track: Track) -> f64 {
+    let held = if predicate(input) { track }
+    return held[chosen()]
+}
+fn use_built(const tape: Tape) -> i64 => built(1, tape)
+fn use_nested(const track: Track) -> f64 => nested(1, track)
 fn use_container(const track: Track) -> f64 => container(1, track)
 fn use_key(const track: Track) -> f64 => key(1, track)
 fn use_placed(const book: Book) -> f64 => placed(1, book)

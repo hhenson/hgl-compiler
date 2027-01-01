@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
-use hgl_engine::composite::{self, InPlace, Moved};
+use hgl_engine::composite::{self, InPlace, Leaf, Moved, Row};
 use hgl_engine::{
     Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, NodeId, Out, Parts, Piece, Time, Wire,
     Wiring, stored,
 };
 
 use crate::common::Alone;
+use crate::common::branch_parts::tell;
 use crate::common::branches::IF;
 use crate::common::composites::{PartialQuote, Quote};
 use crate::common::members::Act::{Remove, Set};
@@ -474,6 +475,8 @@ enum By {
     Node,
     /// The members of a `map`.
     Map,
+    /// Such members, each of which puts its result together from the parts of a node's.
+    Gathered,
     /// An `if` that copies what such a `map` in it gives.
     Copy,
 }
@@ -490,7 +493,12 @@ fn quotes(graph: &mut Wiring, by: By, xs: &[i64]) -> (NodeId, Wire<Dict<i64, InP
     let d = dict(graph, script.collect());
     let mapped = |graph: &mut Wiring, d: Wire<Dict<i64, i64>>| {
         graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
-            inner.node::<PartialQuote>((), (x,))
+            let quote = inner.node::<PartialQuote>((), (x,));
+            if let By::Gathered = by {
+                let parts = inner.parts(quote);
+                return inner.owned_parts::<Quote>(parts);
+            }
+            quote
         })
     };
     let quotes = if let By::Copy = by {
@@ -511,7 +519,7 @@ type Quoted = (Time, i64, Option<&'static str>, Option<&'static str>);
 /// Plays the steps, each a walk, for each way to give the quotes and a reader of each part.
 /// The reader is in a member that starts at the step `enters`.
 fn check_part_readers<const N: usize>(enters: usize, steps: [Quoted; N]) {
-    let ways = [By::Node, By::Map, By::Copy];
+    let ways = [By::Node, By::Map, By::Gathered, By::Copy];
     for (by, ask) in ways.into_iter().flat_map(|by| [(by, false), (by, true)]) {
         let mut graph = Wiring::new();
         let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
@@ -573,4 +581,92 @@ fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
         (12, 7, Some("7"), None),
     ];
     check_part_readers(2, steps);
+}
+
+/// TIME-3, END-4, CTRL-2, MAP-10. A result put together from an entry and an input from
+/// around follows each alone. The member takes what that held before it, once, and then
+/// hears of an equal write and of the loss of what the same cycle gave.
+#[test]
+fn a_gathered_result_follows_each_source_alone() {
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let bids = vec![(100, vec![Set(1, 1)]), (101, vec![Set(1, 2)])];
+    let bids = dict(&mut graph, bids);
+    let asks = vec![(100, Some(3)), (101, Some(3)), (102, None), (103, Some(4))];
+    let ask = maybe(&mut graph, asks);
+    let quotes: Wire<Dict<i64, InPlace<Quote>>> =
+        graph.map(MAP, Join::Inner, (bids,), |inner, (bid,)| {
+            let rest = composite::Both {
+                first: inner.outer(ask),
+                rest: (),
+            };
+            inner.owned_parts::<Quote>(composite::Both { first: bid, rest })
+        });
+    let result = graph.map(MAP, Join::Inner, (quotes,), |inner, (entry,)| {
+        let parts = inner.entry_parts(entry);
+        inner.node::<Price>((), (parts.rest.first,))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    let steps: [(_, &[&str]); 6] = [
+        (ask.node(), &[]),
+        (bids.node(), &["3"]),
+        (bids.node(), &[]),
+        (ask.node(), &["3"]),
+        (ask.node(), &["-"]),
+        (ask.node(), &["4"]),
+    ];
+    for (nth, (source, told)) in steps.into_iter().enumerate() {
+        run.wake(source);
+        run.cycle(10).unwrap();
+        assert_eq!(said(), told, "step {nth}");
+    }
+    run.stop().unwrap();
+}
+
+/// TIME-3, TYPE-5. A result wired by hand can have more parts than a generated one, which has
+/// 1024 at most. The last of them is told apart from the others too.
+#[test]
+fn the_last_part_of_a_long_gathered_result_is_told_alone() {
+    const PARTS: usize = 1025;
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let xs = vec![(100, vec![Set(1, 1)]), (101, vec![Set(1, 2)])];
+    let xs = dict(&mut graph, xs);
+    let last = maybe(
+        &mut graph,
+        vec![(100, Some(3)), (101, Some(4)), (102, None)],
+    );
+    let rows: Wire<Dict<i64, InPlace<Row<Leaf<i64>, PARTS>>>> =
+        graph.map(MAP, Join::Inner, (xs,), |inner, (x,)| {
+            let mut parts = [x; PARTS];
+            parts[PARTS - 1] = inner.outer(last);
+            inner.owned_parts::<Row<Leaf<i64>, PARTS>>(parts)
+        });
+    graph.map(MAP, Join::Inner, (rows,), |inner, (row,)| {
+        let parts = inner.entry_parts(row);
+        for (number, nth) in [(0, 0), (1, PARTS - 2), (2, PARTS - 1)] {
+            tell(inner, number, parts[nth]);
+        }
+        inner.silent::<()>()
+    });
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    let steps: [(&[_], &[&str]); 4] = [
+        (&[xs.node(), last.node()], &["0 1", "1 1", "2 3"]),
+        (&[last.node()], &["2 4"]),
+        (&[xs.node()], &["0 2", "1 2"]),
+        (&[last.node()], &["2 lost"]),
+    ];
+    for (nth, (sources, told)) in steps.into_iter().enumerate() {
+        for source in sources {
+            run.wake(*source);
+        }
+        run.cycle(10).unwrap();
+        let mut heard = said();
+        heard.sort();
+        assert_eq!(heard, told, "step {nth}");
+    }
+    run.stop().unwrap();
 }

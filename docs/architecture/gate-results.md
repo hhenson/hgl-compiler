@@ -386,7 +386,7 @@ done
 | `outputs` | value + reject + trace | `audit.collection_operations.hgl` |
 | `selection` | trace | `demo.dictionary_selection.hgl`, `demo.dispatch_across.hgl`, `demo.dispatch_basket.hgl`, `demo.dispatch_options.hgl`, `demo.dispatch_parts.hgl`, `demo.live_list_index.hgl` |
 | `selection` | trace | `demo.ordered_bindings.hgl`, `demo.saved_entries.hgl`, `demo.widened_branch.hgl`, `probe.list_branch_entry.hgl`, `probe.list_whole_selection.hgl`, `returning_readers.hgl` |
-| `selection` | trace | `review.first_written_fields.hgl`, `review.moved_collections.hgl`, `review.moved_members.hgl`, `review.moved_readers.hgl`, `review.split_inputs.hgl` |
+| `selection` | trace | `review.first_written_fields.hgl`, `review.forwarded_positions.hgl`, `review.moved_collections.hgl`, `review.moved_members.hgl`, `review.moved_readers.hgl`, `review.split_inputs.hgl` |
 | `selection` | value + trace | `demo.dispatch_generic_child.hgl`, `demo.negative_list_indices.hgl` |
 | `services` | trace | `demo.atomic_collections.hgl`, `demo.channels.hgl`, `demo.service_eval.hgl`, `demo.service_timing.hgl`, `demo.service_windows.hgl`, `demo.services.hgl` |
 | `services` | trace | `demo.window_samples.hgl`, `examples.services.desk.hgl` |
