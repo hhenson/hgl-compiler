@@ -23,7 +23,7 @@ use hgl_lower::text::{self, Declared, Each, Entry, Part, Text};
 
 use super::Writer;
 use super::repr::Repr;
-use super::values::evaluation;
+use super::values::{Uncalled, evaluation};
 use crate::composites::member;
 use crate::graphs::{CMP, MEMBER, STR, scalar_type};
 
@@ -186,29 +186,17 @@ impl Writer<'_> {
 
     /// OPS-4. A call of the function that gives the text of `value`.
     fn declared_text(&mut self, of: &Declared, value: &Spot, at: Location) -> String {
-        let lowered = self.lowered;
-        let id = of.declaration;
-        let instance = of.instance.and_then(|made| lowered.instances.at(made));
-        let suffix = instance.map(|made| made.suffix.as_str());
-        let Some(function) = lowered.functions.get(id, suffix) else {
-            return self.no_text(&of.ty, at);
-        };
-        if !self.may_call(id.0, at) {
-            return String::new();
-        }
         // It takes the value as it is, and no option.
-        let held = self.repr(&of.ty);
-        let taken = function.locals.first().map(|given| self.repr(&given.ty));
-        if function.parameters != 1 || held.is_none() || taken != Some(held) {
-            return self.no_text(&of.ty, at);
+        let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
+            let held = writer.repr(&of.ty);
+            let taken = function.locals.first().map(|given| writer.repr(&given.ty));
+            function.parameters == 1 && held.is_some() && taken == Some(held)
+        });
+        match selected {
+            Ok((path, _)) => format!("temp2.push_str(&{path}({}.clone())?); ", value.text),
+            Err(Uncalled::Declined) => String::new(),
+            Err(Uncalled::Unlowered | Uncalled::Unfit) => self.no_text(&of.ty, at),
         }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
-        let path = self.names.path(self.module, id, instance);
-        format!("temp2.push_str(&{path}({}.clone())?); ", value.text)
     }
 
     /// OUT-1, OUT-2. `write`, which gives nothing. Its arguments are evaluated in the
