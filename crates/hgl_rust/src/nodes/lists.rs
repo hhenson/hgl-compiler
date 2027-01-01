@@ -32,7 +32,7 @@ impl Writer<'_> {
     }
 
     /// The endpoint that `value` reads, where that is a window.
-    fn window(&self, value: &Value) -> Option<LocalId> {
+    pub(super) fn window(&self, value: &Value) -> Option<LocalId> {
         match value.kind {
             ValueKind::Read(local) if self.is_window(local) => Some(local),
             _ => None,
