@@ -2738,7 +2738,7 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
             "payload.unguarded",
         ),
         (
-            "fn f(q: Quote?) -> Quote? { when { var held: Quote? = q\n return held } }",
+            "fn f(q: Quote?) -> Quote? { when {\n var held = q\n return held\n } }",
             "payload.unguarded",
         ),
         (

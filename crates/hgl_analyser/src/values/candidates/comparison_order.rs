@@ -5,68 +5,7 @@
 use super::*;
 use crate::body::Slot;
 use crate::values::forms::Taken;
-use crate::values::requirement_solver::Tested;
-
-/// The active order queries and refusal evidence for one typing read.
-#[derive(Default)]
-pub(in crate::values) struct OrderTests {
-    active: Vec<OrderTest>,
-    refusals: Vec<([Location; 2], OrderRefusal)>,
-    counted_repeat: Option<[Type; 2]>,
-    requirement_base: usize,
-    guard_repeats: Vec<([Type; 2], Location, usize)>,
-    requirement_verdicts: Vec<(Vec<(Location, Tested)>, bool)>,
-}
-
-impl OrderTests {
-    /// Record only requirements evaluated during an order query.
-    pub(in crate::values) fn traces_requirements(&self) -> bool {
-        !self.active.is_empty()
-    }
-
-    /// GEN-47: whether this requirement has reached its order test.
-    pub(super) fn testing_order(&self, depth: usize) -> bool {
-        self.active
-            .iter()
-            .any(|test| test.requirement_mark == depth)
-    }
-
-    /// Keep a definite requirement verdict before any enclosing negation.
-    pub(in crate::values) fn record_requirement(
-        &mut self,
-        path: Option<Vec<(Location, Tested)>>,
-        verdict: Option<bool>,
-    ) {
-        if let (Some(path), Some(verdict)) = (path, verdict) {
-            self.requirement_verdicts.push((
-                path.into_iter().skip(self.requirement_base).collect(),
-                verdict,
-            ));
-        }
-    }
-
-    /// The order diagnostic evidence at the start of a tentative reading.
-    pub(in crate::values) fn mark(&self) -> usize {
-        self.refusals.len()
-    }
-
-    /// Remove diagnostic evidence from a reading that was taken back.
-    pub(in crate::values) fn restore(&mut self, mark: usize) {
-        self.refusals.truncate(mark);
-    }
-}
-
-struct OrderTest {
-    operands: [Type; 2],
-    requirement_mark: usize,
-    guard: Option<Location>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct OrderRefusal {
-    candidate: Location,
-    condition: Option<Location>,
-}
+use crate::values::typer::{OrderRefusal, OrderTest};
 
 struct Comparison<'a> {
     owner: (usize, usize),

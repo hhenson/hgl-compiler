@@ -961,6 +961,11 @@ impl Solver {
             .collect()
     }
 
+    /// Named requirements entered after an order test began (GEN-47).
+    pub(super) fn requirements_since(&self, mark: usize) -> impl Iterator<Item = &Testing> {
+        self.requirements_testing.iter().skip(mark)
+    }
+
     /// GEN-16e and GEN-47: whether the path back to the order test crossed a negation.
     pub(super) fn negated_since_order_test(&self, mark: usize) -> bool {
         self.requirements_testing

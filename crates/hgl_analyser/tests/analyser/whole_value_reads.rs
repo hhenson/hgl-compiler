@@ -260,6 +260,9 @@ fn first(rows: list<Quote, 2>) -> Quote {
 }
 fn unguarded(q: Quote) -> Quote {
     when valid([]) { return q }
+}
+fn selected(quote: Quote) -> Quote {
+    when valid(quote) { var held = quote }
 }",
     );
     assert_eq!(
@@ -269,6 +272,8 @@ fn unguarded(q: Quote) -> Quote {
             "m.hgl:8:39 phase/payload.unguarded TIME-1",
             // TIME-4: forwarding still requires ordinary input admission.
             "m.hgl:12:29 phase/payload.unguarded TIME-4",
+            // TIME-1: valid alone cannot admit a whole copy.
+            "m.hgl:15:36 phase/payload.unguarded TIME-1",
         ],
         "{}",
         checked.report

@@ -1692,6 +1692,15 @@ impl<'a> Typer<'a> {
         // EXPR-34, condition 5: whatever its key, the entry's type is a
         // member of the pack where the declaration names its tests.
         if self.modes.naming_tests() {
+            // GEN-7c, FN-19a: xs[0] selects the same member in every
+            // pass. Only xs[k] should expand with the loop's key.
+            let signature = self.env.signature;
+            if self.flow.symbolic_key_names().next().is_some()
+                && let Some(slot) = type_pack(&signature.parameters[pack], &signature.generics)
+                && let Some(member) = self.fixed_pack_member(slot, index)
+            {
+                return (ExprKind::DeferredPackRead, member);
+            }
             return self.pack_member(pack, index);
         }
         let (wanted, key) = match self.pack_entry_key(index) {
