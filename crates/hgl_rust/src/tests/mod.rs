@@ -110,6 +110,18 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
     })
 }
 
+/// The reports for the module text `source`, each with the name of its refusal.
+fn named(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
+    })
+}
+
 /// `LINE: WHAT` of a report that the target does not write something yet.
 fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
     let what = report
@@ -689,14 +701,7 @@ fn wait(x: i64, const again: bool) -> i64 {
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let said = lowered(&[("m.hgl", source)], |lowered| {
-        let mut diagnostics = Diagnostics::new();
-        transpile(lowered, &mut diagnostics);
-        let reports = diagnostics.as_slice().iter();
-        reports
-            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
-            .collect::<Vec<_>>()
-    });
+    let said = named(source);
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
@@ -715,6 +720,71 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
                 "14: an omitted nullable argument supplied as `null`"
             ),
             (Some("VALUE_TYPE"), "15: the type `i64?`"),
+        ]
+    );
+}
+
+/// TST-5, TST-16, CAP-6, TIME-5 and TIME-9: the refusals of a test body, of a capability
+/// and of a part carry their names in the catalogue too.
+#[test]
+fn body_refusals_carry_their_names() {
+    let said = named(
+        "module m
+fn stored(const key: str) -> i64 {
+    inject global_state
+    { yield 1us: if has(global_state, key) { 1 } else { 0 } }
+}
+fn opened() -> datetime {
+    inject clock
+    cache at: datetime = clock.evaluation_time
+    { yield 1us: at }
+}
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+test changed {
+    let change = delta<set<i64>>(added: {1,})
+    eval kept(ids: [change])
+}
+test replayed {
+    let seen = eval kept(ids: [{1,}])
+    eval kept(ids: seen)
+}
+test compared {
+    let seen = eval kept(ids: [{1,}])
+    assert seen == eval kept(ids: [{1,}])
+}
+",
+    );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [
+            (
+                Some("STORE_KEY"),
+                "3: a store key that the node's settings give"
+            ),
+            (
+                Some("CELL_CAPABILITY"),
+                "8: a capability in the first value of a cell"
+            ),
+            (
+                Some("PART_INDEX_QUESTION"),
+                "12: a question of a part at a computed index"
+            ),
+            (
+                Some("TRACE_CHANGE"),
+                "17: a change in a trace that is not written out"
+            ),
+            (
+                Some("TRACE_UNWRITTEN"),
+                "21: a trace that is not written out"
+            ),
+            (
+                Some("COMPARED_RECORDINGS"),
+                "25: a comparison of two recordings that are not of one scalar"
+            ),
         ]
     );
 }
