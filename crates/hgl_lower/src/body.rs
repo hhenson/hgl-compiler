@@ -127,8 +127,14 @@ impl GraphBody {
             let parameter = signature.parameters.get(local);
             parameter.is_some_and(|parameter| !parameter.constant)
         };
+        // FN-14, CTRL-7: what an anonymous function captures is a parameter of
+        // its signature, but its local keeps the kind it has where it is
+        // declared, such as `let`. An adaptor's chosen members are parameters
+        // by kind alone, after its other locals (SVC-10).
         let bound: Vec<usize> = (0..locals.len())
-            .filter(|&local| locals[local].kind == LocalKind::Parameter)
+            .filter(|&local| {
+                local < signature.parameters.len() || locals[local].kind == LocalKind::Parameter
+            })
             .collect();
         let site = Site {
             program,
