@@ -639,6 +639,51 @@ bool bundle_names_change(const E& view) {
         return (changed(child<I>(view), I) || ...);
     }(std::make_index_sequence<field_count<schema_of<E>>>{});
 }
+
+/// Adds `name`, the field or the position `I`, to what `change` removes.
+template <std::size_t I, class D>
+void part_removed(D& change) {
+    if constexpr (is_tuple_delta<D>::value) {
+        change.removed.insert(static_cast<i64>(I));
+    } else {
+        change.removed_.emplace(field_name<I, D>);
+    }
+}
+
+/// The delta of a struct or a tuple in a list that the reader was given in this cycle
+/// (`mode` is not `kept`, TIME-10): each part that holds a value has an update,
+/// quiet or shared with the list left as it may be (CTRL-13.1), and one that the
+/// reader held in that list and that has no value here is removed (CTRL-13.2). A
+/// reader that held no list lost nothing (CTRL-13.6).
+template <class D, class E>
+D bundle_delta_taken(const E& view, taking mode) {
+    using S = schema_of<E>;
+    D change{};
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                const auto part = child<I>(view);
+                if (auto update = update_taken<typename field_of<I, S>::schema>(part, mode)) {
+                    part_of<I>(change) = std::move(*update);
+                } else if (mode == taking::switched && lost(view, part, I)) {
+                    part_removed<I>(change);
+                }
+            }(),
+            ...);
+    }(std::make_index_sequence<field_count<S>>{});
+    return change;
+}
+
+/// Whether `change`, made by `bundle_delta_taken` of the form `S`, names a change, or
+/// a window in it was sampled (TYPE-16c).
+template <class S, class D>
+bool bundle_taken_names_change(const D& change) {
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return ((is_window<typename field_of<I, S>::schema>::value || part_of<I>(change).has_value() ||
+                 removes_part<I>(change)) ||
+                ...);
+    }(std::make_index_sequence<field_count<S>>{});
+}
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
@@ -747,6 +792,15 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
         return change;
     }
 
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
+    }
+
     /// TIME-7: the struct ticks for what left a window in it alone.
     template <class E>
     static bool only_departures(const E& view) {
@@ -833,6 +887,15 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
             }(std::index_sequence_for<F...>{});
         }
         return change;
+    }
+
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        return mode == detail::taking::kept ? delta(view) : detail::bundle_delta_taken<delta_type>(view, mode);
+    }
+    static bool taken_names_change(const delta_type& change) {
+        return detail::bundle_taken_names_change<schema>(change);
     }
 
     /// TIME-7: the tuple ticks for what left a window in it alone.
@@ -1262,6 +1325,22 @@ struct endpoint_read<null_or<S>> {
             return delta_type{};
         }
         return delta_type{endpoint_read<S>::delta(held_view(view))};
+    }
+
+    /// The same where the reader was given the list that holds it in this cycle.
+    template <class E>
+    static delta_type delta(const E& view, detail::taking mode) {
+        if (is_null(view)) {
+            return delta_type{};
+        }
+        return delta_type{detail::delta_taken<S>(held_view(view), mode)};
+    }
+    static bool taken_names_change(const delta_type& change) {
+        if constexpr (requires { endpoint_read<S>::taken_names_change(*change.value); }) {
+            return !change.value.has_value() || endpoint_read<S>::taken_names_change(*change.value);
+        } else {
+            return true;
+        }
     }
 
     /// TIME-7: it ticks for what left a window in V alone.

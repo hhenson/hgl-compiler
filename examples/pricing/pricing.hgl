@@ -366,6 +366,26 @@ test the_quote_keeps_the_bid_when_the_ask_moves {
         [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
 }
 
+/** One instrument's quotes, from the venue it is listed on and from another. */
+struct VenueQuotes {
+    listed: Quote
+    other: Quote
+}
+
+/** The quote of the listing venue. Nothing is published while only the other venue moves. */
+fn listed_quote(quotes: VenueQuotes) -> Quote {
+    when valid(quotes.listed) { return quotes.listed }
+}
+
+# TIME-7: a field of an input passes on the change that it received.
+test the_listed_quote_is_quiet_while_the_other_venue_moves {
+    assert eval listed_quote([
+        delta<VenueQuotes>(listed: delta<Quote>(bid: 99.0)),
+        delta<VenueQuotes>(other: Quote(bid: 98.0, ask: 102.0)),
+        delta<VenueQuotes>(listed: delta<Quote>(ask: 101.0)),
+    ]) == [delta<Quote>(bid: 99.0), _, delta<Quote>(ask: 101.0)]
+}
+
 /** The number of each quote request, `every` apart, until `count` are sent. */
 export fn requests(const count: i64, const every: duration = 1s) -> i64 {
     state sent: i64 = 0

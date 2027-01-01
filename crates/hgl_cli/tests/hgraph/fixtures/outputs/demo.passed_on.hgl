@@ -100,6 +100,25 @@ test a_position {
     ]) == [delta<Level>(bid: 1), _, delta<Level>(ask: 2)]
 }
 
+# TIME-10, CTRL-13: a position of another list is sampled. Each field that holds a value
+# is given, one that both lists take from one connection too, and a lost one is removed.
+fn shared_bid(second: bool, bid: i64, low: i64, high: i64) -> Level {
+    let near: list<Level, 2> = [Level(bid: bid, ask: low), Level(bid: bid, ask: low)]
+    let far: list<Level, 2> = [Level(bid: bid, ask: high), Level(bid: bid, ask: high)]
+    return of_position(if second { far } else { near })
+}
+fn other_rows(second: bool, near: list<Level, 2>, far: list<Level, 2>) -> Level =>
+    of_position(if second { far } else { near })
+test a_position_of_a_list_selected_later {
+    assert eval shared_bid(second: [false, true], bid: [1, _], low: [2, _], high: [3, _]) ==
+        [delta<Level>(bid: 1, ask: 2), delta<Level>(bid: 1, ask: 3)]
+    assert eval other_rows(
+        second: [false, true],
+        near: [delta<list<Level, 2>>(updated: {0: Level(bid: 1, ask: 2)}), _],
+        far: [delta<list<Level, 2>>(updated: {0: delta<Level>(bid: 5)}), _],
+    ) == [delta<Level>(bid: 1, ask: 2), delta<Level>(bid: 5, removed: {"ask",})]
+}
+
 # ERR-14: a key that the dictionary has not names a child with no delta.
 fn of_entry(book: dict<str, Level>, key: str) -> Level { when { return book[key] } }
 test an_entry {
@@ -199,4 +218,4 @@ test a_delta_after_an_invalidation {
     }
 }
 
-# eval-run: compiler, 20 tests: TIME-7: each form of an input passed on, and its delta (#5233)
+# eval-run: compiler, 21 tests: TIME-7: each form of an input passed on, and its delta (#5233)

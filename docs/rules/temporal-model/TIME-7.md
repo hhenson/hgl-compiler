@@ -31,7 +31,7 @@ lowering: partial
 
 hgraph: partial
 
-- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set or the nullable of one, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too (TIME-10). Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set or the nullable of one, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field of a struct or a tuple in it that holds a value is given, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233). A window itself is not passed on yet: the analyser rejects `return prices` (#2417).
@@ -122,7 +122,7 @@ hgl-rust: partial
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A generated node writes one entry of a dictionary, a whole set or dictionary of
   scalars, or a change of one, and invalidates it or an entry. A write after that
-  fails (#4599).
+  fails (#4599). So it does with a result that is a scalar or a nullable one (#5224).
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
