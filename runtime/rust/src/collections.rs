@@ -8,7 +8,8 @@
 //! a result       --[SetRecord, DictRecord]--> the test host, which holds it to an edit
 //! ```
 //!
-//! A list stands for the members or the entries in each. None of them promises an
+//! Ordinary values keep an index alongside the sequence (`indexed`). For edits and deltas,
+//! a list stands for the members or the entries in each. None of them promises an
 //! order, so two are compared without one, and a text is sorted. A dictionary whose
 //! entries are structs, tuples or lists has forms of its own (`entries`).
 
@@ -26,8 +27,12 @@ use crate::types::Value;
 use crate::views::{In, Out, Time};
 
 mod entries;
+mod indexed;
 mod listed;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
+pub use indexed::{
+    Entries, Indexed, Members, dict, entry, entry_mut, get, insert_set_member, put, set,
+};
 pub use listed::{ListDelta, ListEdit, ListRecord};
 
 /// `delta<set<K>>` (TYPE-16c).
@@ -93,43 +98,6 @@ impl<K, V> Default for DictDelta<K, V> {
     }
 }
 
-/// The members `written`, each once: two of one value are one (COLL-7).
-pub fn set<K: Eq + Hash + Clone>(written: Vec<K>) -> Vec<K> {
-    let mut seen = HashSet::new();
-    let fresh = |key: &K| seen.insert(key.clone());
-    written.into_iter().filter(fresh).collect()
-}
-
-/// COLL-8, COLL-11. Insert into an owned ordinary set, keeping the first equal
-/// member. A snapshot has its own vector, and the caller keeps its allocation.
-pub fn insert_set_member<K: PartialEq>(members: &mut Vec<K>, member: K) {
-    if !members.contains(&member) {
-        members.push(member);
-    }
-}
-
-/// The entries `written`, one for each key, with the value written last (COLL-7).
-pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
-    let mut places = HashMap::new();
-    let mut entries: Vec<(K, V)> = Vec::with_capacity(written.len());
-    for (key, value) in written {
-        let place = *places.entry(key.clone()).or_insert(entries.len());
-        match entries.get_mut(place) {
-            Some(entry) => entry.1 = value,
-            None => entries.push((key, value)),
-        }
-    }
-    entries
-}
-
-/// Gives the entry of `key` in `entries` the value `value`, or adds one (EXPR-3).
-pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
-    match entries.iter_mut().find(|(held, _)| *held == key) {
-        Some(entry) => entry.1 = value,
-        None => entries.push((key, value)),
-    }
-}
-
 /// The element of `list` at `index`, which counts from the end where it is below zero
 /// (EXPR-7).
 pub fn element<T>(list: &[T], index: i64) -> Option<&T> {
@@ -147,23 +115,10 @@ fn position(length: usize, index: i64) -> Option<usize> {
     usize::try_from(from + index).ok()
 }
 
-/// The value of the entry of `key` in `entries` (EXPR-7).
-pub fn entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
+/// TYPE-16c, EXPR-7. Borrow an updated value directly from a delta.
+pub fn delta_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
     let found = entries.iter().find(|(held, _)| held == key);
     found.map(|(_, value)| value)
-}
-
-/// As [`entry`], as a place to write a part of the value (EXPR-3).
-pub fn entry_mut<'a, K: PartialEq, V>(entries: &'a mut [(K, V)], key: &K) -> Option<&'a mut V> {
-    let found = entries.iter_mut().find(|(held, _)| held == key);
-    found.map(|(_, value)| value)
-}
-
-/// The value of the entry of `key` in `entries`, or `fallback` where there is none
-/// (IDX-4).
-pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
-    let found = entries.into_iter().find(|(held, _)| *held == key);
-    found.map_or(fallback, |(_, value)| value)
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).
@@ -644,8 +599,13 @@ mod tests {
             }
         }
 
-        let mut values = Vec::with_capacity(2);
-        values.push(Quote { id: 1, price: 10 });
+        impl Eq for Quote {}
+        impl Hash for Quote {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+        let mut values = set(vec![Quote { id: 1, price: 10 }]);
         let snapshot = values.clone();
         let storage = values.as_ptr();
         insert_set_member(&mut values, Quote { id: 1, price: 20 });
@@ -659,10 +619,10 @@ mod tests {
         assert_eq!(snapshot[0].price, 10);
 
         // An atomic list is held as its ordinary payload.
-        let mut whole = vec![vec![1, 2]];
+        let mut whole = set(vec![vec![1, 2]]);
         insert_set_member(&mut whole, vec![1, 2]);
         insert_set_member(&mut whole, vec![3]);
-        assert_eq!(whole, [vec![1, 2], vec![3]]);
+        assert_eq!(whole.into_vec(), [vec![1, 2], vec![3]]);
     }
 
     /// S1 to S4, TIME-7, END-5: a whole write, a change, a removal and a write after
@@ -842,9 +802,9 @@ mod tests {
     /// COLL-7. Two of one value are one, and the last value of a key counts.
     #[test]
     fn a_literal_has_each_key_once() {
-        assert_eq!(set(vec![2, 1, 2]), [2, 1]);
+        assert_eq!(set(vec![2, 1, 2]).into_vec(), [2, 1]);
         assert_eq!(
-            dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
+            dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]).into_vec(),
             [(1, 'c'), (2, 'b')]
         );
     }
@@ -853,7 +813,7 @@ mod tests {
     /// either end or by its key.
     #[test]
     fn a_part_is_a_place() {
-        let mut rows = vec![(1, vec![10, 20]), (2, vec![])];
+        let mut rows = dict(vec![(1, vec![10, 20]), (2, vec![])]);
         *element_mut(entry_mut(&mut rows, &1).unwrap(), -1).unwrap() = 21;
         assert_eq!(entry(&rows, &1), Some(&vec![10, 21]));
         assert_eq!(element(&rows[0].1, 0), Some(&10));

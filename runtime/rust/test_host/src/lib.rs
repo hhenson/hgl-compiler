@@ -40,8 +40,10 @@
 #![forbid(unsafe_code)]
 
 mod assertions;
+mod recordings;
 
-pub use assertions::{Expected, Recording, TestFailure, TestResult, Within};
+pub use assertions::{Expected, TestFailure, TestResult, Within};
+pub use recordings::{Publication, Recording, input_times, ordered_times};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -379,7 +381,8 @@ pub enum Kept {
     /// Its change alone, for a comparison with another recording (TST-16). What a
     /// collection holds would be a copy of the whole for each publication.
     Change,
-    /// What it holds too, for a trace written out, whose cells can be whole (TST-5).
+    /// What it holds too, for a trace written out, whose cells can be whole (TST-5), and
+    /// for a recording that a `let` keeps.
     Whole,
 }
 
@@ -528,46 +531,18 @@ impl Running<'_> {
         self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
     }
 
-    fn evaluate_in<T: Recorded + Clone + Default>(
-        &mut self,
-        mode: Mode,
-        statement: usize,
-        config: Option<(RunConfig, Place)>,
-        mut expected: Option<Expected<'_, T::Cell>>,
-        wire: impl FnOnce(&mut Wiring),
-    ) -> TestResult {
-        let mut mismatch = None;
-        let mut tolerance = expected
-            .as_ref()
-            .map_or_else(Tolerance::default, Expected::tolerance);
-        let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
-        let held = |start: Time| {
-            let whole = cells.iter().filter(|(_, cell)| cell.holds());
-            Held::At(whole.map(|(time, _)| start + time).collect())
-        };
-        self.observe::<T>(mode, statement, config, held, wire, |time, value| {
-            if mismatch.is_none()
-                && let Some(trace) = &mut expected
-            {
-                mismatch = trace.compare(time, value, &mut tolerance);
-            }
-        })?;
-        match expected {
-            Some(trace) => trace.finish(mismatch),
-            None => Ok(()),
-        }
-    }
-
-    /// TST-16. Makes the run as [`evaluate`](Self::evaluate) does, and keeps what it
-    /// published, as much as `kept` says, for a comparison after it.
+    /// TST-16, CEVAL-5. Makes the run of an `eval` whose recording the test reads later, or
+    /// compares with what it works out after the run (EXPR-2, EXPR-13). `kept` says how much
+    /// of each publication is needed. `wire` is told when the run starts, for the instants
+    /// of its traces (TST-7).
     pub fn keep<T: Recorded + Clone + Default>(
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
         kept: Kept,
-        wire: impl FnOnce(&mut Wiring),
+        wire: impl FnOnce(&mut Wiring, Time),
     ) -> Result<Recording<T>, TestFailure> {
-        self.keep_in(Mode::Simulated, statement, config, kept, wire)
+        self.keep_in(Mode::Simulated, (statement, config), kept, wire)
     }
 
     /// The same in real time, as [`run`](Self::run) has it.
@@ -576,61 +551,91 @@ impl Running<'_> {
         statement: usize,
         config: Option<(RunConfig, Place)>,
         kept: Kept,
-        wire: impl FnOnce(&mut Wiring),
+        wire: impl FnOnce(&mut Wiring, Time),
     ) -> Result<Recording<T>, TestFailure> {
-        self.keep_in(Mode::Real, statement, config, kept, wire)
+        self.keep_in(Mode::Real, (statement, config), kept, wire)
     }
 
     fn keep_in<T: Recorded + Clone + Default>(
         &mut self,
         mode: Mode,
-        statement: usize,
-        config: Option<(RunConfig, Place)>,
+        run: (usize, Option<(RunConfig, Place)>),
         kept: Kept,
-        wire: impl FnOnce(&mut Wiring),
+        wire: impl FnOnce(&mut Wiring, Time),
     ) -> Result<Recording<T>, TestFailure> {
         let mut cells = Vec::new();
-        let held = |_| match kept {
-            Kept::Change => Held::At(Vec::new()),
-            Kept::Whole => Held::Always,
-        };
         // A run that is written out observes what is held, whatever is kept of it.
-        let start = self.observe::<T>(mode, statement, config, held, wire, |time, value| {
+        let keep = |time: Time, value: &T| {
             let value = match kept {
                 Kept::Change => value.change_alone(),
                 Kept::Whole => value.clone(),
             };
             cells.push((time, value));
-        })?;
+        };
+        let whole = match kept {
+            Kept::Change => Some(Vec::new()),
+            Kept::Whole => None,
+        };
+        let start = self.observe::<T>(mode, run, whole, wire, keep)?;
         Ok(Recording { start, cells })
     }
 
-    /// Makes one run, and gives `seen` each publication of its result with the time since
-    /// the start. `held` says, of that start, in which cycles a copy of a whole collection
-    /// is needed beside those of a record. Gives the start, where the run ended well.
-    fn observe<T: Recorded + Clone + Default>(
+    fn evaluate_in<T: Recorded + Clone + Default>(
         &mut self,
         mode: Mode,
         statement: usize,
         config: Option<(RunConfig, Place)>,
-        held: impl FnOnce(Time) -> Held,
+        mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
+        let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+        let whole = cells.iter().filter(|(_, cell)| cell.holds());
+        let whole: Vec<Time> = whole.map(|(time, _)| *time).collect();
+        let mut tolerance = expected
+            .as_ref()
+            .map_or_else(Tolerance::default, Expected::tolerance);
+        let mut mismatch = None;
+        let compare = |time: Time, value: &T| {
+            if mismatch.is_none()
+                && let Some(trace) = &mut expected
+            {
+                mismatch = trace.compare(time, value, &mut tolerance);
+            }
+        };
+        let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
+        self.observe::<T>(mode, (statement, config), Some(whole), wire, compare)?;
+        match expected {
+            Some(trace) => trace.finish(mismatch),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the run and its record, and gives `seen` each publication with its time after
+    /// the start. What a collection holds is copied at the times `whole`, or at each
+    /// one. Gives the start of the run.
+    fn observe<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        (statement, config): (usize, Option<(RunConfig, Place)>),
+        whole: Option<Vec<Time>>,
+        wire: impl FnOnce(&mut Wiring, Time),
         mut seen: impl FnMut(Time, &T),
     ) -> Result<Time, TestFailure> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
-            wire(&mut wiring);
+            wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
             // A copy of a whole collection is made only where it is written or compared.
-            let held = if self.recording {
-                Held::Always
-            } else {
-                held(bounds.start)
+            let held = match whole {
+                Some(whole) if !self.recording => {
+                    Held::At(whole.iter().map(|time| bounds.start + time).collect())
+                }
+                _ => Held::Always,
             };
             T::observe(&mut wiring, held);
             run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {

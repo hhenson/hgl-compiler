@@ -316,7 +316,7 @@ fn a_tolerance_holds_the_numbers_of_a_trace() {
                 at: at(7),
             }),
         };
-        seen.check(trace).map_err(|failure| failure.to_string())
+        seen.expect(trace).map_err(|failure| failure.to_string())
     };
     assert_eq!(compared(1.5, false, (0.5, 0.0)), Ok(()));
     assert_eq!(compared(1.25, true, (0.0, 0.5)), Ok(()));
@@ -367,7 +367,7 @@ fn two_recordings_compare_by_their_instants() {
     );
     assert_eq!(
         said(&seen, &of(2, &[(0, 1.0), (2, 2.0)]), half).unwrap_err(),
-        "the traces differ at 1970-01-01T00:00:00.000001Z: the left one has 1.0, and the right one has nothing"
+        "the traces differ at @1970-01-01T00:00:00.000001Z: the left one has 1.0, and the right one has nothing"
     );
     assert_eq!(
         said(&seen, &of(1, &[(0, 1.0), (1, 2.0)]), None).unwrap_err(),
@@ -506,7 +506,7 @@ fn a_kept_run_has_what_its_comparison_reads() {
     use hgl_engine::collections::{DictDelta, DictEdit, DictRecord};
 
     fn texts(test: &mut Running<'_>, kept: Kept) -> Result<Vec<String>, TestFailure> {
-        let run = test.keep::<DictRecord<i64, i64>>(1, None, kept, |wiring| {
+        let run = test.keep::<DictRecord<i64, i64>>(1, None, kept, |wiring, _| {
             let added = |key: i64| DictDelta {
                 updated: vec![(key, 10 * key)],
                 removed: vec![],
@@ -538,7 +538,7 @@ fn a_kept_run_has_what_its_comparison_reads() {
     .map(String::as_str)
     .join("; ");
     for option in [None, Some("--record")] {
-        let text = results_of("kept", option, &["kept"], &tests);
+        let text = results_of("kept_changes", option, &["kept"], &tests);
         assert!(text.contains(&format!("failed 0 1 {said}\n")), "{text}");
         // The record has what is held in both runs.
         let written = format!("cell 0 2 {}, holding {{1: 10, 2: 20, 3: 30}}\n", changes[2]);
@@ -659,4 +659,89 @@ fn a_log_record_is_one_line() {
     assert_eq!(first, "7us warning asks: dropped a wake asked for at 3us");
     let more = line(Level::Info, Said::MoreDropped(2));
     assert_eq!(more, "7us info asks: dropped 2 more wakes");
+}
+
+/// TST-4, TST-16, CEVAL-2: a recording keeps its instants, by which another is compared and
+/// an input replayed. Cells written out are held to the start of its own run.
+#[test]
+fn a_recording_keeps_its_instants() {
+    let recording = |start, cells: &[(Time, i64)]| Recording {
+        start,
+        cells: cells.to_vec(),
+    };
+    let seen = recording(10, &[(0, 7), (2, 8)]);
+    let expect = |cells: &[(Time, i64)], negated| {
+        seen.expect(Expected {
+            cells,
+            negated,
+            left: false,
+            within: None,
+        })
+    };
+    assert!(expect(&[(0, 7), (2, 8)], false).is_ok());
+    assert!(expect(&[(0, 7)], false).is_err());
+    assert!(expect(&[(0, 7)], true).is_ok());
+
+    assert!(
+        seen.compare(&recording(8, &[(2, 7), (4, 8)]), false, None)
+            .is_ok()
+    );
+    let later = recording(11, &[(0, 7), (2, 8)]);
+    assert!(seen.compare(&later, true, None).is_ok());
+    let Err(TestFailure::Difference(said)) = seen.compare(&later, false, None) else {
+        panic!("another start gives other instants");
+    };
+    assert!(
+        said.ends_with("the left one has 7, and the right one has nothing"),
+        "{said}"
+    );
+    assert!(seen.compare(&seen.clone(), true, None).is_err());
+
+    assert_eq!(seen.replayed(9, at(1)), Ok(vec![(1, 7), (3, 8)]));
+    let early = seen.replayed(11, at(1)).unwrap_err();
+    assert_eq!((early.code, early.at), ("trace.before_start", at(1)));
+    let listed = seen.publications();
+    assert_eq!(listed[1].first.micros(), 12);
+    assert_eq!(listed[1].rest.first, 8);
+}
+
+/// TST-7, ERR-19, TYPE-2: times that only the test knows rise, and those of an input are
+/// neither before the start nor past the last `datetime`.
+#[test]
+fn computed_times_are_checked_as_the_test_runs() {
+    let code = |times: &[(Time, Place)]| {
+        let fault = input_times(times, START).err()?;
+        Some((fault.reported_code().map(str::to_owned), fault.at))
+    };
+    assert_eq!(code(&[(0, at(1)), (3, at(2))]), None);
+    assert_eq!(code(&[(3, at(1)), (3, at(2))]), Some((None, at(2))));
+    let early = Some("trace.before_start".to_owned());
+    assert_eq!(code(&[(-1, at(1)), (3, at(2))]), Some((early, at(1))));
+    let late = Some("numeric.out_of_range".to_owned());
+    assert_eq!(code(&[(i64::MAX, at(1))]), Some((late, at(1))));
+    assert!(ordered_times(&[(-2, at(1)), (-1, at(2))]).is_ok());
+}
+
+/// CEVAL-4, CEVAL-5: a kept run writes the record of any other, and a failure in it escapes.
+#[test]
+fn a_kept_run_has_its_record() {
+    let tests = [Test {
+        name: "kept",
+        body: |test| {
+            let seen = test.keep::<i64>(1, None, Kept::Whole, |wiring, started| {
+                assert_eq!(started, START);
+                let input = wiring.replay(vec![(0, 1_i64), (2, 2)]);
+                wiring.result(input);
+            })?;
+            assert_eq!(seen.cells, [(0, 1), (2, 2)]);
+            test.keep::<i64>(2, None, Kept::Change, |wiring, _| {
+                wiring.fail(Fault::new("demo.cell", at(5)));
+            })?;
+            Ok(())
+        },
+    }];
+    let text = results_of("kept", Some("--record"), &["kept"], &tests);
+    let record = "eval 0 1\ncell 0 0 1\ncell 0 2 2\nended 0\neval 0 2\nbroke 0 demo.cell\n";
+    assert!(text.contains(record), "{text}");
+    assert!(text.contains("failed 0 2 "), "{text}");
 }

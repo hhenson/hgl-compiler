@@ -145,7 +145,8 @@ fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price
     for part in [
         "Option<i64>",
         "Vec<i64>",
-        "Vec<(i64, i64)>",
+        "Entries<i64, i64>",
+        "Members<i64>",
         "Both<i64,",
         "update_window(Some(temp2)",
     ] {

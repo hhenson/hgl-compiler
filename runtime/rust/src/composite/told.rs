@@ -14,7 +14,7 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 use super::entries::{element, struct_text, tuple_text};
 use super::{Both, Described, Kind, Names, Row};
-use crate::collections::{close_pairs, dict_literal, set_literal, sorted};
+use crate::collections::{Entries, Members, close_pairs, dict_literal, entry, set_literal, sorted};
 use crate::memory::Stored;
 use crate::stored::registered;
 use crate::tolerance::Tolerance;
@@ -134,6 +134,38 @@ impl<K: Told, V: Told> Told for (K, V) {
             panic!("a dictionary names its key and its value");
         };
         self.0.near(&other.0, key, &mut Tolerance::default())
+    }
+}
+
+/// TYPE-9, EXPR-9. A set in an atomic record has sorted member text.
+impl<K: Told + Eq + std::hash::Hash> Told for Members<K> {
+    fn told(&self, names: &Names) -> String {
+        let texts = self.iter().map(|member| member.told(element(names)));
+        set_literal(&sorted(texts.collect()))
+    }
+}
+
+/// TYPE-9, EXPR-9. A dictionary in an atomic record has sorted entry text.
+impl<K: Told + Eq + std::hash::Hash, V: Told> Told for Entries<K, V> {
+    fn told(&self, names: &Names) -> String {
+        let texts = self.iter().map(|entry| entry.told(names));
+        dict_literal(&sorted(texts.collect()))
+    }
+
+    fn near(&self, expected: &Self, names: &Names, within: &mut Tolerance) -> bool {
+        let pairs = self.iter().map(|one| Some((one, entry(expected, &one.0)?)));
+        let [_, (_, value)] = names.parts else {
+            panic!("a dictionary names its key and its value");
+        };
+        self.len() == expected.len()
+            && pairs.collect::<Option<Vec<_>>>().is_some_and(|pairs| {
+                close_pairs(
+                    pairs,
+                    within,
+                    |one| one.told_key(names),
+                    |one, other, within| one.1.near(other, value, within),
+                )
+            })
     }
 }
 
@@ -390,6 +422,18 @@ mod tests {
         let turned = vec![(7, one.clone()), (8, vec![5])];
         assert!(books(&other, 8).near(&turned, &DICT, &mut exact));
         assert!(!books(&other, 9).near(&turned, &DICT, &mut exact));
+
+        // TYPE-9. An ordinary atomic payload carries the indexed forms.
+        let indexed = |entries: Vec<(i64, Vec<i64>)>| {
+            entries
+                .into_iter()
+                .map(|(key, values)| (key, crate::collections::set(values)))
+                .collect::<Entries<_, _>>()
+        };
+        let book = indexed(books(&other, 8));
+        assert_eq!(book.told(&DICT), "{7: {1, 2}, 8: {5,}}");
+        assert!(book.near(&indexed(turned), &DICT, &mut exact));
+        assert!(!book.near(&indexed(books(&other, 9)), &DICT, &mut exact));
     }
 
     /// TST-4, NUM-4. The numbers of an `atomic` value are close at any depth. A member of a
@@ -434,5 +478,13 @@ mod tests {
             assert!(!seen.near(&other, &BOOK, &mut wide));
             assert_eq!(wide.take_apart(), None);
         }
+        // An `atomic` payload of value code is indexed by its keys.
+        let indexed = |prices: [(i64, f64); 2]| prices.into_iter().collect::<Entries<_, _>>();
+        let prices = indexed([(10, 2.0), (1, 1.0)]);
+        assert!(prices.near(&indexed([(1, 1.5), (10, 2.5)]), &DICT, &mut half));
+        assert!(!prices.near(&indexed([(10, 3.0), (1, 4.0)]), &DICT, &mut half));
+        assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
+        assert!(!prices.near(&indexed([(10, 2.0), (2, 1.0)]), &DICT, &mut wide));
+        assert_eq!(wide.take_apart(), None);
     }
 }

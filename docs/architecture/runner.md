@@ -351,21 +351,28 @@ microseconds, and values:
   the others keep their value and their time (TYPE-16).
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
-- Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a null or nonliteral cell, a delta of a scalar, one that takes a
-  struct's field away, or a key that is nonliteral or past the year 9999.
-- A literal input key before the resolved start fails construction with
+- A value or a key that is no literal is bound to a name before the cells are made, in
+  the order written (EXPR-2). For an input that is in the closure that wires the run.
+- `Running::keep` makes a run whose recording the test reads later: a `let` of an
+  `eval`, one compared with such values, or one with a key that counts from a start
+  known only then. So is one that is compared with another or after options (EXPR-13).
+  `Recording` is compared, replayed at its instants or given to a
+  `const fn` (TST-16).
+- Declined, so that the test is `not run`: a trace taken from another `eval` in the
+  call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
+  of scalars, a change that is not written out, a delta of a scalar, one that takes a
+  struct's field away, or a literal key past the year 9999.
+- An input key before the resolved start fails construction with
   `trace.before_start` (TST-7, ERR-19). An expectation can compare a key
   before the start (TST-4).
 
-The target accepts literal `start`, `end` and `length` bounds and reads literal
+The target accepts any ordinary value as a `start`, an `end` or a `length` and reads
 datetime keys relative to that start. The test host compares the publications
 of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
-An eval that is compared with another, or whose comparison has options after it, is kept
-as a `Recording` and compared afterwards (TST-16, EXPR-13). For another eval that has the
-changes alone, and for a trace written out what the result held after each too.
+A `Recording` that is made for a comparison with another has the changes alone. Any other
+has what the result held after each too.
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
 the first differing offset and both values after a successful run. A run that

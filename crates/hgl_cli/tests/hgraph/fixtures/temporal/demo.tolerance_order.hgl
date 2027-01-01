@@ -1,7 +1,7 @@
 module demo.tolerance_order
 
 # eval-run: compiler, 2 tests: when each target evaluates the options of a trace comparison
-# Both targets run this file (`generated` of hgl_rust_driver), so no trace is bound by a `let`.
+# Both targets run this file (`generated` of hgl_rust_driver).
 fn pass(x: f64) -> f64 => x
 
 # EXPR-13: the left trace, the options in the order written, the right trace,
