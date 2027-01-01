@@ -387,7 +387,7 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
     );
     let warm = check(&[probe]);
     assert!(warm.core_supplied);
-    assert!(hgl_driver::source::CoreBase::shared().is_some());
+    assert!(hgl_inputs::source::CoreBase::shared().is_some());
     assert_eq!(warm.summary(), NONE, "{}", warm.report);
 
     let local = (

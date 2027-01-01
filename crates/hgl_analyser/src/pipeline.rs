@@ -826,7 +826,7 @@ impl Apart<'_> {
 /// Use the ordinary signature passes and search every eligible pair.
 #[test]
 fn embedded_core_has_no_ties() {
-    use hgl_driver::source::CoreBase;
+    use hgl_inputs::source::CoreBase;
 
     let mut sources = hgl_source::SourceMap::new();
     let files = CoreBase::shared().unwrap().attach(&mut sources);
@@ -847,7 +847,7 @@ fn embedded_core_has_no_ties() {
 /// in the public requirements of schedule or convert.
 #[test]
 fn unrelated_enum_preserves_core_set_bounds() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let text = b"module m\nenum Side { buy, sell }\n";
     let inputs = ProgramSources {
@@ -870,7 +870,7 @@ fn unrelated_enum_preserves_core_set_bounds() {
 /// alone would also pass if every check took the fallback.
 #[test]
 fn resolved_core_requires_all_unchanged_inputs() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![("m.hgl".into(), b"module m\nfn one() -> i64 => 1\n".to_vec())],
@@ -930,7 +930,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
 /// different warning. A direct extension creates another tie (UNIT-11).
 #[test]
 fn core_ties_follow_witnesses_and_requirements() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let core = b"module core\n\
         export operator helper<T>(value: T) -> i64\n\

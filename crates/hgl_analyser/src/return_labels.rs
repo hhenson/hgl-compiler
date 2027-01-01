@@ -67,7 +67,7 @@ fn report(at: Location, label: &str) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use hgl_diagnostics::{Diagnostics, Location};
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     use crate::codes;
     use crate::program::Program;

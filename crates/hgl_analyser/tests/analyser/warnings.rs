@@ -1385,7 +1385,7 @@ fn a_return_in_a_documentation_example_is_warned_of() {
     };
     let warned = |text: &str| {
         // Core as every program has it: its files have IDs of their own.
-        let core = hgl_driver::source::CoreBase::shared().expect("core parses");
+        let core = hgl_inputs::source::CoreBase::shared().expect("core parses");
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
         files.push(common::clean_file("m.hgl", text).expect("the file parses"));
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();

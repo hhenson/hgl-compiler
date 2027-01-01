@@ -14,6 +14,7 @@ nightly = []
 [dependencies]
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
+hgl_inputs.workspace = true
 hgl_lexer.workspace = true
 hgl_lower.workspace = true
 hgl_parser.workspace = true
@@ -23,13 +24,13 @@ serde.workspace = true
 serde_json.workspace = true
 shared_child.workspace = true
 tempfile.workspace = true
-walkdir.workspace = true
 
 [target.'cfg(not(unix))'.dependencies]
 same-file = "1.0.6"
 
 [dev-dependencies]
 hgl_test_paths.workspace = true
+walkdir.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32", features = ["process", "resource", "signal"] }

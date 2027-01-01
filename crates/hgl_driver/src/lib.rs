@@ -8,17 +8,15 @@ pub mod cases;
 pub mod checked;
 pub mod launch;
 pub mod program;
-pub mod progress;
 pub mod record;
 pub mod replace;
 pub mod report;
 pub mod results;
-pub mod source;
 pub mod stdout;
 pub mod target;
-pub mod tree;
+
+// Re-exported, so that `hgl_driver::source` names the module in `hgl_inputs`.
+pub use hgl_inputs::{EXIT_FAILED, progress, source, tree};
 
 /// The source was rejected.
 pub const EXIT_REJECTED: u8 = 1;
-/// The command could not run.
-pub const EXIT_FAILED: u8 = 2;

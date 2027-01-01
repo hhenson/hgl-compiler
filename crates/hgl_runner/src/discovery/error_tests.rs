@@ -4,8 +4,8 @@
 
 use hgl_analyser::{analyse, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics};
-use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
-use hgl_driver::tree::SourcePath;
+use hgl_inputs::source::{Parsed, ProgramSources, parse_sources};
+use hgl_inputs::tree::SourcePath;
 use hgl_parser::Limits;
 
 use super::{Discovery, Restored, errors};

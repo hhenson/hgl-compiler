@@ -48,7 +48,7 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   library's function gives it. Roots given on the command line are not checked.
 - Each root carries its tree: the manifest's directory, the library's name
   where it has one, and whether it is the project, a path library or a
-  fetched one (`hgl_driver::tree`). Discovery gives each source file the
+  fetched one (`hgl_inputs::tree`). Discovery gives each source file the
   tree of its root, and a target driver looks a tree up by file. A file two
   roots reach has the tree that holds it most closely. A root given on the
   command line has no tree.
@@ -67,7 +67,8 @@ See the [generic stats example](../../examples/generic-stats/README.md).
 The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `prepare`, `build`,
 `run`, and `test --target`. That crate owns the accepted target names,
 the default driver, and the compiler version text. The interface, shared
-program preparation, and reports live in `hgl_driver`. `build --clean`
+program preparation, and reports live in `hgl_driver`. Source discovery, the
+trees and progress are in `hgl_inputs`, below lowering. `build --clean`
 calls the driver's `clean` operation, which clears generated artifacts
 and rebuilds while holding the same workspace lock. The hgraph
 implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
@@ -179,7 +180,7 @@ written    native/hgraph/std/text.cpp
 
 `hgl check`, `test`, `build` and `run` show their progress on standard
 error (#1941). A phase is marked where it happens through
-`hgl_driver::progress`; the CLI's `progress` module chooses the form and
+`hgl_inputs::progress`; the CLI's `progress` module chooses the form and
 draws it. Standard output is unchanged.
 
 | Phase | Name | Counts |
