@@ -334,7 +334,7 @@ impl<'a> Typer<'a> {
                 let read = self.computed_constant(node, Some(&expected));
                 let known = matches!(&read, Ok(value)
                     if crate::constant::worked_out(value)
-                        && !crate::constant::unsettled_comparison(value));
+                        && !crate::constant::unsettled_comparison(value, self.env.program, &self.constants));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
                     self.resolve_deferred_constant(

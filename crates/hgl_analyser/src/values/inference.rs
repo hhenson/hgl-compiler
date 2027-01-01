@@ -1378,7 +1378,11 @@ impl<'a> Typer<'a> {
                                 }
                                 // GEN-8c: every `compare_` that can be evaluated
                                 // here is typed by now (`comparison_helpers`).
-                                let unsettled = crate::constant::unsettled_comparison(&read.value);
+                                let unsettled = crate::constant::unsettled_comparison(
+                                    &read.value,
+                                    self.env.program,
+                                    &self.constants,
+                                );
                                 if unsettled {
                                     faulty = true;
                                     let why = crate::constant::Refused::NoConstant(

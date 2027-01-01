@@ -5265,16 +5265,6 @@ fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
-/// Whether `value` holds an operation, itself or in a part: `[(A == B)]`.
-fn holds_operation(value: &ConstantValue) -> bool {
-    computed::copied_parts(value).any(|part| {
-        matches!(
-            part,
-            ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-        )
-    })
-}
-
 /// Whether `value` holds a comparison of a constructed or named constant.
 pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
     comparisons_in(value).next().is_some()
@@ -5391,26 +5381,90 @@ pub(crate) fn compared_read(
 /// scope selects ([`compared_read`]), still holds one that names no generic
 /// parameter, itself or in a part. It then has no value to give a call. Each
 /// part of a collection is evaluated, so one that waits for a parameter does
-/// not excuse another: `[b, (A == B)]`.
-pub(crate) fn unsettled_comparison(value: &ConstantValue) -> bool {
+/// not excuse another: `[b, (A == B)]`. Any other operation on a constant that
+/// has no value here, `N + 1`, is held as it is written (UNIT-13), and so is a
+/// comparison that only waits for one ([`waits_for_a_constant`]).
+pub(crate) fn unsettled_comparison(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> bool {
+    let unsettled = |value: &ConstantValue| unsettled_comparison(value, program, constants);
     match value {
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
         | ConstantValue::Set(parts, _)
-        | ConstantValue::Dict(parts, _) => parts.iter().any(unsettled_comparison),
-        ConstantValue::Struct(_, fields) => {
-            fields.iter().any(|(_, value)| unsettled_comparison(value))
-        }
-        ConstantValue::Boxed(_, value, _) => unsettled_comparison(value),
+        | ConstantValue::Dict(parts, _) => parts.iter().any(unsettled),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unsettled(value)),
+        ConstantValue::Boxed(_, value, _) => unsettled(value),
         _ => {
-            // UNIT-13: a read of a part that no comparison decides is kept as
-            // it is ([`awaits_folding`]).
-            let held = match value {
-                ConstantValue::Entry(..) | ConstantValue::Field(..) => holds_comparison(value),
-                _ => holds_operation(value) && has_comparison_operand(value),
-            };
+            let held = computed::copied_parts(value).any(|part| match part {
+                ConstantValue::Binary(operator, left, right) => {
+                    operator.is_comparison()
+                        && *operator != BinaryOperator::Membership
+                        && (*operator == BinaryOperator::Compare
+                            || has_comparison_operand(left)
+                            || has_comparison_operand(right))
+                        && !waits_for_a_constant([left, right], program, constants)
+                }
+                _ => false,
+            });
             held && !crate::type_facts::symbolic(value) && !has_deferred_type_query(value)
         }
+    }
+}
+
+/// UNIT-13: whether a comparison of `operands` has no value only because one is
+/// a constant that has none here, as where a generic call computes it. It is
+/// then made when the program runs. Not so where an operand may be or hold a
+/// struct, or where a program declares a candidate that may take it: what is
+/// held does not say which one the scope selects (GEN-5, TST-1).
+fn waits_for_a_constant(
+    operands: [&ConstantValue; 2],
+    program: &Program,
+    constants: &Constants,
+) -> bool {
+    let waits = operands.map(|operand| unvalued_operand(operand, program, constants));
+    matches!(waits, [Some(left), Some(right)] if left || right)
+}
+
+/// Whether the operand names a constant with no value here. `None` where more
+/// than its value may decide a comparison of it ([`waits_for_a_constant`]).
+fn unvalued_operand(
+    operand: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<bool> {
+    let of = |operand: &ConstantValue| unvalued_operand(operand, program, constants);
+    if typed_operand(operand).is_some() {
+        return None;
+    }
+    match operand {
+        ConstantValue::BoxRead(_, value)
+        | ConstantValue::Boxed(_, value, _)
+        | ConstantValue::Unary(_, value) => of(value),
+        ConstantValue::Binary(operator, left, right) if !operator.is_comparison() => {
+            Some(of(left)? | of(right)?)
+        }
+        ConstantValue::Named { .. } | ConstantValue::Field(..) | ConstantValue::Entry(..) => {
+            let ty = parts::type_from_its_name(operand, program, constants)?;
+            let structs = |part: &Type| {
+                matches!(
+                    part,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                )
+            };
+            let view = constants.left_out.borrow();
+            // The other operand can be of another type.
+            let declared = [[&ty, &Type::Unknown], [&Type::Unknown, &ty]]
+                .into_iter()
+                .any(|pair| may_compare(program, true, pair, view.candidates()));
+            (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
+        }
+        _ => (!has_comparison_operand(operand)).then_some(false),
     }
 }
 
@@ -5490,7 +5544,7 @@ pub(crate) fn unvalued_when_given(
     // GEN-8c: what waited for a parameter, `b && A == B`, can still hold a
     // comparison that has no value once the parameter is given.
     repeated().or_else(|| {
-        (select.is_some() && unsettled_comparison(&read.substituted(&|_| None)))
+        (select.is_some() && unsettled_comparison(&read.substituted(&|_| None), known.0, known.1))
             .then_some(Unvalued::Unworked)
     })
 }

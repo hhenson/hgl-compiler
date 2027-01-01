@@ -946,16 +946,16 @@ pub struct Selecting {
     /// one, and the value the generic body reads it as.
     pub arguments: Vec<Given>,
     /// The output the call asks of a candidate in the generic body
-    /// (`values::candidates::Wanted::place`).
+    /// (`values::call_terms::Wanted::place`).
     pub place: Option<Type>,
     /// GEN-3, GEN-7: project each result membership before intersecting
     /// them in a trial or an instance.
     pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result (`values::candidates::Wanted::explicit_result`).
+    /// result (`values::call_terms::Wanted::explicit_result`).
     pub explicit_result: bool,
     /// The parameter of a value function that takes the call's result as
-    /// lifting passes it (`values::candidates::Wanted::lifted`).
+    /// lifting passes it (`values::call_terms::Wanted::lifted`).
     pub lifted: Option<LiftedPlace>,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).

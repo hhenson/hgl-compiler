@@ -243,6 +243,7 @@ analyser: done
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`), a generic one where it is declared, whether or not a call makes an instance of it (#2514).
 - When a module constant, parameter default or field default selects differently, the analyser keeps a typed program for each application. Lowering plans each separately and hgraph links each entry with its own definitions (#2458, UNIT-13, GEN-5).
+- The modules' own tests read such a value with the candidates of the modules alone. What has no value without an application is an error where one of those tests evaluates it: a constant it reads, a candidate it selects, or a default its call leaves out. A production build reports it too (#5296, TST-1).
 - Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
 
 docs: done

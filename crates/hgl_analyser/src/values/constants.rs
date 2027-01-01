@@ -1042,7 +1042,11 @@ impl<'a> Typer<'a> {
             )),
             Ok(value)
                 if !crate::constant::worked_out(value)
-                    || crate::constant::unsettled_comparison(value) =>
+                    || crate::constant::unsettled_comparison(
+                        value,
+                        self.env.program,
+                        &self.constants,
+                    ) =>
             {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self

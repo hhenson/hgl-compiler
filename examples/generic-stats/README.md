@@ -98,6 +98,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
+  with `requires eq_(U, U) -> bool`: tagged lots are compared without their
+  tags ([GEN-10][generics], [GEN-16][generics]).
 - A graph over a live `Offer`, an abstract struct with a nullable struct
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
@@ -154,8 +157,9 @@ body; each concrete instance then selects its own candidate
 ([GEN-5][generics]):
 
 ```hgl
-export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
-    if a < b { b } else { a }
+export const fn larger<T>(a: T, b: T) -> T
+    requires lt_(T, T) -> bool
+    => if a < b { b } else { a }
 ```
 
 A desk can start a new batch from a sample amount or a pair of amounts.
@@ -163,7 +167,9 @@ For a pair, the list pattern gives `P` as `Money`, so the new batch holds
 individual amounts (proposed [GEN-34][generics]).
 
 ```hgl
-const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+const fn pending_for<A, P>(sample: A) -> list<P>
+    requires A in {P, list<P, 2>}
+    => []
 
 const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     let pending = pending_for(pair)
@@ -176,8 +182,12 @@ infers the element type from the sample, and the operator checks that it
 is `Money` ([GEN-3][generics], [GEN-5][generics]).
 
 ```hgl
-operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
-impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+operator empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == Money
+
+impl const fn empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == U
+    => []
 
 const fn new_amount_batch(sample: Money) -> list<Money> {
     let batch = empty_amounts(sample)
@@ -193,6 +203,7 @@ candidate's result gives them, and the operator's equality checks them
 ```hgl
 operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
     requires tuple<...Cells> == tuple<str, i64>
+
 impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
     [("opening", amount.currency, amount.minor)]
 
@@ -223,7 +234,9 @@ held to it ([GEN-7][generics]), and a `requires` that repeated it would be
 warned of (`requires.unused`, [GEN-16][generics]):
 
 ```hgl
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
+    requires add_(T, T) -> T
+{
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -356,9 +369,8 @@ test summary_runs_for_money {
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
     # TYPE-9, TST-5. Start a new summary with the largest previous amount.
-    assert eval summary<Money>(value: [
-        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
-    ]) == [Summary(count: 1, total: a, largest: a)]
+    assert eval summary<Money>(value: [Summary<atomic<Money>>(count: 2, total: c, largest: a).largest])
+        == [Summary(count: 1, total: a, largest: a)]
 }
 ```
 
@@ -399,7 +411,8 @@ For a `Money` value, check its currency before including it in the report.
 
 ```hgl
 const fn minor_units<T>(amount: T) -> i64
-    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+    requires !(T != Money && T != Amount<"GBP">)
+    => amount.minor
 ```
 
 The type's text writes the currency as a string literal, with the escapes
@@ -425,8 +438,10 @@ test amounts_carry_their_currency {
     assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
     assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
-    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
-        entries })
+    let amounts = type({
+        var entries: set<Money with key {.minor, type, .currency}>
+        entries
+    })
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 ```
@@ -531,7 +546,9 @@ endpoint in a temporal hook. `observed_minor` fits the name to `"minor"` on
 `Money`. The hook publishes that amount once the selected field is valid ([GEN-19][generics]).
 
 ```hgl
-fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+fn observed_field<S, const name: str>(sample: S) -> i64
+    requires S in struct
+{
     when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
 }
 
@@ -626,6 +643,7 @@ the check and the trailing approval flag can be a `bool`
 ```hgl
 /** Whether one cell of an audit row holds a value. */
 operator cell_filled<T>(cell: T) -> bool
+
 impl const fn cell_filled(cell: str) -> bool => cell != ""
 impl const fn cell_filled(cell: i64) -> bool => cell != 0
 
@@ -662,7 +680,8 @@ const fn decode_money(currency: str, minor: i64) -> Money =>
     Money(currency: currency, minor: minor)
 
 const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
-    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+    requires tuple<...Us> == tuple<str, i64>
+    => cells_for(cells, decode_money)
 
 test the_decoder_takes_the_stored_columns {
     assert money_cells(("GBP", 250)) == ("GBP", 250)
@@ -677,6 +696,7 @@ stand in the input `tuple<...Ts>`, so it fits a function of a
 ```hgl
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
 
 /** Apply a check to the cells of an amount's audit row. */
@@ -776,8 +796,10 @@ struct Depth<T> {
     bid: T
     sizes: atomic<list<i64>?>?
 }
+
 fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
 fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+
 fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
     reported(Depth<f64>(bid: bid, sizes: sizes))
 
@@ -801,11 +823,15 @@ fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
         if stale { out.sizes = null } else { out.sizes = sizes }
     }
 }
+
 fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
 
 test a_stale_feed_withdraws_its_sizes {
-    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
-        [true, false, true]
+    assert eval sizes_shown(
+        bid: [1.0, 2.0, 3.0],
+        sizes: [[10], _, _],
+        stale: [false, true, false],
+    ) == [true, false, true]
 }
 ```
 
@@ -819,7 +845,9 @@ struct MarketDepth<T> {
     bid: T
     levels: atomic<list<i64>?>
 }
+
 fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+
 fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
     levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
 
@@ -835,6 +863,7 @@ input when the graph wires the list as one constant ([TYPE-10][types]).
 
 ```hgl
 struct Bids<T> { levels: atomic<list<T>> }
+
 fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
@@ -842,6 +871,7 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
 fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
     when valid(levels) { return N }
 }
+
 fn opening_book() -> i64 => opening_depth([102, 101])
 
 test an_empty_book_replaces_all_bids {
@@ -865,7 +895,9 @@ program runs ([GEN-8c][generics]).
 /** Two quotes match on their price, whichever venue sent them. */
 impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
 
-const fn no_quote<Q>() -> Q requires Q == Quote? => null
+const fn no_quote<Q>() -> Q
+    requires Q == Quote?
+    => null
 
 /** The quotes that two venues open with. */
 const NORTH_OPEN: Quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
@@ -957,7 +989,9 @@ fractional quantity. The compiler checks the comparison for both
 
 ```hgl
 /** Whether two values of any type that has `==` are equal. */
-const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+const fn same<U>(a: U, b: U) -> bool
+    requires eq_(U, U) -> bool
+    => a == b
 
 /** Whether two lots match: an equal quote and the same quantity. */
 const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
@@ -965,7 +999,8 @@ const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
 
 /** Compare fills in whole or fractional units. */
 const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
-    requires T in {i64, f64} => (a, held) == (b, wanted)
+    requires T in {i64, f64}
+    => (a, held) == (b, wanted)
 
 test wrapped_lots_compare_by_quote_and_quantity {
     let price = Money(currency: "GBP", minor: 150)
@@ -979,6 +1014,29 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert same_fill(first, second, 0.5, 0.5)
     assert !same_fill(first, second, 0.5, 0.25)
     assert !same_fill(first, dearer, 0.5, 0.5)
+}
+```
+
+A desk tags its lots, with a purpose and a number for instance.
+`same_tagged_lot` takes the tags as a type pack, `...Tags`, so a lot can
+carry any number of them, of any types ([GEN-10][generics]). Both lots share
+`Tags`, so they have the same number of tags, of the same types in the same
+order. The values of the tags can differ. The `requires` asks for `==` of the
+lot alone ([GEN-16][generics]). Here the lot is a quote with its quantity, or
+a quote by itself:
+
+```hgl
+/** Whether two tagged lots match, whatever their tags say. */
+const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
+    requires eq_(U, U) -> bool => a[0] == b[0]
+
+test tagged_lots_compare_without_their_tags {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    assert same_tagged_lot(((first, 10), "hedge", 1), ((second, 10), "client", 2))
+    assert !same_tagged_lot(((first, 10), "hedge", 1), ((second, 20), "hedge", 1))
+    assert same_tagged_lot((first, "hedge"), (second, "client"))
 }
 ```
 
@@ -1010,12 +1068,14 @@ export struct ForwardTrade : DeferredTrade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
-    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64
+    requires T is Trade
+    => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
-export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
-    if size_of(a) < size_of(b) { b } else { a }
+export const fn larger_trade<T>(a: T, b: T) -> T
+    requires T is Trade
+    => if size_of(a) < size_of(b) { b } else { a }
 ```
 
 ```hgl
@@ -1036,9 +1096,7 @@ desk is still `"general"`:
 
 ```hgl
 /** A book and its desk: the one that takes its first trade, unless another is given. */
-const fn book_and_desk(
-    book: str, desk: str = booking_desk(FIRST_TRADE)
-) -> tuple<str, str> => (book, desk)
+const fn book_and_desk(book: str, desk: str = booking_desk(FIRST_TRADE)) -> tuple<str, str> => (book, desk)
 
 # TST-1: the omitted `desk` is chosen among this test's candidates too.
 test a_new_book_can_try_another_desk {
@@ -1055,7 +1113,9 @@ reads none:
 
 ```hgl
 /** The months until a trade of any kind settles. */
-export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+export const fn months_to_settle<T>(trade: T) -> i64
+    requires T is Trade
+{
     if T is ForwardTrade { return trade.months }
     return 0
 }
@@ -1075,10 +1135,9 @@ kind of trade, `T is DeferredTrade`, unless the call gives it
 
 ```hgl
 /** A trade's book, and whether the trade settles now or later. */
-const fn settlement_label<T>(
-    trade: T, later: bool = T is DeferredTrade
-) -> str requires T is Trade =>
-    if later { trade.book + " later" } else { trade.book + " now" }
+const fn settlement_label<T>(trade: T, later: bool = T is DeferredTrade) -> str
+    requires T is Trade
+    => if later { trade.book + " later" } else { trade.book + " now" }
 
 test the_kind_of_a_trade_says_when_it_settles {
     let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
@@ -1116,11 +1175,13 @@ it. In `stepped_spread` the bid is an `f64`, so `whole_price(100)` gives an
 ```hgl
 /** A price written as a whole number, in the number type its place has. */
 const fn whole_price<T>(price: T) -> T => price
+
 fn stepped_spread<T>(const input: T) -> f64 {
     let bid = if quoting(input) { 99.5 }
     let book = Market(bid: bid, ask: whole_price(100) + 1)
     return book.ask - book.bid
 }
+
 fn next_spread() -> f64 => stepped_spread(1)
 ```
 

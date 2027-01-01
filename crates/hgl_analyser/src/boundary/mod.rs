@@ -64,7 +64,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/left_out.rs", 2),
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
-    ("constant/parts.rs", 19),
+    // TYPE-9, TYPE-14: a part is found through the written type of its place.
+    ("constant/parts.rs", 22),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -78,7 +79,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
-    ("read.rs", 3),
+    // GEN-16g: a modifier is written before a requirement's argument.
+    ("read.rs", 4),
     // GEN-14: a rejected application is the first comparison of a
     // written run, stopping at a grouped operand.
     ("read/applications.rs", 4),
@@ -99,7 +101,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
-    ("values/written.rs", 2),
+    // GEN-16g: the modifier written before a requirement's argument.
+    ("values/written.rs", 3),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -129,8 +132,10 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
+    // GEN-16g: the `var` or `const` before a requirement's argument.
+    ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
-    ("src/values/written.rs", 3),
+    ("src/values/written.rs", 5),
 ];
 
 /// Collect the predicate names from the implementation so adding a
@@ -242,9 +247,12 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
     ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
-    ("values/members.rs", [1, 0, 0, 0]),
+    // GEN-7, GEN-19: kept brackets and a kept member are read again at their use.
+    ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),
+    // EXPR-18: the place that a write replaces is read from its source.
+    ("values/places.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
@@ -1174,6 +1182,16 @@ mod tests {
                         | "hidden_callables"
                         | "hidden_callable_sites"
                         | "pack_key_loops"
+                        | "runtime_store_keys"
+                        | "unplanned_module_patterns"
+                        | "pack_branch_reports"
+                        | "inferred_key_exprs",
+                    )
+                    // A reading apart names each table of a program, to undo what
+                    // is written to it. Its `uses` are those of a requirement.
+                    | (
+                        "hgl_program/apart.rs",
+                        "uses"
                         | "runtime_store_keys"
                         | "unplanned_module_patterns"
                         | "pack_branch_reports"

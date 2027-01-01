@@ -47,6 +47,25 @@ struct CheckedAnonymous {
     live_result: bool,
 }
 
+/// The place of one parameter in a direct call (FN-7).
+fn anonymous_slot((name, ty): &(TokenSite, Option<Type>)) -> Slot<'_> {
+    Slot {
+        configuration: false,
+        constant: false,
+        name: name.text.as_ref(),
+        ty: ty.clone().unwrap_or(Type::Unknown),
+        // UNIT-8: an omitted argument of a written nullable type is null.
+        required: !matches!(ty, Some(Type::Nullable(_))),
+        pack: None,
+        pack_bounds: (0, None),
+        written_out: None,
+        type_pack: None,
+        listed: false,
+        omits_null: false,
+        any_size: ty.as_ref().is_some_and(takes_any_size),
+    }
+}
+
 impl Typer<'_> {
     /// Keep an immutable value that later direct calls can read. A graph
     /// with no such call needs no additional constant evaluation.
@@ -425,24 +444,7 @@ impl Typer<'_> {
             return unread;
         }
         let mut parameters = self.anonymous_parameters(function);
-        let slots: Vec<_> = parameters
-            .iter()
-            .map(|(name, ty)| Slot {
-                configuration: false,
-                constant: false,
-                name: name.text.as_ref(),
-                ty: ty.clone().unwrap_or(Type::Unknown),
-                // UNIT-8: an omitted argument of a written nullable type is null.
-                required: !matches!(ty, Some(Type::Nullable(_))),
-                pack: None,
-                pack_bounds: (0, None),
-                written_out: None,
-                type_pack: None,
-                listed: false,
-                omits_null: false,
-                any_size: ty.as_ref().is_some_and(takes_any_size),
-            })
-            .collect();
+        let slots: Vec<_> = parameters.iter().map(anonymous_slot).collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
         // FN-7, TYPE-12: check the value before inferring its parameter.
         for argument in &mut arguments {

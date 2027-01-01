@@ -273,6 +273,42 @@ fn a_comparison_with_no_value_is_reported_at_the_argument() {
     }
 }
 
+/// UNIT-13, GEN-8c: an operation on a constant that a generic call computes has
+/// no value here, and is made when the program runs. A comparison of one is
+/// reported where a `compare_` decides it: one of its struct, or one that the
+/// module's tests declare for its type.
+#[test]
+fn an_operation_on_a_constant_with_no_value_here_is_held() {
+    let text = format!(
+        "{SHARED}{UNREAD}{}",
+        r#"
+const fn kept<T>(value: T) -> T => value
+const fn counted<const n: i64>() -> i64 => n
+const N: i64 = kept(2)
+const XS: list<i64> = kept([1, 2])
+const K: M = kept(M(at: @2026-01-01T00:00Z))
+"#
+    );
+    for call in [
+        "counted<(N + 1)>() == 3",
+        "told<(N == 2)>()",
+        "told<(N + 1 == 3)>()",
+        "told<(XS[0] == 1)>()",
+        "first<[(N == 2)]>()",
+    ] {
+        let text = format!("{text}const fn good() -> bool => {call}\n");
+        assert_eq!(codes(&text), NONE, "{text}");
+    }
+    let declared = "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less";
+    for bad in [
+        "const fn bad() -> bool => told<(K == M1)>()\n".to_string(),
+        format!("test scoped {{\n    {declared}\n    assert told<(N == 2)>()\n}}\n"),
+    ] {
+        let text = format!("{text}{bad}");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
 /// GEN-8c: a part that waits for a generic parameter excuses no other part,
 /// and a comparison that waited with it is reported for the call that gives it.
 #[test]

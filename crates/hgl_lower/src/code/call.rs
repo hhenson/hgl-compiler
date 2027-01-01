@@ -364,6 +364,8 @@ pub struct Pending {
     pub updating: Cell<bool>,
     /// UNIT-8: the defaults being written, outermost first.
     pub expanding: RefCell<Vec<Expanding>>,
+    /// EXPR-7: the indexes that the plans of one expression share.
+    pub(super) selectors: super::part::Selectors,
 }
 
 /// What binding a call reads beside the expression.

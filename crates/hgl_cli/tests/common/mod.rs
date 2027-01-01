@@ -82,6 +82,19 @@ pub fn scratch(test: &str) -> PathBuf {
     directory
 }
 
+/// Copies every file under `from` to the same place under `to`.
+pub fn copy_directory(from: &Path, to: &Path) {
+    for entry in walkdir::WalkDir::new(from) {
+        let entry = entry.expect("a directory entry");
+        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target).expect("a directory of the copy");
+        } else {
+            fs::copy(entry.path(), &target).expect("a file of the copy");
+        }
+    }
+}
+
 /// Writes `text` to `directory/name`, making the directories on the way,
 /// and gives the path as `hgl` will print it. `name` is written with `/`
 /// between its parts on every system.

@@ -1245,13 +1245,13 @@ fn equal_fields(
     Some(ConstantValue::Bool(true))
 }
 
-/// What the read `value` of a part of a constant held by its name comes to.
-/// `None` where it is another read, or is not worked out.
-fn read_from_its_name(
-    value: &ConstantValue,
+/// The constant held by its name that `value` reads a part of, its
+/// declaration, and the steps to the part, the last one first. `None` where
+/// it is another read.
+fn steps_from_its_name<'v>(
+    value: &'v ConstantValue,
     program: &Program,
-    constants: &Constants,
-) -> Option<Typed> {
+) -> Option<(&'v ConstantValue, (usize, usize), Vec<Step>)> {
     let mut steps = Vec::new();
     let mut root = value;
     let declared = loop {
@@ -1273,6 +1273,34 @@ fn read_from_its_name(
             _ => return None,
         };
     };
+    Some((root, declared, steps))
+}
+
+/// The declared type of what `value` reads: a constant held by its name, or a
+/// part of one. `None` where it is another read, or its type is not known.
+pub(super) fn type_from_its_name(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<Type> {
+    let (root, declared, mut steps) = steps_from_its_name(value, program)?;
+    if steps.is_empty() {
+        return super::given_type(program, root);
+    }
+    let place = type_of_constant(program, declared)?;
+    let scope = plain_scope(program, place.file, constants);
+    let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;
+    Some(ty)
+}
+
+/// What the read `value` of a part of a constant held by its name comes to.
+/// `None` where it is another read, or is not worked out.
+fn read_from_its_name(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<Typed> {
+    let (root, declared, mut steps) = steps_from_its_name(value, program)?;
     let place = type_of_constant(program, declared)?;
     let scope = Scope {
         program,
