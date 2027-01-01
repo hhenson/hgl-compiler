@@ -1,7 +1,7 @@
 //! Run the SDK fixtures that a change adds or edits (#4478), each through
 //! its suite of the SDK harness. A Ready run has a short time limit. The
 //! landing gate's lists hold most suites, and `--landing` runs the changed
-//! fixtures of the others there. The cases that a change adds or edits in a
+//! fixtures of the others there. The tests that a change adds or edits in a
 //! checked document run after them, through the document's test (#5295).
 //! Either run fails if it has no comparison base or if a fixture or a
 //! document does not fit in its limit (#5599).
@@ -19,9 +19,7 @@ use std::time::{Duration, Instant};
 
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_runner::CaseSelection;
 
-use super::documents::Documents;
 use super::{Harness, Pack, Program, Report, changed, checked, children, documents, sdk_harness};
 use crate::{
     Result,
@@ -40,10 +38,10 @@ const FILE: &str = "HGL_FIXTURE_FILE";
 const FILES: &str = "HGL_FIXTURE_FILES";
 /// Where a batch reports fixtures that need separate harnesses.
 const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
-/// The variable by which a test of `hgraph/documents.rs` runs some cases of
-/// its document: a file with them as JSON. A source can have any name, and a
-/// path list cannot hold each.
-const DOCUMENT_CASES: &str = "HGL_DOCUMENT_CASES";
+/// The variables by which a test of `hgraph/documents.rs` runs some tests of
+/// its document: a path list of sources, and identities with commas between them.
+const DOCUMENT_FILES: &str = "HGL_DOCUMENT_FILES";
+const DOCUMENT_TESTS: &str = "HGL_DOCUMENT_TESTS";
 
 /// The fixture beside the suites' folders, and its own test, which expects
 /// some of its cases to fail.
@@ -186,25 +184,7 @@ fn gate_tests(tree: &Path) -> Result<BTreeSet<String>> {
     Ok(tests)
 }
 
-/// The changed cases of the documents that this run has. The landing gate runs
-/// the commands of the documents in its lists. Those leave out the integration
-/// tests (TST-17), so the landing step keeps these.
-fn changed_documents(tree: &Path, landing: bool) -> Result<Documents> {
-    let mut documents = documents::read(tree)?;
-    if landing {
-        let gate = gate_tests(tree)?;
-        documents.retain(|document, cases| {
-            if suite_case(document, &gate).is_some() {
-                let integration = CaseSelection::Named { integration: true };
-                cases.retain(|case| case.selection == integration);
-            }
-            !cases.is_empty()
-        });
-    }
-    Ok(documents)
-}
-
-/// The fixtures for this run, and the documents with a changed case, from
+/// The fixtures for this run, and the documents with a changed test, from
 /// the pack's comparison. Without one they are not known, and a run that
 /// checked nothing must not pass (#5599).
 fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
@@ -212,11 +192,11 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
         return Err("no base given: the changed SDK fixtures were not run".into());
     };
     let mut fixtures = changed_fixtures(tree, &diff);
+    fixtures.extend(documents::read(tree)?.into_keys());
     if landing {
         let gate = gate_tests(tree)?;
         fixtures.retain(|fixture| suite_case(fixture, &gate).is_none());
     }
-    fixtures.extend(changed_documents(tree, landing)?.into_keys());
     if fixtures.is_empty() {
         println!("No changed SDK fixtures to run");
     }
@@ -258,7 +238,7 @@ pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
     };
     children::watch()?;
     let program = sdk_harness(pack)?;
-    run_fixtures(tree, program, &fixtures, limit, landing, &mut io::stdout())
+    run_fixtures(tree, program, &fixtures, limit, &mut io::stdout())
 }
 
 fn run_fixtures(
@@ -266,7 +246,6 @@ fn run_fixtures(
     program: &Program,
     fixtures: &BTreeSet<PathBuf>,
     limit: Duration,
-    landing: bool,
     out: &mut impl Write,
 ) -> Result<u8> {
     let clock = Instant::now();
@@ -279,7 +258,7 @@ fn run_fixtures(
         .transpose()?;
     let launcher = env::current_exe()?;
     let tests = listed(tree, program, expired)?;
-    let documents = changed_documents(tree, landing)?;
+    let documents = documents::read(tree)?;
     let report = Report::default();
     let outcome = run_in_time(
         tree,
@@ -291,19 +270,11 @@ fn run_fixtures(
             let case = &cases[0];
             let selection = tempfile::tempdir()?;
             let isolated = selection.path().join("isolated.json");
-            let changed = documents.iter().find(|(document, _)| {
-                documents::harness_test(document).as_ref() == Some(&case.test)
-            });
-            let document_cases = selection.path().join("cases.json");
-            if let Some((_, changed)) = changed {
-                fs::write(&document_cases, serde_json::to_vec(changed)?)?;
-            }
             let harness = Harness::start(tree, program, Some(&case.test), |command| {
                 command
                     .env_remove(FILE)
                     .env_remove(FILES)
                     .env_remove(ISOLATED)
-                    .env_remove(DOCUMENT_CASES)
                     .env_remove("HGL_PACKED_CXX")
                     .env_remove("HGL_PACKED_OBJECTS")
                     .env("HGL_PACKED_SDK_TIMING", timings.path())
@@ -317,8 +288,16 @@ fn run_fixtures(
                 } else if let Some(file) = &case.file {
                     command.env(FILE, file);
                 }
-                if changed.is_some() {
-                    command.env(DOCUMENT_CASES, &document_cases);
+                let changed = documents.iter().find(|(document, _)| {
+                    documents::harness_test(document).as_ref() == Some(&case.test)
+                });
+                if let Some((_, changed)) = changed {
+                    let names: Vec<_> = changed.names.iter().map(String::as_str).collect();
+                    // Git's paths of the workspace's sources hold no separator.
+                    let files = env::join_paths(&changed.files).expect("a path list of sources");
+                    command
+                        .env(DOCUMENT_FILES, files)
+                        .env(DOCUMENT_TESTS, names.join(","));
                 }
                 if let Some(store) = &store {
                     command
@@ -539,7 +518,6 @@ mod document_tests;
 mod tests {
     use super::*;
     use crate::executable::publish_executable;
-    use hgl_runner::{CaseKind, Place, WrittenCase};
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
 
@@ -554,9 +532,8 @@ if [ "$1" = --list ]; then
     exit 0
 fi
 test "$1 $2 $4" = '--ignored --exact --' || exit 2
-if [ -n "$HGL_DOCUMENT_CASES" ]; then
-    echo "$5" >> "$HGL_TEST_ROOT/ran"
-    cp "$HGL_DOCUMENT_CASES" "$HGL_TEST_ROOT/cases.json"
+if [ -n "$HGL_DOCUMENT_TESTS" ]; then
+    echo "$5 $HGL_DOCUMENT_FILES $HGL_DOCUMENT_TESTS" >> "$HGL_TEST_ROOT/ran"
     exit 0
 fi
 echo "$5 ${HGL_FIXTURE_FILES:-$HGL_FIXTURE_FILE}" >> "$HGL_TEST_ROOT/ran"
@@ -593,35 +570,6 @@ esac
         Ok((root, program))
     }
 
-    /// A test on line `line` of `file`, as the packer writes it.
-    fn written(file: &str, line: usize, integration: bool) -> WrittenCase {
-        WrittenCase {
-            kind: CaseKind::Executable,
-            selection: CaseSelection::Named { integration },
-            place: Place {
-                file: file.into(),
-                line: line as u64,
-                column: 6,
-            },
-            lines: line..=line,
-        }
-    }
-
-    /// Writes a comparison of `paths` in which `documents` have changed cases.
-    fn compared(tree: &Path, paths: &[&str], documents: &Documents) -> Result<()> {
-        let debug = tree.join("target/debug");
-        fs::write(
-            debug.join("changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
-        )?;
-        fs::write(debug.join("changed-test-paths"), paths.join("\0"))?;
-        fs::write(
-            debug.join("changed-document-tests.json"),
-            serde_json::to_vec(documents)?,
-        )?;
-        Ok(())
-    }
-
     fn all(fixtures: &[(&str, &str)]) -> BTreeSet<PathBuf> {
         fixtures.iter().map(|(path, _)| path.into()).collect()
     }
@@ -643,92 +591,39 @@ esac
 
     /// #5295: the changed tests of a document run through the document's own
     /// test, after the fixtures, so that none of those waits for a document.
-    /// Git and Linux take a colon in a source's name.
     #[test]
     fn the_changed_tests_of_a_document_run_after_the_fixtures() -> Result<()> {
         let fixtures = [("full/graph/two.hgl", PASSES)];
         let (root, program) = pack(&fixtures)?;
         let tree = root.path();
-        let sheet = vec![
-            written("desk:lots.hgl", 2, false),
-            written("v.hgl", 3, false),
-        ];
-        let documents = Documents::from([
-            ("docs/cheat-sheet.md".into(), sheet.clone()),
-            (
-                "examples/two-words/README.md".into(),
-                vec![written("main.hgl", 2, false)],
-            ),
-        ]);
-        let fixture = format!("{FIXTURES}/full/graph/two.hgl");
-        compared(
-            tree,
-            &[fixture.as_str(), "docs/cheat-sheet/desk:lots.hgl"],
-            &documents,
+        fs::write(
+            tree.join("target/debug/changed-test-cases.json"),
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-test-paths"),
+            format!("{FIXTURES}/full/graph/two.hgl\0docs/cheat-sheet/values.hgl\0"),
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-document-tests.json"),
+            r#"{"docs/cheat-sheet.md":{"files":["values.hgl"],"names":["m::a","m::b"]},
+                "examples/two-words/README.md":{"files":["main.hgl"],"names":["m::c"]}}"#,
         )?;
         let chosen = selected(tree, false)?;
         assert_eq!(chosen.len(), 3);
         let out = &mut Vec::<u8>::new();
-        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], false, out)?;
+        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], out)?;
         // The stand-in lists the cheat sheet's test, and none for the example.
         assert_eq!(code, 1);
         assert_eq!(
             fs::read_to_string(tree.join("ran"))?,
             "fixtures::full_graph two.hgl\n\
-             documents::the_cheat_sheet_runs_as_shown\n"
+             documents::the_cheat_sheet_runs_as_shown values.hgl m::a,m::b\n"
         );
-        let given: Vec<WrittenCase> = serde_json::from_slice(&fs::read(tree.join("cases.json"))?)?;
-        assert_eq!(given, sheet);
         let log = String::from_utf8_lossy(out);
         let missing = "error: examples/two-words/README.md has no test";
         assert!(log.contains(missing), "{log}");
         Ok(())
-    }
-
-    /// TST-17: the gate runs a document's commands, which leave out its
-    /// integration tests. The landing step runs those, and every changed case of
-    /// a document that the gate does not have.
-    #[test]
-    fn the_landing_step_has_the_cases_that_the_gates_documents_leave_out() -> Result<()> {
-        let (root, _) = pack(&[("calls/one.hgl", PASSES)])?;
-        let tree = root.path();
-        let gate = "documents::the_pricing_example_runs_as_shown\n";
-        fs::write(tree.join(HARNESS).join("gate.txt"), gate)?;
-        let (unit, live) = (written("m.hgl", 2, false), written("m.hgl", 3, true));
-        let (pricing, sheet) = ("examples/pricing/README.md", "docs/cheat-sheet.md");
-        let changed = |pricing_cases: &[&WrittenCase]| {
-            let cases = pricing_cases.iter().map(|&case| case.clone()).collect();
-            Documents::from([(pricing.into(), cases), (sheet.into(), vec![unit.clone()])])
-        };
-        compared(tree, &[], &changed(&[&unit, &live]))?;
-        assert_eq!(changed_documents(tree, false)?, changed(&[&unit, &live]));
-        assert_eq!(changed_documents(tree, true)?, changed(&[&live]));
-        compared(tree, &[], &changed(&[&unit]))?;
-        assert_eq!(selected(tree, true)?, [PathBuf::from(sheet)].into());
-        assert_eq!(selected(tree, false)?.len(), 2);
-        Ok(())
-    }
-
-    /// The landing step leaves the cases of a document in the gate's lists to
-    /// its README, so that has a command that selects every one of them but the
-    /// integration tests.
-    #[test]
-    fn the_gates_document_runs_all_its_ordinary_cases() {
-        let gate = include_str!("../../../hgl_cli/tests/hgraph/gate.txt");
-        let documents: Vec<_> = gate
-            .lines()
-            .filter(|test| test.starts_with("documents::"))
-            .collect();
-        assert_eq!(documents, ["documents::the_pricing_example_runs_as_shown"]);
-        let shown = include_str!("../../../../examples/pricing/README.md");
-        let whole = "$ hgl test . --target hgraph";
-        assert!(shown.lines().any(|line| {
-            line.strip_prefix(whole).is_some_and(|options| {
-                !["--test", "-only"]
-                    .iter()
-                    .any(|filter| options.contains(filter))
-            })
-        }));
     }
 
     #[test]
@@ -767,7 +662,7 @@ esac
         let limit = Duration::from_secs(600);
         let run = |fixtures: &[(&str, &str)]| {
             let fixtures = all(fixtures);
-            run_fixtures(tree, &program, &fixtures, limit, false, &mut Vec::new())
+            run_fixtures(tree, &program, &fixtures, limit, &mut Vec::new())
         };
         assert_eq!(run(&fixtures)?, 1);
         assert_eq!(
@@ -796,7 +691,6 @@ esac
                 &program,
                 &all(&fixtures),
                 LIMITS[0],
-                false,
                 &mut Vec::new()
             )?,
             0
@@ -950,7 +844,7 @@ esac
             let limit = Duration::from_secs(600);
             let fixtures = all(&fixtures);
             let out = &mut Vec::new();
-            let code = run_fixtures(root.path(), &program, &fixtures, limit, false, out)?;
+            let code = run_fixtures(root.path(), &program, &fixtures, limit, out)?;
             assert_eq!(code, 1);
             assert!(!root.path().join("ran").exists());
         }
@@ -970,7 +864,7 @@ esac
         assert_eq!(left, all(&fixtures[1..]));
         let out = &mut Vec::new();
         let limit = Duration::ZERO;
-        assert_eq!(run_fixtures(tree, &program, &left, limit, true, out)?, 1);
+        assert_eq!(run_fixtures(tree, &program, &left, limit, out)?, 1);
         assert!(!tree.join("ran").exists());
         Ok(())
     }

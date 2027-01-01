@@ -10,7 +10,6 @@ use hgl_driver::tree::SourcePath;
 use hgl_runner::CaseKind;
 
 use super::cases::{Suite, check_results};
-use super::common::test_list;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// Names one file by its path in its suite's folder. The suite then builds
@@ -177,10 +176,24 @@ fn rejection_names(file: &Path) -> HashSet<String> {
         .collect()
 }
 
-/// List just the selected cases without building for the SDK.
+/// List just the selected cases without building for the SDK. Rejection
+/// cases can fail this command and still have a complete listing.
 fn list_cases(root: &Path, paths: &[&Path], integration: bool) -> Result<Vec<CaseResult>, String> {
+    let listing = tempfile::tempdir().unwrap();
+    let report = listing.path().join("cases.json");
+    let (root, json) = (argument(root), argument(&report));
     let files: Vec<_> = paths.iter().map(|path| argument(path)).collect();
-    test_list(Path::new("."), &argument(root), &files, integration).results
+    let mut args = vec!["test", &root, "--results-json", &json];
+    for file in &files {
+        args.extend(["--test-path", file]);
+    }
+    if integration {
+        args.push("--integration");
+    }
+    let output = hgl_in(&args, &[], &[]);
+    let rows = std::fs::read(&report)
+        .map_err(|_| format!("{}{}", text(&output.stdout), text(&output.stderr)))?;
+    serde_json::from_slice(&rows).map_err(|error| error.to_string())
 }
 
 /// TST-14, TST-17, SDOC-9: the names of one file's cases, as its suite

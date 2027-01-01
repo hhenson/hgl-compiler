@@ -66,14 +66,7 @@ echo "$5" >> "$HGL_TEST_ROOT/ran"
         path,
     };
     let chosen = selected(tree, false)?;
-    let code = run_fixtures(
-        tree,
-        &program,
-        &chosen,
-        LIMITS[0],
-        false,
-        &mut Vec::<u8>::new(),
-    )?;
+    let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
     assert_eq!(code, 0);
     assert_eq!(
         fs::read_to_string(tree.join("ran"))?,
