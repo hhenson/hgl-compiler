@@ -6,8 +6,8 @@
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::{LocalId, Stmt};
-use hgl_analyser::{Detail, Type};
-use hgl_diagnostics::Location;
+use hgl_analyser::{Detail, NamedKind, Type};
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::code::Propagation;
 use hgl_lower::instances::Instance;
@@ -22,6 +22,7 @@ use crate::windows::Window;
 mod capabilities;
 mod cells;
 mod changes;
+mod checks;
 mod entries;
 mod format;
 mod functions;
@@ -36,6 +37,7 @@ mod sources;
 mod statements;
 mod texts;
 mod values;
+pub(crate) use checks::takes_its_call;
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
     Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
@@ -50,6 +52,28 @@ const KEYED_SETTINGS: usize = 12;
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
+}
+
+/// TYPE-5. Whether value code can hold the struct at `declaration`, which has no generic
+/// parameters, as a whole: an abstract one has no form, and the limits of one are those of
+/// all its fields together. A connection of it is another matter (`graphs::structs`).
+pub(crate) fn holds_struct(
+    program: &hgl_analyser::Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    let unit = &program.modules[module];
+    if !matches!(&unit.details[declaration], Detail::Struct(read) if read.generics.is_empty()) {
+        return false;
+    }
+    let whole = Type::Named {
+        name: unit.declarations[declaration].name.clone(),
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        widths: None,
+        arguments: Vec::new(),
+    };
+    ordinary_type(program, &whole).is_some()
 }
 
 /// The local of a node's `run` that says whether the evaluation invalidated the result.
@@ -145,6 +169,11 @@ pub(crate) fn write(
         }
         endpoints.extend(port.endpoints);
         inputs.push(port.ty);
+    }
+    // FN-20, ERR-17.3. The place of the call, for a check that is false.
+    let placed = takes_its_call(node);
+    if placed {
+        parameters.push(format!("{}: Place", checks::CALLED));
     }
     // Parameters stand before the result, whose only IR location is the
     // declaration name. A signature refusal precedes every body refusal.
@@ -248,7 +277,7 @@ pub(crate) fn write(
         "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{{}}} }}",
         cells.fields
     );
-    let (const_type, const_values) = writer.settings(&mut text, &settings);
+    let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let input_types = tuple(inputs.into_iter());
     let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
     let desc = place(lowered, module, node.at);
@@ -256,12 +285,10 @@ pub(crate) fn write(
     let mut given = String::new();
     for &(local, ty) in &settings {
         let name = &writer.locals[local];
-        let from = if settings.len() == 1 && ty == STR {
-            "temp1".to_owned()
-        } else if settings.len() == 1 {
-            "*temp1".to_owned()
-        } else {
-            format!("temp1.{name}")
+        let from = match (settings.len(), ty) {
+            (1, STR) if !placed => "temp1".to_owned(),
+            (1, _) if !placed => "*temp1".to_owned(),
+            _ => format!("temp1.{name}"),
         };
         let clone = if ty == STR { ".clone()" } else { "" };
         let _ = writeln!(given, "            let {name} = {from}{clone};");
@@ -433,11 +460,17 @@ impl Writer<'_> {
     /// Keep the first unsupported form by source position. The IR lists
     /// hooks, storage and checks separately.
     fn decline(&mut self, at: Location, what: impl Display) {
+        self.keep_report(unsupported(at, what));
+    }
+
+    /// The same for the report of a form.
+    fn keep_report(&mut self, report: Diagnostic) {
+        let at = report.primary;
         let broken = &mut self.piece.reach.broken;
         if broken.as_ref().is_none_or(|first| {
             first.primary.file == at.file && first.primary.span.start > at.span.start
         }) {
-            *broken = Some(unsupported(at, what));
+            *broken = Some(report);
         }
     }
 
@@ -445,9 +478,6 @@ impl Writer<'_> {
     fn refuse_interface(&mut self) {
         let node = self.node.expect("node context");
         self.refuse_cells();
-        for check in &node.checks {
-            self.decline(check.line.at, "an `expect` check");
-        }
         if let Some(refusal) = &node.refusal {
             let what = match refusal.reason {
                 Reason::Beside => "a mixed empty and nonempty modification selector",
@@ -497,25 +527,37 @@ impl Writer<'_> {
     }
 
     /// FN-3. Zero or one setting fits directly in Consts. A record keeps
-    /// multiple settings in their signature order.
-    fn settings(&self, text: &mut String, settings: &[(LocalId, &str)]) -> (String, String) {
+    /// multiple settings in their signature order, and then the place of the call where
+    /// the node is `placed` (`checks`).
+    fn settings(
+        &self,
+        text: &mut String,
+        settings: &[(LocalId, &str)],
+        placed: bool,
+    ) -> (String, String) {
         match settings {
-            [] => ("()".into(), "()".into()),
-            [(local, ty)] => ((*ty).into(), self.locals[*local].clone()),
+            [] if !placed => ("()".into(), "()".into()),
+            [(local, ty)] if !placed => ((*ty).into(), self.locals[*local].clone()),
             several => {
-                let fields: Vec<_> = several
+                let mut fields: Vec<_> = several
                     .iter()
                     .map(|&(local, ty)| format!("{}: {ty}", self.locals[local]))
                     .collect();
+                if placed {
+                    fields.push(format!("{}: Place", checks::CALLED));
+                }
                 let _ = writeln!(
                     text,
                     "    stored! {{ struct Settings {{ {} }} }}",
                     fields.join(", ")
                 );
-                let fields: Vec<_> = several
+                let mut fields: Vec<_> = several
                     .iter()
                     .map(|&(local, _)| self.locals[local].as_str())
                     .collect();
+                if placed {
+                    fields.push(checks::CALLED);
+                }
                 (
                     "Settings".into(),
                     format!("Settings {{ {} }}", fields.join(", ")),
@@ -539,6 +581,8 @@ impl Writer<'_> {
             let test = self.valid(&required);
             let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
         }
+        // FN-20. At every wake, also at one where no handler runs.
+        text.push_str(&self.input_checks(&required, 3));
         let Work::Handlers(handlers) = &node.work else {
             unreachable!("`sources` writes a source");
         };
