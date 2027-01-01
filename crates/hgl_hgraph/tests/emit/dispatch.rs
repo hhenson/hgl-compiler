@@ -473,8 +473,8 @@ test shapes {
     );
 }
 
-/// TIME-9a.1, TYPE-9, ERR-7, RED-5, GEN-39e: a `Flat?` crosses a capture, a fold and
-/// a dispatch with the struct it was given.
+/// TIME-9a.1, TYPE-9, ERR-7, RED-5, GEN-39e: a `Flat?` crosses a capture and a fold,
+/// and enters a dispatch, with the struct it was given.
 #[test]
 fn abstract_nullables_cross_graph_boundaries() {
     let cases =
@@ -494,11 +494,33 @@ fn abstract_nullables_cross_graph_boundaries() {
         "::hglrt::GivenBranches<::hglrt::null_or<",
         "branches_.add<branch_00_>(::hgraph::Value{::hgraph::Int{0}});",
         "return branches_.switch_(key_, false);",
+        // TIME-9a.1, GEN-39a.4: the call has the struct that is declared.
+        "::hglrt::declared_result(wiring_, ",
     ] {
         assert!(code.contains(helper), "missing {helper} in\n{code}");
     }
-    // A terminal of the declared fields would lose the struct.
-    assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
+}
+
+/// TIME-9a.1, GEN-39a.4, GEN-39e.5: a concrete selector wires a plain call, and its
+/// result has the declared struct too.
+#[test]
+fn a_plain_call_of_a_dispatch_gives_its_declared_struct() {
+    let code = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+abstract struct Order { id: str }
+struct Single : Order {}
+dispatch shown(what: atomic<Order>, shape: Shape) -> Shape => shape
+fn name(what: atomic<Single>, round: Round) -> str => shown(what, round).name
+test names { assert eval name(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["r"] }
+"#,
+    );
+    assert!(
+        code.contains("return ::hglrt::declared_result(wiring_, "),
+        "{code}"
+    );
+    assert!(!code.contains("::hglrt::GivenBranches<"), "{code}");
 }
 
 /// GEN-39g.6, TIME-9a.1: calls of a round that give other structs share one layout,

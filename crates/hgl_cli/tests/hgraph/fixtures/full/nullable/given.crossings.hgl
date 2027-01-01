@@ -165,6 +165,7 @@ test an_ordered_fold {
 }
 
 # GEN-39e: the selector chooses, and the connections beside it keep their structs.
+# TIME-9a.1, GEN-39a.4: what a call gives has the struct that is declared.
 abstract struct Order { id: str }
 
 struct Buy : Order {}
@@ -193,6 +194,9 @@ impl fn routed(what: atomic<Buy>, a: Flat?, b: Flat?) -> Flat? => a
 
 impl fn routed(what: atomic<Sell>, a: Flat?, b: Flat?) -> Flat? => b
 
+fn routed_name(what: atomic<Order>, tile: Tile, square: Square) -> str =>
+    told(routed(what, as_flat(tile), as_flat(square)))
+
 fn routed_edge(what: atomic<Order>, tile: Tile, square: Square) -> f64 =>
     edge_of(routed(what, as_flat(tile), as_flat(square)))
 
@@ -201,6 +205,8 @@ dispatch shown(what: atomic<Order>, a: Shape, b: Shape) -> Shape
 impl fn shown(what: atomic<Buy>, a: Shape, b: Shape) -> Shape => a
 
 impl fn shown(what: atomic<Sell>, a: Shape, b: Shape) -> Shape => b
+
+fn shown_name(what: atomic<Order>, a: Round, b: Round) -> str => shown(what, a, b).name
 
 fn shown_radius(what: atomic<Order>, a: Round, b: Round) -> f64 => radius(shown(what, a, b))
 
@@ -211,10 +217,12 @@ test a_dispatch {
     let square = Square(name: "s", side: 1.0)
     assert eval sized_tile(what: [buy, sell], tile: [tile, _, delta<Tile>(edge: 3.0)]) == [2.0, 20.0, 30.0]
     assert eval tile_has_sides(what: [buy], tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [false, _, true]
-    assert eval routed_edge(what: [buy, sell, buy], tile: [tile], square: [square]) == [2.0, -1.0, 2.0]
-    assert eval shown_radius(
-        what: [buy, sell], a: [Round(name: "a", radius: 2.0)], b: [Round(name: "b", radius: 5.0)]
-    ) == [2.0, 5.0]
+    assert eval routed_name(what: [buy, sell, buy], tile: [tile], square: [square]) == ["t", "none", "t"]
+    assert raises("struct.unknown") { eval routed_edge(what: [buy], tile: [tile], square: [square]) }
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval shown_name(what: [buy, sell], a: [a], b: [b]) == ["a", "b"]
+    assert raises("struct.unknown") { eval shown_radius(what: [buy], a: [a], b: [b]) }
 }
 
 # eval-run: compiler, 3 tests: the nullable of a plain abstract struct across a capture, an ordered fold and a dispatch #5250

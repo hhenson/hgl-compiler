@@ -17,6 +17,7 @@
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
 //! | A `dispatch` that chooses as the program runs, and takes or gives one beside its selector | `::hglrt::GivenBranches<S>` over the number of the implementation (`dispatch`) |
+//! | The result of a `dispatch` that gives one | `::hglrt::declared_result(wiring_, result)` of each implementation's, which has the struct declared alone |
 //! | `capture(f, shape)`, `reduce(f, shapes, seed)`, of a `Shape` or a `Shape?` | `::hglrt::given_capture<...>`, `::hglrt::given_list_reduce<...>`: each connection crosses as samples of the struct it was given, those of a `Shape?` beside its null mark |
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};

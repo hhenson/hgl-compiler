@@ -95,7 +95,10 @@ fn tested_square(square: Square) -> bool => tested(square)
 fn same(a: Tile, b: Tile) -> bool => as_flat(a) == as_flat(b)
 
 # TIME-1: a field of `Flat?` that has no value is null in the whole.
-struct Labelled { label: str, flat: Flat? }
+struct Labelled {
+    label: str
+    flat: Flat?
+}
 
 const fn edge_in(row: Labelled) -> f64 => edge_of(row.flat)
 

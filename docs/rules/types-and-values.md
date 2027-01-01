@@ -840,7 +840,8 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -881,7 +882,7 @@ hgraph: partial
 - Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
   `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
   a comparison and a lifted test read its whole value, or the null. It keeps the struct through a
-  capture, an ordered `reduce` and a `dispatch` too. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
+  capture and an ordered `reduce`, and into a `dispatch`, whose result has the declared one. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable

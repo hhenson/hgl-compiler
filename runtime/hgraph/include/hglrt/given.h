@@ -353,6 +353,31 @@ struct GivenFacts {
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
 };
 
+/// What connections taken one at a time have in common where one connection is to
+/// stand for them (TIME-9a.1): the struct whose fields it carries, and what is known
+/// beside them. A selection and a crossing into another host both ask it.
+class CarriedStruct {
+  public:
+    explicit CarriedStruct(const SchemaMeta* declared) : declared_(declared), selected_(declared) {}
+
+    void take(const GivenSource& given);
+
+    /// Whether every connection taken stands for none.
+    [[nodiscard]] bool none() const { return selected_.none(); }
+    /// The struct that all have, null where the declared type is what is known.
+    [[nodiscard]] const SchemaMeta* common() const { return selected_.common(); }
+    /// The struct whose fields each of them has: the common one, and the declared
+    /// one where there is none or where one is known by its name alone.
+    [[nodiscard]] const SchemaMeta* own() const;
+    /// What `own` does not say. Null where it says all.
+    [[nodiscard]] GivenFactsRef facts() const;
+
+  private:
+    const SchemaMeta* declared_;
+    SelectedStruct selected_;
+    bool carried_ = true;
+};
+
 /// TIME-9a.1: the common struct of each position. Different positions
 /// of a fixed list can require different schemas across the same switch.
 struct SelectionShape {

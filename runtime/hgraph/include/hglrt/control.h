@@ -341,21 +341,14 @@ struct Crossing {
     /// Takes one more connection that crosses here. They have the struct that all
     /// have, as those of a selection. Returns whether that changed what is known.
     bool take(const GivenSource& given) {
-        const bool none = given.facts && given.facts->none;
-        selected_.take(given);
-        carried_ = carried_ && (none || !given.facts || !given.facts->known);
-        const auto* common = selected_.common();
-        const auto* schema = common && carried_ ? common : declared();
-        const auto* known = carried_ ? nullptr : common;
-        const bool changed = schema != own || known != (facts ? facts->known : nullptr) ||
-                             selected_.none() != (facts && facts->none);
-        own = schema;
-        // TIME-9a: never retain a producer or lookup from the other host.
-        facts = nullptr;
-        if (selected_.none() || known != nullptr) {
-            facts = std::make_shared<const GivenFacts>(GivenFacts{.known = known, .none = selected_.none()});
-        }
-        return changed;
+        taken_.take(given);
+        const auto* before = std::exchange(own, taken_.own());
+        // TIME-9a: these facts name no producer or lookup of the other host.
+        const auto known = std::exchange(facts, taken_.facts());
+        const auto says = [](const GivenFactsRef& held) {
+            return held ? std::pair{held->known, held->none} : std::pair<const SchemaMeta*, bool>{};
+        };
+        return before != own || says(known) != says(facts);
     }
     /// Whether fields beyond the declared ones cross.
     [[nodiscard]] bool carries() const { return own != declared(); }
@@ -384,8 +377,7 @@ struct Crossing {
   private:
     static const SchemaMeta* declared() { return hgraph::schema_descriptor<S>::ts_meta(); }
 
-    SelectedStruct selected_{declared()};
-    bool carried_ = true;
+    CarriedStruct taken_{declared()};
 };
 
 /// TYPE-9, TIME-9a.1: the same of a `Shape?`, whose struct is that of what it holds.
@@ -575,6 +567,13 @@ hgraph::Port<Taken> dispatch_input(hgraph::Wiring& wiring, const hgraph::Port<Gi
         return atomic_parent<Taken>(wiring, selector);
     }
     return hgraph::wire<DispatchInput<Taken, Given>>(wiring, selector).template as<Taken>();
+}
+
+/// TIME-9a.1, GEN-39a.4: a call of a dispatch has the struct that its declaration
+/// gives, whatever struct the candidate's `result` has.
+template <class S>
+hgraph::Port<S> declared_result(hgraph::Wiring& wiring, const hgraph::Port<S>& result) {
+    return {wiring, GivenSource{result.erased(), nullptr}};
 }
 
 /// GEN-6, GEN-39b: a plain success for a fallible public result.

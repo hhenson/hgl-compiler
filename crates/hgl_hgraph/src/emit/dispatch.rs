@@ -137,9 +137,12 @@ impl Emitter<'_> {
             .map(|read| &read.ty)
             .or(dispatch.result.as_ref());
         // TIME-9a.1: a child keeps the struct given for an input beside the
-        // selector, and the call has the one that all the children give.
+        // selector. The call itself has the one that the dispatch declares.
+        let declares = result.is_some_and(|ty| self.keeps_given(ty));
+        // GEN-39a.4: whichever candidate runs, and also where none can.
+        let declared = |port: String| format!("::hglrt::declared_result(wiring_, {port})");
         let keeps = !plain
-            && (result.is_some_and(|ty| self.keeps_given(ty))
+            && (declares
                 || call.inputs.iter().enumerate().any(|(i, input)| {
                     i != selector
                         && input.constant.is_none()
@@ -181,9 +184,9 @@ impl Emitter<'_> {
                 "        using storage_ = ::hgraph::value_schema_descriptor<{parent}>::silent_storage;\n        static_cast<void>(::hgraph::value_schema_descriptor<storage_>::value_meta());\n        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
             );
             if result.is_some() {
-                body.push_str(&format!(
-                    "        return ::hglrt::never<{schema}>(wiring_);\n"
-                ));
+                let never = format!("::hglrt::never<{schema}>(wiring_)");
+                let never = if declares { declared(never) } else { never };
+                body.push_str(&format!("        return {never};\n"));
             }
         } else if !plain {
             let count = sources.len();
@@ -207,17 +210,8 @@ impl Emitter<'_> {
                 body = format!(
                     "        const auto key_ = {key};\n        ::hglrt::GivenBranches<{schema}> branches_{{wiring_{ports}}};\n"
                 );
-                if holds.any() {
-                    // SVC-13: name the switch itself before its result is sampled.
-                    let hold = if silent {
-                        holds.sink("result_", &schema)
-                    } else {
-                        holds.named("result_".into())
-                    };
-                    body.push_str(&format!(
-                        "        branches_.on_selection = [&](const auto& result_) {{ {hold}; }};\n"
-                    ));
-                }
+                // SVC-13: name the switch itself before its result is sampled.
+                body.push_str(&holds.on_selection(silent, &schema, "        "));
             } else {
                 let children = match form_of {
                     Form::Round { enters: true } => {
@@ -291,6 +285,7 @@ impl Emitter<'_> {
             } else {
                 invoke
             };
+            let invoke = if declares { declared(invoke) } else { invoke };
             if plain {
                 // GEN-39e.5: compose immediately, even without a first value.
                 body = format!("        return {invoke};\n");
@@ -338,8 +333,8 @@ impl Emitter<'_> {
                 continue;
             }
             if keeps {
-                // TIME-9a.1: composed before any is closed, so that what they give
-                // says which struct the call has.
+                // TIME-9a.1: composed with the connections given, not with their
+                // declared boundaries alone.
                 body.push_str(&format!("        branches_.add<{branch}>(::hgraph::Value{{::hgraph::Int{{{number}}}}}{configs});\n"));
                 continue;
             }

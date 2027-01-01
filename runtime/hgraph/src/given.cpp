@@ -556,6 +556,25 @@ const SchemaMeta* SelectedStruct::common() const {
     return selected_ != nullptr && is_other_struct(selected_, declared_) ? selected_ : nullptr;
 }
 
+void CarriedStruct::take(const GivenSource& given) {
+    selected_.take(given);
+    const auto* facts = given.facts.get();
+    carried_ = carried_ && (facts == nullptr || facts->none || facts->known == nullptr);
+}
+
+const SchemaMeta* CarriedStruct::own() const {
+    const auto* shared = common();
+    return shared != nullptr && carried_ ? shared : declared_;
+}
+
+GivenFactsRef CarriedStruct::facts() const {
+    const auto* known = carried_ ? nullptr : common();
+    if (known == nullptr && !none()) {
+        return nullptr;
+    }
+    return std::make_shared<const GivenFacts>(GivenFacts{.known = known, .none = none()});
+}
+
 namespace {
 /// Balanced pairs give the switch a fixed set of field names even when
 /// the number of children is known only as the graph is built.
@@ -593,15 +612,13 @@ WiringPortRef position(WiringPortRef source, std::size_t count, std::size_t at) 
 /// TIME-9a.1: transport and whole-value admission ask about the same
 /// alternatives. Only transport needs to know whether all fields travel.
 struct Alternatives {
-    SelectedStruct selected;
-    bool carried = true;
+    CarriedStruct selected;
     const std::vector<GivenSource>& sources;
 
     Alternatives(const SchemaMeta* declared, const std::vector<GivenSource>& inputs)
         : selected{declared}, sources(inputs) {
         for (const auto& source : sources) {
             selected.take(source);
-            carried &= !source.facts || !source.facts->known;
         }
     }
 
@@ -657,13 +674,8 @@ void check_crossing(const GivenSource& given) {
 SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
     const Alternatives choices{declared, sources};
     const auto& selected = choices.selected;
-    const bool carried = choices.carried;
-    const auto* common = selected.common();
-    const auto* own = common && carried ? common : declared;
-    SelectionShape shape{declared, own, own, {}, {}};
-    if (selected.none() || (common && !carried)) {
-        shape.facts = std::make_shared<const GivenFacts>(GivenFacts{.known = common, .none = selected.none()});
-    }
+    const auto* own = selected.own();
+    SelectionShape shape{declared, own, own, selected.facts(), {}};
     if (selected.none() || !open_schema(own)) {
         return shape;
     }

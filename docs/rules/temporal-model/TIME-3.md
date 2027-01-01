@@ -44,6 +44,15 @@ hgraph: partial
   The check still applies when one part keeps a struct, tuple or fixed list
   valid while another vacant part changes size (END-7, #2917).
   END-5 and END-7 have the wakes of nested parts (#4407, #4469, #4518).
+- hgraph unbinds each part of a struct, tuple or fixed list whose reference
+  comes to designate nothing, and does not tell the reader of the whole. Where
+  the node keeps a loss record of the input, it observes the parts too once it
+  holds a value, so moving a key to a missing entry wakes it (TIME-10, #5356,
+  `demo.missing_quote`). A node keeps one of each input not required valid, if
+  it has a timer, an `expect` line that reads an input, or a handler that does
+  not first ask for its wake. The loss is one wake: a later alarm is none.
+- Left: that wake in a node with no loss record, such as one whose only
+  handler is `when modified(q) && valid([])`.
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
