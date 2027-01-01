@@ -665,3 +665,78 @@ fn free(xs: dict<str, i64>, a: i64) -> dict<str, i64> =>
         assert_eq!(watches, [true, on_value], "{name}");
     }
 }
+
+/// RED-1, RED-4, RED-6: the values of a dictionary are reduced in any grouping, by a
+/// value function as by a graph, and the identity keeps its own type.
+#[test]
+fn a_dictionary_is_reduced_by_any_function() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn plus(a: i64, b: i64) -> i64 => a + b
+fn lifted(xs: dict<str, i64>, zero: i64?) -> i64 =>
+    reduce{associative: true, commutative: true}(plus, zero: zero, items: xs)
+fn graph(xs: dict<str, i64>, by: i64) -> i64 =>
+    reduce{associative: true, commutative: true}(fn(a: i64, b: i64) => a + b * by, xs)
+"#,
+    )]);
+    let run = steps(&program, "lifted");
+    let [Step::Reduction(fold)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert!(fold.tree && !fold.gaps_as_null);
+    let seed = fold.seed.as_ref().unwrap();
+    assert!(seed.position < fold.list.position);
+    assert!(matches!(seed.binding.ty, hgl_analyser::Type::Nullable(_)));
+    assert!(matches!(fold.child.call().1.what, Wired::Lifted { .. }));
+    let run = steps(&program, "graph");
+    let [Step::Reduction(fold)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert!(fold.seed.is_none());
+    check_child(&fold.child, &[0, 1, 2], &[]);
+}
+
+/// RED-3, RED-5: a call of core's own fold over a list of a fixed size says what it
+/// combines, and whether from the first valid member. One that takes each position as
+/// null or a value has a body alone.
+#[test]
+fn a_fixed_fold_names_its_combiner() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn digits(total: i64, digit: i64) -> i64 { when valid(total, digit) { return total * 10 + digit } }
+const fn or_zero(total: i64, digit: i64?) -> i64 => if digit == null { total } else { total + digit }
+fn tree(xs: list<i64, 3>) -> i64 => reduce{associative: true}(digits, xs)
+fn ordered(xs: list<i64, 3>, zero: i64) -> i64 => reduce(digits, zero: zero, items: xs)
+fn shared(xs: list<i64, 3>, by: i64) -> i64 => reduce(fn(a: i64, b: i64) => a + b * by, xs, 0)
+fn nullable(xs: list<i64, 3>) -> i64 => reduce(or_zero, xs, 0)
+"#,
+    )]);
+    let fold = |name: &str| {
+        let run = steps(&program, name);
+        let calls: Vec<_> = run
+            .iter()
+            .filter_map(|step| match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Call { call, .. } => Some(call.fold.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let [fold] = calls.as_slice() else {
+            panic!("{run:?}")
+        };
+        fold.clone()
+    };
+    let tree = fold("tree").unwrap();
+    assert!(tree.tree && tree.zero.is_none() && tree.captures.is_empty());
+    check_child(&tree.child, &[0, 1], &[]);
+    let ordered = fold("ordered").unwrap();
+    assert!(!ordered.tree && ordered.zero.unwrap() < ordered.items);
+    let shared = fold("shared").unwrap();
+    assert_eq!(shared.captures.len(), 1);
+    check_child(&shared.child, &[0, 1, 2], &[]);
+    assert!(fold("nullable").is_none());
+}

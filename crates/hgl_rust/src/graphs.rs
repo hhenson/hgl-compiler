@@ -45,6 +45,7 @@ use crate::{TARGET, codes};
 mod branches;
 mod lifted;
 mod maps;
+mod reductions;
 mod structs;
 mod test_body;
 
@@ -541,7 +542,7 @@ impl<'a> Writer<'a> {
             Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(map) => return self.keyed_map(map, depth, ends),
-            Step::Reduction(_) => self.decline(at, "a `reduce`"),
+            Step::Reduction(fold) => return self.reduction(fold, depth, ends),
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => return self.block(block, depth, ends),
@@ -721,6 +722,12 @@ impl<'a> Writer<'a> {
             self.piece
                 .uses((module, declaration, None), at, self.names.core);
             return String::new();
+        }
+        // RED-9: core's own fold over a list of a fixed size.
+        if let Some(fold) = &call.fold
+            && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
         }
         // GEN-2: the call and emitted body share the same lowered instance.
         let instance = call.instance.map(|position| {
