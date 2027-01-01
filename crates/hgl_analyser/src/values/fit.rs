@@ -15,7 +15,7 @@ use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Location};
 
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
@@ -722,7 +722,7 @@ impl<'a> Typer<'a> {
     ) {
         if let Some(memberships) = self.modes.branch_memberships()
             && {
-                let condition = self.env.declaration.written_condition(self.env.program);
+                let condition = self.env.declaration.stated_condition(self.env.program);
                 let own = self.env.generic_locations();
                 let has_bound = |part: &Type| {
                     let stated_struct = self
@@ -786,7 +786,11 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        Some(diagnostic)
+        let apart = told_apart(self.env.program, &shown_actual, &shown_expected);
+        Some(match apart {
+            Some(apart) => diagnostic.with_note(apart),
+            None => diagnostic,
+        })
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -2452,6 +2456,108 @@ pub(super) fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
     }
 }
 
+/// What differs between two types that print the same, for a note. A message
+/// writes a declared type by its name alone, and a constant with no known
+/// value as the source does (TYPE-18), so two of either can read alike.
+/// `None` where the types already print apart, or neither is the cause.
+fn told_apart(program: &Program, actual: &Type, expected: &Type) -> Option<String> {
+    if actual.to_string() != expected.to_string() {
+        return None;
+    }
+    let (mut one, mut other) = (TypeParts::default(), TypeParts::default());
+    one.add_type(actual);
+    other.add_type(expected);
+    let declaration = |(module, declaration): (usize, usize)| {
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        let qualified = unit.qualified_declaration_name(&declared.name, declared.test_owner);
+        (&declared.name, qualified)
+    };
+    let declared = (one.declared.iter().zip(&other.declared))
+        .filter(|(one, other)| one != other)
+        .map(|(one, other)| (declaration(*one), declaration(*other)))
+        .find(|((name, _), (other_name, _))| name == other_name)
+        .map(|((name, one), (_, other))| {
+            format!("`{name}` is `{one}` in the first type and `{other}` in the second")
+        });
+    declared.or_else(|| {
+        // Two constants of no known value are not equal, even written alike.
+        let unvalued = |constant: &Constant| constant.value.canonical_spelling().is_none();
+        (one.constants.iter().zip(&other.constants))
+            .find(|(one, other)| one != other && unvalued(one) && unvalued(other))
+            .map(|(one, _)| {
+                format!(
+                    "the value of `{one}` is not known here, so the two types are not known to \
+                     be the same"
+                )
+            })
+    })
+}
+
+/// The parts of a type that can print alike and differ, at any depth, in the
+/// order the type has them ([`told_apart`]).
+#[derive(Default)]
+struct TypeParts {
+    /// What a named type or an enum's member is declared as: its module and
+    /// its position there.
+    declared: Vec<(usize, usize)>,
+    /// Each size and constant argument.
+    constants: Vec<Constant>,
+}
+
+impl TypeParts {
+    fn add_type(&mut self, ty: &Type) {
+        // `any_part` takes `Fn` closures, so they fill a cell.
+        let parts = std::cell::RefCell::new(self);
+        ty.any_part(
+            &|part| {
+                if let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = part
+                {
+                    parts.borrow_mut().declared.push((*module, *declaration));
+                }
+                false
+            },
+            &|constant| {
+                let mut parts = parts.borrow_mut();
+                parts.constants.push(constant.clone());
+                parts.add_value(&constant.value);
+                false
+            },
+        );
+    }
+
+    /// The types and the enum members that a constant's value holds.
+    fn add_value(&mut self, value: &ConstantValue) {
+        match value {
+            ConstantValue::Type(ty) => self.add_type(ty),
+            ConstantValue::Member(member) => {
+                self.declared
+                    .extend(member.of.as_ref().map(|of| of.declared));
+            }
+            ConstantValue::Boxed(_, value, _) => self.add_value(value),
+            ConstantValue::Struct(ty, fields) => {
+                self.add_type(ty);
+                for (_, value) in fields {
+                    self.add_value(value);
+                }
+            }
+            ConstantValue::List(values)
+            | ConstantValue::Tuple(values)
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => {
+                for value in values {
+                    self.add_value(value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// For diagnostics, render a list size spelled `unbounded` from an
 /// in-scope integer constant as its numeric value so it is not
 /// confused with the unsized `list<T, unbounded>` spelling (TYPE-10,
@@ -2823,7 +2929,8 @@ impl<'a> Typer<'a> {
                         format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
                         "TYPE-7",
                     )
-                    .with_related(declared.at, "declared here"),
+                    .with_related(declared.at, "declared here")
+                    .seeking(&name.text, Among::Members(module, declaration)),
                 );
                 // It is of the enum still: one report.
                 (ExprKind::Unread, ty)

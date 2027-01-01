@@ -5,7 +5,7 @@ use super::Typer;
 use super::call_terms::{Place, Wanted};
 use super::callback_evidence::CallbackInputs;
 use super::candidates::{
-    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type,
+    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, named_alone, parameter_type,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
@@ -14,8 +14,8 @@ use super::modes::Modes;
 use super::operands::{argument_place, generic_default};
 use super::operators::has_generic_configuration_default;
 use super::requests::{Unfit, from_place};
-use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
-use super::selection::Settled;
+use super::requirements::{BySides, Required, StatedUse, passes_value_on, requirement_inputs};
+use super::selection::{Candidate, Settled};
 use super::slots::Takes;
 use super::unification::{infer, infer_key_parts, type_pack};
 use crate::constant::Fault;
@@ -24,7 +24,7 @@ use crate::hir::{Callee, Expr, ExprKind, Form};
 use crate::instance_set::Decision;
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
-use crate::program_tables::{Given, Selecting};
+use crate::program_tables::{Given, ReflectedCall, Selecting};
 use crate::selections::{Basis, Requested};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
@@ -1008,25 +1008,27 @@ impl<'a> Typer<'a> {
     /// GEN-3, GEN-7, GEN-8: the generic arguments written at a call of
     /// `operator`, as `said` has them, that name one of `own` and that the
     /// operator's `requires` reads. It then depends on the instance even where
-    /// no operand does.
+    /// no operand does. Where the candidates are `untold`, so may a type that
+    /// only a candidate's `requires` reads ([`named_alone`]).
     fn required_writing(
         &self,
         operator: OperatorRef,
-        said: Option<&[Option<Argument>]>,
+        (said, untold): (Option<&[Option<Argument>]>, bool),
         own: &[Location],
     ) -> Vec<Argument> {
         let program = self.env.program;
         let declaration = &program.modules[operator.module].declarations[operator.declaration];
-        let (Some(said), Some(public), Some(condition)) = (
-            said,
-            program_callable(program, operator),
-            declaration.requirement(program),
-        ) else {
+        let (Some(said), Some(public)) = (said, program_callable(program, operator)) else {
             return Vec::new();
         };
-        let read: Vec<_> = condition.generic_reads(program).collect();
+        let condition = declaration.requirement(program);
+        let read: Vec<_> = (condition.iter())
+            .flat_map(|condition| condition.generic_reads(program))
+            .collect();
         (public.generics.iter().zip(said))
-            .filter(|(generic, _)| read.contains(&generic.at))
+            .filter(|(generic, _)| {
+                read.contains(&generic.at) || untold && named_alone(public, generic)
+            })
             .filter_map(|(_, argument)| argument.as_ref())
             .filter(|argument| match argument {
                 Argument::Type(ty) => mentions(ty, own),
@@ -1106,7 +1108,7 @@ impl<'a> Typer<'a> {
         // `requires` is of that T, which only the instance knows (GEN-3).
         if !self.generic_operands(given, &own)
             && self
-                .required_writing(operator, wanted.said, &own)
+                .required_writing(operator, (wanted.said, untold), &own)
                 .is_empty()
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
@@ -1170,25 +1172,14 @@ impl<'a> Typer<'a> {
                     }
                 }
             }
-            self.results.record_selection(Selecting {
-                at,
-                name,
-                operator,
-                operator_generics: operator_generics.to_vec(),
-                operator_type_packs: operator_type_packs.to_vec(),
-                said: wanted.said.map(<[_]>::to_vec),
-                form,
-                arguments: given.to_vec(),
-                place: wanted.place.cloned(),
-                result_sets: result_sets.to_vec(),
-                explicit_result: wanted.explicit_result,
-                lifted: wanted.lifted.clone(),
-                graph: self.modes.graph(),
-                scope: None,
-                result: Some(gives.clone()),
-                result_read: None,
-                tag_test: None,
-            });
+            let record = self.selecting(
+                (operator, given),
+                (wanted, operator_generics),
+                (result_sets, operator_type_packs),
+                (form, at, name),
+                Some(gives.clone()),
+            );
+            self.results.record_selection(record);
             return Settled::Deferred(gives);
         }
         self.select_as_listed(
@@ -1199,6 +1190,157 @@ impl<'a> Typer<'a> {
             (form, at, name),
             (untold, provisional),
         )
+    }
+
+    /// The record by which each instance selects its own candidate (GEN-7e),
+    /// with what the use gives in the body where that is known.
+    fn selecting(
+        &self,
+        (operator, given): (OperatorRef, &[Given]),
+        (wanted, operator_generics): (&Wanted, &[Argument]),
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
+        (form, at, name): (Form, Location, Location),
+        result: Option<Type>,
+    ) -> Selecting {
+        Selecting {
+            at,
+            name,
+            operator,
+            operator_generics: operator_generics.to_vec(),
+            operator_type_packs: operator_type_packs.to_vec(),
+            said: wanted.said.map(<[_]>::to_vec),
+            form,
+            arguments: given.to_vec(),
+            place: wanted.place.cloned(),
+            result_sets: result_sets.to_vec(),
+            explicit_result: wanted.explicit_result,
+            lifted: wanted.lifted.clone(),
+            graph: self.modes.graph(),
+            scope: None,
+            result,
+            result_read: None,
+            tag_test: None,
+        }
+    }
+
+    /// GEN-7b, condition 2: what a use comes to that the whole `requires` leaves
+    /// without a candidate known to take it, where each side of an `||` in it
+    /// makes one known, each in its own way. Each instance then selects its own
+    /// (GEN-7e). The candidates are read again under one side at a time, and the
+    /// type is unknown where the sides give more than one. It stays as it is
+    /// `settled` where a side does not prove the use. `known` is whether the
+    /// candidates read without the `requires` have one, and `past_requiring` how
+    /// many requirements had passed a limit before they were read: a rejection
+    /// names a limit passed since (GEN-13).
+    pub(super) fn select_by_sides(
+        &mut self,
+        (operator, candidates, given): (OperatorRef, &[Candidate<'a>], &[Given]),
+        asked: (&Wanted, Option<&Type>, &[Argument]),
+        sets: (&[Vec<Type>], &[hir::TypePackArgument]),
+        places: (Form, Location, Location),
+        pending_default: Option<&ReflectedCall>,
+        (settled, known, past_requiring): (Settled, bool, u32),
+    ) -> Settled {
+        let (wanted, _, operator_generics) = asked;
+        let name = places.2;
+        let settled = match (settled, self.past_requiring_since(past_requiring, name)) {
+            (Settled::Rejected(report), Some(limit)) => {
+                Settled::Rejected(report.with_note(limit.message))
+            }
+            (settled, _) => settled,
+        };
+        let open = match settled {
+            Settled::Rejected(_) => true,
+            Settled::Elsewhere => !known,
+            Settled::Deferred(_) | Settled::Provisional => false,
+        };
+        if !open || wanted.named_spread.is_some() || !self.has_sides() {
+            return settled;
+        }
+        let types: Vec<_> = given.iter().map(Given::ty).chain(wanted.place).collect();
+        let mut gives: Vec<Type> = Vec::new();
+        let by_sides = self.each_side(&types, &mut |typer| {
+            let reported = typer.results.diagnostics.len();
+            let cycles = typer.solver.cycles();
+            let ((((mut selected, untold), _), _), _) =
+                typer.with_call_requirements(operator, given, wanted, name, |typer, frame| {
+                    typer.admitted_with_function_errors(
+                        operator,
+                        candidates,
+                        given,
+                        wanted,
+                        pending_default,
+                        frame,
+                    )
+                });
+            if typer.solver.cycles() > cycles {
+                return false;
+            }
+            let provisional = (selected.len() == 1).then(|| &mut selected[0]);
+            let settled = typer.select_per_instance(
+                operator,
+                given,
+                asked,
+                sets,
+                places,
+                (untold, provisional),
+            );
+            let ty = match (settled, selected.as_slice()) {
+                (Settled::Deferred(ty), _) => ty,
+                (Settled::Provisional, [chosen])
+                    if !chosen.ambiguous_reads && !chosen.default_fails() =>
+                {
+                    chosen.result().cloned().unwrap_or(Type::Unknown)
+                }
+                _ => return false,
+            };
+            let clean = typer.results.diagnostics.len() == reported;
+            if clean {
+                gives.push(ty);
+            }
+            clean
+        });
+        match by_sides {
+            BySides::Proved => {}
+            BySides::Unproved => return settled,
+            BySides::PastLimit => {
+                let Some(public) = program_callable(self.env.program, operator) else {
+                    return settled;
+                };
+                let report = self.no_candidate_known((operator, public), (given, wanted), name);
+                return Settled::Rejected(past_proof_limit(report));
+            }
+        }
+        let agreed = gives
+            .first()
+            .filter(|first| gives.iter().all(|ty| ty == *first));
+        let gives = agreed.cloned().unwrap_or(Type::Unknown);
+        self.report_per_instance(name);
+        self.report_basis(name, Basis::Listed);
+        let record = self.selecting(
+            (operator, given),
+            (wanted, operator_generics),
+            sets,
+            places,
+            Some(gives.clone()),
+        );
+        self.results.record_selection(record);
+        Settled::Deferred(gives)
+    }
+
+    /// The report of a use in a generic body, named at `name`, for which the
+    /// body's `requires` makes no candidate known (GEN-7).
+    fn no_candidate_known(
+        &self,
+        (operator, public): (OperatorRef, &Signature),
+        (given, wanted): (&[Given], &Wanted),
+        name: Location,
+    ) -> hgl_diagnostics::Diagnostic {
+        let declared = (operator.module, operator.declaration);
+        let operator_name = &self.env.program.modules[declared.0].declarations[declared.1].name;
+        let report =
+            self.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]));
+        self.with_law_note(report, declared, public, given)
     }
 
     /// GEN-7b, GEN-17: the request and the decision of `record` for one
@@ -1233,7 +1375,7 @@ impl<'a> Typer<'a> {
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own = self.stated_for();
-        let written = self.required_writing(operator, wanted.said, &own);
+        let written = self.required_writing(operator, (wanted.said, untold), &own);
         let generic_operands = self.generic_operands(given, &own)
             || !written.is_empty()
             || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
@@ -1296,25 +1438,13 @@ impl<'a> Typer<'a> {
         else {
             return Settled::Elsewhere;
         };
-        let mut record = Selecting {
-            at,
-            name,
-            operator,
-            operator_generics: operator_generics.to_vec(),
-            operator_type_packs: operator_type_packs.to_vec(),
-            said: wanted.said.map(<[_]>::to_vec),
-            form,
-            arguments: given.to_vec(),
-            place: wanted.place.cloned(),
-            result_sets: result_sets.to_vec(),
-            explicit_result: wanted.explicit_result,
-            lifted: wanted.lifted.clone(),
-            graph: self.modes.graph(),
-            scope: None,
-            result: None,
-            result_read: None,
-            tag_test: None,
-        };
+        let mut record = self.selecting(
+            (operator, given),
+            (wanted, operator_generics),
+            (result_sets, operator_type_packs),
+            (form, at, name),
+            None,
+        );
         if admits_without_membership {
             if let Some(chosen) = provisional {
                 // GEN-7: surrounding expressions and inferred locals have
@@ -1325,14 +1455,8 @@ impl<'a> Typer<'a> {
             return Settled::Provisional;
         }
         // The report where nothing the `requires` states settles it.
-        let operator_name =
-            &program.modules[operator.module].declarations[operator.declaration].name;
-        let unresolved = |typer: &Self| {
-            let report =
-                typer.no_one_candidate((operator_name, name), public, (given, wanted), (true, &[]));
-            let operator = (operator.module, operator.declaration);
-            typer.with_law_note(report, operator, public, given)
-        };
+        let unresolved =
+            |typer: &Self| typer.no_candidate_known((operator, public), (given, wanted), name);
         let unsettled = |typer: &Self| {
             let report = unresolved(typer).with_note(UNSETTLED);
             if uses_member {
@@ -1344,13 +1468,7 @@ impl<'a> Typer<'a> {
                 report
             }
         };
-        let proof_limit = |typer: &Self| {
-            unresolved(typer).with_note(format!(
-                "the analyser's limit of {} combinations of stated requirements was reached \
-                 while proving this call (GEN-7)",
-                crate::INSTANCES
-            ))
-        };
+        let proof_limit = |typer: &Self| past_proof_limit(unresolved(typer));
         let can_try = given.iter().all(|given| {
             if !given.by_place {
                 return true;
@@ -1924,6 +2042,15 @@ impl<'a> Typer<'a> {
             lifted: false,
         }
     }
+}
+
+/// `report` of a use whose proof takes more combinations than are tried.
+fn past_proof_limit(report: hgl_diagnostics::Diagnostic) -> hgl_diagnostics::Diagnostic {
+    report.with_note(format!(
+        "the analyser's limit of {} combinations of stated requirements was reached \
+         while proving this call (GEN-7)",
+        crate::INSTANCES
+    ))
 }
 
 /// GEN-17: whether one of `types` names a member of a pack of `own`.

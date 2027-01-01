@@ -169,14 +169,14 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let value = if matches!(places.patterns[index], Type::Trace { .. }) {
                 let slot = Slot {
-                    ty: trace_input_type(self.env.program, Type::Unknown),
+                    ty: trace_input_type(self.env.program, Type::Hole),
                     ..*slot
                 };
                 let place = Some((&slot, true));
                 self.argument(Some(index), &entry.value, place, Takes::Parameters)
                     .value
             } else if matches!(slot.ty, Type::Endpoint(_)) {
-                let place = Type::Endpoint(Box::new(Type::Unknown));
+                let place = Type::Endpoint(Box::new(Type::Hole));
                 self.read_at_place(places, &entry.value, &place)
             } else {
                 let value = self.read_source(&entry.value, None);
@@ -259,7 +259,7 @@ impl<'a> Typer<'a> {
                             .filter(whole)
                             .or(settled_ty)
                             .or_else(given_ty)
-                            .unwrap_or(Type::Unknown);
+                            .unwrap_or(Type::Hole);
                         if !whole(&ty) && !takes_its_type(&entry.value) {
                             pending_entry = true;
                         }
@@ -343,7 +343,7 @@ impl<'a> Typer<'a> {
                     &mut trial,
                 )
                 .defaults();
-            let unresolved = Argument::Type(Type::Unknown);
+            let unresolved = Argument::Type(Type::Hole);
             let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),

@@ -938,6 +938,34 @@ fn a_path_after_a_part_that_cannot_be_told_is_refused() {
     }
 }
 
+/// Where one folder is asked for, such a path counts only if it may lead there.
+#[test]
+fn a_path_that_cannot_be_told_is_refused_only_where_it_may_reach_the_folder() {
+    for (path, refused) in [
+        (r#"Path::new("a/data").join(name).join("in.txt")"#, false),
+        (r#"Path::new("a/data").join(name).join("../in.txt")"#, true),
+        (r#"Path::new("extra").join(name).join("in.txt")"#, true),
+        (r#"workspace().join(name).join("in.txt")"#, true),
+    ] {
+        let library = format!("fn t() {{ let p = {path}; fs::read(p); }}");
+        let (_root, tree) = crate_with(&library, "fn main() {}");
+        let search = std::panic::AssertUnwindSafe(|| {
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra")
+        });
+        match std::panic::catch_unwind(search) {
+            Ok(found) => {
+                assert!(!refused, "{path}: {found:?}");
+                assert!(!found.contains("extra/in.txt"), "{path}: {found:?}");
+            }
+            Err(said) => {
+                let said = said.downcast_ref::<String>().unwrap();
+                assert!(refused, "{path}: {said}");
+                assert!(said.contains("cannot tell which path"), "{path}: {said}");
+            }
+        }
+    }
+}
+
 /// Only the rules of the real `fixture!` are passed over, not its attributes.
 #[test]
 fn the_definition_of_fixture_is_passed_over_in_its_own_file_alone() {

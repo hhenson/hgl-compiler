@@ -255,9 +255,11 @@ A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
 (ERR-9), and what holds it is still checked. A type still to be
 inferred is `Hole`, of which nothing has been reported (GEN-2): a generic
-argument that nothing has said yet, and the result of a call that waits for
-its instance. Once the call or the construction is reported, each hole in its
-type and in what it gives its callee becomes `Unknown`.
+argument or a part of a place that nothing has decided yet, which
+`values/inference` writes, and the result of a call that waits for its
+instance. Once the call or the construction is reported, each hole in its
+type and in what it gives its callee becomes `Unknown`. A reader that can
+meet either takes the two the same way (`Type::is_untold`).
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.
@@ -1761,7 +1763,10 @@ declaration, import alias or local takes such a name (UNIT-12).
 
 A name that nothing binds is rejected, `name.unknown` (UNIT-10): a
 local, a parameter, a generic parameter, a declaration, an import and
-the prelude are all there is to bind one. An `impl` of an operator that
+the prelude are all there is to bind one. The report of an unknown name
+notes the one that was probably meant, where just one is near. A pass says
+only what could stand there; `near_names` looks for it once the reports are
+final, with a fixed allowance for the whole analysis. An `impl` of an operator that
 nothing declares is `impl.unknown_operator` (GEN-4). Over core's own
 source and its conformance cases there is none. Core declares the public
 endpoint functions. The analyser recognises endpoint forms such as the

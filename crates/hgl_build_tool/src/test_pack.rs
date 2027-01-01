@@ -582,7 +582,8 @@ fn step_jobs() -> Result<usize> {
 }
 
 /// Run the programs, then print what each took. `whole` says that these are
-/// all the programs of the workspace, so that their shares mean something.
+/// all the programs of the workspace, so that their shares mean something. They
+/// do not where one of them has no time.
 fn run_programs(
     tree: &Path,
     programs: Vec<&Program>,
@@ -606,7 +607,8 @@ fn run_programs(
         || queue(programs.clone(), jobs, run).map_err(error),
         |program| run(program, jobs).map_err(error),
     );
-    let whole = whole && result.is_ok() && !report.is_retry();
+    let measured = times.count() == programs.len();
+    let whole = whole && measured && result.is_ok() && !report.is_retry();
     times.print(whole, io::stdout().lock())?;
     result
 }

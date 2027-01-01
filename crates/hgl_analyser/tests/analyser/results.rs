@@ -1851,7 +1851,7 @@ fn a_construction_with_a_rejected_field_leaves_no_hole() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:3:24 type/type.mismatch EXPR-5"],
+        ["m.hgl:4:24 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
     );
