@@ -462,9 +462,11 @@ impl Diagnostics {
     /// report ([`ReportId`]). Where it is then equal to another (ERR-9), the
     /// earlier of the two is kept, and both numbers lead to it.
     pub fn amend(&mut self, index: usize, change: impl FnOnce(Diagnostic) -> Diagnostic) {
-        let old = self.items[index].clone();
+        // `change` can panic, so it ends before the sink is touched.
+        let changed = change(self.items[index].clone());
+        let old = std::mem::replace(&mut self.items[index], changed);
         self.forget(&old, index);
-        let changed = change(old);
+        let changed = &self.items[index];
         let alike = self
             .said
             .entry((changed.primary, changed.code.clone()))
@@ -472,11 +474,10 @@ impl Diagnostics {
         let equal = alike
             .iter()
             .copied()
-            .find(|&other| self.items[other] == changed);
+            .find(|&other| self.items[other] == *changed);
         // The places ascend, so the search gives where this one belongs.
         let at = alike.partition_point(|&other| other < index);
         alike.insert(at, index);
-        self.items[index] = changed;
         let Some(other) = equal else {
             self.note(index);
             return;
@@ -671,6 +672,25 @@ mod tests {
         assert_eq!(sink.index_of(fifth), None);
         // Nothing is noted unless it is asked for.
         assert!(sink.noted().is_empty());
+    }
+
+    /// ERR-9: a change that panics leaves the report as it was, and an equal
+    /// one is still refused.
+    #[test]
+    fn a_change_that_panics_leaves_the_sink_as_it_was() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "0123456789").unwrap();
+        let report = sample(file, 5, Severity::Error);
+        let mut sink = Diagnostics::new();
+        sink.emit(report.clone());
+        // The sink is looked at after the panic, which the compiler asks to
+        // have stated.
+        let amended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sink.amend(0, |_| panic!("the change fails"));
+        }));
+        assert!(amended.is_err());
+        assert!(!sink.emit(report.clone()));
+        assert_eq!(sink.as_slice(), [report]);
     }
 
     /// ERR-9: where an amendment makes two reports equal, the earlier is kept

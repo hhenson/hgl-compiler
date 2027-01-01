@@ -276,7 +276,12 @@ pub struct Token {
     pub kind: TokenKind,
     /// Where it is.
     pub span: Span,
-    /// Whether lexing rejected this token. Keep its kind and span for recovery.
+    /// Whether an error was found while this token was cut, as for a literal
+    /// of the wrong shape. Its kind and span are kept for recovery.
+    ///
+    /// The values of literals are checked after that and do not set it: for
+    /// `@2026-02-30`, [`lex`](crate::lex) reports `date_time.invalid_field`
+    /// and this stays false.
     pub malformed: bool,
 }
 
