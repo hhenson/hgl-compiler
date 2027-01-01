@@ -456,7 +456,7 @@ impl<'a> Typer<'a> {
         value: ConstantValue,
         expected: Option<&Type>,
     ) -> ConstantValue {
-        let (ConstantValue::Named { .. }, Some(expected)) = (&value, expected) else {
+        let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
             return value;
         };
         self.value_scope(node, |_, scope| {

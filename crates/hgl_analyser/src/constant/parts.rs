@@ -27,7 +27,7 @@
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
 use std::cell::OnceCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
@@ -954,16 +954,199 @@ fn compare_scalars(
 
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has the same
 /// generic value as the equivalent constructor, in a written type as at a
-/// call. `slot` is the struct its parameter is declared with. TYPE-3: one in
-/// the place of an abstract struct is the concrete struct it holds. `None`
-/// where the name is kept: the fields are not known, or `slot` takes no such
-/// struct, which the typing pass reports with the declared type.
+/// call. `slot` is the type its parameter is declared with. TYPE-3: one in
+/// the place of an abstract struct is the concrete struct it holds. TYPE-14:
+/// one in the place of a nullable is its fields too, or `null`. So is each
+/// name that `value` holds in a field, a list, a tuple or a dictionary.
+/// `None` where every name is kept: the fields are not known, or `slot` takes
+/// no such struct, which the typing pass reports with the declared type.
 pub(crate) fn struct_argument(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     constants: &Constants,
 ) -> Option<ConstantValue> {
+    let mut room = super::computed::STEPS;
+    give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
+        read_named((of, named, own), program, constants, &mut room)
+    })
+}
+
+/// The fields of the constant `named`, which is held by its name: `of` is its
+/// module and declaration, and `own` its declared type.
+fn read_named(
+    (of, named, own): ((usize, usize), &ConstantValue, &Type),
+    program: &Program,
+    constants: &Constants,
+    room: &mut usize,
+) -> Option<ConstantValue> {
+    let (_, file) = body_of_declaration(program, of)?;
+    let scope = plain_scope(program, file, constants);
+    read_struct(named, own, &scope, DEPTH, room)
+}
+
+/// [`struct_argument`] where the fields of some constants are `known`, by the
+/// module and the declaration of each. Any other is read.
+pub(crate) fn known_struct_argument(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &Program,
+    known: &HashMap<(usize, usize), ConstantValue>,
+) -> Option<ConstantValue> {
+    let mut room = super::computed::STEPS;
+    give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
+        known.get(&of).cloned().or_else(|| {
+            let constants = Constants::default();
+            read_named((of, named, own), program, &constants, &mut room)
+        })
+    })
+}
+
+/// What a constant held by its name comes to, for [`give_fields`]: it is given
+/// the constant's module and declaration, its value and its declared type.
+type FieldsOf<'r> = dyn FnMut((usize, usize), &ConstantValue, &Type) -> Option<ConstantValue> + 'r;
+
+/// [`struct_argument`] with the fields that `read` has for a constant held by
+/// its name. It is asked only of one that its place takes.
+fn give_fields(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &Program,
+    depth: usize,
+    read: &mut FieldsOf<'_>,
+) -> Option<ConstantValue> {
+    let depth = depth.checked_sub(1)?;
+    if !holds_name(value) {
+        return None;
+    }
+    // TYPE-9: an atomic field holds the value itself.
+    let slot: &Type = match slot {
+        Type::Atomic(inner) => inner,
+        slot => slot,
+    };
+    // Each part in its place: `None` where no part has changed.
+    let mut each = |parts: &[ConstantValue], places: &[&Type]| {
+        if parts.len() != places.len() {
+            return None;
+        }
+        let mut changed = false;
+        let mut given = Vec::with_capacity(parts.len());
+        for (part, place) in parts.iter().zip(places) {
+            let fields = give_fields(part, place, program, depth, read);
+            changed |= fields.is_some();
+            given.push(fields.unwrap_or_else(|| part.clone()));
+        }
+        changed.then_some(given)
+    };
+    match (value, super::non_null(slot)) {
+        (
+            ConstantValue::Named {
+                module,
+                declaration,
+                ..
+            },
+            _,
+        ) => read(
+            (*module, *declaration),
+            value,
+            taken_struct(value, slot, program)?,
+        ),
+        // CTRL-10: an instance selects one of the two values.
+        (ConstantValue::Choice(parts), _) => {
+            let mut given = each(&parts[1..], &[slot, slot])?;
+            given.insert(0, parts[0].clone());
+            let parts = <[ConstantValue; 3]>::try_from(given).ok()?;
+            Some(ConstantValue::Choice(Box::new(parts)))
+        }
+        // The constructor says its own type, which can be a child's (TYPE-3).
+        (ConstantValue::Struct(ty, fields), _) => {
+            let Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+                ..
+            } = &**ty
+            else {
+                return None;
+            };
+            let places = (fields.iter())
+                .map(|(name, _)| member_type(program, (*module, *declaration), arguments, name))
+                .collect::<Option<Vec<_>>>()?;
+            let (names, values): (Vec<_>, Vec<_>) = fields.iter().cloned().unzip();
+            let given = each(&values, &places.iter().collect::<Vec<_>>())?;
+            let fields = names.into_iter().zip(given).collect();
+            Some(ConstantValue::Struct(ty.clone(), fields))
+        }
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            each(values, &vec![&**element; values.len()]).map(ConstantValue::List)
+        }
+        (ConstantValue::Tuple(values), Type::Tuple(places)) => {
+            each(values, &places.iter().collect::<Vec<_>>()).map(ConstantValue::Tuple)
+        }
+        // The entries are put in order again: it is by the text of each.
+        (ConstantValue::Dict(entries, origins), Type::Dict { key, value }) => {
+            let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
+            let given = each(entries, &vec![&entry; entries.len()])?;
+            Some(ConstantValue::dictionary_with_origins(
+                given,
+                origins.clone(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `value` is a constant held by its name, or a constructor or a
+/// choice that holds one. A part read of one, `H.width`, is none.
+pub(crate) fn holds_name(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Named { .. } => true,
+        ConstantValue::Choice(parts) => parts[1..].iter().any(holds_name),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| holds_name(value)),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Dict(values, _) => values.iter().any(holds_name),
+        _ => false,
+    }
+}
+
+/// Adds to `found` each constant held by its name that [`holds_name`] sees in
+/// `value`.
+pub(crate) fn held_names<'v>(value: &'v ConstantValue, found: &mut Vec<&'v ConstantValue>) {
+    let parts: &[ConstantValue] = match value {
+        ConstantValue::Named { .. } => return found.push(value),
+        ConstantValue::Choice(parts) => &parts[1..],
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Dict(values, _) => values,
+        ConstantValue::Struct(_, fields) => {
+            return fields
+                .iter()
+                .for_each(|(_, value)| held_names(value, found));
+        }
+        _ => return,
+    };
+    parts.iter().for_each(|value| held_names(value, found));
+}
+
+/// Whether a value of the type `ty` is a struct, or can hold one in a place
+/// where [`struct_argument`] gives a name its fields.
+pub(crate) fn holds_struct(ty: &Type) -> bool {
+    match ty {
+        Type::Named { kind, .. } => *kind == NamedKind::Struct,
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::List { element: inner, .. } => {
+            holds_struct(inner)
+        }
+        Type::Tuple(places) => places.iter().any(holds_struct),
+        Type::Dict { key, value } => holds_struct(key) || holds_struct(value),
+        _ => false,
+    }
+}
+
+/// The type that the constant `value`, held by its name, is declared with,
+/// where it is or holds a struct that a place of the type `slot` takes.
+fn taken_struct<'p>(value: &ConstantValue, slot: &Type, program: &'p Program) -> Option<&'p Type> {
     let ConstantValue::Named {
         module,
         declaration,
@@ -988,24 +1171,20 @@ pub(crate) fn struct_argument(
         Some(alias) => declared(**alias)?,
         None => own,
     };
-    let plain = |ty: &Type| {
-        matches!(
-            ty,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-        )
-    };
-    if ![own, written, slot].into_iter().all(plain)
-        || same_type(written, slot) == Some(false) && !inherits(written, slot, program)
-    {
+    if !(holds_struct(own) && holds_struct(written) && holds_struct(slot)) {
         return None;
     }
-    let (_, file) = body_of_declaration(program, (*module, *declaration))?;
-    let scope = plain_scope(program, file, constants);
-    let mut room = super::computed::STEPS;
-    read_struct(value, own, &scope, DEPTH, &mut room)
+    // TYPE-14: a `T` stands for a `T?`, and a `T?` for no `T`.
+    if matches!(written, Type::Nullable(_)) && !matches!(slot, Type::Nullable(_)) {
+        return None;
+    }
+    let (given, place) = (super::non_null(written), super::non_null(slot));
+    // TYPE-3: a collection is invariant, so only a whole struct can be a
+    // child. TYPE-10: a list can prove the size that its place asks for.
+    let admitted = same_type(given, place) != Some(false)
+        || inherits(given, place, program)
+        || super::sized_name(program, value, given, place);
+    admitted.then_some(own)
 }
 
 /// Read nested and inherited fields in their constructor slot order.
@@ -1019,6 +1198,9 @@ fn read_struct(
 ) -> Option<ConstantValue> {
     let depth = depth.checked_sub(1)?;
     *room = room.checked_sub(1)?;
+    if !crate::substitution::plain_struct(ty) && holds_struct(ty) {
+        return read_holder(value, ty, scope, depth, room);
+    }
     let Type::Named {
         module,
         declaration,
@@ -1074,6 +1256,47 @@ fn read_struct(
         })
         .collect::<Option<_>>()?;
     Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
+}
+
+/// [`read_struct`] for a type that holds a struct and is none itself: a
+/// nullable, an atomic, a list, a tuple or a dictionary.
+fn read_holder(
+    value: &ConstantValue,
+    ty: &Type,
+    scope: &Scope,
+    depth: usize,
+    room: &mut usize,
+) -> Option<ConstantValue> {
+    // TYPE-9: an atomic field holds the value itself.
+    if let Type::Atomic(inner) = ty {
+        return read_struct(value, inner, scope, depth, room);
+    }
+    let held = opened(value, scope.program, scope.constants)?;
+    let mut part = |value: &ConstantValue, ty: &Type| read_struct(value, ty, scope, depth, room);
+    match (&held, ty) {
+        (ConstantValue::Null, Type::Nullable(_)) => Some(ConstantValue::Null),
+        (_, Type::Nullable(inner)) => part(&held, inner),
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            let values = values.iter().map(|value| part(value, element));
+            values.collect::<Option<_>>().map(ConstantValue::List)
+        }
+        (ConstantValue::Tuple(values), Type::Tuple(types)) if values.len() == types.len() => {
+            let values = values.iter().zip(types).map(|(value, ty)| part(value, ty));
+            values.collect::<Option<_>>().map(ConstantValue::Tuple)
+        }
+        (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
+            let entries = held.entries().map(|(name, value)| {
+                let sides = vec![part(name, key)?, part(value, of)?];
+                Some(ConstantValue::Tuple(sides))
+            });
+            let entries = entries.collect::<Option<_>>()?;
+            Some(ConstantValue::dictionary_with_origins(
+                entries,
+                origins.clone(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`

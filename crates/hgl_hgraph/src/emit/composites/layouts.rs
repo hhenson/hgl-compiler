@@ -1,5 +1,6 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
+use hgl_analyser::ConstantTypes;
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::resolve_index;
@@ -854,6 +855,13 @@ fn constant_argument(
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
     let deduced = matches!(kind, GenericKind::Value(Type::Unknown | Type::Hole));
+    // UNIT-13, GEN-13: the name would give another tag than the fields.
+    if let GenericKind::Value(slot) = kind {
+        assert!(
+            !value.names_a_read_struct(program, slot),
+            "internal error: the analyser left a struct constant by its name in a `{slot}`"
+        );
+    }
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);

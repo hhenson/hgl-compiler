@@ -1446,7 +1446,7 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !matches!(constant.value, ConstantValue::Named { .. }) {
+            if !crate::constant::holds_name(&constant.value) {
                 continue;
             }
             let fields = crate::constant::struct_argument(

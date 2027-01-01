@@ -45,9 +45,9 @@ use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermKey, TokenSite, Use,
     WrittenForm,
 };
-use crate::constant::Constants;
+use crate::constant::{Constants, holds_struct};
 use crate::program::{Binding, DependentPack, Module, Program, Served};
-use crate::substitution::{named_arguments, plain_struct};
+use crate::substitution::named_arguments;
 use crate::type_facts::names_parameter;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, DeltaInput, Detail, GenericParameter,
@@ -375,8 +375,8 @@ fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>
 /// field needs. Returns whether a struct's parents or fields changed, so that
 /// its members can be recomputed.
 pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
-    // The structs with a generic value parameter that can be of a struct
-    // type. Most programs, and core, have none.
+    // The structs with a generic value parameter that can take a struct. Most
+    // programs, and core, have none.
     let takers: Takers = (program.modules.iter().enumerate())
         .flat_map(|(module, unit)| {
             (unit.details.iter().enumerate())
@@ -401,9 +401,12 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
         .collect::<Vec<_>>()
         .into_iter();
     // GEN-13: an instance tells the other slots, and takes the fields then.
-    let open = (held.iter())
-        .filter(|(_, slot)| !plain_struct(slot))
-        .filter_map(|(value, _)| {
+    let mut names = Vec::new();
+    for (value, _) in held.iter().filter(|(_, slot)| names_parameter(slot)) {
+        crate::constant::held_names(value, &mut names);
+    }
+    let open = (names.into_iter())
+        .filter_map(|value| {
             let mut value = value.clone();
             let ConstantValue::Named {
                 module,
@@ -423,7 +426,7 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
             Some((id, fields))
         })
         .collect();
-    program.struct_constants = open;
+    program.struct_constants = Some(open);
     // The same order as above: each answer meets the argument it was read for.
     for_each_struct_argument(program, &takers, &mut |constant, _| {
         let Some(Some(value)) = read.next() else {
@@ -437,18 +440,19 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
 /// The structs that can take a struct constant, as they were declared.
 type Takers = HashMap<Id, StructType>;
 
-/// Whether a generic value parameter of `read` is of a struct type, or of one
-/// that its other arguments tell: the `s` of `<T, const s: T>`.
+/// Whether a generic value parameter of `read` is of a type that is or holds a
+/// struct, `Pair`, `Pair?` or `list<Pair>`, or of one that its other arguments
+/// tell: the `s` of `<T, const s: T>`.
 fn may_take_struct(read: &StructType) -> bool {
     read.generics.iter().any(|generic| {
         matches!(&generic.kind, crate::types::GenericKind::Value(ty)
-            if plain_struct(ty) || names_parameter(ty))
+            if holds_struct(ty) || names_parameter(ty))
     })
 }
 
-/// Calls `visit` with each constant held by its name that an application of
-/// one of `takers` gives a struct parameter, and that parameter's type with
-/// the application's arguments in place. One whose type still names a
+/// Calls `visit` with each constant held by its name, or that holds one, that
+/// an application of one of `takers` gives a parameter that takes a struct,
+/// and that parameter's type with the application's arguments in place. One whose type still names a
 /// parameter of the declaration around it is given too. The answer says
 /// whether `visit` changed it. Returns whether a struct's layout changed.
 fn for_each_struct_argument(
@@ -475,7 +479,7 @@ fn for_each_struct_argument(
         {
             for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
                 if let Argument::Constant(constant) = &mut arguments[place]
-                    && (plain_struct(&slot) || names_parameter(&slot))
+                    && (holds_struct(&slot) || names_parameter(&slot))
                 {
                     changed |= visit(constant, &slot);
                 }

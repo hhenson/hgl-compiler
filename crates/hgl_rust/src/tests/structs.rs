@@ -264,6 +264,51 @@ fn back(x: Base<i64>) -> i64 {
     assert!(!text.contains("parents: &[\"m.Base T"), "{text}");
 }
 
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): a struct constant given to a nullable parameter is its
+/// fields, so its name and the fields written out are one type, and other fields another.
+#[test]
+fn a_struct_constant_for_a_nullable_parameter_is_one_type() {
+    let (text, said) = module(
+        "module m
+struct Pair {
+    a: i64
+    b: f64
+}
+abstract struct Base { value: i64 }
+struct Maybe<const s: Pair?> : Base { n: i64 }
+const C: Pair = Pair(a: 1, b: 2.0)
+const A: Pair? = C
+fn named(x: Base) -> i64 {
+    let held = x as Maybe<C>
+    if held != null { return held.n }
+    return 0
+}
+fn nullable(x: Base) -> i64 {
+    let held = x as Maybe<A>
+    if held != null { return held.n }
+    return 0
+}
+fn written(x: Base) -> i64 {
+    let held = x as Maybe<Pair(a: 1, b: 2.0)>
+    if held != null { return held.n }
+    return 0
+}
+fn other(x: Base) -> i64 {
+    let held = x as Maybe<Pair(a: 2, b: 2.0)>
+    if held != null { return held.n }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let types: std::collections::BTreeSet<_> = text
+        .split("StructType { name: \"")
+        .skip(1)
+        .filter_map(|rest| rest.split(" }").next())
+        .collect();
+    assert_eq!(types.len(), 2, "{types:?}");
+}
+
 /// TYPE-5, TYPE-14, TIME-9: a nullable and an enum are one wire each, and a list or a tuple
 /// is the value of its wires, with a struct in it as the wires of its fields.
 #[test]

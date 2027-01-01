@@ -25,6 +25,7 @@ use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
@@ -1063,9 +1064,9 @@ pub(crate) fn plain_struct(ty: &Type) -> bool {
     )
 }
 
-/// The constants held by their names that an application of `read` gives its
-/// value parameters: the place of each among `arguments`, and the type of its
-/// parameter there. GEN-13: that type can name another parameter of `read`,
+/// The constants held by their names, or that hold one, which an application
+/// of `read` gives its value parameters: the place of each among `arguments`,
+/// and the type of its parameter there. GEN-13: that type can name another parameter of `read`,
 /// the `T` of `<T, const s: T>`, which the application gives.
 pub(crate) fn named_arguments(
     read: &StructType,
@@ -1074,7 +1075,7 @@ pub(crate) fn named_arguments(
 ) -> Vec<(usize, Type)> {
     let named = |argument: &Argument| {
         matches!(argument, Argument::Constant(constant)
-            if matches!(constant.value, ConstantValue::Named { .. }))
+            if crate::constant::holds_name(&constant.value))
     };
     if !arguments.iter().any(named) {
         return Vec::new();
@@ -1095,10 +1096,15 @@ pub(crate) fn named_arguments(
         .collect()
 }
 
-/// UNIT-13, GEN-13: puts the fields of each constant of
-/// [`Program::struct_constants`] in the place of its name where an
-/// application in `ty` gives it to a parameter of a struct type.
-fn give_struct_fields(program: &Program, ty: &mut Type) {
+/// UNIT-13, GEN-13: puts the fields of each struct constant in the place of
+/// its name where an application in `ty` gives it to a parameter that takes a
+/// struct, at any depth of the value. `known` is [`Program::struct_constants`].
+/// One that only an instance selects, by `XS[N]`, is not in it and is read here.
+fn give_struct_fields(
+    program: &Program,
+    known: &HashMap<(usize, usize), ConstantValue>,
+    ty: &mut Type,
+) {
     if let Type::Named {
         module,
         declaration,
@@ -1110,24 +1116,19 @@ fn give_struct_fields(program: &Program, ty: &mut Type) {
         && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
     {
         for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
-            if plain_struct(&slot)
-                && let Argument::Constant(constant) = &mut arguments[place]
-                && let ConstantValue::Named {
-                    module,
-                    declaration,
-                    ..
-                } = &constant.value
-                && let Some(fields) = program.struct_constants.get(&(*module, *declaration))
+            if let Argument::Constant(constant) = &mut arguments[place]
+                && let Some(fields) =
+                    crate::constant::known_struct_argument(&constant.value, &slot, program, known)
             {
-                constant.value = fields.clone();
+                constant.value = fields;
             }
         }
     }
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, ty),
+        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, known, ty),
         TypePart::Constant(constant) => {
             if let ConstantValue::Type(ty) = &mut constant.value {
-                give_struct_fields(program, ty);
+                give_struct_fields(program, known, ty);
             }
         }
     });
@@ -1182,8 +1183,8 @@ impl Program {
         if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             normalize_named_keys(self, &mut ty);
         }
-        if !self.struct_constants.is_empty() {
-            give_struct_fields(self, &mut ty);
+        if let Some(known) = &self.struct_constants {
+            give_struct_fields(self, known, &mut ty);
         }
         ty
     }

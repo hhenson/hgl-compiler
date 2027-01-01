@@ -5271,7 +5271,9 @@ fn constructed<'m>(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::{inherits, struct_argument};
+pub(crate) use parts::{
+    held_names, holds_name, holds_struct, inherits, known_struct_argument, struct_argument,
+};
 
 // ---- Giving parameters values ----
 
@@ -5282,6 +5284,14 @@ impl ConstantValue {
     /// expected type (GEN-13b), where the value determines one.
     pub fn inferred_type(&self, program: &Program) -> Option<Type> {
         given_type(program, self)
+    }
+
+    /// UNIT-13, GEN-13: whether this argument of a parameter of the type `slot`
+    /// still names a struct constant whose fields can be read. The analyser
+    /// gives each such name its fields, so that one value is one type: a
+    /// target that is given one has found an error in the compiler.
+    pub fn names_a_read_struct(&self, program: &Program, slot: &Type) -> bool {
+        holds_name(self) && struct_argument(self, slot, program, &Constants::default()).is_some()
     }
 
     /// Gives the value after substituting known generic arguments (GEN-8),

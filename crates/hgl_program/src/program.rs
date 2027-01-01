@@ -372,8 +372,10 @@ pub struct Program {
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
     /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
     /// names where only a generic argument tells that a struct stands there:
-    /// the `C` of `W<T, C>`. An instance gives the type its fields.
-    pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
+    /// the `C` of `W<T, C>`. An instance gives the type its fields. `None`
+    /// before the members of each struct are known, and in a program with no
+    /// struct that can take such a constant.
+    pub struct_constants: Option<HashMap<(usize, usize), crate::types::ConstantValue>>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,

@@ -418,6 +418,47 @@ fn a_struct_value_names_one_type_however_it_is_written() {
     assert!(!unit.contains("type_tag{\"m::C\""), "{unit}");
 }
 
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): so it is for a nullable parameter, for a
+/// constant declared nullable, and for one that a field of another holds.
+#[test]
+fn a_nullable_struct_value_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Maybe<const s: Pair?> { q: i64 }\n",
+                "struct Hold { p: Pair? = C }\n",
+                "struct Held<const h: Hold> { q: i64 }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const A: Pair? = C\n",
+                "const H: Hold = Hold()\n",
+                "const fn plain(x: Maybe<C>) -> Maybe<Pair(a: 1, b: 2.0)> => x\n",
+                "const fn nullable(x: Maybe<A>) -> Maybe<Pair(a: 1, b: 2.0)> => x\n",
+                "const fn held(x: Held<H>) -> Held<Hold(p: Pair(a: 1, b: 2.0))> => x\n",
+                "test t {\n",
+                "    assert plain(Maybe<C>(q: 3)).q == 3\n",
+                "    assert nullable(Maybe<A>(q: 3)).q == 3\n",
+                "    assert held(Held<H>(q: 3)).q == 3\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "Maybe_hgl<::hglrt::type_tag{\"m::Pair(a: 1, b: 2.0)\", \"Pair(a: 1, b: 2.0)\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for name in ["C", "A", "H"] {
+        assert!(
+            !unit.contains(&format!("type_tag{{\"m::{name}\"")),
+            "{unit}"
+        );
+    }
+}
+
 /// GEN-2, GEN-13a, EXPR-5 (#5835): a value whose type is another parameter is
 /// taken as it comes, so the argument has that type: the `1` of a `Rated<f64,
 /// 1>` is `1.0`. A literal in a template that leaves the type open is reported.

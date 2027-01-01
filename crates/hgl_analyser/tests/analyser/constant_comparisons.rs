@@ -1014,6 +1014,88 @@ const fn number() -> W<i64, 3> => any_of<i64, 3>()
     }
 }
 
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): so it is wherever a struct can stand: for
+/// a nullable parameter, a constant declared nullable, a field and its
+/// default, and the entries of a list, a tuple or a dictionary.
+#[test]
+fn a_struct_constant_below_another_type_names_one_type() {
+    let shared = r#"
+struct S {
+    a: i64
+    b: f64
+}
+struct Hold { p: S? = C }
+struct Maybe<const s: S?> { q: i64 }
+struct Listed<const s: list<S?>> { q: i64 }
+struct Sized<const s: list<S, 2>> { q: i64 }
+struct Paired<const s: tuple<S?, i64>> { q: i64 }
+struct Keyed<const s: dict<str, S>> { q: i64 }
+struct Held<const s: Hold> { q: i64 }
+struct Open<T, const s: T> { q: i64 }
+struct Around<T> { w: Open<T, C> }
+struct Need<const s: S> { q: i64 }
+const C: S = S(a: 1, b: 2.0)
+const D: S = S(a: 1, b: 3.0)
+const A: S? = C
+const B: S? = S(a: 1, b: 2.0)
+const N: S? = null
+const XS: list<S?> = [C, null]
+const TWO: list<S> = [C, D]
+const PAIR: tuple<S?, i64> = (A, 1)
+const BOOK: dict<str, S> = {"k": C}
+const H: Hold = Hold()
+const fn mk<const s: S?>() -> Maybe<s> => Maybe<s>(q: 1)
+const fn by_default<const s: S? = C>() -> Maybe<s> => Maybe<s>(q: 1)
+const fn pick<const n: i64>() -> Maybe<XS[n]> => Maybe<XS[n]>(q: 1)
+const fn around() -> Around<S?> => Around<S?>(w: Open<S?, S(a: 1, b: 2.0)>(q: 1))
+const fn null_named(x: Maybe<N>) -> Maybe<null> => x
+const fn made() -> Maybe<S(a: 1, b: 2.0)> => mk<C>()
+const fn made_nullable() -> Maybe<C> => mk<A>()
+const fn named() -> Maybe<B> => mk(s: C)
+const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
+"#;
+    let text = |name: &str, types: [&str; 2]| {
+        let [from, to] = types;
+        format!("{shared}const fn {name}(x: {from}) -> {to} => x\n")
+    };
+    let checked = module(shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for types in [
+        ["Maybe<C>", "Maybe<S(a: 1, b: 2.0)>"],
+        ["Maybe<A>", "Maybe<S(a: 1, b: 2.0)>"],
+        ["Maybe<B>", "Maybe<A>"],
+        ["Listed<XS>", "Listed<[S(a: 1, b: 2.0), null]>"],
+        ["Listed<[C, null]>", "Listed<[S(a: 1, b: 2.0), null]>"],
+        ["Sized<TWO>", "Sized<[C, S(a: 1, b: 3.0)]>"],
+        ["Paired<PAIR>", "Paired<(S(a: 1, b: 2.0), 1)>"],
+        ["Paired<(C, 1)>", "Paired<PAIR>"],
+        ["Keyed<BOOK>", "Keyed<{\"k\": S(a: 1, b: 2.0)}>"],
+        ["Held<H>", "Held<Hold(p: S(a: 1, b: 2.0))>"],
+        ["Held<Hold(p: C)>", "Held<H>"],
+        ["Open<S?, C>", "Open<S?, S(a: 1, b: 2.0)>"],
+    ] {
+        let checked = module(&text("same", types));
+        assert_eq!(checked.summary(), NONE, "{types:?}: {}", checked.report);
+    }
+    for types in [
+        ["Maybe<C>", "Maybe<D>"],
+        ["Maybe<C>", "Maybe<null>"],
+        ["Listed<XS>", "Listed<[D, null]>"],
+        ["Held<H>", "Held<Hold(p: null)>"],
+        // TYPE-14: a constant declared nullable is no value of an `S`.
+        ["Need<A>", "Need<A>"],
+    ] {
+        let found = codes(&text("other", types));
+        assert!(
+            !found.is_empty() && found.iter().all(|code| code == "type/type.mismatch"),
+            "{types:?}: {found:?}"
+        );
+    }
+    let picked = format!("{shared}const fn picked() -> Maybe<C> => pick<0>()\n");
+    let checked = module(&picked);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the
 /// default that is written, or null where none is (#5750). One that needs its
 /// typed body, here for the `expect` line, has no value before the module's
