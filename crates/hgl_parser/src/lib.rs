@@ -1,7 +1,9 @@
 //! Stage 2 of the compiler: parsing.
 //!
 //! ```text
-//! (lexer) --> tokens --[parse_file]--> syntax tree --> (analyser, formatter)
+//! source file --[parse_file]--> syntax tree --> (analyser, formatter)
+//!
+//! in parse_file:  file --[hgl_lexer::lex]--> tokens --[parser]--> syntax tree
 //! ```
 //!
 //! [`parse_file`] runs the lexer on a source file and hands its tokens to the
