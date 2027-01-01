@@ -570,9 +570,11 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Writes a struct with a nullable tuple field, `cells: tuple<i64, str>?`, as a plain
-  connection and as an atomic: the field is a null mark beside the tuple's positions
-  (TYPE-14, #5464). Tests: `nullable_structs`, `given.nullable_fields`.
+- Writes a struct with a nullable tuple field, `cells: tuple<i64, str>?`, in two forms
+  (TYPE-14, #5464). In a plain connection the field is a null mark beside an endpoint for
+  each of the tuple's positions. An `atomic<S>` is one endpoint of the whole struct, whose
+  value holds the tuple or nothing. Tests: `nullable_structs`, `given.nullable_fields`,
+  `examples.pricing`.
 - Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
   not write alone, and a nullable of a generic struct applied to an atomic collection,
   `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value

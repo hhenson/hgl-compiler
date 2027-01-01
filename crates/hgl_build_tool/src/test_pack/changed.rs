@@ -18,7 +18,9 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
+use tempfile::NamedTempFile;
 
+use super::times::DEPRECATED;
 use super::{
     Harness, HarnessResult, Pack, Program, Report, Result, children, documents, relocate, step_jobs,
 };
@@ -307,8 +309,8 @@ pub(super) struct Hunk {
     /// `count` is zero.
     start: usize,
     count: usize,
-    /// The text that the change removed here.
-    removed: String,
+    /// The bytes that the change removed here.
+    removed: Vec<u8>,
 }
 
 impl Hunk {
@@ -324,13 +326,22 @@ impl Hunk {
 
 pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
     let mut hunks = Vec::<Hunk>::new();
+    let mut after_removed = false;
     for line in patch.split(|&byte| byte == b'\n') {
+        // `\ No newline at end of file` is of the line above it.
+        if line.starts_with(b"\\")
+            && after_removed
+            && let Some(hunk) = hunks.last_mut()
+        {
+            hunk.removed.pop();
+        }
+        after_removed = line.starts_with(b"-");
         // The file's own `---` line comes before the first hunk.
         if let Some(text) = line.strip_prefix(b"-")
             && let Some(hunk) = hunks.last_mut()
         {
-            hunk.removed.push_str(&String::from_utf8_lossy(text));
-            hunk.removed.push('\n');
+            hunk.removed.extend_from_slice(text);
+            hunk.removed.push(b'\n');
         }
         if !line.starts_with(b"@@ ") {
             continue;
@@ -347,10 +358,44 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
         hunks.push(Hunk {
             start,
             count,
-            removed: String::new(),
+            removed: Vec::new(),
         });
     }
     Ok(hunks)
+}
+
+/// The bytes of a file before `hunks` made `text` of it, and the number that
+/// each line which they kept had there, by its number in `text`. None where the
+/// hunks do not fit `text`.
+pub(super) fn before(text: &[u8], hunks: &[Hunk]) -> Option<(Vec<u8>, BTreeMap<usize, usize>)> {
+    let ends = |&byte: &u8| byte == b'\n';
+    let lines: Vec<_> = text.split_inclusive(ends).collect();
+    let (mut before, mut kept) = (Vec::new(), BTreeMap::new());
+    // How many lines of `text` and of `before` are done.
+    let (mut next, mut old) = (0, 0);
+    for hunk in hunks.iter().map(Some).chain([None]) {
+        let start = match hunk {
+            // A hunk that wrote nothing names the line before it.
+            Some(hunk) => hunk.start.checked_sub(usize::from(hunk.count != 0))?,
+            None => lines.len(),
+        };
+        for (number, line) in (next + 1..).zip(lines.get(next..start)?) {
+            before.extend_from_slice(line);
+            old += 1;
+            kept.insert(number, old);
+        }
+        let Some(hunk) = hunk else {
+            break;
+        };
+        // The file's last line can lack its end.
+        if before.last().is_some_and(|last| !ends(last)) {
+            before.push(b'\n');
+        }
+        before.extend_from_slice(&hunk.removed);
+        old += hunk.removed.split_inclusive(ends).count();
+        next = start + hunk.count;
+    }
+    Some((before, kept))
 }
 
 // Rust's libtest reports the span of the function name. Use that line to
@@ -851,124 +896,191 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Whether a process reports in JSON. Only that format gives each case of a
-/// batch its result, and the result of a third group's case that the limit
-/// stops. So a retry of one case of that group uses it too.
-fn reports_json(program: &Program, names: &[&str], group: Group) -> bool {
-    names.len() > 1
-        || matches!(group, Group::Crate(_))
-        || program.crate_dir == Path::new("crates/hgl_analyser")
+/// A harness that runs exact cases, and the file of their results (#5874).
+///
+/// The exit code does not say that a case ran: no case at all is a success too.
+/// Nor does the transcript say whose a result is, as a harness that a case
+/// starts writes to it too, perhaps under the same names. So the results are
+/// read from what libtest writes with `--logfile`, which only the launched
+/// process is given. The option is deprecated, and `times` rests on it too:
+/// where a later Rust has dropped it, every case fails.
+struct Cases<'a, S> {
+    harness: Harness<'a, S>,
+    results: NamedTempFile,
 }
 
 /// Start a libtest process with exact filters and the worker's thread share.
+/// Its transcript is JSON, which also says which cases began.
 fn start_cases<'a>(
     tree: &Path,
     program: &'a Program,
     names: &[&str],
     threads: usize,
-    group: Group,
-) -> HarnessResult<Harness<'a, Child>> {
-    let json = reports_json(program, names, group);
+) -> HarnessResult<Cases<'a, Child>> {
+    let results = NamedTempFile::new()?;
     let threads = threads.to_string();
     let single = (names.len() == 1).then_some(names[0]);
-    Harness::start(tree, program, single, |command| {
+    let harness = Harness::start(tree, program, single, |command| {
         command
             .process_group(0)
             .env("RUST_TEST_THREADS", &threads)
             .env("CARGO_BUILD_JOBS", &threads)
-            .args(["--exact", "--color=never"]);
-        if json {
-            command
-                .env("RUSTC_BOOTSTRAP", "1")
-                .args(["-Z", "unstable-options", "--format=json"]);
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["--exact", "--color=never"])
+            .args(["-Z", "unstable-options", "--format=json", "--logfile"])
+            .arg(results.path())
+            .arg("--")
+            .args(names);
+    })?;
+    Ok(Cases { harness, results })
+}
+
+/// The transcript without libtest's warning that `--logfile` is deprecated. The
+/// tester would count one for each process.
+fn without_warning(mut log: fs::File) -> io::Result<fs::File> {
+    log.rewind()?;
+    let mut start = Vec::new();
+    (&mut log)
+        .take(DEPRECATED.len() as u64)
+        .read_to_end(&mut start)?;
+    if start != DEPRECATED {
+        return Ok(log);
+    }
+    let mut plain = tempfile::tempfile()?;
+    io::copy(&mut log, &mut plain)?;
+    Ok(plain)
+}
+
+/// The libtest events of a line. A process that the case started can write to
+/// the same log, and leave its last line open before an event, also within
+/// JSON of its own. The limit can stop a process while it writes the output of
+/// a failed case: what comes before that output still counts.
+fn events(mut line: &[u8]) -> Vec<Value> {
+    // No output inside an event matches either, as its quotes are escaped there.
+    const START: &[u8] = br#"{ "type": ""#;
+    const OUTPUT: &[u8] = br#", "stdout": "#;
+    let find = |line: &[u8], part: &[u8]| line.windows(part.len()).position(|at| at == part);
+    let mut events = Vec::new();
+    while let Some(start) = find(line, START) {
+        line = &line[start..];
+        // The stream reads one value and leaves what follows it.
+        let mut values = serde_json::Deserializer::from_slice(line).into_iter::<Value>();
+        if let Some(Ok(event)) = values.next() {
+            events.push(event);
+            line = &line[values.byte_offset()..];
+            continue;
         }
-        command.arg("--").args(names);
-    })
-}
-
-/// The libtest event of a line. The limit can stop a process while it writes
-/// the output of a failed case: what comes before that output still counts.
-fn event(line: &[u8]) -> Option<Value> {
-    serde_json::from_slice(line).ok().or_else(|| {
         // Look at bytes, as the cut can be inside a character.
-        const OUTPUT: &[u8] = br#", "stdout": "#;
-        let end = line.windows(OUTPUT.len()).position(|part| part == OUTPUT)?;
-        serde_json::from_slice(&[&line[..end], b"}"].concat()).ok()
-    })
+        let cut = find(line, OUTPUT)
+            .and_then(|end| serde_json::from_slice::<Value>(&[&line[..end], b"}"].concat()).ok());
+        events.extend(cut);
+        line = &line[START.len()..];
+    }
+    events
 }
 
-/// Read terminal events even when the process did not finish. Hold a
-/// separate completeness flag for deciding whether to retry the batch.
+/// The results in libtest's file, also of a process that did not finish, and
+/// whether they are all there and agree with its exit code. A line is `ok NAME`
+/// or `failed NAME`. Where a `should_panic` test fails, a message stands before
+/// its name. It has one line, or several of which the last begins with
+/// `expected substring:`. libtest escapes the program's own text in it, so that
+/// no line of that text is one of the file. Only the last line can give the
+/// name: another line of a message, or a message of a form that is not known
+/// here, gives no case a result.
 fn batch_results(
-    log: impl BufRead,
+    written: &[u8],
     names: &[&str],
     status: Option<ExitStatus>,
-) -> io::Result<(Vec<Option<u8>>, bool)> {
+) -> (Vec<Option<u8>>, bool) {
     let mut results = vec![None; names.len()];
-    let mut completed = false;
     let mut valid = true;
-    for line in log.split(b'\n') {
-        let line = line?;
-        let Some(event) = event(&line) else {
-            continue;
+    // Whether the lines are of a failure's message that has not ended.
+    let mut message = false;
+    for line in written.split_inclusive(|&byte| byte == b'\n') {
+        // The process was stopped while it wrote a line without an end.
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
         };
-        let kind = event["type"].as_str();
-        let outcome = event["event"].as_str();
-        if kind == Some("suite") && matches!(outcome, Some("ok" | "failed")) {
-            completed = true;
-        }
-        if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
+        if message && !line.trim_ascii_start().starts_with(b"expected substring: ") {
             continue;
         }
-        let index = names
-            .iter()
-            .position(|name| event["name"].as_str() == Some(*name));
-        match (index, outcome) {
-            (Some(index), Some("ok" | "failed")) => {
-                let code = if outcome == Some("ok") { 0 } else { 101 };
-                valid &= results[index].is_none();
-                results[index] = Some(results[index].unwrap_or(0).max(code));
-            }
-            _ => valid = false,
+        let (code, named) = if message || line.starts_with(b"failed") {
+            let named = names.iter().position(|name| {
+                line.strip_suffix(name.as_bytes())
+                    .is_some_and(|before| before.ends_with(b" "))
+            });
+            // The first line of a longer message has no name.
+            message = !message && named.is_none();
+            (101, named)
+        } else {
+            let passed = line.strip_prefix(b"ok ");
+            let named = names
+                .iter()
+                .position(|name| passed == Some(name.as_bytes()));
+            (0, named)
+        };
+        if let Some(index) = named {
+            valid &= results[index].is_none();
+            results[index] = Some(results[index].unwrap_or(0).max(code));
         }
     }
     let exit = if results.contains(&Some(101)) { 101 } else { 0 };
-    let complete = completed
-        && valid
+    let complete = valid
         && results.iter().all(Option::is_some)
         && status.and_then(|status| status.code()) == Some(exit);
-    Ok((results, complete))
+    (results, complete)
+}
+
+/// Whether the log shows that the case began. A program can fail before its
+/// first test, as where the loader does not find a library (#5874).
+fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
+    for line in log.split(b'\n') {
+        let began = events(&line?).iter().any(|event| {
+            event["type"] == "test"
+                && event["name"] == name
+                && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
+        });
+        if began {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Wait, using the same deadline for a batch and its individual retries.
 fn wait_cases(
-    harness: Harness<'_, Child>,
+    started: Cases<'_, Child>,
     deadline: Instant,
-) -> Harness<'_, Result<Option<ExitStatus>>> {
-    harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline))
+) -> Cases<'_, Result<Option<ExitStatus>>> {
+    let wait = |child| children::wait_until(child, || Instant::now() >= deadline);
+    Cases {
+        harness: started.harness.wait(wait),
+        results: started.results,
+    }
 }
 
 /// Record the transcript and let the scheduler launch any retries.
 fn record_cases(
-    mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    ended: Cases<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    let json = reports_json(ended.program, names, group);
+    let written = fs::read(ended.results.path())?;
+    let mut ended = ended.harness;
+    ended.log = without_warning(ended.log)?;
     let report = Report::default();
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
-        return record_stopped(ended, names, out);
+        return record_stopped(ended, &written, names, out);
     }
-    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
         let ran = ended.state.is_ok();
         return Ok(runner::BatchResult {
             ran,
             ..vec![ended.record(&report, out)?].into()
         });
     }
-    ended.log.rewind()?;
     let status = ended
         .state
         .as_ref()
@@ -981,12 +1093,15 @@ fn record_cases(
         Ok(_) => status.map(|status| status.to_string()),
         Err(error) => Some(format!("could not start: {error}")),
     };
-    let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
+    let (mut codes, complete) = batch_results(&written, names, status);
     if names.len() == 1 {
-        let mut ran = ended.state.is_ok();
+        ended.log.rewind()?;
+        // A case that the limit stopped has no result, and is counted as that.
+        let mut ran =
+            matches!(ended.state, Ok(Ok(None))) || began(BufReader::new(&ended.log), names[0])?;
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
-            // A result without the end of its suite is of a case that ran.
+            // It can have failed, and have ended its process with 0 after that.
             ran = codes[0].is_some();
             writeln!(
                 out,
@@ -1029,18 +1144,19 @@ fn record_cases(
 /// process finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    written: &[u8],
     names: &[&str],
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    ended.log.rewind()?;
-    let (codes, _) = batch_results(BufReader::new(&ended.log), names, None)?;
+    let (codes, _) = batch_results(written, names, None);
     if codes.contains(&Some(101)) {
         ended.log.rewind()?;
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if event(&line)
-                .is_some_and(|event| event["type"] == "test" && event["event"] == "failed")
+            if events(&line)
+                .iter()
+                .any(|event| event["type"] == "test" && event["event"] == "failed")
             {
                 out.write_all(&line)?;
                 writeln!(out)?;
@@ -1115,11 +1231,11 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let harness = start_cases(tree, program, &names, threads, group)?;
+            let harness = start_cases(tree, program, &names, threads)?;
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
-                let waited = match &ended.state {
+                let waited = match &ended.harness.state {
                     Ok(Err(error)) => Err(error.to_string().into()),
                     _ => Ok(()),
                 };
@@ -1152,12 +1268,37 @@ fn write_tests(mut out: impl Write, heading: &str, tests: &[String]) -> io::Resu
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod fixture_panic;
+#[cfg(test)]
 mod fixture_second;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A change, a deletion and an addition: each kept line has its old number.
+    #[test]
+    fn a_patch_gives_the_text_before_it() -> Result<()> {
+        let patch = "--- a/m\n+++ b/m\n@@ -1,2 +1 @@\n-one\n-two\n+ONE\n\
+                     @@ -4 +2,0 @@\n-four\n@@ -5,0 +4,2 @@\n+six\n+seven\n";
+        let text = b"ONE\nthree\nfive\nsix\nseven\n";
+        let (old, kept) = before(text, &hunks(patch.as_bytes())?).expect("it fits");
+        assert_eq!(old, b"one\ntwo\nthree\nfour\nfive\n");
+        assert_eq!(kept, BTreeMap::from([(2, 3), (3, 5)]));
+
+        // The bytes come back as they were, and so does a last line with no end.
+        let marker = b"\n\\ No newline at end of file\n";
+        let ended = [b"@@ -2 +2 @@\n-\xff".as_slice(), marker, b"+b\n"].concat();
+        let (old, _) = before(b"a\nb\n", &hunks(&ended)?).expect("it fits");
+        assert_eq!(old, b"a\n\xff");
+        let unended = [b"@@ -2 +2 @@\n-b\n+c".as_slice(), marker].concat();
+        let (old, _) = before(b"a\nc", &hunks(&unended)?).expect("it fits");
+        assert_eq!(old, b"a\nb\n");
+
+        assert!(before(b"a\n", &hunks(b"@@ -3 +3 @@\n-b\n+c\n")?).is_none());
+        Ok(())
+    }
 
     #[test]
     fn exact_batches_agree_with_single_runs_and_retry_missing_results() -> HarnessResult<()> {
@@ -1175,11 +1316,10 @@ mod tests {
             "test_pack::changed::fixture_second::new_case",
         ];
         let deadline = Instant::now() + LIMIT;
-        // A single case of this group reports in JSON too, in any crate.
         let group = Group::Crate(0);
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
-            let child = start_cases(tree, &program, names, 1, group)?;
+            let child = start_cases(tree, &program, names, 1)?;
             record_cases(wait_cases(child, deadline), names, group, record)
         };
         let batch = run(&names, &mut record)?;
@@ -1196,46 +1336,45 @@ mod tests {
         assert_eq!(batch.codes, [Some(0), None]);
         let unknown = run(&[missing], &mut record)?;
         assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
-        // A case with a result has run, also where the end of its suite is missing.
+        // A case that failed has run, also where its process then ends with 0.
         let passing = &names[..1];
-        let child = start_cases(tree, &program, passing, 1, group)?;
-        let mut ended = wait_cases(child, deadline);
-        ended.log = tempfile::tempfile()?;
-        writeln!(
-            ended.log,
-            r#"{{ "type": "test", "name": "{}", "event": "ok" }}"#,
-            names[0]
-        )?;
+        let child = start_cases(tree, &program, passing, 1)?;
+        let ended = wait_cases(child, deadline);
+        fs::write(ended.results.path(), format!("failed {}\n", names[0]))?;
         let cut = record_cases(ended, passing, group, &mut record)?;
         assert_eq!((cut.codes, cut.ran, cut.retry), (vec![Some(1)], true, true));
-        // A program that cannot start has run no case, with and without JSON.
-        let absent = Program {
-            crate_dir: PathBuf::new(),
-            kind: "bin".into(),
-            label: "absent".into(),
-            path: tree.join("absent"),
-        };
-        for group in [Group::Crate(0), Group::Edited] {
-            let child = start_cases(tree, &absent, &names[..1], 1, group)?;
-            let ended = wait_cases(child, deadline);
-            let result = record_cases(ended, &names[..1], group, &mut record)?;
-            assert_eq!((result.codes, result.ran), (vec![Some(1)], false));
+        // A program that cannot start has run no case, and neither has one that
+        // fails before its first test: the shell refuses the options.
+        let absent = tree.join("absent");
+        for (path, code) in [(absent, 1), (PathBuf::from("/bin/sh"), 2)] {
+            let program = Program {
+                crate_dir: PathBuf::new(),
+                kind: "bin".into(),
+                label: "no tests".into(),
+                path,
+            };
+            for group in [Group::Crate(0), Group::Edited] {
+                let child = start_cases(tree, &program, passing, 1)?;
+                let ended = wait_cases(child, deadline);
+                let result = record_cases(ended, passing, group, &mut record)?;
+                assert_eq!((result.codes, result.ran), (vec![Some(code)], false));
+            }
         }
         // The limit stops a single case after it failed and before its process ends.
         let failing = [names[1]];
-        let child = start_cases(tree, &program, &failing, 1, group)?;
+        let child = start_cases(tree, &program, &failing, 1)?;
         let mut ended = wait_cases(child, deadline);
-        ended.state = Ok(Ok(None));
+        ended.harness.state = Ok(Ok(None));
         let stopped = record_cases(ended, &failing, group, &mut record)?;
         assert_eq!(stopped.codes, [Some(101)]);
         for partial in [
-            &br#"{ "type": "test", "event": "failed", "name": "early" }"#[..],
-            br#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
-            // Cut after the first byte of a character of three.
-            b"{ \"type\": \"test\", \"name\": \"early\", \"event\": \"failed\", \"stdout\": \"\xe2",
+            "failed early\n",
+            "failed early\nok la",
+            "failed: note: it did not panic as expected early\n",
+            "failed: of text\n message: \"a\" late\n expected substring: \"b late\" early\n",
         ] {
             assert_eq!(
-                batch_results(partial, &["early", "late"], None)?,
+                batch_results(partial.as_bytes(), &["early", "late"], None),
                 (vec![Some(101), None], false)
             );
         }
@@ -1256,19 +1395,115 @@ mod tests {
         fs::create_dir_all(tree.join(&analyser.crate_dir))?;
         for (program, group) in [(&program, group), (&analyser, Group::Edited)] {
             let mut stopped = |names: &[&str]| {
-                let ended = start_cases(tree, program, names, 1, group)?
-                    .wait(|child| children::wait(child).map(|_| None));
-                record_cases(ended, names, group, &mut record)
+                let Cases { harness, results } = start_cases(tree, program, names, 1)?;
+                let harness = harness.wait(|child| children::wait(child).map(|_| None));
+                record_cases(Cases { harness, results }, names, group, &mut record)
             };
             let batch = stopped(&names)?;
             assert!(batch.retry);
             assert_eq!(batch.crash, None);
-            // An `ok` event alone does not show that a single case passed.
+            // An `ok` alone does not show that a single case passed.
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
         }
         Ok(())
+    }
+
+    /// #5874: the exit code alone does not show that an edited test ran.
+    #[test]
+    fn an_edited_test_passes_only_with_a_result_under_its_name() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        let mut record = tempfile::tempfile()?;
+        let mut run = |name: &str| {
+            let child = start_cases(tree, program, &[name], 1)?;
+            let ended = wait_cases(child, Instant::now() + LIMIT);
+            let result = record_cases(ended, &[name], Group::Edited, &mut record)?;
+            HarnessResult::Ok((result.codes[0], result.ran))
+        };
+        let case = "test_pack::changed::fixture_second::new_case";
+        assert_eq!(run(case)?, (Some(0), true));
+        let missing = "test_pack::changed::fixture::does_not_exist";
+        assert_eq!(run(missing)?, (Some(1), false));
+        let inputs = tree.join(&program.crate_dir);
+        // The case ends its process with 0 before it reports.
+        fs::write(inputs.join("exit-changed-case"), "")?;
+        assert_eq!(run(case)?, (Some(1), false));
+        fs::remove_file(inputs.join("exit-changed-case"))?;
+        // A case that began and then crashed has run.
+        fs::write(inputs.join("crash-changed-case"), "")?;
+        let (code, ran) = run(case)?;
+        assert!(ran && code.is_some_and(|code| code != 0), "{code:?}");
+        fs::remove_file(inputs.join("crash-changed-case"))?;
+        // The case runs itself in a harness of its own, which passes, fails or
+        // stops with its suite open. Only the result of the outer one counts.
+        let inner = inputs.join("inner");
+        fs::create_dir(&inner)?;
+        for input in ["none", "fail-changed-case", "crash-changed-case"] {
+            fs::write(inner.join(input), "")?;
+            fs::write(inputs.join("nested-changed-case"), "")?;
+            assert_eq!(run(case)?, (Some(0), true), "{input}");
+            fs::write(inputs.join("nested-changed-case"), "exit")?;
+            assert_eq!(run(case)?, (Some(1), false), "{input}");
+            fs::remove_file(inner.join(input))?;
+        }
+        Ok(())
+    }
+
+    /// #5874: the message of a failure that names another case of the batch does
+    /// not give that case a result, also where the limit stops the batch.
+    #[test]
+    fn a_failure_that_names_another_case_is_its_own() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        fs::write(tree.join(&program.crate_dir).join("other-panic-text"), "")?;
+        let names = [
+            "test_pack::changed::fixture_panic::expected_text",
+            "test_pack::changed::fixture_second::new_case",
+        ];
+        let mut record = tempfile::tempfile()?;
+        for stopped in [false, true] {
+            let child = start_cases(tree, program, &names, 1)?;
+            let mut ended = wait_cases(child, Instant::now() + LIMIT);
+            if stopped {
+                // The limit came after the whole entry of the first case.
+                let written = fs::read_to_string(ended.results.path())?;
+                let first = written
+                    .strip_suffix(&format!("ok {}\n", names[1]))
+                    .expect("the second case passed last");
+                fs::write(ended.results.path(), first)?;
+                ended.harness.state = Ok(Ok(None));
+            }
+            let result = record_cases(ended, &names, Group::Crate(0), &mut record)?;
+            let second = (!stopped).then_some(0);
+            assert_eq!(result.codes, [Some(101), second]);
+            assert_eq!(result.retry, stopped);
+        }
+        Ok(())
+    }
+
+    /// What a child of the case wrote last can stand before the event.
+    #[test]
+    fn an_event_is_read_after_an_open_line_of_output() {
+        let event = r#"{ "type": "test", "name": "a", "event": "ok" }"#;
+        for open in [
+            "building... ",
+            r#"{ "type": ""#,
+            r#"{ "type": "artifact", "size": "#,
+            r#"{ "type": "artifact", "stdout": "cut"#,
+        ] {
+            let read = events(format!("{open}{event}").as_bytes());
+            let last = read.last().expect("the event");
+            assert!(last["name"] == "a" && last["event"] == "ok", "{open}");
+        }
+        // An event without an end of line does not hide the next one.
+        assert_eq!(events(format!("{event}{event}").as_bytes()).len(), 2);
+        assert!(events(b"test a ... ok").is_empty());
     }
 
     /// #5287: the log of a batch that the limit stopped while `late` ran.
@@ -1286,11 +1521,14 @@ mod tests {
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
                 let mut log = tempfile::tempfile()?;
+                let results = NamedTempFile::new()?;
                 if names.len() > 1 {
                     writeln!(log, "{first}")?;
+                    let word = if code == 0 { "ok" } else { "failed" };
+                    fs::write(results.path(), format!("{word} early\n"))?;
                 }
                 writeln!(log, "{started}")?;
-                let ended = Harness {
+                let harness = Harness {
                     program: &program,
                     path: PathBuf::new(),
                     case: String::new(),
@@ -1299,6 +1537,7 @@ mod tests {
                     state: Ok(Ok(None)),
                 };
                 let mut record = tempfile::tempfile()?;
+                let ended = Cases { harness, results };
                 let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
                 record.rewind()?;
                 let mut text = String::new();
