@@ -175,11 +175,15 @@ fn delta_type(
             runtime::NAMESPACE,
             template_argument(of)?
         ),
-        // TYPE-16a: once T is known, delta<T> is either T itself or a
-        // delta that publishes itself. Both use the same template type.
-        Type::Delta(inner) if within.is_some() && template_argument(inner).is_some() => {
+        // TYPE-16a: once T is known, delta<T> is most often T itself or a
+        // delta that publishes itself, and its own delta is no other type. A
+        // window's is the arrival (TYPE-11), and a set that arrives has a
+        // delta of its own. `delta_t` of a delta is that delta.
+        Type::Delta(inner) if within.is_some() && template_argument(inner).is_some() => format!(
+            "::{}::delta_t<{}>",
+            runtime::NAMESPACE,
             cpp_type_in_with(program, of, within, keeps)?
-        }
+        ),
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
             cpp_type_in_with(program, &Type::delta(other.clone()), within, keeps)?

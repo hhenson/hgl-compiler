@@ -31,7 +31,6 @@ catalogue! {
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
-    STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;

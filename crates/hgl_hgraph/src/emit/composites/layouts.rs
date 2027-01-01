@@ -792,9 +792,9 @@ pub(in crate::emit) fn takes_windows(program: &Program, owner: Decl) -> bool {
 /// stands for.
 ///
 /// * `value: T` holds the samples, and its delta is the arrival.
-/// * `delta<T>` is the arrival, at any depth. Its own delta is itself only
-///   where the arrival is a scalar or another type that publishes whole: the
-///   template has no form for the delta of a set or a struct that arrives.
+/// * `delta<T>` is the arrival, at any depth, and its own delta is the
+///   arrival's: a set that arrives changes by its members. `hglrt::delta_t`
+///   of the arrival's C++ type says it unless the arrival holds an atomic.
 /// * `Slot<T>` is that struct's to say (`template_keeps`).
 ///
 /// A parameter in any other place, `list<T>` or `delta<list<T>>`, is declined.
@@ -820,12 +820,9 @@ fn keeps_windows<'a>(
     let inside = |ty: &Type| keeps_windows(ty, false, given_to);
     match ty {
         Type::Parameter { .. } | Type::PackMember { .. } => whole || windows(ty).is_empty(),
-        Type::Delta(of) if template_argument(of).is_some() => {
-            windows(of).into_iter().all(|given| {
-                let arrival = Type::delta(given.clone());
-                Type::delta(arrival.clone()) == arrival
-            })
-        }
+        Type::Delta(of) if template_argument(of).is_some() => windows(of)
+            .into_iter()
+            .all(|given| !changes_whole(&Type::delta(given.clone()))),
         Type::Named { arguments, .. } => arguments.iter().all(|argument| match argument {
             GenericArgument::Type(ty) => template_argument(ty).is_some() || free(ty),
             GenericArgument::Constant(_) | GenericArgument::NoResult => true,

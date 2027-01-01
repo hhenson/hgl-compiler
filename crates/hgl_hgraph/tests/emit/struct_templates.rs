@@ -311,7 +311,9 @@ fn a_window_under_delta_keeps_its_identity_and_arrival() {
                 "const fn three(x: Changes<i64, rolling_window<f64, 3>>?) -> bool => x != null\n",
                 "const fn four(x: Changes<i64, rolling_window<f64, 4>>?) -> bool => x != null\n",
                 "const fn beside(x: delta<Beside<rolling_window<i64, 3>>>) -> i64? => x.value\n",
+                "const fn sets(x: delta<Beside<rolling_window<set<i64>, 3>>>) -> set<i64>? => x.value\n",
                 "test t {\n",
+                "    assert sets(delta<Beside<rolling_window<set<i64>, 3>>>(value: {1,})) == {1,}\n",
                 "    assert !three(null)\n",
                 "    assert !four(null)\n",
                 "    assert beside(delta<Beside<rolling_window<i64, 3>>>(value: 1)) == 1\n",
@@ -321,43 +323,29 @@ fn a_window_under_delta_keeps_its_identity_and_arrival() {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    let text_of = |path: &str| {
-        &emitted
-            .output
-            .files
-            .iter()
-            .find(|file| file.path == path)
-            .expect("generated file")
-            .text
-    };
-    let types = text_of("modules/type-m.h");
-    for field in [
+    emitted.writes(&[
         "::hglrt::held_t<::hglrt::member_t<0, Ts_p_...>> first_hgl;",
         "::hglrt::delta_t<::hglrt::member_t<1, Ts_p_...>> change_hgl;",
         "::hglrt::held_t<T_p_> value_hgl;",
+        "::std::optional<::hglrt::delta_t<::hglrt::delta_t<T_p_>>> change_hgl",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for part in [
+        "Changes_hgl<::hgraph::Int, ::hglrt::windowed<::hglrt::list<::hgraph::Float>, ::hgraph::Float, ::hglrt::type_tag{",
+        // TYPE-3: the bounds tell one window from another.
+        "\"rolling_window<f64, 3>\"}>",
+        "\"rolling_window<f64, 4>\"}>",
+        "d_::Beside_hgl<::hglrt::windowed<::hglrt::list<::hgraph::Int>, ::hgraph::Int,",
+        // TYPE-11: a set arrives whole.
+        "Beside_hgl<::hglrt::windowed<::hglrt::list<::hglrt::set<::hgraph::Int>>, ::hglrt::set<::hgraph::Int>,",
     ] {
-        assert!(types.contains(field), "no `{field}` in\n{types}");
+        assert!(unit.contains(part), "no `{part}` in\n{unit}");
     }
-    let unit = text_of("modules/mod-m.cpp");
-    let argument = "Changes_hgl<::hgraph::Int, ::hglrt::windowed<::hglrt::list<::hgraph::Float>, ::hgraph::Float, ::hglrt::type_tag{";
-    assert!(unit.contains(argument), "no `{argument}` in\n{unit}");
-    // TYPE-3: the bounds tell one window from another.
-    for window in ["rolling_window<f64, 3>", "rolling_window<f64, 4>"] {
-        let spelling = format!("\"{window}\"}}>");
-        assert!(unit.contains(&spelling), "no `{spelling}` in\n{unit}");
-    }
-    assert!(
-        unit.contains(
-            "d_::Beside_hgl<::hglrt::windowed<::hglrt::list<::hgraph::Int>, ::hgraph::Int,"
-        ),
-        "{unit}"
-    );
 }
 
 /// TYPE-11, TYPE-16: a window is declined where the template does not say the
-/// field: a parameter inside another type, and an arrival that changes by its
-/// parts, whose own delta the template has no form for. A struct given one is
-/// no temporal value.
+/// field, with the parameter inside another type. A struct given one is no
+/// temporal value.
 #[test]
 fn a_window_the_template_does_not_say_is_reported() {
     let emitted = emit(&[(
@@ -379,7 +367,6 @@ fn a_window_the_template_does_not_say_is_reported() {
         emitted.reported,
         [
             "m.hgl:7:17 the hgraph target does not write the type `Listed<rolling_window<i64, 3>>?` yet",
-            "m.hgl:8:15 the hgraph target does not write the type `Slot<rolling_window<set<i64>, 3>>?` yet",
             "m.hgl:10:4 the hgraph target does not write a temporal value of `Slot<rolling_window<i64, 3>>` yet",
         ]
     );

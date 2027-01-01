@@ -715,6 +715,11 @@ analyser: partial
 - An inherited configuration default retains the public operator's reflected pack keys, fixed prefix and forwarding metadata, separately from the selected candidate's packs (GEN-6, TYPE-18).
 - Specializes a pack-member type written as a function call's generic argument (GEN-8), including within another type. A missing key reports `pack.name`. A positive member-type equality, including one stated for each key of a pack, can admit a constrained call under GEN-7. A call with an untold member type remains unsupported in the target.
 
+hgraph: partial
+
+- A struct's field or parent names one member of its type pack by a constant index, in its delta too: `Ts[FIRST]` is `hglrt::member_t<0, Ts_...>`, and a negative index counts from the end (#5241). Tests: `struct_templates`, `demo.tuple_fields`.
+- Left: an index that a generic value gives, `Ts[key]` of a `const key: i64`, in a struct's field.
+
 ## GEN-18
 
 parser: done

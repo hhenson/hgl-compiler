@@ -25,6 +25,8 @@ and not the whole book each time.
   `delta<dict<str, i64>>` ([TYPE-16][types]).
 - The properties of a change: an entry that it `updated`, read by its key,
   and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
+  Where an entry is a struct, the change of each says which of its fields moved.
+- A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).

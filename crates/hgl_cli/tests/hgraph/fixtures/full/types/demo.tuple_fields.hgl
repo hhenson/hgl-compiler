@@ -61,6 +61,11 @@ struct Beside<T> {
 const fn change_of<T>(x: Changes<i64, T>) -> delta<T> => x.change
 const fn beside_value(change: delta<Beside<rolling_window<i64, 3>>>) -> i64? => change.value
 
+# TYPE-11: a set arrives whole, and the delta of the field that holds the
+# arrival is the set's own.
+struct Stored<T> { change: delta<T> }
+const fn beside_sets(change: delta<Beside<rolling_window<set<i64>, 3>>>) -> delta<set<i64>>? => change.change
+
 fn indexed(price: f64) -> Changes<i64, f64> {
     when { return Changes<i64, f64>(first: 1, change: price) }
 }
@@ -288,6 +293,17 @@ test a_window_beside_its_arrival {
     assert beside_value(delta<Beside<rolling_window<i64, 3>>>(value: 4, change: 5)) == 4
 }
 
+test a_collection_arrives_whole_and_changes_by_its_parts {
+    let stored = Stored<rolling_window<set<i64>, 3>>(change: {1, 2})
+    assert stored.change == {1, 2}
+    let rows = Stored<rolling_window<list<i64>, 3>>(change: [1, 2])
+    assert rows.change == [1, 2]
+    let inner = Stored<rolling_window<Inner, 3>>(change: Inner(a: 1, b: null))
+    assert inner.change.a == 1
+    let added = delta<set<i64>>(added: {2,})
+    assert beside_sets(delta<Beside<rolling_window<set<i64>, 3>>>(value: {1,}, change: added)) == added
+}
+
 test an_indexed_member_is_published {
     assert eval indexed(price: [1.5]) == [Changes<i64, f64>(first: 1, change: 1.5)]
 }
@@ -298,4 +314,4 @@ test ordinary_values_are_unchanged {
     let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
     assert t.cells == ("C", 1.0, 7)
 }
-# eval-run: compiler, 19 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815), and a window argument under `delta` (TYPE-16, GEN-17, #5241)
+# eval-run: compiler, 20 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815), and a window argument under `delta` (TYPE-16, GEN-17, #5241)
