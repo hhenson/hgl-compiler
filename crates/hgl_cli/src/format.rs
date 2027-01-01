@@ -4,7 +4,7 @@
 //! the files and the width their `hgl.toml` sets, and replaces the files that
 //! change.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,9 @@ pub(crate) struct FormatArgs {
     width: Option<u16>,
 }
 
+/// Why a file in the cache is left as it is.
+const FETCHED: &str = "a fetched library's tree is never changed (LIB-11)";
+
 /// The width of each file.
 struct Widths {
     /// `--width`, which replaces what any manifest sets.
@@ -79,15 +82,7 @@ impl Widths {
         if let Some(width) = self.given {
             return Some(options(Some(width)));
         }
-        let directory = match path.parent() {
-            Some(directory) if !directory.as_os_str().is_empty() => directory,
-            _ => Path::new("."),
-        };
-        // An editor may name a file in a directory that is not there yet.
-        if !directory.is_dir() {
-            return Some(Options::default());
-        }
-        let file = match find_manifest(directory) {
+        let file = match find_manifest(nearest_directory(path)) {
             Ok(Some(file)) => file,
             Ok(None) => return Some(Options::default()),
             Err(error) => {
@@ -117,6 +112,27 @@ impl Widths {
         self.read.insert(parsed.manifest.file.clone(), Some(set));
         set
     }
+}
+
+/// The directory to look for the manifest of `path` from: its own, or the
+/// nearest one above that is there, as an editor may name a file in a
+/// directory that it has not made yet.
+fn nearest_directory(path: &Path) -> &Path {
+    path.ancestors()
+        .skip(1)
+        .map(|above| {
+            if above.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                above
+            }
+        })
+        // Only one that is missing is passed over. `find_manifest` reports
+        // what else is wrong with one, such as a link that leads nowhere.
+        .find(|above| {
+            !fs::symlink_metadata(above).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
+        .unwrap_or(Path::new("."))
 }
 
 /// The formatter's options with `width`, or with its default.
@@ -190,16 +206,17 @@ fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, Ex
             "no hgl.toml was found here or in any parent directory: give a PATH to format",
         ));
     };
-    let parsed = Manifest::read(&file).map_err(failure)?;
+    let parsed = Manifest::read_project(&file).map_err(failure)?;
     let project = &parsed.manifest;
-    if !check && in_cache(project) {
+    // Said once here; `replace` holds each file to it, however it is named.
+    if !check && in_cache(project.directory()) {
         return Err(failure(format!(
-            "{}: a fetched library's tree is never changed (LIB-11)",
+            "{}: {FETCHED}",
             project.directory().display()
         )));
     }
     widths.add(&parsed);
-    own_roots(project).map_err(failure)
+    own_roots(project, true, &BTreeSet::new()).map_err(failure)
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.
@@ -290,6 +307,9 @@ fn formatted(name: &str, text: Vec<u8>, options: Options) -> Result<Outcome, Exi
 /// it is left as it is. A save between that look and the replacement is not
 /// seen: no system call compares and replaces a file at once.
 fn replace(path: &Path, found: &Path, before: &[u8], text: &str) -> io::Result<()> {
+    if in_cache(found) {
+        return Err(io::Error::other(FETCHED));
+    }
     let directory = found.parent().unwrap_or(Path::new("."));
     let mut written = NamedTempFile::new_in(directory)?;
     written.write_all(text.as_bytes())?;

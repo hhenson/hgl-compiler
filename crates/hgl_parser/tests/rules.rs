@@ -187,6 +187,11 @@ fn a_line_break_in_an_incomplete_statement_is_ignored() {
         (Declarations, "use a.b\n    as c", "use a.b as c"),
         (
             Declarations,
+            "dispatch\n    f(a: atomic<A>) -> f64",
+            "dispatch f(a: atomic<A>) -> f64",
+        ),
+        (
+            Declarations,
             "struct S { a:\n    i64 }",
             "struct S { a: i64 }",
         ),

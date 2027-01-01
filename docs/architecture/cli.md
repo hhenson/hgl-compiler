@@ -562,7 +562,8 @@ needed.
 - The width is the only setting: 40 to 400 columns, 120 by default. Lines are
   broken and joined to it. The item below a line `# format: off` stays as it is.
 
-The nearest `hgl.toml` at or above a file sets its width:
+The nearest `hgl.toml` at or above a file sets its width. For `--name` the
+directory need not be there yet:
 
 ```toml
 [format]
@@ -574,8 +575,9 @@ manifest. `--width` replaces the setting for one run.
 
 The exit status is 1 where a file has a syntax error, or with `--check` would
 change. It is 2 where a file or its `hgl.toml` cannot be read, or a file cannot
-be formatted or written. A file with
-a syntax error is reported and not touched, and the others are formatted.
+be formatted or written. A file with a syntax error is reported and not
+touched, and the others are formatted. A file in the library cache is never
+changed, however it is named (LIB-11).
 
 A file is replaced as a whole by a new one with its permissions. Other hard
 links keep the old text, and access control lists and extended attributes are

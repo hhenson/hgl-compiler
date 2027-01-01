@@ -486,11 +486,18 @@ fn without_common_indentation<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 
 /// Every `.hgl` file under `directory`, with its lines.
 fn source_files(directory: &Path) -> Vec<(PathBuf, String)> {
+    files_that(directory, |path| {
+        path.extension().is_some_and(|found| found == "hgl")
+    })
+}
+
+/// Each file under `directory` that `wanted` takes, with its lines.
+fn files_that(directory: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<(PathBuf, String)> {
     WalkDir::new(directory)
         .sort_by_file_name()
         .into_iter()
         .map(|entry| entry.expect("a directory entry").into_path())
-        .filter(|path| path.extension().is_some_and(|found| found == "hgl"))
+        .filter(|path| wanted(path))
         .map(|path| {
             let text = read_text(&path);
             (path, text)
@@ -1000,6 +1007,10 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (not_yet, held): (Vec<_>, Vec<_>) = source_files(&checked.sources)
         .into_iter()
+        // A row may show a setting of the manifest.
+        .chain(files_that(&checked.sources, |path| {
+            path.ends_with("hgl.toml")
+        }))
         .map(|(path, text)| (path, one_line(&text)))
         .partition(|(path, _)| {
             path.file_name()

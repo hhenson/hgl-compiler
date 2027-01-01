@@ -39,6 +39,9 @@ missing or of any length, and are totalled too.
   [FN-1][functions]).
 - The requested size of `flat_prices(1)` determines the unit of the
   price ([GEN-5c][generics], [GEN-5j][generics]).
+- `raised_mean` takes no pair. That excludes the candidate for pairs, so
+  its literal `1` is a price in currency units ([GEN-5j][generics],
+  [GEN-7b][generics]).
 - A comparison of a constant as a generic argument,
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
@@ -499,6 +502,37 @@ test the_requested_size_selects_the_price_unit {
     let trio: list<f64, 3> = flat_prices(1)
     assert pair == [0.125, 0.125]
     assert trio == [1.0, 1.0, 1.0]
+}
+```
+
+`moved_mean` counts in ticks for a pair, and in currency units for a
+nonempty batch of any other size. The generic `raised_mean` states
+`N != 0` and `N != 2`, so the candidate that asks `N == 2` takes none of
+its batches ([GEN-7b][generics]). The literal `1` is then the `f64` of the
+other candidate ([GEN-5j][generics]).
+
+```hgl
+/** The mean of a batch, moved by ticks for a pair or by currency units. */
+operator moved_mean<Batch, Step>(prices: Batch, step: Step) -> f64
+
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, ticks: i64) -> f64
+    requires N == 2
+    => batch_total(prices) / 2.0 + convert<f64>(ticks) * 0.125
+
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, amount: f64) -> f64
+    requires N != 0
+    => mean(prices) + amount
+
+/** GEN-5j, GEN-7b. No pair comes here, so 1 is a currency unit. */
+const fn raised_mean<const N: i64>(prices: list<f64, N>) -> f64
+    requires N != 0 && N != 2
+    => moved_mean(prices, 1)
+
+test a_batch_that_is_no_pair_moves_by_currency_units {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert moved_mean(pair, 1) == 3.625
+    assert raised_mean(trio) == 4.0
 }
 ```
 

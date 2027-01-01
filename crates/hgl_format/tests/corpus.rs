@@ -1,5 +1,6 @@
 //! Every `.hgl` file of the repository is formatted without damage: those of
-//! core, the examples, the documents and the fixtures.
+//! core, the examples, the documents and the fixtures. std is in a repository
+//! of its own; an ignored test checks a checkout of it.
 //!
 //! A file with a syntax error must be rejected. For every other this checks
 //! that a second run changes nothing, for a narrow, a middling and the usual
@@ -67,6 +68,16 @@ fn check_all(width: usize) {
         sources_under(&workspace.join(root), &mut paths);
         assert!(paths.len() > before, "no HGL under {root}/");
     }
+    let (formatted, rejected) = check_paths(&paths, width);
+    assert!(
+        formatted > rejected && rejected > 0,
+        "{formatted}, {rejected}"
+    );
+}
+
+/// Checks each of `paths` at one width. Gives how many were formatted, and
+/// how many have a syntax error.
+fn check_paths(paths: &[PathBuf], width: usize) -> (usize, usize) {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let checked: Vec<Result<bool, String>> = std::thread::scope(|scope| {
         let workers: Vec<_> = paths
@@ -91,10 +102,7 @@ fn check_all(width: usize) {
     println!("{formatted} files formatted, {rejected} with a syntax error");
     let problems: Vec<String> = checked.into_iter().filter_map(Result::err).collect();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-    assert!(
-        formatted > rejected && rejected > 0,
-        "{formatted}, {rejected}"
-    );
+    (formatted, rejected)
 }
 
 // A test for each width: they run at the same time.
@@ -112,4 +120,23 @@ fn every_source_keeps_its_program_at_width_80() {
 #[test]
 fn every_source_keeps_its_program_at_width_120() {
     check_all(120);
+}
+
+/// The same for std (#4690), whose every file must parse. `HGL_STD_SOURCE` is
+/// the directory of a checkout at the commit to check:
+///
+/// ```text
+/// HGL_STD_SOURCE=... cargo test -p hgl_format --test corpus -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "reads a checkout of std, which HGL_STD_SOURCE names"]
+fn std_keeps_its_program_at_each_width() {
+    let std = std::env::var_os("HGL_STD_SOURCE").expect("HGL_STD_SOURCE names a checkout of std");
+    let mut paths = Vec::new();
+    sources_under(Path::new(&std), &mut paths);
+    assert!(!paths.is_empty(), "no HGL under HGL_STD_SOURCE");
+    for width in [40, 80, 120] {
+        let (_, rejected) = check_paths(&paths, width);
+        assert_eq!(rejected, 0, "files of std with a syntax error at {width}");
+    }
 }

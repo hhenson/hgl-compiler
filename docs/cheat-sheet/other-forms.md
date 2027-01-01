@@ -17,7 +17,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function. Refused for the compiler's own `sequence.braces_expected` and `operator.sequence_reading` | none | [ERR-10][err] |
-| `# format: off` | `hgl format` leaves the next statement, member or declaration as it is written. The lines of the others fit `width` under `[format]` in `hgl.toml`: 40 to 400 columns, 120 by default | none | [SDOC-5][sdoc] |
+| `# format: off` | `hgl format` leaves the next statement, member or declaration as it is written | none | [SDOC-5][sdoc] |
+| `[format] width = 100` | In `hgl.toml`, the columns that `hgl format` lays lines out for, from 40 to 400; 120 by default. A long name, string or comment stays longer, and deep code keeps 40 columns of its own. `--width` replaces it for one run | none | [SDOC-5][sdoc] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

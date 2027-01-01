@@ -4,10 +4,11 @@ mod common;
 
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::{hgl, scratch, text, workspace, write};
+use common::{PROGRESS, hgl, scratch, text, workspace, write};
+use walkdir::WalkDir;
 
 const UGLY: &str = "module m\nconst fn f( a:i64 )->i64 {\nreturn a+1\n}\n";
 const NEAT: &str = "module m\nconst fn f(a: i64) -> i64 {\n    return a + 1\n}\n";
@@ -164,8 +165,90 @@ fn a_file_has_the_width_of_the_nearest_manifest() {
     // `--name` finds the manifest of the text on standard input.
     assert_eq!(text(&piped(&["--name", &outer], LONG).stdout), SHORT);
     assert_eq!(text(&piped(&["--name", &inner], LONG).stdout), LONG);
-    let absent = directory.join("absent/c.hgl").display().to_string();
-    assert_eq!(text(&piped(&["--name", &absent], LONG).stdout), LONG);
+}
+
+#[test]
+fn a_text_in_a_new_directory_has_the_width_of_the_project_around_it() {
+    let directory = scratch("unsaved");
+    write(&directory, "hgl.toml", "[format]\nwidth = 40\n");
+    let named = |name: &str| directory.join(name).display().to_string();
+    for name in ["new/a.hgl", "new/below/a.hgl"] {
+        let output = piped(&["--name", &named(name)], LONG);
+        assert_eq!(text(&output.stdout), SHORT, "{name}");
+    }
+
+    // Any other fault of a directory is no missing one.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere", directory.join("link")).unwrap();
+        let output = piped(&["--name", &named("link/a.hgl")], LONG);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+}
+
+/// LIB-11: no way of naming a file of a fetched library changes it.
+#[test]
+fn a_fetched_library_is_never_changed() {
+    let directory = scratch("fetched");
+    let library = directory.join("cache/lib/commit");
+    write(&library, "hgl.toml", "source = ['.']\n");
+    let source = write(&library, "a.hgl", UGLY);
+    let own = write(&directory, "own.hgl", UGLY);
+    let run = |place: &Path, arguments: &[&str]| {
+        Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(place)
+            .env("HGL_LIBRARY_CACHE", directory.join("cache"))
+            .arg("format")
+            .args(arguments)
+            .output()
+            .expect("the hgl binary runs")
+    };
+    let refused = |place: &Path, arguments: &[&str]| {
+        let output = run(place, arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        assert!(text(&output.stderr).contains("LIB-11"), "{output:?}");
+        assert_eq!(fs::read_to_string(&source).unwrap(), UGLY);
+    };
+    refused(&library, &[]);
+    refused(&library, &["."]);
+    refused(&library, &["--width", "80", "a.hgl"]);
+    refused(&directory, &[&source]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, directory.join("link.hgl")).unwrap();
+        refused(&directory, &["link.hgl"]);
+    }
+
+    // To look is no change, and the project's own files are formatted.
+    assert_eq!(run(&library, &["--check"]).status.code(), Some(1));
+    assert_eq!(run(&directory, &["own.hgl"]).status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+}
+
+/// LIB-9: with no path the manifest is the project's, as for `hgl check`.
+#[test]
+fn a_project_whose_tables_disagree_is_refused() {
+    let directory = scratch("tables");
+    let manifest = "source = ['.']\n[dependencies]\na = { path = 'x' }\n\
+                    [test-dependencies]\na = { path = 'y' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "a.hgl", UGLY);
+    let output = inside(&directory, &["--check"], 2);
+    assert!(text(&output.stderr).contains("dependencies.a"));
+}
+
+/// The manifest that the cheat sheet shows: its width of 100 breaks a line
+/// that the usual 120 leaves whole.
+#[test]
+fn the_cheat_sheets_width_is_used() {
+    let line = format!("const A: list<i64> = [{}]\n", ["1000000"; 9].join(", "));
+    assert!((101..=120).contains(&line.trim_end().len()), "{line}");
+    let before = format!("module m\n{line}");
+    let name = workspace().join("docs/cheat-sheet/new.hgl");
+    let name = name.display().to_string();
+    assert_eq!(text(&piped(&[], &before).stdout), before);
+    let after = text(&piped(&["--name", &name], &before).stdout);
+    assert!(after.lines().all(|line| line.len() <= 100), "{after}");
 }
 
 #[test]
@@ -218,4 +301,91 @@ fn the_examples_have_the_layout() {
         "run `hgl format examples`\n{listed}{}\n{changes}",
         text(&output.stderr)
     );
+}
+
+/// Copies an example to a scratch directory named `name`.
+fn copied(example: &Path, name: &str) -> PathBuf {
+    let to = scratch(name);
+    for entry in WalkDir::new(example) {
+        let entry = entry.expect("a directory entry");
+        let path = to.join(entry.path().strip_prefix(example).unwrap());
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(path).unwrap();
+        } else {
+            fs::copy(entry.path(), path).unwrap();
+        }
+    }
+    to
+}
+
+/// What `hgl test .` prints in `directory` with no target: the outcome of each
+/// rejection case, and each case that a target would run. The line of a case
+/// may move, so the digits after a file's name are left out.
+fn cases(directory: &Path) -> (Option<i32>, String) {
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(directory)
+        .args(["test", "."])
+        .env(PROGRESS, "off")
+        .output()
+        .expect("the hgl binary runs");
+    let mut shown = String::new();
+    for (number, part) in text(&output.stdout).split(".hgl:").enumerate() {
+        let part = if number == 0 {
+            part
+        } else {
+            shown += ".hgl";
+            part.trim_start_matches(|digit: char| digit.is_ascii_digit())
+        };
+        shown += part;
+    }
+    (output.status.code(), shown)
+}
+
+/// The layout changes no result: the analyser accepts each example, and finds
+/// the same cases in it, before and after its lines are laid out anew.
+#[test]
+fn an_example_checks_the_same_in_another_layout() {
+    let mut examples: Vec<PathBuf> = fs::read_dir(workspace().join("examples"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    examples.sort();
+    assert!(!examples.is_empty());
+    // Each thread takes every fourth one.
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            let examples = &examples;
+            scope.spawn(move || {
+                for example in examples.iter().skip(first).step_by(4) {
+                    let name = example.file_name().unwrap().to_string_lossy();
+                    let copy = copied(example, &format!("layouts/{name}"));
+                    let before = cases(&copy);
+                    assert!(matches!(before.0, Some(0 | 2)), "{name}: {before:?}");
+                    assert!(before.1.contains("cases"), "{name}: {before:?}");
+                    inside(&copy, &["--width", "60", "."], 0);
+                    assert_eq!(cases(&copy), before, "{name}");
+                }
+            });
+        }
+    });
+}
+
+/// The `hgl format` commands of the trading desk's README print what it shows.
+/// They need no SDK, so they are run here too.
+#[test]
+fn the_trading_desk_is_formatted_as_shown() {
+    let example = workspace().join("examples/trading-desk");
+    let readme = fs::read_to_string(example.join("README.md")).unwrap();
+    let copy = copied(&example, "trading_desk");
+    let mut commands = 0;
+    for fence in readme.split("```console\n$ hgl format ").skip(1) {
+        let (shown, _) = fence.split_once("```").expect("the fence ends");
+        let (arguments, printed) = shown.split_once('\n').expect("a command line");
+        let arguments: Vec<&str> = arguments.split(' ').collect();
+        let output = inside(&copy, &arguments, 0);
+        assert_eq!(text(&output.stdout), printed, "{arguments:?}");
+        commands += 1;
+    }
+    assert_eq!(commands, 2);
 }

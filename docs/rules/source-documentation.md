@@ -76,9 +76,9 @@ formatter: partial
 - A statement with an `# expect-error` above or in it keeps its lines, so that the annotation names the same tokens. A blank line below one stays, and a file that ends in one gets no line break added (TST-12)
 - The item below `# format: off` stays as written
 - A `\` at the end of a line goes (LEX-26). The lines of a text block move together (LEX-25)
-- The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own
-- Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
-- `width` under `[format]` in the nearest `hgl.toml` sets the width, and with no path `hgl format` takes the project's `source` and `tests`. The examples are kept in the layout by a test, `the_examples_have_the_layout` (#4659)
+- The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own: the ignored test `std_keeps_its_program_at_each_width` checks the checkout that `HGL_STD_SOURCE` names, and no result of it is recorded yet (#4690)
+- An `eval` of traces compared with a trace is a table with aligned columns where it takes more than one line, each cell is a name, a literal or `_`, and it fits the width. Other columns aligned by hand are not kept (#4658)
+- `width` under `[format]` in the nearest `hgl.toml` sets the width, and with no path `hgl format` takes the project's `source` and `tests`. The examples are kept in the layout by the step `check-examples-layout` and the test `the_examples_have_the_layout` (#4659)
 - Left: the generic arguments of a type are not broken
 
 ## SDOC-6
