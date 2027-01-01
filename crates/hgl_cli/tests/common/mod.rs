@@ -30,6 +30,19 @@ pub fn hgl(arguments: &[&str]) -> Output {
     hgl_with(arguments, &[])
 }
 
+/// Runs `hgl` with `arguments` in the directory `project`: its status, and
+/// all it says.
+pub fn hgl_at(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(project)
+        .env(PROGRESS, "off")
+        .args(arguments)
+        .output()
+        .unwrap();
+    let said = text(&output.stdout) + &text(&output.stderr);
+    (output.status.code(), said)
+}
+
 /// Runs `hgl` with `arguments` and with each of `environment`, a name
 /// and a value, set in its environment. It shows no progress unless
 /// `environment` sets [`PROGRESS`].

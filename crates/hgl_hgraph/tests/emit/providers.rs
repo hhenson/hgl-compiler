@@ -403,6 +403,25 @@ fn a_type_with_no_description_is_refused_with_its_path() {
     }
 }
 
+/// NATIVE-7: how many structs stand side by side in a type has no limit. Only
+/// how many stand one inside another has one.
+#[test]
+fn a_wide_struct_has_a_description() {
+    const FIELDS: usize = 250;
+    let each = |write: &dyn Fn(usize) -> String| (0..FIELDS).map(write).collect::<String>();
+    let source = format!(
+        "module demo.shapes\n\
+         native const fn outline<R>() -> str\n\
+         {}struct Wide {{\n{}}}\n\
+         test one {{ assert outline<Wide>() == \"\" }}\n",
+        each(&|at| format!("struct Part{at} {{ held: i64 }}\n")),
+        each(&|at| format!("    part{at}: Part{at}\n")),
+    );
+    let (said, output) = written(&source, kept());
+    assert_eq!(said, [""; 0]);
+    assert!(output.tests[0].blocked.is_none());
+}
+
 /// SVC-30, CSVC-9: the class of an adaptor that offers and takes nothing, as
 /// #2001 fixed its shape, beside a value function, whose lines are first.
 #[test]

@@ -8,13 +8,26 @@
 //! of the field's type, the path goes on through the one candidate that takes
 //! that type: `Fill.legs[].zone`. It ends at a type that none or several take.
 
+use super::solving::{RED_ZONE, STACK_GROWTH};
 use super::*;
 use crate::substitution::infer;
 use crate::types::NamedKind;
+use crate::values::requirement_solver::REQUIRING;
 
-/// How many candidates one path goes through before it is given up: two can
-/// ask each other of the same type.
-const MOST_CANDIDATES: usize = 64;
+/// Where a part of the type that the call gives stands in it.
+#[derive(Clone, PartialEq)]
+struct Spot {
+    /// `Fill.legs[]`.
+    path: String,
+    /// Whether it is all that the call gives, which is no field.
+    whole: bool,
+}
+
+/// A part of the type that the call gives.
+struct Place {
+    at: Spot,
+    ty: Type,
+}
 
 /// A declaration whose `requires` is looked into, with what it is given.
 #[derive(Clone, Copy)]
@@ -23,34 +36,36 @@ struct Asked<'g> {
     /// One for each generic parameter.
     generics: &'g [Argument],
     packs: &'g [hir::TypePackArgument],
-}
-
-/// A type in the one that the call gives, and the path to it.
-#[derive(Clone)]
-struct Place {
-    path: String,
-    ty: Type,
+    /// Each type written in its parameters, and where what it stands for is.
+    spots: &'g [(Type, Spot)],
 }
 
 /// What looking into a false condition comes to.
 enum Found {
     /// The type it is false of.
     Field(Box<Place>),
-    /// A struct on the way again, which is refused for another of its fields.
+    /// A requirement that is being looked into already, back through a field:
+    /// it holds there (GEN-10g), so another field is why.
     Repeat,
 }
 
-/// What a search has gone through.
-#[derive(Default)]
-struct Search {
-    /// The structs on the way to where it is, the outermost first.
-    structs: Vec<Type>,
-    /// How many candidates it has gone through.
-    candidates: usize,
+/// A candidate on the way to where a search is.
+struct Active {
+    owner: (usize, usize),
+    generics: Vec<Argument>,
+    /// How many views of fields were open as it was reached.
+    fields: usize,
 }
 
-/// The name that an `each` binds, and the type of the field it stands for.
-type Bound<'b> = Option<(&'b TokenSite, &'b Type)>;
+/// The way to where a search is.
+struct Search {
+    active: Vec<Active>,
+    /// How many views of fields are open.
+    fields: usize,
+}
+
+/// The name that an `each` binds, and the field it stands for.
+type Bound<'b> = Option<(&'b TokenSite, &'b Place)>;
 
 /// The type of the value that `ty` holds: a requirement asks of the `V` of an
 /// `atomic<V>` field (TYPE-12).
@@ -61,40 +76,39 @@ fn payload(ty: &Type) -> &Type {
     }
 }
 
-impl Place {
-    /// The part of this one that has the type `ty`, as a candidate that takes
-    /// this one names it: `list<T>` the element. `None` for no such part.
-    fn part(&self, ty: &Type) -> Option<Self> {
-        let path = &self.path;
-        let is = |part: &Type| payload(part) == ty;
-        let path = match payload(&self.ty) {
-            own if own == ty => path.clone(),
-            Type::Nullable(inner) if is(inner) => path.clone(),
-            Type::List { element, .. } if is(element) => format!("{path}[]"),
-            Type::Dict { value, .. } if is(value) => format!("{path}[]"),
-            Type::Dict { key, .. } if is(key) => format!("keys({path})[]"),
-            Type::Tuple(positions) => {
-                let at = positions.iter().position(is)?;
-                format!("{path}[{at}]")
-            }
-            _ => return None,
-        };
-        Some(Self {
-            path,
-            ty: ty.clone(),
-        })
+/// `ty` as written, without the forms that leave it at the same place.
+fn bare(ty: &Type) -> &Type {
+    match ty {
+        Type::Atomic(inner) | Type::Nullable(inner) | Type::StripNull(inner) => bare(inner),
+        other => other,
     }
 }
 
-/// The terms that `&&` joins in `condition`, or the whole of it.
-fn conjuncts(condition: &SourceUse) -> Vec<SourceUse> {
-    let mut terms = Vec::new();
-    conjoined_terms(
-        condition,
-        &|node| node.predicate() != Some(Predicate::And),
-        &mut terms,
-    );
-    terms
+/// Notes in `spots` where each type written in `pattern` stands, which takes
+/// what is at `at`: in `list<T>` the `T` is an element. A part is told by where
+/// it is written, as two parts can have one type.
+fn note_spots(pattern: &Type, at: Spot, spots: &mut Vec<(Type, Spot)>) {
+    let pattern = bare(pattern);
+    let within = |path: String| Spot { path, whole: false };
+    let path = &at.path;
+    match pattern {
+        Type::List { element, .. } => note_spots(element, within(format!("{path}[]")), spots),
+        Type::Dict { key, value } => {
+            note_spots(key, within(format!("keys({path})[]")), spots);
+            note_spots(value, within(format!("{path}[]")), spots);
+        }
+        Type::Tuple(positions) => {
+            for (position, ty) in positions.iter().enumerate() {
+                // What follows a pack has no position of its own here.
+                if matches!(ty, Type::Expansion { .. }) {
+                    break;
+                }
+                note_spots(ty, within(format!("{path}[{position}]")), spots);
+            }
+        }
+        _ => {}
+    }
+    spots.push((pattern.clone(), at));
 }
 
 /// Whether `node` is an `each` over the fields of a struct (GEN-10f).
@@ -107,6 +121,15 @@ fn each_field(node: &SourceUse) -> bool {
 fn takes(pattern: &Type, ty: &Type) -> bool {
     let widened = matches!(pattern, Type::Nullable(_)) && !matches!(ty, Type::Nullable(_));
     !widened && same_type(pattern, ty) != Some(false)
+}
+
+impl Asked<'_> {
+    /// Where the type `written` in the `requires` is, in what the call gives.
+    fn spot(&self, written: &Type) -> Option<&Spot> {
+        let written = bare(written);
+        let found = self.spots.iter().find(|(ty, _)| ty == written);
+        found.map(|(_, spot)| spot)
+    }
 }
 
 impl Typer<'_> {
@@ -122,8 +145,9 @@ impl Typer<'_> {
         given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Diagnostic {
         let mut report = unmet(self.env.program, callee, at, condition);
-        if let Some(Place { path, ty }) = self.refused_field(callee, given, condition) {
-            report.message = format!("{}: `{path}` is {}", report.message, ty.with_article());
+        if let Some(Place { at, ty }) = self.refused_field(callee, given, condition) {
+            let (path, ty) = (at.path, ty.with_article());
+            report.message = format!("{}: `{path}` is {ty}", report.message);
         }
         report
     }
@@ -136,20 +160,45 @@ impl Typer<'_> {
         condition: &SourceUse,
     ) -> Option<Place> {
         let looks_into = |node: &SourceUse| each_field(node) || node.constraint_call();
-        if !conjuncts(condition).iter().any(looks_into) {
+        if !conjuncts_of(condition).iter().any(looks_into) {
             return None;
         }
         let (generics, packs) = arguments_by_slot(self.env.program, callee, given);
+        let (parameters, _) = required(self.env.program, callee)?;
+        // Each type that the call gives is the start of a path of its own.
+        let spots: Vec<_> = parameters
+            .iter()
+            .zip(generics.iter())
+            .filter_map(|(parameter, argument)| {
+                let Argument::Type(ty) = argument else {
+                    return None;
+                };
+                let written = Type::Parameter {
+                    name: parameter.name.clone(),
+                    at: parameter.at,
+                };
+                let path = ty.to_string();
+                Some((written, Spot { path, whole: true }))
+            })
+            .collect();
         let asked = Asked {
             owner: callee,
             generics: &generics,
             packs: &packs,
+            spots: &spots,
+        };
+        let mut search = Search {
+            active: vec![Active {
+                owner: callee,
+                generics: generics.to_vec(),
+                fields: 0,
+            }],
+            fields: 0,
         };
         // What the search tests and reports is no part of the call's reading.
         let mark = self.mark();
-        let found = self.independent_selection(|typer| {
-            typer.refused_by(asked, condition, (None, None), &mut Search::default())
-        });
+        let found = self
+            .independent_selection(|typer| typer.refused_by(asked, condition, None, &mut search));
         self.take_back(mark, false);
         match found? {
             Found::Field(place) => Some(*place),
@@ -166,7 +215,7 @@ impl Typer<'_> {
             None,
             TrialFacts {
                 part: Some(part),
-                field: bound,
+                field: bound.map(|(name, field)| (name, &field.ty)),
                 supplied_packs: true,
                 ..TrialFacts::default()
             },
@@ -175,28 +224,35 @@ impl Typer<'_> {
     }
 
     /// The type that `condition`, a part of the `requires` of `asked`, is false
-    /// of. `place` is what it is asked of, where that is not what the call gives.
-    /// `None` where no conjunct says.
+    /// of. `None` where no conjunct says.
     fn refused_by(
         &mut self,
         asked: Asked<'_>,
         condition: &SourceUse,
-        (bound, place): (Bound<'_>, Option<&Place>),
+        bound: Bound<'_>,
         search: &mut Search,
     ) -> Option<Found> {
-        conjuncts(condition).iter().find_map(|part| {
+        let mut repeat = None;
+        for part in &conjuncts_of(condition) {
             // An `each` inside another is judged with the names of both, which
             // one trial does not bind: the path ends at the outer one's field.
             let fields = bound.is_none() && each_field(part);
             let looked_into = fields || part.constraint_call();
             if !looked_into || self.part_told(asked, part, bound) != Some(false) {
-                None
-            } else if fields {
-                self.refused_by_each(asked, part, place, search)
-            } else {
-                self.refused_by_call(asked, part, (bound, place), search)
+                continue;
             }
-        })
+            let found = if fields {
+                self.refused_by_each(asked, part, search)
+            } else {
+                self.refused_by_call(asked, part, bound, search)
+            };
+            match found {
+                Some(Found::Repeat) => repeat = found,
+                Some(_) => return found,
+                None => {}
+            }
+        }
+        repeat
     }
 
     /// [`Typer::refused_by`], of an `each` over the fields of a struct.
@@ -204,24 +260,34 @@ impl Typer<'_> {
         &mut self,
         asked: Asked<'_>,
         each: &SourceUse,
-        place: Option<&Place>,
         search: &mut Search,
     ) -> Option<Found> {
         let program = self.env.program;
-        let bound = each.quantifier_name()?;
+        let name = each.quantifier_name()?;
         let body = each.iteration_body()?;
         let (_, subject) = field_view(each.iteration_domain()?)?;
         let (parameters, _) = required(program, asked.owner)?;
-        let name = subject.bare_name();
         let position = parameters
             .iter()
-            .position(|generic| Some(generic.name.as_str()) == name);
-        let ty = match position {
-            Some(position) => match asked.generics.get(position)? {
-                Argument::Type(ty) => ty.clone(),
-                Argument::Constant(_) | Argument::NoResult => return None,
-            },
-            None => named_subject(program, &subject)?,
+            .position(|generic| Some(generic.name.as_str()) == subject.bare_name());
+        let (ty, path) = match position {
+            Some(position) => {
+                let Argument::Type(ty) = asked.generics.get(position)? else {
+                    return None;
+                };
+                let parameter = &parameters[position];
+                let written = Type::Parameter {
+                    name: parameter.name.clone(),
+                    at: parameter.at,
+                };
+                (ty.clone(), asked.spot(&written)?.path.clone())
+            }
+            // `field_types(Row)` is of a struct that the condition names.
+            None => {
+                let ty = named_subject(program, &subject)?;
+                let path = ty.to_string();
+                (ty, path)
+            }
         };
         let Type::Named {
             module,
@@ -236,144 +302,171 @@ impl Typer<'_> {
             return None;
         };
         let types = field_types(program, &ty)??;
-        if search.structs.contains(&ty) {
-            return Some(Found::Repeat);
-        }
-        let path = place.map_or_else(|| ty.to_string(), |place| place.path.clone());
-        search.structs.push(ty.clone());
+        search.fields += 1;
         let mut found = None;
         for (member, ty) in read.members.iter().zip(types) {
-            if self.part_told(asked, &body, Some((bound, &ty))) != Some(false) {
+            let at = Spot {
+                path: format!("{path}.{}", member.name),
+                whole: false,
+            };
+            let field = Place { at, ty };
+            let bound = Some((name, &field));
+            if self.part_told(asked, &body, bound) != Some(false) {
                 continue;
             }
-            let field = Place {
-                path: format!("{path}.{}", member.name),
-                ty,
-            };
-            let within = (Some((bound, &field.ty)), Some(&field));
-            found = self.refused_by(asked, &body, within, search);
+            found = self.refused_by(asked, &body, bound, search);
             // GEN-10g: the repeat itself holds, so another field is why.
             if !matches!(found, Some(Found::Repeat)) {
                 found = found.or(Some(Found::Field(Box::new(field))));
                 break;
             }
         }
-        search.structs.pop();
+        search.fields -= 1;
         found
     }
 
-    /// [`Typer::refused_by`], of a named operator requirement (GEN-16).
+    /// [`Typer::refused_by`], of a named operator requirement (GEN-16). One of
+    /// several operands says where it is false only where they are all one
+    /// part: `compare_(T, T)`.
     fn refused_by_call(
         &mut self,
         asked: Asked<'_>,
         call: &SourceUse,
-        (bound, place): (Bound<'_>, Option<&Place>),
+        bound: Bound<'_>,
         search: &mut Search,
     ) -> Option<Found> {
-        let end = || place.map(|place| Found::Field(Box::new(place.clone())));
-        let mut operands = call.requirement_operands();
-        let (Some(operand), None) = (operands.next(), operands.next()) else {
-            return end();
-        };
-        let Some(ty) = self.supplied_type(asked, &operand, bound) else {
-            return end();
-        };
-        let here = match place {
-            Some(place) => match place.part(&ty) {
-                Some(part) => part,
-                None => return end(),
-            },
-            None => Place {
-                path: ty.to_string(),
-                ty,
-            },
-        };
-        let deeper = self.refused_in_candidate(asked, call, &here, search);
-        // The type that the call gives is no field of it.
-        deeper.or_else(|| place.is_some().then_some(Found::Field(Box::new(here))))
+        let operands: Option<Vec<Place>> = call
+            .requirement_operands()
+            .map(|operand| self.supplied(asked, &operand, bound))
+            .collect();
+        let mut operands = operands?;
+        let here = operands.pop()?;
+        if (operands.iter()).any(|other| other.at != here.at || other.ty != here.ty) {
+            return None;
+        }
+        let deeper = self.refused_in_candidate(asked, call, (&here, operands.len() + 1), search);
+        deeper.or_else(|| (!here.at.whole).then(|| Found::Field(Box::new(here))))
     }
 
-    /// What the one candidate that takes the type at `here` is false of, where
-    /// one does and its own `requires` says.
+    /// What the one candidate that takes `count` operands, each what is at
+    /// `here`, is false of, where one does and its own `requires` says.
     fn refused_in_candidate(
         &mut self,
         asked: Asked<'_>,
         call: &SourceUse,
-        here: &Place,
+        (here, count): (&Place, usize),
         search: &mut Search,
     ) -> Option<Found> {
-        if search.candidates == MOST_CANDIDATES {
-            return None;
-        }
-        search.candidates += 1;
         let program = self.env.program;
         let operator = named_operator(program, call)?;
         let candidates = self.requirement_candidates(operator, asks_as_graph(program, asked.owner));
         let mut taking = Vec::new();
         for (module, declaration, signature) in candidates {
-            let [parameter] = signature.parameters.as_slice() else {
+            let ordinary: Vec<_> = signature
+                .parameters
+                .iter()
+                .filter(|parameter| !parameter.configuration)
+                .collect();
+            let Some((given, rest)) = ordinary.split_at_checked(count) else {
                 continue;
             };
-            if parameter.pack.is_some() || !takes(&parameter.ty, &here.ty) {
+            if !rest.iter().all(|parameter| parameter.has_default)
+                || !(given.iter())
+                    .all(|parameter| parameter.pack.is_none() && takes(&parameter.ty, &here.ty))
+            {
                 continue;
             }
             let mut found = vec![None; signature.generics.len()];
-            infer(&parameter.ty, &here.ty, &signature.generics, &mut found);
+            let mut spots = Vec::new();
+            for parameter in given {
+                infer(&parameter.ty, &here.ty, &signature.generics, &mut found);
+                note_spots(&parameter.ty, here.at.clone(), &mut spots);
+            }
             let generics = trial_arguments(&signature.generics, &found);
+            let owner = (module, declaration);
             let asked = Asked {
-                owner: (module, declaration),
+                owner,
                 generics: &generics,
                 packs: &[],
+                spots: &spots,
             };
             // `S in struct` and its like say which types it is for.
-            let condition = required(program, asked.owner).map(|(_, condition)| condition);
-            let conditions = condition.as_ref().map(conjuncts).unwrap_or_default();
+            let condition = required(program, owner).map(|(_, condition)| condition);
+            let conditions = condition.as_ref().map(conjuncts_of).unwrap_or_default();
             let refuses = conditions.iter().any(|part| {
                 let plain = part.quantifier().is_none()
                     && !part.operations().any(|node| node.constraint_call());
                 plain && self.part_told(asked, part, None) == Some(false)
             });
             if !refuses {
-                let bare = matches!(parameter.ty, Type::Parameter { .. });
-                taking.push((asked.owner, generics, condition, bare));
+                let any =
+                    (given.iter()).all(|parameter| matches!(parameter.ty, Type::Parameter { .. }));
+                taking.push((any, owner, generics, spots, condition));
             }
         }
         // GEN-5: `list<T>` is more specific than `T`.
         if taking.len() > 1 {
-            taking.retain(|(.., bare)| !bare);
+            taking.retain(|(any, ..)| !any);
         }
-        let [(owner, generics, Some(condition), _)] = taking.as_slice() else {
+        let Some((_, owner, generics, spots, Some(condition))) = taking.pop() else {
             return None;
         };
+        if !taking.is_empty() {
+            return None;
+        }
+        let same = |active: &&Active| active.owner == owner && active.generics == generics;
+        if let Some(active) = search.active.iter().rev().find(same) {
+            // One that comes back through no field is left out (GEN-16).
+            return (search.fields > active.fields).then_some(Found::Repeat);
+        }
+        // The solver judges no longer way.
+        if search.active.len() >= REQUIRING {
+            return None;
+        }
+        search.active.push(Active {
+            owner,
+            generics: generics.clone(),
+            fields: search.fields,
+        });
         let asked = Asked {
-            owner: *owner,
-            generics,
+            owner,
+            generics: &generics,
             packs: &[],
+            spots: &spots,
         };
-        self.refused_by(asked, condition, (None, Some(here)), search)
+        let found = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
+            self.refused_by(asked, &condition, None, search)
+        });
+        search.active.pop();
+        found
     }
 
     /// The type that `operand` of a named operator requirement supplies, with
-    /// what `asked` is given and the name of the `each` around it in place.
-    fn supplied_type(
-        &self,
-        asked: Asked<'_>,
-        operand: &SourceUse,
-        bound: Bound<'_>,
-    ) -> Option<Type> {
+    /// what `asked` is given and the name of the `each` around it in place, and
+    /// where that is. `None` for a type that the condition makes itself.
+    fn supplied(&self, asked: Asked<'_>, operand: &SourceUse, bound: Bound<'_>) -> Option<Place> {
         let program = self.env.program;
         let (parameters, _) = required(program, asked.owner)?;
         let written = &program.written_of(operand.owner, operand.used)?.ty;
         let file = operand.at().file;
-        let bound =
-            bound.map(|(name, ty)| (Location::new(file, name.span), Argument::Type(ty.clone())));
+        let bound = bound.map(|(name, field)| {
+            let ty = Argument::Type(field.ty.clone());
+            (Location::new(file, name.span), ty, &field.at)
+        });
+        let at = match (&bound, bare(written)) {
+            (Some((name, _, at)), Type::Parameter { at: used, .. }) if name == used => *at,
+            _ => asked.spot(written)?,
+        };
         let own = parameters.iter().map(|generic| generic.at);
         let map: Vec<(Location, &Argument)> = own
             .zip(asked.generics)
-            .chain(bound.iter().map(|(at, argument)| (*at, argument)))
+            .chain(bound.iter().map(|(name, ty, _)| (*name, ty)))
             .collect();
         let ty = strip_null(substitute_within(written, &map))?;
         let ty = payload(&ty);
-        (whole(ty) && !names_parameter(ty)).then(|| ty.clone())
+        (whole(ty) && !names_parameter(ty)).then(|| Place {
+            at: at.clone(),
+            ty: ty.clone(),
+        })
     }
 }

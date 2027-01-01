@@ -108,3 +108,99 @@ fn a_recursing_requirement_names_the_field_at_depth() {
         assert_eq!(message, wanted);
     }
 }
+
+/// Asserts that a call with `Root` of `to_json`, which requires `requires` and
+/// is declared with `declared`, is refused for `field`.
+#[track_caller]
+fn refused_for(declared: &str, requires: &str, field: &str) {
+    let message = unmet(&format!(
+        "{declared}native const fn to_json<R>() -> str requires {requires}\n\
+         const fn shown() -> str => to_json<Root>()\n"
+    ));
+    let wanted = format!("the `requires` of `to_json` does not hold for this call: {field}");
+    assert_eq!(message, wanted);
+}
+
+/// GEN-10f, GEN-10g: a candidate can take a part of the field's type apart, and
+/// ask of the part. Two parts of one type are told by where they are written.
+#[test]
+fn the_path_follows_the_part_that_a_candidate_asks_of() {
+    let each = "each T in field_types(R) { flat(T) -> bool }";
+    let flat = "operator flat<T>(value: T) -> bool\n\
+        operator number<T>(value: T) -> bool\n\
+        impl const fn number(value: i64) -> bool => true\n";
+    for (candidate, root, field) in [
+        (
+            "impl const fn flat<S>(value: list<S>) -> bool\n\
+             \x20   requires each F in field_types(S) { F == i64 } => true\n\
+             struct Leg { zone: timezone }\n",
+            "legs: list<Leg>",
+            "`Root.legs[].zone` is a `timezone`",
+        ),
+        (
+            "impl const fn flat<K, V>(value: dict<K, V>) -> bool requires number(K) -> bool => true\n",
+            "book: dict<str, str>",
+            "`keys(Root.book)[]` is a `str`",
+        ),
+        (
+            "impl const fn flat<K, V>(value: dict<K, V>) -> bool requires number(V) -> bool => true\n",
+            "book: dict<str, str>",
+            "`Root.book[]` is a `str`",
+        ),
+        (
+            "impl const fn flat<A, B>(value: tuple<A, B>) -> bool requires number(B) -> bool => true\n",
+            "pair: tuple<str, str>",
+            "`Root.pair[1]` is a `str`",
+        ),
+    ] {
+        let declared = format!("{flat}{candidate}struct Root {{ {root} }}\n");
+        refused_for(&declared, each, field);
+    }
+}
+
+/// GEN-10g: the repeat is of one requirement. Another `each` over a struct that
+/// is on the way already is no repeat.
+#[test]
+fn another_requirement_of_the_same_struct_is_no_repeat() {
+    refused_for(
+        "operator check<T>(value: T) -> bool\n\
+         impl const fn check<S>(value: S?) -> bool\n\
+         \x20   requires each U in field_types(S) { U == i64 } => true\n\
+         struct Root { next: Root? }\n",
+        "each T in field_types(R) { check(T) -> bool }",
+        "`Root.next.next` is a `Root?`",
+    );
+}
+
+/// GEN-10g, OPS-14: a requirement of two operands that are one field, as a
+/// comparison's, is followed as one of a single operand is.
+#[test]
+fn two_operands_of_one_field_are_followed() {
+    let declared = "operator paired<L, R>(lhs: L, rhs: R) -> bool\n\
+        impl const fn paired(lhs: i64, rhs: i64) -> bool => true\n\
+        impl const fn paired<S>(lhs: S, rhs: S) -> bool\n\
+        \x20   requires S in struct && each T in field_types(S) { paired(T, T) -> bool } => true\n\
+        struct Leg {\n    size: i64\n    zone: timezone\n}\n\
+        struct Root { leg: Leg }\n";
+    let field = "`Root.leg.zone` is a `timezone`";
+    refused_for(declared, "paired(R, R) -> bool", field);
+    let each = "each T in field_types(R) { paired(T, T) -> bool }";
+    refused_for(declared, each, field);
+}
+
+/// GEN-13: a path as long as the solver follows is named to its end.
+#[test]
+fn a_long_path_is_named_to_its_end() {
+    const LINKS: usize = 70;
+    let mut declared = "operator deep<T>(value: T) -> bool\n\
+        impl const fn deep<S>(value: S) -> bool\n\
+        \x20   requires S in struct && each T in field_types(S) { deep(T) -> bool } => true\n\
+        struct Root { next: Link1 }\n"
+        .to_string();
+    for link in 1..LINKS {
+        declared.push_str(&format!("struct Link{link} {{ next: Link{} }}\n", link + 1));
+    }
+    declared.push_str(&format!("struct Link{LINKS} {{ zone: timezone }}\n"));
+    let field = format!("`Root{}.zone` is a `timezone`", ".next".repeat(LINKS));
+    refused_for(&declared, "deep(R) -> bool", &field);
+}

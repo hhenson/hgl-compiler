@@ -28,9 +28,19 @@ use super::names::{self, identifier};
 use super::reasons;
 use crate::runtime;
 
-/// How many structs one description goes through before it is refused: a
-/// generic struct can hold itself with arguments that grow for ever.
-const MOST_STRUCTS: usize = 1000;
+/// How many structs can stand one inside another in a description: a generic
+/// struct can hold itself with arguments that grow for ever. How many there
+/// are side by side has no limit.
+const MOST_NESTED: usize = 200;
+
+/// The structs that a search for a type with no description has met.
+#[derive(Default)]
+struct Seen {
+    /// Each once, whether or not it is done with: none is looked into again.
+    structs: Vec<Type>,
+    /// How many are open, one inside another.
+    open: usize,
+}
 
 /// One type that the module being written describes.
 pub(super) struct Description {
@@ -127,12 +137,12 @@ fn enum_members<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p str, i64
 }
 
 /// The first type in `ty`, at any depth, that has no description, and the path
-/// to it from `path`. `seen` has the structs already looked into.
+/// to it from `path`.
 fn undescribed(
     program: &Program,
     ty: &Type,
     path: &str,
-    seen: &mut Vec<Type>,
+    seen: &mut Seen,
 ) -> Option<(String, Type)> {
     let ty = held(ty);
     let refused = || Some((path.to_string(), ty.clone()));
@@ -179,19 +189,22 @@ fn undescribed(
             declaration,
             ..
         } if !inherited(program, *module, *declaration) => {
-            if seen.contains(&ty) {
+            if seen.structs.contains(&ty) {
                 return None;
             }
-            if seen.len() == MOST_STRUCTS {
+            if seen.open == MOST_NESTED {
                 return refused();
             }
-            seen.push(ty.clone());
+            seen.structs.push(ty.clone());
             let Some(fields) = fields_of(program, &ty) else {
                 return refused();
             };
-            fields.iter().find_map(|(field, ty)| {
+            seen.open += 1;
+            let found = fields.iter().find_map(|(field, ty)| {
                 undescribed(program, ty, &format!("{path}.{}", field.name), seen)
-            })
+            });
+            seen.open -= 1;
+            found
         }
         _ => refused(),
     }
@@ -221,7 +234,7 @@ impl Emitter<'_> {
                 return None;
             };
             let whole = held(ty).to_string();
-            if let Some((path, ty)) = undescribed(program, ty, &whole, &mut Vec::new()) {
+            if let Some((path, ty)) = undescribed(program, ty, &whole, &mut Seen::default()) {
                 let subject = if path == whole {
                     format!("`{whole}`")
                 } else {

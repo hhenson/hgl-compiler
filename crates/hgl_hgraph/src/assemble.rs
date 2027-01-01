@@ -153,9 +153,7 @@ pub(crate) fn check_entry_boxes(
                 Root::Request(position) => &mut module.requests[position],
             };
             root.reach.broken = Some(report.clone());
-            if !diagnostics.as_slice().contains(&report) {
-                diagnostics.emit(report);
-            }
+            diagnostics.emit(report);
         }
     }
 }

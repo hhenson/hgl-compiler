@@ -190,6 +190,17 @@ fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool>
     answers.map(|(_, held)| *held).max()
 }
 
+/// The conditions that `condition` joins by `&&`, or itself alone.
+fn conjuncts_of(condition: &SourceUse) -> Vec<SourceUse> {
+    let mut terms = Vec::new();
+    conjoined_terms(
+        condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    terms
+}
+
 /// The parts at `sites` as ones that hold.
 fn stated_to_hold(
     sites: impl IntoIterator<Item = crate::body::Site>,
