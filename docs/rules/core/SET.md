@@ -6,6 +6,7 @@ hgraph: partial
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. So does a copy of an invalid growing list inside another collection or struct (`demo.made_of_connections`, #2919). Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
 - Core's private `_dict_keys` binds to the value candidate's provider.
+- In a hook, `keys` of a dictionary input copies the keys and no entry (`hglrt::keys_input`, #5348).
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear restores the same membership (#1812).
 - An invalidation is not restored in its evaluation (TIME-7). A dictionary

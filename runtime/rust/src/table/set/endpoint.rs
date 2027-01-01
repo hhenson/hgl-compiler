@@ -124,7 +124,7 @@ impl<K: Key> Out<'_, Set<K>> {
         const FRESH: &str = "nothing invalidated the keys in this evaluation";
         let now = self.now();
         let dict = input.place().map(Stamped::inside);
-        let Some(dict) = dict.filter(|dict| input.valid() || dict.has_keys(now)) else {
+        let Some(dict) = dict.filter(|dict| input.valid() || dict.keys_valid(now)) else {
             *seen = Seen::default();
             return self.invalidate();
         };

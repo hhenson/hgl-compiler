@@ -28,6 +28,7 @@ fn an_input_is_passed_on_by_its_name() {
         "dict<str, i64>",
         "set<i64>",
         "Quote?",
+        "list<i64>?",
     ] {
         for (inject, write) in [("", "return x"), ("    inject out\n", "out = x")] {
             let result = ty.trim_end_matches('?');
@@ -55,6 +56,10 @@ fn a_child_is_passed_on() {
         ),
         (
             "fn on(rows: list<Quote>, i: i64) -> Quote { when { return rows[i] } }",
+            "::hglrt::child(rows_hgl, ",
+        ),
+        (
+            "fn on(rows: list<Quote>, i: i64) -> Quote? { when { return rows[i] } }",
             "::hglrt::child(rows_hgl, ",
         ),
         (
