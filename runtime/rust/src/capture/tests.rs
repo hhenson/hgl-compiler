@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::common::branch_parts::tell;
 use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives, said};
 use crate::common::{Alone, Step, Ticks, branches::Check, branches::IF};
-use crate::{CapturedError, Dict, In, Join, Wiring, trial};
+use crate::{CapturedError, Dict, In, Join, Wiring, trial, trial::drive_working};
 
 /// A million subsequent source publications. Neither the host nor any
 /// node in it or below its error is evaluated again.
@@ -30,12 +30,15 @@ fn permanent_failure_retires_the_host() {
         error.value().unwrap().failure.code,
         "numeric.division_by_zero"
     );
-    trial::counts();
+    let before = run.given().state.work.get().evaluated;
     for now in 2..=later + 1 {
         run.wake(tick.node());
         run.cycle(now).unwrap();
     }
-    assert_eq!(trial::counts().nodes, later as usize);
+    assert_eq!(
+        run.given().state.work.get().evaluated - before,
+        later as u64
+    );
     assert_eq!(
         run.result::<CapturedError>().unwrap().last_modified(),
         Some(1)
@@ -83,16 +86,16 @@ fn failure_does_not_walk_the_tail() {
         first
     });
     w.result(c.error);
-    drive(
+    drive_working(
         w,
         |_| {
             trial::counts();
         },
-        |_, error: In<'_, CapturedError>| {
+        |work, _, error: In<'_, CapturedError>| {
             let counts = trial::counts();
             assert!(error.modified());
             // Host, source, division, error notification.
-            assert_eq!(counts.nodes, 4);
+            assert_eq!(work.evaluated, 4);
             assert!(counts.pending_words > width / 64);
             assert_eq!(counts.cleared_words, 1);
             assert_eq!(counts.end_accesses, 1);
@@ -137,13 +140,14 @@ fn a_part_wakes_its_own_readers() {
     }
     w.result(x);
     said();
-    let mut nodes = Vec::new();
-    drive(
+    let (mut nodes, mut sofar) = (Vec::new(), 0);
+    drive_working(
         w,
-        |_| {
-            trial::counts();
+        |_| {},
+        |work, _, _: In<'_, i64>| {
+            nodes.push(work.evaluated - sofar);
+            sofar = work.evaluated;
         },
-        |_, _: In<'_, i64>| nodes.push(trial::counts().nodes),
     )
     .unwrap();
     // Both sources, the host and the reader of each part. Later the source that ticks, the

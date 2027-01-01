@@ -151,6 +151,8 @@ pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time
 - 8b: `QueueWriter` (`append`, `mark_image`, `epoch`) and `QueueReader` (`poll`: a message, empty or lost).
 
 `Sched` has no watches, wanted keys or inboxes: a want lies in the host (R1b.2). It has no list of frames to free: each host clears its own.
+Nor has it marks that wait for their level: no mark crosses a graph. A walk marks the readers in its own frame's due words, a host among
+them, and the host marks its members in its own turn.
 The key books of `subscribe` are built (6a): an instance owns its books, and `RunState` has them while it is walked.
 
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
@@ -645,12 +647,14 @@ stop deadlines remain open.
 one stream; no member sees another member's send of the same cycle; a fed-back delta arrives one smallest step later
 (CSVC-5); a request has one response and a time-out in evaluation time (CSVC-15 to 17, 25, 26); removing a client
 cancels its requests (CSVC-36); a late client samples (SVC-37). Test: pack (SVC, CSVC), record.
-**Mechanism.** Per service instance: books in Sched, ONE gather node and ONE post node; a client is two pieces, send
-and receive. `ServicePlan` ranks post before every host that holds a client and gather after them. A send appends
-`(client, change)` through `Cx`; gather folds the list once a cycle into the `keys`, `requests` and `publish` deltas
-(10,000 members calling in one cycle make one tick); post routes each answered key to its client and wakes it up its
-chain of hosts, O(answers). `feed`: every client links the adaptor's endpoint. `subscribe`: a designation of the
-key's slot and a watch, exactly as `d[k]`. The request book holds the deadlines and one hint; ids are run counters.
+**Mechanism.** Per service instance: books, ONE gather node and ONE post node; a client is two pieces, send and
+receive. The `Instance` of the graph owns the books of its services until it ends or is dropped; `RunState` has them
+only while that instance is walked. `ServicePlan` ranks post before every host that holds a client and gather after
+them. A send appends `(client, change)` through `Cx`; gather folds the list once a cycle into the `keys`, `requests`
+and `publish` deltas (10,000 members calling in one cycle make one tick); post routes each answered key to its client
+and wakes it up its chain of hosts, O(answers). `feed`: every client links the adaptor's endpoint. `subscribe`: a
+designation of the key's slot and a watch, exactly as `d[k]`. The request book holds the deadlines and one hint; ids
+are run counters.
 
 ## 16. Between processes [D 3, 5]
 **Behaviour.** One writer a link; within a link, order, and a writer's cycle is one frame, never half. Not promised:

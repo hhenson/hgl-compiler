@@ -197,16 +197,15 @@ fn a_member_of_a_mesh_takes_no_more_than_it_did() {
     assert!(over.is_empty(), "over the limits: {over:#?}");
 }
 
-/// To the nearest byte, so that a few for the whole host do not count.
+/// All the bytes that the asks of a host keep, not a mean: there is none for the
+/// host as a whole.
 #[test]
 fn an_ask_of_a_mesh_takes_what_it_did_at_every_size() {
     if cfg!(miri) {
         held_by_asks(8);
         return;
     }
-    let took = HELD.map(|(chains, _)| {
-        let asks = 2 * chains;
-        (held_by_asks(chains) + asks / 2).div_euclid(asks)
-    });
-    assert_eq!(took, [ASK + CONTROL; 4], "bytes an ask");
+    let took = HELD.map(|(chains, _)| held_by_asks(chains));
+    let limits = HELD.map(|(chains, _)| 2 * chains * (ASK + CONTROL));
+    assert_eq!(took, limits, "bytes of all asks, for each number of chains");
 }
