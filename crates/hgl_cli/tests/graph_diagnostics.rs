@@ -274,16 +274,22 @@ fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
-    // ERR-15: the held result is read as its nullable, in a node of its own.
+    // FN-16: `twice` gives `k` back, so `bounded` has a second body, with
+    // separate designations. ERR-15: each reads the held result as its
+    // nullable once, in a node of its own.
     let reader = " = ::hglrt::result_nullable<read_";
-    assert_eq!(code.matches(reader).count(), 1, "{code}");
-    let (before, after_read) = code.split_once(reader).expect("captured reader");
-    let (_, port) = before.rsplit_once("const auto ").expect("the port read");
-    let (_, called) = after_read
-        .split_once("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, ")
-        .expect("the child call after the read");
-    let (given, _) = called.split_once(", [] {").expect("the call's options");
-    assert!(given.ends_with(&format!(", {port}")), "{given} in\n{code}");
+    let call = "return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, ";
+    assert_eq!(code.matches(reader).count(), 2, "{code}");
+    assert_eq!(code.matches(call).count(), 2, "{code}");
+    let pieces: Vec<_> = code.split(reader).collect();
+    for pair in pieces.windows(2) {
+        let (_, port) = pair[0].rsplit_once("const auto ").expect("the port read");
+        let (_, called) = pair[1]
+            .split_once(call)
+            .expect("the child call after the read");
+        let (given, _) = called.split_once(", [] {").expect("the call's place");
+        assert!(given.ends_with(&format!(", {port}")), "{given} in\n{code}");
+    }
 }
 
 /// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
