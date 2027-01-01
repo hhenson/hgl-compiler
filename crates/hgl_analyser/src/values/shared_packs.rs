@@ -24,11 +24,12 @@ use super::call_terms::Place;
 use super::candidates::{Given, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
 use super::fit::{PackFacts, accepts_float, is_integer_literal, not_null, nullable, whole};
+use super::forms::tagged_side;
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
-use super::lifting::{contextual_type_is_pending, fill_type, walk_settling};
-use super::operands::{constant_text, has_ordered_block, takes_its_type};
+use super::lifting::{contextual_tail_use, contextual_type_is_pending, fill_type, walk_settling};
+use super::operands::{constant_text, has_ordered_block, takes_its_type, ungrouped};
 use super::slots::{Assigned, Slot, Takes};
 use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer, Written};
@@ -3586,6 +3587,87 @@ impl Typer<'_> {
         (open, undecided)
     }
 
+    /// [`Typer::check_widened_tails`] of an argument or a field that is not itself
+    /// a constructor. One that is was read again in the settled place.
+    pub(super) fn check_widened_parts(&mut self, value: &Expr, expected: &Type) {
+        if !matches!(
+            value.kind,
+            ExprKind::Construct { .. } | ExprKind::Call { .. }
+        ) {
+            self.check_widened_tails(value, expected);
+        }
+    }
+
+    /// GEN-1c, CTRL-10: a widened argument or field supplies the schema of the
+    /// keyed literals at its value tails, and of those in a tag, a tuple or a
+    /// collection written out there (ERR-2, EXPR-8, EXPR-9). Their operands have
+    /// already been checked with the facts established by the block statements
+    /// and branch conditions (ERR-3). A constructor that names its struct was
+    /// read again before this, where the fields settled (GEN-2e).
+    pub(super) fn check_widened_tails(&mut self, value: &Expr, expected: &Type) {
+        // TYPE-5, TYPE-14: a literal takes the non-null schema.
+        let schema = not_null(Some(expected)).unwrap_or(expected);
+        match (&value.kind, schema) {
+            (
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+                _,
+            ) if whole(&value.ty) => self.check_widened_tails(tail, expected),
+            (
+                ExprKind::If {
+                    then,
+                    otherwise,
+                    inference,
+                    ..
+                },
+                _,
+            ) => {
+                for branch in inference.value_branches(&**then, otherwise.as_deref()) {
+                    self.check_widened_tails(branch, expected);
+                }
+            }
+            (ExprKind::Tagged { success, payload }, Type::Result { value, error }) => {
+                self.check_widened_tails(payload, tagged_side(*success, value, error).0);
+            }
+            (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() == types.len() => {
+                for (entry, ty) in entries.iter().zip(types) {
+                    self.check_widened_tails(entry, ty);
+                }
+            }
+            (ExprKind::Sequence(entries), Type::List { element, .. } | Type::Set(element)) => {
+                for entry in entries {
+                    self.check_widened_tails(entry, element);
+                }
+            }
+            (ExprKind::Pairs(entries), Type::Dict { key, value }) => {
+                for (own_key, own_value) in entries {
+                    self.check_widened_tails(own_key, key);
+                    self.check_widened_tails(own_value, value);
+                }
+            }
+            (
+                ExprKind::Construct { .. } | ExprKind::Call { .. },
+                Type::Named {
+                    module,
+                    declaration,
+                    ..
+                },
+            ) => {
+                // The ordinary constructor check rejects an abstract one (TYPE-3).
+                let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
+                if self.widens(provisional, schema)
+                    && let Some(node) = contextual_tail_use(self, value).map(ungrouped)
+                    && node.view().keyed()
+                {
+                    let declared = &self.env.program.modules[*module].declarations[*declaration];
+                    self.report_abstract_construction(declared, node.list_at());
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// GEN-2b, EXPR-8, EXPR-9: fits a settled value to a type found only
     /// now. The entries of a tuple or a list written out each have their own
     /// place in it, as where the type is known when they are read.
@@ -3644,6 +3726,20 @@ impl Typer<'_> {
                     fit(own_key, key);
                     fit(own_item, item);
                 }
+            }
+            // ERR-2: the payload is read as its side of the place's result.
+            (
+                ExprKind::Tagged { success, payload },
+                Type::Result {
+                    value: given,
+                    error,
+                },
+            ) => {
+                let (side, _) = tagged_side(*success, given, error);
+                if places_null(payload, side) {
+                    return None;
+                }
+                fit(payload, side);
             }
             // CTRL-10, EXPR-5: the place of a block is its last value's.
             (

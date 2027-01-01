@@ -13,7 +13,7 @@ use written_arguments::{lambda_kinds, public_function};
 
 use super::braces::{
     AsWritten, bracket_evidence, contains_braced_literal, contains_field_literal,
-    supplies_field_schema,
+    settles_field_schemas, supplies_field_schema,
 };
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
