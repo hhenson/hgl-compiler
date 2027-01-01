@@ -699,8 +699,6 @@ pub struct Wiring {
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
-    /// Only these nodes can supply a direct forwarding result (MESH-5).
-    pub(crate) mesh_aliases: Vec<u32>,
     pub(crate) storage: Storage,
     /// The nodes that are called as the graph ends. A `map` whose members use one of them
     /// is too.
@@ -809,7 +807,6 @@ impl Wiring {
             parts: HashMap::new(),
             sinks: Vec::new(),
             result: None,
-            mesh_aliases: Vec::new(),
             storage: Storage::default(),
             stops: Vec::new(),
             clocked: Vec::new(),

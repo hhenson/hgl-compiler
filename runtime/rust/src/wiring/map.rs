@@ -251,6 +251,7 @@ impl<K: Key> Called for KeyRecord<K> {
             Job::Describe(node) => *node = Some(DESC),
             Job::Start(..)
             | Job::Run(..)
+            | Job::Keep(..)
             | Job::Stop(..)
             | Job::Mesh(..)
             | Job::Beyond(..)

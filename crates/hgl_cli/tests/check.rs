@@ -413,6 +413,79 @@ fn the_limits_options_apply() {
     );
 }
 
+/// FN-17, SVC-11 item 7: a run is admitted under the command's limits. A
+/// graph past them has no instance, so what it subscribes to is not known.
+#[test]
+fn the_limits_of_lowering_apply() {
+    let root = scratch("lowering-limits");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "subscribe quotes(symbol: str) -> f64\n",
+            "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
+            "adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
+            "fn plain(s: str) -> f64 => 1.0\n",
+            "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
+            "fn entry(s: str) -> f64 => beside(plain, s)\n",
+            "test t {\n",
+            "    bind fix\n",
+            "    let seen = eval entry([\"x\"])\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let within = hgl(&["check", &root]);
+    assert_eq!(within.status.code(), Some(0), "{}", text(&within.stderr));
+    let past = hgl(&["check", &root, "--instance-size-limit", "1"]);
+    let stderr = text(&past.stderr);
+    assert_eq!(past.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("admission.graph_unmade"), "{stderr}");
+}
+
+/// FN-17, SVC-11: the weather station's README shows what the check prints
+/// under the default limits, and what it and `hgl emit` for a target print
+/// under one that leaves a graph no instance.
+#[test]
+fn the_weather_station_shows_a_limit_of_lowering() {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+    let example = root.join("examples/weather-station");
+    let readme = fs::read_to_string(example.join("README.md")).unwrap();
+    let example = argument(&example);
+    let written = scratch("weather-station-limit").join("written");
+    let out = argument(&written);
+    let limit = ["--instance-size-limit", "1"];
+    let emit = ["emit", &example, "--target", "hgraph", "--out", &out];
+    for (line, status, shown) in [
+        (vec!["check", &example], 0, "$ hgl check .\n"),
+        (
+            [&["check", example.as_str()], &limit[..]].concat(),
+            1,
+            "$ hgl check . --instance-size-limit 1\n? 1\n",
+        ),
+        (
+            [&emit[..], &limit].concat(),
+            1,
+            "$ hgl emit . --target hgraph --out written --instance-size-limit 1\n? 1\n",
+        ),
+    ] {
+        let output = hgl(&line);
+        let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(status), "{stdout}{stderr}");
+        assert!(
+            readme.contains(&format!("{shown}{stdout}```")),
+            "{stdout}{stderr}"
+        );
+        assert_eq!(
+            stderr.contains("admission.graph_unmade"),
+            status == 1,
+            "{stderr}"
+        );
+    }
+    assert!(!written.exists());
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
