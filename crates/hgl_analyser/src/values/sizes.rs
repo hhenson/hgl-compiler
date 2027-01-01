@@ -644,6 +644,29 @@ pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Di
     faults.collect()
 }
 
+/// CTRL-16, TYPE-10, TYPE-11: the fault in the own sizes of `holder`, a list
+/// or a window written at `at` whose sizes a loop's pass gives. `given` says
+/// which of them: a window's maximum and minimum, or a list's size first.
+pub(super) fn pass_fault(at: Location, holder: &Type, given: (bool, bool)) -> Option<Diagnostic> {
+    let (code, rule, problem) = match holder {
+        Type::List {
+            size: Some(size), ..
+        } if given.0 => (codes::LIST_SIZE, "TYPE-10", list_size_problem(&size.value)?),
+        Type::RollingWindow {
+            maximum, minimum, ..
+        } if given.0 || given.1 => window_problem((maximum, minimum.as_ref()), given)?,
+        _ => return None,
+    };
+    let fault = Fault {
+        path: Vec::new(),
+        holder: Some(holder.clone()),
+        code,
+        rule,
+        problem,
+    };
+    Some(fault.report(at, "this pass of the loop", Some("this type")))
+}
+
 /// The first fault in the sizes `declared` has once `given` is put in
 /// place of the generic parameters declared at `own`, at any depth.
 /// `declared` is a type of a callee's signature, written in its own

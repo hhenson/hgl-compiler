@@ -540,3 +540,32 @@ fn a_range_pass_does_not_make_a_list_element_constant() {
         checked.report
     );
 }
+
+/// CTRL-16, TYPE-10, TYPE-18 (#3961): each pass has a type of its own for a
+/// written list that the name sizes, and a message prints the size of the pass.
+#[test]
+fn a_list_the_name_sizes_has_the_size_of_its_pass() {
+    let checked = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 {\n",
+        "        let row: list<f64, i> = if i == 1 { [a] } else { [a, a] }\n",
+        "        debug_print(\"{}\", row)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let rows: Vec<_> = (body(&checked, "rows").locals.iter())
+        .filter(|local| local.name == "row")
+        .map(|local| local.ty.to_string())
+        .collect();
+    assert_eq!(rows, ["list<f64, 1>", "list<f64, 2>"]);
+
+    let wrong = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 { let row: list<f64, i> = [a] }\n",
+        "}\n",
+    ));
+    let message = "this is `list<f64, 1>`, and the type written for it is `list<f64, 2>`";
+    assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
+    assert!(wrong.report.contains(message), "{}", wrong.report);
+}
