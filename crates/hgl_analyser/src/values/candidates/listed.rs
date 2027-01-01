@@ -412,7 +412,7 @@ pub(in crate::values) fn taken_by_name<'s>(
 }
 
 /// The position of the type parameter of `signature` with the `name`.
-fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
+pub(super) fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
     signature.generics.iter().position(|own| {
         own.name == name && matches!(own.kind, GenericKind::Type | GenericKind::Plain)
     })
@@ -421,9 +421,10 @@ fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
 /// GEN-6 (hgl_spec#754): the first type parameter of the operator `declared`
 /// that a candidate takes by its name and that `signature` does not declare.
 ///
-/// GEN-13a: a plain `N` that the candidate uses as a value, as in
-/// `type(N) in {i64}`, is a value parameter without a declared type. It is
-/// written as the operator's is, and is no `const` of another kind.
+/// GEN-13a: where the operator does not settle the kind of its plain `N`, a
+/// call can give a value, and a candidate that uses `N` as one, as in
+/// `type(N) in {i64}`, has it. An operator's `U in enum` is a type, and a
+/// value of that name does not take it.
 pub(in crate::values) fn missing_type_parameter<'s>(
     program: &Program,
     declared: &Declaration,
@@ -434,7 +435,9 @@ pub(in crate::values) fn missing_type_parameter<'s>(
         .map(|(_, generic)| generic)
         .find(|generic| {
             let plain_value = |own: &GenericParameter| {
-                own.name == generic.name && own.kind == GenericKind::Value(Type::Unknown)
+                generic.kind == GenericKind::Plain
+                    && own.name == generic.name
+                    && own.kind == GenericKind::Value(Type::Unknown)
             };
             type_parameter(signature, &generic.name).is_none()
                 && !signature.generics.iter().any(plain_value)

@@ -474,6 +474,9 @@ const MAX_CONFIG_TRIALS: usize = 256;
 /// Maximum number of DPLL branching steps per subset search query.
 const MAX_DPLL_STEPS: usize = 4096;
 
+/// Maximum number of lists of written types tried for one witness (GEN-8d).
+const MAX_WRITINGS: usize = 64;
+
 #[derive(PartialEq)]
 struct Witness<'a> {
     positional: Vec<Type>,
@@ -2139,64 +2142,148 @@ fn judge_witness<'t>(
         typer.take_back(mark, false);
         return CachedOutcome::PublicUnfit;
     }
-    // GEN-6, GEN-8d: only what a call writes says a type parameter that the
-    // candidates take by its name. The witness writes the operator's own, so
-    // that no candidate's `requires` says it in the place of a call.
-    let mut said = vec![None; public.generics.len()];
-    for (index, generic) in taken_by_name(typer.env.program, declaration, public) {
-        said[index] = Some(symbolic_argument(generic));
-    }
-    let wanted = Wanted {
-        named_spread: None,
-        said: said.iter().any(Option::is_some).then_some(&said[..]),
-        place: request.place.as_ref().or(witness.output),
-        among: intersect_results(request.result_sets.into_iter()),
-        explicit_result: false,
-        lifted: None,
-        callback: None,
-    };
-    let (mut selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
-    if !typer.take_back(mark, false) || unknown {
-        return CachedOutcome::Unknown;
-    }
-    let admitted: Vec<(usize, usize)> = selected
-        .iter()
-        .map(|chosen| (chosen.module, chosen.declaration))
-        .collect();
-    if selected.len() < 2 {
-        return CachedOutcome::Evaluated {
-            admitted,
-            valid: Vec::new(),
+    let among = intersect_results(request.result_sets.into_iter());
+    let place = request.place.as_ref().or(witness.output);
+    let writings = witness_writings(typer.env.program, declaration, public, candidates);
+    let mut first = None;
+    let mut mark = Some(mark);
+    for said in &writings {
+        let wanted = Wanted {
+            named_spread: None,
+            said: said.iter().any(Option::is_some).then_some(&said[..]),
+            place,
+            among: among.clone(),
+            explicit_result: false,
+            lifted: None,
+            callback: None,
         };
+        let mark = mark.take().unwrap_or_else(|| typer.mark());
+        let (selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
+        let outcome = if !typer.take_back(mark, false) || unknown {
+            CachedOutcome::Unknown
+        } else {
+            surviving(typer, operator, public, witness, (given, said), selected)
+        };
+        if let CachedOutcome::Evaluated { valid, .. } = &outcome
+            && valid.len() >= 2
+        {
+            for &at in valid {
+                ties.entry(at)
+                    .or_default()
+                    .extend(valid.iter().copied().filter(|&other| other != at));
+            }
+            // Where every candidate ties, no other writing tells more.
+            if valid.len() == candidates.len() {
+                return outcome;
+            }
+        }
+        let _ = first.get_or_insert(outcome);
     }
-    if declaration.requirement(typer.env.program).is_some() {
-        let supplied = public_inputs(public, given);
-        selected.retain(|candidate| {
-            public_requirement_holds(
-                typer,
-                operator,
-                public,
-                &supplied,
-                witness.output,
-                candidate,
-            )
-        });
-        if selected.len() < 2 {
-            return CachedOutcome::Evaluated {
-                admitted,
-                valid: Vec::new(),
-            };
+    // What blocks a pair under one writing says nothing of another, so the
+    // search for options learns from a call with a single writing alone.
+    first
+        .filter(|_| writings.len() == 1)
+        .unwrap_or(CachedOutcome::Unknown)
+}
+
+/// The type arguments that a witness writes, each list one call. Most
+/// operators have one, which writes nothing.
+///
+/// GEN-6, GEN-8d: only what a call writes says a type parameter that the
+/// candidates take by its name. The first list has the operator's own, as a
+/// generic caller writes it, which admits the candidates that take every type.
+/// The others have the types that the candidates' conditions name, and the
+/// common scalars: two candidates with `requires U == F<true>` tie for
+/// `pick<F<true>>(1)`.
+fn witness_writings(
+    program: &Program,
+    declaration: &Declaration,
+    public: &Signature,
+    candidates: &[Candidate<'_>],
+) -> Vec<Vec<Option<Argument>>> {
+    let by_name = taken_by_name(program, declaration, public);
+    let mut symbolic = vec![None; public.generics.len()];
+    for (index, generic) in &by_name {
+        symbolic[*index] = Some(symbolic_argument(generic));
+    }
+    let mut writings = vec![symbolic.clone()];
+    if by_name.is_empty() || candidates.len() < 2 {
+        return writings;
+    }
+    let mut conditioned = false;
+    let mut types = Vec::new();
+    for &(module, index, _) in candidates {
+        let condition = program.modules[module].declarations[index].written_condition(program);
+        conditioned |= condition.is_some();
+        for node in condition
+            .iter()
+            .flat_map(|condition| condition.operations())
+        {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && whole(&read.ty)
+                && !names_parameter(&read.ty)
+                && !types.contains(&read.ty)
+            {
+                types.push(read.ty.clone());
+            }
         }
     }
-    let valid: Vec<(usize, usize)> = selected
-        .iter()
-        .map(|candidate| (candidate.module, candidate.declaration))
-        .collect();
-    for &at in &valid {
-        ties.entry(at)
-            .or_default()
-            .extend(valid.iter().copied().filter(|&other| other != at));
+    // Without a condition, the operator's own parameter tells all there is.
+    if !conditioned {
+        return writings;
     }
+    for scalar in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+        let ty = Type::Scalar(scalar);
+        if !types.contains(&ty) {
+            types.push(ty);
+        }
+    }
+    let mut lists = vec![symbolic];
+    for (index, _) in by_name {
+        lists = (lists.iter())
+            .flat_map(|list| {
+                types.iter().map(move |ty| {
+                    let mut list = list.clone();
+                    list[index] = Some(Argument::Type(ty.clone()));
+                    list
+                })
+            })
+            .take(MAX_WRITINGS)
+            .collect();
+    }
+    writings.extend(lists);
+    writings
+}
+
+/// The candidates of `selected` that the operator's own `requires` leaves for
+/// a witness that writes `said`.
+fn surviving<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    witness: &Witness<'_>,
+    (given, said): (&[Given], &[Option<Argument>]),
+    mut selected: Vec<Chosen<'t>>,
+) -> CachedOutcome {
+    let ids = |selected: &[Chosen<'_>]| {
+        (selected.iter())
+            .map(|chosen| (chosen.module, chosen.declaration))
+            .collect::<Vec<_>>()
+    };
+    let admitted = ids(&selected);
+    let required = typer.env.declaration.requirement(typer.env.program);
+    if selected.len() >= 2 && required.is_some() {
+        let supplied = public_inputs(public, given);
+        selected.retain(|candidate| {
+            let asked = (&supplied[..], witness.output, said);
+            public_requirement_holds(typer, operator, public, asked, candidate)
+        });
+    }
+    let valid = if selected.len() < 2 {
+        Vec::new()
+    } else {
+        ids(&selected)
+    };
     CachedOutcome::Evaluated { admitted, valid }
 }
 
@@ -2206,8 +2293,7 @@ fn public_requirement_holds(
     typer: &mut Typer<'_>,
     operator: OperatorRef,
     public: &Signature,
-    supplied: &[Option<&Type>],
-    expected: Option<&Type>,
+    (supplied, expected, said): (&[Option<&Type>], Option<&Type>, &[Option<Argument>]),
     candidate: &Chosen<'_>,
 ) -> bool {
     let signature = candidate.signature();
@@ -2218,7 +2304,12 @@ fn public_requirement_holds(
             supplied.or_else(|| slot.map(|slot| &signature.parameters[slot].ty))
         })
         .collect();
-    let mut found = vec![None; public.generics.len()];
+    // A type that the witness writes is the operator's. Its own parameter,
+    // written by a generic caller, leaves the type to the choices below.
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let mut found: Vec<_> = (said.iter().cloned())
+        .map(|said| said.filter(|said| !argument_mentions(said, &own)))
+        .collect();
     from_place(public, expected, &supplied, &mut found);
     let Some(arguments) = typer.public_witness_arguments(operator, public, found, &supplied) else {
         return false;

@@ -1741,6 +1741,58 @@ fn a_candidate_declares_a_type_parameter_that_only_the_call_says() {
     }
 }
 
+/// GEN-13a, GEN-23 (#5642): a candidate that uses the parameter as a value has
+/// no type of that name. It is refused where the operator's is a type, and
+/// stands for it where the operator leaves the kind open.
+#[test]
+fn a_value_parameter_takes_no_type_of_its_name() {
+    for (operator, expected) in [
+        (
+            "operator pick<U>(x: i64) -> i64 requires U in enum\n",
+            &["3 impl.parameter"][..],
+        ),
+        ("operator pick<U>(x: i64) -> i64\n", &[]),
+    ] {
+        expect(
+            &format!(
+                "{operator}impl const fn pick<U>(x: i64) -> i64 requires type(U) in {{i64}} => x\n"
+            ),
+            expected,
+        );
+    }
+}
+
+/// GEN-3c, GEN-8d (#5642, hgl_spec#754): an equality of the operator's
+/// `requires` says the type that the call leaves out, and it goes to the
+/// candidate by name too, before the candidate's own `requires`.
+#[test]
+fn an_operators_equality_gives_a_candidate_the_type_by_name() {
+    for (candidate, held) in [
+        ("g<T>() -> i64", true),
+        ("g<T>() -> i64 requires T == i64", true),
+        ("g<T>() -> i64 requires T == str", false),
+    ] {
+        for call in ["g()", "g<i64>()"] {
+            let checked = module(&format!(
+                "operator g<T>() -> i64 requires T == i64\n\
+                 impl const fn {candidate} => 1\n\
+                 const fn go() -> i64 => {call}\n"
+            ));
+            let expected: &[&str] = if held {
+                &[]
+            } else {
+                &["4 operator.no_candidate"]
+            };
+            assert_eq!(
+                found(&checked),
+                expected,
+                "{candidate}, {call}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// GEN-6, GEN-5c (#5642, hgl_spec#754): the name of a type parameter that the
 /// match binds is free in a candidate. It stands in a parameter or in the
 /// result, or the operator's `requires` ties it to one that does, as the `T`
@@ -1765,7 +1817,8 @@ fn a_candidate_names_a_matched_type_parameter_as_it_likes() {
 }
 
 /// GEN-6h, GEN-8d (#5642): two candidates that ask for different types of a
-/// parameter that only the call says do not tie. Two that take every type do.
+/// parameter that only the call says do not tie. Two that take every type do,
+/// and so do two that ask for the same one.
 #[test]
 fn candidates_for_different_written_types_do_not_tie() {
     let declared = |first: &str, second: &str| {
@@ -1777,12 +1830,19 @@ fn candidates_for_different_written_types_do_not_tie() {
     };
     let apart = declared(" requires U == F<true>", " requires U == F<false>");
     assert!(apart.summary().is_empty(), "{}", apart.report);
-    let tied = declared("", "");
-    assert!(!tied.rejected, "{}", tied.report);
-    assert_eq!(
-        found(&tied),
-        ["12 operator.candidates_tie", "13 operator.candidates_tie"],
-        "{}",
-        tied.report
-    );
+    let only_true = " requires U == F<true>";
+    for (first, second) in [
+        ("", ""),
+        (only_true, only_true),
+        (" requires U in {i64, str}", " requires U in {str, bool}"),
+    ] {
+        let tied = declared(first, second);
+        assert!(!tied.rejected, "{}", tied.report);
+        assert_eq!(
+            found(&tied),
+            ["12 operator.candidates_tie", "13 operator.candidates_tie"],
+            "{first}, {second}\n{}",
+            tied.report
+        );
+    }
 }
