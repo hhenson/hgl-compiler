@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
-use crate::{CaseKind, CaseSelection, Expectation, Outcome, Place, Problem, errors, meets};
+use crate::{
+    CaseKind, CaseSelection, CaseSite, Expectation, Outcome, Place, Problem, errors, meets,
+};
 
 /// A case as the sources write it, found before analysis or execution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,29 +60,46 @@ fn code_lines(source: &SourceFile, node: &SyntaxNode) -> Option<RangeInclusive<u
     Some(source.line_number(first.span().start)..=source.line_number(last.span().start))
 }
 
-/// TST-12 to TST-15, TST-17: collect the source positions of cases as
+/// TST-12 to TST-15, TST-17: collect the name and position of each case as
 /// [`written_cases`] does, including integration cases only when requested.
+/// An example that no module declares has an empty name.
 pub fn inventory(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
     integration: bool,
-) -> Vec<(CaseKind, Place)> {
-    written_cases(sources, files, diagnostics)
+) -> Vec<(CaseKind, CaseSite)> {
+    named_cases(sources, files, diagnostics)
         .into_iter()
-        .filter(|case| integration || case.selection != CaseSelection::Named { integration: true })
-        .map(|case| (case.kind, case.place))
+        .filter(|(case, _)| {
+            integration || case.selection != CaseSelection::Named { integration: true }
+        })
+        .map(|(case, site)| (case.kind, site))
         .collect()
 }
 
 /// TST-12 to TST-15, TST-17: every case of the sources before analysis or
 /// execution, integration cases among them. Read owners from annotations
-/// independently of the list of cases sent for checking.
+/// independently of the list of cases sent for checking. They have no names:
+/// that of an example counts those of its whole module (SDOC-9), and `files`
+/// can be a part of one.
 pub fn written_cases(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
 ) -> Vec<WrittenCase> {
+    named_cases(sources, files, diagnostics)
+        .into_iter()
+        .map(|(case, _)| case)
+        .collect()
+}
+
+/// Each written case, and its site with the name that `files` give it.
+fn named_cases(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<(WrittenCase, CaseSite)> {
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
     let mut omitted = HashMap::<_, HashSet<_>>::new();
@@ -90,15 +109,32 @@ pub fn written_cases(
         if omitted.entry(owner.file).or_default().insert(owner.span) {
             let source = sources.file(owner.file);
             let annotated = source.line_number(expectation.at.span.start);
-            cases.push(WrittenCase {
+            let site = parsed.site(sources, *index);
+            let case = WrittenCase {
                 kind: CaseKind::Rejection,
                 selection: parsed.selection(*index),
-                place: Place::new(sources, owner.file, owner.start),
+                place: site.place.clone(),
                 // An owner's lines are counted from 0.
                 lines: annotated.min(owner.lines.start() + 1)..=owner.lines.end() + 1,
-            });
+            };
+            cases.push((case, site));
         }
     }
+    // SDOC-9: an example is named after what its comment documents, and is
+    // numbered where its module has several of one name.
+    let has_examples = files
+        .iter()
+        .any(|file| !file.compiler_supplied && !file.examples.is_empty());
+    let named: HashMap<Location, String> = if has_examples {
+        let mut surviving = parsed.without(files, None);
+        surviving.retain(|file| !file.compiler_supplied);
+        hgl_analyser::declared_tests(&surviving)
+            .into_iter()
+            .map(|(_, name, at)| (at, name))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for file in files.iter().filter(|file| !file.compiler_supplied) {
         // SDOC-9: a member's example belongs to the omitted outer item too.
         let left_out = omitted.get(&file.file);
@@ -117,8 +153,10 @@ pub fn written_cases(
             .filter_map(TestDecl::cast)
             .filter(|test| survives(test.syntax().span()))
             .filter_map(|test| {
+                let name = test.name()?;
+                let text = name.text().to_string();
                 let integration = test.is_integration();
-                Some((test.name()?.span(), integration, test.syntax().clone()))
+                Some((name.span(), text, integration, test.syntax().clone()))
             });
         // SDOC-9: an opening fence identifies its example even when two
         // declarations share a name. The example's syntax runs from that
@@ -127,16 +165,27 @@ pub fn written_cases(
             .examples
             .iter()
             .filter(|example| survives(example.owner.span()))
-            .map(|example| (example.at, false, example.test.clone()));
+            .map(|example| {
+                let name = named.get(&Location::new(file.file, example.at));
+                let name = name.cloned().unwrap_or_default();
+                (example.at, name, false, example.test.clone())
+            });
         let source = sources.file(file.file);
-        for (at, integration, node) in tests.chain(examples) {
+        let module = crate::unit_path(&file.root);
+        for (at, name, integration, node) in tests.chain(examples) {
             let line = source.line_number(at.start);
-            cases.push(WrittenCase {
+            let site = CaseSite {
+                module: module.clone(),
+                name,
+                place: Place::new(sources, file.file, at.start),
+            };
+            let case = WrittenCase {
                 kind: CaseKind::Executable,
                 selection: CaseSelection::Named { integration },
-                place: Place::new(sources, file.file, at.start),
+                place: site.place.clone(),
                 lines: code_lines(source, &node).unwrap_or(line..=line),
-            });
+            };
+            cases.push((case, site));
         }
     }
     cases
