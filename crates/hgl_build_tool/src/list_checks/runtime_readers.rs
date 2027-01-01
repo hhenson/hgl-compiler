@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 
 /// Each program, by its name in a pack, with the files that it takes in: a path
 /// from the workspace's root, or a folder with `/**` for all that is in it. An
-/// ending after that leaves out the folder's other files.
+/// ending after that leaves out the folder's other files, and a row that starts
+/// with `!` the one that it names.
 pub(super) const READERS: &[(&str, &[&str])] = &[
     (
         "hgl_build_tool-bin-hgl_build_tool",
@@ -36,7 +37,10 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
         ],
     ),
     ("hgl_format-test-corpus", &["runtime/**.hgl"]),
-    ("hgl_hgraph-lib-hgl_hgraph", &["runtime/hgraph/**"]),
+    (
+        "hgl_hgraph-lib-hgl_hgraph",
+        &["runtime/hgraph/**", "!runtime/hgraph/.clang-format"],
+    ),
     (
         "hgl_hgraph-test-emit",
         &["runtime/hgraph/include/**", "runtime/hgraph/src/made.cpp"],
@@ -51,7 +55,7 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
     ),
     (
         "hgl_hgraph_driver-lib-hgl_hgraph_driver",
-        &["runtime/hgraph/**"],
+        &["runtime/hgraph/**", "!runtime/hgraph/.clang-format"],
     ),
     (
         "hgl_rust-lib-hgl_rust",
@@ -118,11 +122,18 @@ pub(crate) fn covers(pattern: &str, path: &str) -> bool {
     }
 }
 
+/// Whether a program with these `patterns` in [`READERS`] takes in the file `path`.
+pub(super) fn takes_in(patterns: &[&str], path: &str) -> bool {
+    let left_out = |pattern: &str| pattern.strip_prefix('!') == Some(path);
+    patterns.iter().any(|pattern| covers(pattern, path))
+        && !patterns.iter().any(|pattern| left_out(pattern))
+}
+
 /// The programs that take in the file `path`, also where it is gone.
 pub(crate) fn runtime_programs(path: &str) -> BTreeSet<String> {
     READERS
         .iter()
-        .filter(|(_, patterns)| patterns.iter().any(|pattern| covers(pattern, path)))
+        .filter(|(_, patterns)| takes_in(patterns, path))
         .map(|(program, _)| (*program).to_owned())
         .collect()
 }

@@ -81,6 +81,7 @@ const ACCOUNTED: &[(&str, &str)] = &[
 
 /// The folders of which a source reads only the files with some endings: the
 /// source, the folder and the endings. Of any other it counts as reading all.
+/// One without an ending only names the folder, in a message say.
 const SIFTED: &[(&str, &str, &[&str])] = &[
     (
         "crates/hgl_cli/tests/rule_table.rs",
@@ -93,20 +94,14 @@ const SIFTED: &[(&str, &str, &[&str])] = &[
         &[".rs"],
     ),
     (
+        "crates/hgl_hgraph_driver/src/hgraph/sdk/preparation.rs",
+        "runtime/hgraph",
+        &[],
+    ),
+    (
         "crates/hgl_rust/build.rs",
         "runtime/hgraph/tests",
         &["_cases.inc"],
-    ),
-    ("crates/hgl_rust/build.rs", "runtime/rust/src", &[".rs"]),
-    (
-        "crates/hgl_rust/build.rs",
-        "runtime/rust/test_host/src",
-        &[".rs"],
-    ),
-    (
-        "crates/hgl_rust/build.rs",
-        "runtime/rust/tests/common",
-        &[".rs"],
     ),
     (
         "runtime/rust/src/memory/tests.rs",

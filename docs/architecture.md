@@ -318,16 +318,19 @@ For a pull request, `pack-tests --pull-request` can select list
 checks and changed harnesses from Cargo metadata and Rust module paths.
 A changed file of `runtime/` selects the programs that embed, carry or open it,
 by the list in `list_checks/runtime_readers.rs`, which a list check compares
-with the sources file by file. A runtime package's manifest or build script also
-selects the test programs of the package and of each that depends on it. Missing
-bases and uncertain selections keep the programs of the whole workspace, and
+with the sources file by file; for the files that `hgl_hgraph` and `hgl_rust` carry,
+with the lists that their build scripts wrote. A runtime package's manifest or build
+script also selects the test programs of the package and of each that depends on it.
+Missing bases and uncertain selections keep the programs of the whole workspace, and
 where the changed paths are not known its doctests too. The last line of the step
 then starts with `Full test pack:` and names the file or other cause. Otherwise
-doctests are packed only for a package that has some and whose `src`, manifest or
-build script changed (#5379). The pack also has Cargo's metadata, for the tester
-has no Cargo. The manifest records the kind. Only pull-request checks accept a
-small pack. The builder does not see author-requested names, so a missing program
-fails its check.
+doctests are packed only for a package that has some and whose sources, manifest,
+build script or file included in its documentation changed (#5379). The pack also has
+Cargo's metadata, for the tester has no Cargo: without it the step fails and makes no
+pack. It lists the removed paths apart from the others, so that a source taken out of
+an example still runs the case of its document. The manifest records the kind. Only
+pull-request checks accept a small pack. The builder does not see author-requested
+names, so a missing program fails its check.
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their

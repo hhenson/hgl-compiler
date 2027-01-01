@@ -11,7 +11,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::Visit;
 
 use super::{Result, doc_tests, list_checks, sdk_fixtures};
-use crate::workspace::Workspace;
+use crate::workspace::{Target, Workspace};
 
 /// Each command holds only the switches for its packages and targets.
 pub(super) struct Plan {
@@ -243,7 +243,8 @@ impl Workspace {
         Ok(programs)
     }
 
-    /// The packages with documentation tests whose library is changed (#5379).
+    /// The packages with documentation tests of whose library a source, or a file
+    /// that its documentation includes, is changed (#5379).
     fn documented(&self, source: &Path, diff: &str) -> Vec<String> {
         let changed: Vec<_> = diff
             .split_terminator('\0')
@@ -252,15 +253,28 @@ impl Workspace {
         let mut packages = Vec::new();
         for package in &self.packages {
             let mut targets = package.targets.iter();
-            let library = targets.find(|target| target.doctest && target.kind == ["lib"]);
-            let Some(src) = library.and_then(|library| library.src_path.parent()) else {
+            let Some(library) = targets.find(|target| target.doctest && target.kind == ["lib"])
+            else {
                 continue;
             };
-            let script = package.manifest_path.with_file_name("build.rs");
+            let Some(src) = library.src_path.parent() else {
+                continue;
+            };
+            let folder = package.manifest_path.parent().unwrap_or(src);
+            let script = folder.join("build.rs");
+            // Where the sources cannot all be found, any change can be one.
+            let files = library_files(source, library, src).ok();
+            let included = files
+                .as_ref()
+                .and_then(|files| doc_tests::included(folder, files));
             let touched = changed.iter().any(|file| {
-                file.starts_with(src) || *file == script || *file == package.manifest_path
+                file.starts_with(src)
+                    || *file == script
+                    || *file == package.manifest_path
+                    || files.as_ref().is_none_or(|files| files.contains(file))
+                    || included.as_ref().is_none_or(|files| files.contains(file))
             });
-            if touched && doc_tests::any_below(src) {
+            if touched && files.as_ref().is_none_or(doc_tests::any_of_files) {
                 packages.push(package.name.clone());
             }
         }
@@ -336,6 +350,19 @@ impl Workspace {
         let commands = groups.into_iter().map(Batch::command).collect();
         Ok(Plan { commands, expected })
     }
+}
+
+/// The Rust files below `src` and the library's modules, one of which can lie elsewhere.
+fn library_files(source: &Path, library: &Target, src: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    collect(source, &library.src_path, true, &mut files)?;
+    for entry in walkdir::WalkDir::new(src) {
+        let path = entry?.into_path();
+        if path.extension().is_some_and(|end| end == "rs") {
+            files.insert(path);
+        }
+    }
+    Ok(files)
 }
 
 // Roots, mod.rs and files loaded by #[path] own their containing directory.
@@ -467,7 +494,7 @@ fn children(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::{Package, Target};
+    use crate::workspace::Package;
 
     // #4900: use the real roots and shared helper, including the driver's
     // cross-package #[path]. The tester has the sources but no Cargo.
@@ -648,13 +675,26 @@ mod tests {
     #[test]
     fn documentation_tests_are_those_of_a_changed_library() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let source = root.path();
+        let source = &root.path().canonicalize()?;
         let mut packages = Vec::new();
         for (name, doctest, text) in [
             ("some", true, "/// ```\n/// f();\n/// ```\npub fn f() {}"),
             ("none", true, "/// Words.\npub fn f() {}"),
             ("unread", true, "fn f( {"),
             ("off", false, "/// ```\n/// f();\n/// ```\npub fn f() {}"),
+            ("guided", true, "#![doc = include_str!(\"../guide.md\")]"),
+            (
+                "given",
+                true,
+                "macro_rules! m { ($d:expr) => { #[doc = $d] pub fn f() {} } }\n\
+                 m!(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../given.md\")));\n\
+                 const OTHER: &str = include_str!(\"other.txt\");",
+            ),
+            (
+                "apart",
+                true,
+                "#[path = \"../../parts/part.rs\"]\nmod part;",
+            ),
         ] {
             let dir = source.join(name);
             fs::create_dir_all(dir.join("src"))?;
@@ -672,9 +712,20 @@ mod tests {
                 }],
             });
         }
+        fs::create_dir(source.join("parts"))?;
+        fs::write(
+            source.join("parts/part.rs"),
+            "/// ```\n/// f();\n/// ```\nfn f() {}",
+        )?;
         let workspace = Workspace { packages };
         for (diff, expected) in [
-            ("some/src/other.rs\0", &["some"][..]),
+            (
+                "guided/guide.md\0given/src/other.md\0",
+                &["guided", "given"][..],
+            ),
+            ("given.md\0guide.md\0", &["given"]),
+            ("parts/part.rs\0", &["apart"]),
+            ("some/src/other.rs\0", &["some"]),
             ("some/Cargo.toml\0unread/build.rs\0", &["some", "unread"]),
             ("none/src/lib.rs\0off/src/lib.rs\0", &[]),
             ("some/tests/all.rs\0some_more/src/lib.rs\0", &[]),
@@ -686,6 +737,12 @@ mod tests {
         let choice = choose_from(source, "HEAD", diff, &workspace);
         assert!(choice.programs.is_err());
         assert_eq!(choice.docs.as_deref(), Some(&["unread".to_owned()][..]));
+        // What the build script writes is not known here, so any change can be it.
+        fs::write(
+            source.join("guided/src/lib.rs"),
+            "#![doc = include_str!(concat!(env!(\"OUT_DIR\"), \"/made.md\"))]",
+        )?;
+        assert_eq!(workspace.documented(source, "README.md\0"), ["guided"]);
         Ok(())
     }
 

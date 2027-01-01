@@ -230,8 +230,8 @@ fn selected(tree: &Path, landing: bool) -> Result<Selected> {
         return Ok(Selected::default());
     };
     let mut selected = Selected {
-        fixtures: changed_fixtures(tree, &diff),
-        documents: changed_documents(&diff),
+        fixtures: changed_fixtures(tree, &diff.present),
+        documents: changed_documents(&diff.all),
     };
     if landing {
         let gate = gate_tests(tree)?;
@@ -907,10 +907,12 @@ esac
             tree.join("target/debug/changed-test-cases.json"),
             r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
         )?;
-        fs::write(
-            tree.join("target/debug/changed-test-paths"),
-            format!("{FIXTURES}/calls/one.hgl\0{FIXTURES}/full/graph/two.hgl\0"),
-        )?;
+        for paths in ["changed-test-paths", "changed-and-removed-paths"] {
+            fs::write(
+                tree.join("target/debug").join(paths),
+                format!("{FIXTURES}/calls/one.hgl\0{FIXTURES}/full/graph/two.hgl\0"),
+            )?;
+        }
         assert_eq!(selected(tree, false)?, all(&fixtures[..2]));
         assert_eq!(selected(tree, true)?, all(&fixtures[1..2]));
         Ok(())
@@ -947,9 +949,14 @@ esac
             tree.join("target/debug/changed-test-cases.json"),
             r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
         )?;
+        // A source that left the folder of its document still runs that case.
         fs::write(
             tree.join("target/debug/changed-test-paths"),
-            "examples/positions/README.md\0examples/pricing/pricing.hgl\0",
+            "examples/positions/README.md\0docs/moved.hgl\0",
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-and-removed-paths"),
+            "examples/positions/README.md\0docs/moved.hgl\0examples/pricing/pricing.hgl\0",
         )?;
         for (landing, ran) in [
             (

@@ -328,18 +328,18 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
         programs: Vec::new(),
     };
     let command = || cargo(&stage, &source, cargo_options);
-    let workspace = Workspace::of_cargo(&source).and_then(|workspace| {
-        workspace.pack(&source, &tree)?;
-        Ok(workspace)
-    });
+    // A full pack needs this as much as a small one: the tester's list checks read
+    // it and have no Cargo to ask. So its failure ends the step here, and not there.
+    let workspace = Workspace::of_cargo(&source)
+        .and_then(|workspace| workspace.pack(&source, &tree).map(|()| workspace))
+        .map_err(|error| one_line(&format!("no test pack without Cargo's metadata: {error}")))?;
     // Why a pull request gets the programs of the whole workspace.
     let mut reason = None;
     let mut documented = None;
     if pull_request {
-        let choice = match (base.as_deref(), &workspace) {
-            (None, _) => selection::Choice::whole("no comparison base"),
-            (_, Err(error)) => selection::Choice::whole(error.to_string()),
-            (Some(base), Ok(workspace)) => selection::choose(&source, base, workspace),
+        let choice = match base.as_deref() {
+            None => selection::Choice::whole("no comparison base"),
+            Some(base) => selection::choose(&source, base, &workspace),
         };
         if choice.docs.is_some() {
             pack.kind = Kind::PullRequest;
@@ -354,9 +354,9 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             }
             Err(error) => reason = Some(error.to_string()),
         }
-    } else {
-        workspace?;
     }
+    // The step's last line, by which the full packs are counted (#5379).
+    let reason = reason.map(|reason| one_line(&format!("Full test pack: {reason}")));
     if !pull_request || reason.is_some() {
         pack.programs.clear();
         artifacts(command().arg("--workspace"), &source, &tree, &mut pack)?;
@@ -382,7 +382,12 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             &b.path,
         ))
     });
-    changed::pack_cases(&tree, &source, &pack, base.as_deref())?;
+    // The changed tests are found with the same Git. Where that fails too, a pack
+    // would pass without them, so the step fails and still ends with the first cause.
+    changed::pack_cases(&tree, &source, &pack, base.as_deref()).map_err(|error| match &reason {
+        None => error,
+        Some(reason) => format!("{error}\n{reason}").into(),
+    })?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -393,12 +398,15 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             .current_dir(stage.path()),
     )?;
     fs::rename(staged_archive, archive)?;
-    // The step's last line, by which the full packs are counted (#5379).
     if let Some(reason) = reason {
-        let reason: Vec<_> = reason.lines().collect();
-        eprintln!("Full test pack: {}", reason.join(" "));
+        eprintln!("{reason}");
     }
     Ok(())
+}
+
+/// A message without its line ends, such as one that has what Git wrote.
+fn one_line(message: &str) -> String {
+    message.lines().collect::<Vec<_>>().join(" ")
 }
 
 /// How what Cargo built differs from the programs selected, if it does.

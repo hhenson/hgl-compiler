@@ -288,7 +288,7 @@ pub(super) fn run(tree: &Path) -> Result<u8> {
         println!("no base given: changed HGL fixtures were not checked");
         return Ok(0);
     };
-    run_diff(tree, &diff, &mut io::stderr().lock())
+    run_diff(tree, &diff.present, &mut io::stderr().lock())
 }
 
 fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {

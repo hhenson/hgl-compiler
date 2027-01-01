@@ -15,32 +15,42 @@ const PACKED: &str = "target/debug/workspace.json";
 /// What `cargo metadata` says of the workspace. Each path is absolute.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Workspace {
+    /// Its members, in Cargo's order.
     pub(crate) packages: Vec<Package>,
 }
 
 /// A package of the workspace.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Package {
+    /// The name that `cargo -p` takes.
     pub(crate) name: String,
+    /// Its `Cargo.toml`.
     pub(crate) manifest_path: PathBuf,
+    /// What its manifest names, for its tests and build script too.
     pub(crate) dependencies: Vec<Dependency>,
+    /// The library, programs, tests, examples and benches, and the build script.
     pub(crate) targets: Vec<Target>,
 }
 
 /// A package that another one names, of any kind and for any platform.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Dependency {
-    /// The folder of one of the workspace.
+    /// The folder of one in this repository. None for one from a registry.
     pub(crate) path: Option<PathBuf>,
 }
 
 /// What Cargo builds of a package.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Target {
+    /// The name of what is built.
     pub(crate) name: String,
+    /// Such as `lib`, `bin` or `test`. A library can be of several kinds.
     pub(crate) kind: Vec<String>,
+    /// Whether `cargo test` builds its tests.
     pub(crate) test: bool,
+    /// Whether `cargo test` runs its documentation tests.
     pub(crate) doctest: bool,
+    /// The file that the compiler starts from.
     pub(crate) src_path: PathBuf,
 }
 
@@ -95,6 +105,7 @@ impl Workspace {
 }
 
 impl Package {
+    /// The folder of its manifest.
     pub(crate) fn folder(&self) -> Result<&Path> {
         let folder = self.manifest_path.parent();
         folder.ok_or_else(|| "missing crate directory".into())

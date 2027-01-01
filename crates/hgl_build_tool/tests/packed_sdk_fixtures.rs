@@ -51,7 +51,9 @@ fn unpacked(root: &Path, changed: &[&str], present: &[&str], harness: &str) {
         .iter()
         .map(|path| format!("{FIXTURES}/{path}\0"))
         .collect();
-    fs::write(debug.join("changed-test-paths"), paths).unwrap();
+    for list in ["changed-test-paths", "changed-and-removed-paths"] {
+        fs::write(debug.join(list), &paths).unwrap();
+    }
     for path in present {
         let path = tree.join(FIXTURES).join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

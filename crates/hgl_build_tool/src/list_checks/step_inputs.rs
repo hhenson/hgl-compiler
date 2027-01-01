@@ -13,7 +13,7 @@ use regex::Regex;
 use toml::Value;
 use walkdir::WalkDir;
 
-use super::runtime_readers::{READERS, covers};
+use super::runtime_readers::{READERS, covers, takes_in};
 use crate::workspace::Workspace;
 
 mod sources;
@@ -538,6 +538,26 @@ fn the_document_steps_start_for_each_file_a_case_reads() {
     }
 }
 
+/// The files that the build scripts of these libraries did put into them, by the
+/// library's own list and not by what its script names.
+fn packed_into_libraries() -> BTreeMap<&'static str, BTreeSet<String>> {
+    let hgraph = hgl_hgraph::runtime::FILES.iter();
+    // A generated workspace has two of the folders under another name.
+    let rust = hgl_rust::runtime::FILES.iter().map(|(path, _)| {
+        path.replacen("runtime/engine/", "runtime/rust/", 1)
+            .replacen("runtime/value_rules/", "crates/hgl_value_rules/", 1)
+    });
+    BTreeMap::from([
+        (
+            "hgl_hgraph",
+            hgraph
+                .map(|(path, _)| format!("runtime/hgraph/{path}"))
+                .collect(),
+        ),
+        ("hgl_rust", rust.collect()),
+    ])
+}
+
 /// What a library gives of the files that its build script carries: the library,
 /// the names of its items and the files. A program that has such a name takes
 /// them in, though no source of its own says where they are.
@@ -572,16 +592,30 @@ fn runtime_reads(tree: &Tree) -> BTreeMap<String, BTreeSet<String>> {
     let walk = |folder: &str, entry: &str, tests| {
         sources::walk(tree, folder, entry, tests, Some("runtime"))
     };
-    let mut carried = BTreeMap::<&str, BTreeSet<String>>::new();
+    let carried = packed_into_libraries();
+    for (library, files) in &carried {
+        let gone: Vec<_> = files.iter().filter(|file| !tree.exists(file)).collect();
+        assert!(
+            gone.is_empty(),
+            "{library} has files of no source: {gone:?}"
+        );
+    }
     for package in &workspace.packages {
+        if carried.contains_key(package.name.as_str()) {
+            continue;
+        }
         let folder = inside(package.folder().unwrap());
         let manifest = tree.table(&format!("{folder}/Cargo.toml"));
-        let files = carried.entry(&package.name).or_default();
         for script in build_scripts(tree, &folder, &manifest) {
-            files.extend(walk(&folder, &script, false).reads);
+            let files = walk(&folder, &script, false).reads;
+            let files: Vec<_> = files.iter().filter(|f| f.starts_with("runtime/")).collect();
+            assert!(
+                files.is_empty(),
+                "{script} takes in {files:?}: add its library to `packed_into_libraries`"
+            );
         }
     }
-    // Each source with the names of its code, where it has the name of a library.
+    // Each source with the names of its code.
     let mut named = BTreeMap::<String, BTreeSet<String>>::new();
     let mut takes = BTreeMap::new();
     for package in &workspace.packages {
@@ -590,28 +624,55 @@ fn runtime_reads(tree: &Tree) -> BTreeMap<String, BTreeSet<String>> {
             let found = walk(&folder, &inside(&target.src_path), true);
             let mut reads = found.reads;
             if target.kind == ["lib"] {
-                reads.extend(carried[package.name.as_str()].iter().cloned());
+                let own = carried.get(package.name.as_str());
+                reads.extend(own.into_iter().flatten().cloned());
             }
-            for module in found.modules {
-                let text = tree.text(&module);
-                if !CARRIED.iter().any(|(library, ..)| text.contains(library)) {
-                    continue;
-                }
-                let names = named
-                    .entry(module)
-                    .or_insert_with_key(|module| sources::names(tree, module));
-                for (library, items, files) in CARRIED {
-                    if names.contains(*library) && items.iter().any(|item| names.contains(*item)) {
-                        let given = carried[library].iter().filter(|path| covers(files, path));
-                        reads.extend(given.cloned());
-                    }
-                }
-            }
+            reads.extend(given_by_libraries(
+                tree,
+                &found.modules,
+                &carried,
+                &mut named,
+            ));
             reads.retain(|path| path.starts_with("runtime/"));
             takes.insert(package.program(target).unwrap(), reads);
         }
     }
     takes
+}
+
+/// The carried files that a program of these `modules` has from a library. One
+/// module can import or wrap what another one calls, so the library and its item
+/// count wherever in the program each has its name.
+fn given_by_libraries(
+    tree: &Tree,
+    modules: &BTreeSet<String>,
+    carried: &BTreeMap<&str, BTreeSet<String>>,
+    named: &mut BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut given = BTreeSet::new();
+    let has = |name: &str| {
+        modules
+            .iter()
+            .any(|module| tree.text(module).contains(name))
+    };
+    // Most programs name no such library: their sources are not lexed.
+    if !CARRIED.iter().any(|(library, ..)| has(library)) {
+        return given;
+    }
+    let mut names = BTreeSet::new();
+    for module in modules {
+        let own = named
+            .entry(module.clone())
+            .or_insert_with(|| sources::names(tree, module));
+        names.extend(own.iter().cloned());
+    }
+    for (library, items, files) in CARRIED {
+        if names.contains(*library) && items.iter().any(|item| names.contains(*item)) {
+            let files = carried[library].iter().filter(|path| covers(files, path));
+            given.extend(files.cloned());
+        }
+    }
+    given
 }
 
 /// #5379: a changed file of `runtime/` builds the programs that take it in, by
@@ -642,7 +703,7 @@ fn each_program_that_takes_in_a_runtime_file_is_listed() {
     let mut wrong = BTreeMap::new();
     for (program, taken) in &takes {
         let patterns = rows.get(program.as_str()).copied().unwrap_or_default();
-        let covered = |path: &str| patterns.iter().any(|pattern| covers(pattern, path));
+        let covered = |path: &str| takes_in(patterns, path);
         let missing: Vec<_> = taken.iter().filter(|path| !covered(path)).collect();
         let other: Vec<_> = files
             .iter()
@@ -650,7 +711,10 @@ fn each_program_that_takes_in_a_runtime_file_is_listed() {
             .collect();
         let empty: Vec<_> = patterns
             .iter()
-            .filter(|pattern| !taken.iter().any(|path| covers(pattern, path)))
+            .filter(|pattern| match pattern.strip_prefix('!') {
+                Some(path) => !tree.exists(path),
+                None => !taken.iter().any(|path| covers(pattern, path)),
+            })
             .collect();
         if !(missing.is_empty() && other.is_empty() && empty.is_empty()) {
             wrong.insert(program, (missing, other, empty));
@@ -711,6 +775,37 @@ fn a_module_that_is_also_read_is_found_as_both() {
         assert!(names.contains(name), "{names:?}");
     }
     assert!(!names.contains("four") && !names.contains("six"));
+}
+
+/// #5379: a helper in one module can call what another one imports.
+#[test]
+fn a_library_named_in_another_module_still_gives_its_files() {
+    let (_root, tree) = crate_with("mod inner;", "");
+    let inner = tree.0.join("a/src/inner.rs");
+    let modules = BTreeSet::from(["a/src/lib.rs", "a/src/inner.rs"].map(str::to_owned));
+    let header = "runtime/hgraph/include/hglrt/one.h".to_owned();
+    let carried = BTreeMap::from([
+        ("hgl_hgraph", BTreeSet::from([header.clone()])),
+        ("hgl_rust", BTreeSet::new()),
+    ]);
+    for (library, other, given) in [
+        (
+            "pub use hgl_hgraph::runtime;",
+            "fn f() { runtime::provides(\"x\"); }",
+            true,
+        ),
+        (
+            "pub use hgl_hgraph::runtime;",
+            "// It provides nothing.",
+            false,
+        ),
+        ("mod inner;", "fn f() { provides(\"x\"); }", false),
+    ] {
+        fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
+        fs::write(&inner, other).unwrap();
+        let found = given_by_libraries(&tree, &modules, &carried, &mut BTreeMap::new());
+        assert_eq!(found.contains(&header), given, "{library} {other}");
+    }
 }
 
 /// A tree with the crate `a`, whose library and build script are as given.

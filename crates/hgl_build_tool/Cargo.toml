@@ -45,6 +45,8 @@ syn.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+# The files that it carries are compared with the list of a pack's readers.
+hgl_rust.workspace = true
 shlex.workspace = true
 
 # The engine's record is compared with hgraph's (tests/baseline.rs). The tool

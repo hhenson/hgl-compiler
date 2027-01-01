@@ -28,6 +28,8 @@ const LIMIT: Duration = Duration::from_secs(180);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
+/// The same with the paths that are gone, by which documents are chosen (#5379).
+const ALL_PATHS: &str = "target/debug/changed-and-removed-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -386,9 +388,18 @@ fn filename_filter(
     )?))
 }
 
-/// The NUL-delimited paths of a raw diff, without those whose mode alone changed.
-fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
-    let mut paths = Vec::new();
+/// The changed paths of a comparison, each of which ends with a NUL.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangedPaths {
+    /// Those that the change leaves in the tree.
+    pub(super) present: Vec<u8>,
+    /// Those and the removed ones. A renamed file has both of its paths here.
+    pub(super) all: Vec<u8>,
+}
+
+/// The paths of a raw diff, without those whose mode alone changed.
+fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
+    let mut paths = ChangedPaths::default();
     let mut fields = raw
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
@@ -398,9 +409,16 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
         let &[_, _, old, new, status] = entry.as_slice() else {
             return Err("unread raw diff entry".into());
         };
-        if old != new || status == b"T" {
-            paths.extend_from_slice(path);
-            paths.push(0);
+        if old == new && status != b"T" {
+            continue;
+        }
+        let present = matches!(status, b"A" | b"M" | b"T");
+        for list in [Some(&mut paths.all), present.then_some(&mut paths.present)]
+            .into_iter()
+            .flatten()
+        {
+            list.extend_from_slice(path);
+            list.push(0);
         }
     }
     Ok(paths)
@@ -423,12 +441,11 @@ pub(super) fn pack_cases(
         "--no-abbrev",
         "-z",
         "--no-renames",
-        "--diff-filter=AMT",
         base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff, source, |path| {
+    let files = changed_files(&diff.present, source, |path| {
         let patch = crate::output(
             Command::new("git")
                 .args([
@@ -455,7 +472,7 @@ fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
     pack: &Pack,
-    diff: &[u8],
+    diff: &ChangedPaths,
     files: &ChangedFiles,
 ) -> Result<()> {
     let start = Instant::now();
@@ -505,7 +522,8 @@ fn pack_cases_for_diff(
         plan.len(),
         start.elapsed()
     );
-    fs::write(tree.join(CHANGED_PATHS), diff)?;
+    fs::write(tree.join(CHANGED_PATHS), &diff.present)?;
+    fs::write(tree.join(ALL_PATHS), &diff.all)?;
     Plan::Compared {
         cases: plan,
         deferred_harnesses,
@@ -519,10 +537,13 @@ fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> In
 }
 
 /// Read the same comparison as Rust test discovery, including its no-base fallback.
-pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn fixture_paths(tree: &Path) -> Result<Option<ChangedPaths>> {
     match Plan::read(tree)? {
         Plan::NoBase => Ok(None),
-        Plan::Compared { .. } => Ok(Some(fs::read(tree.join(CHANGED_PATHS))?)),
+        Plan::Compared { .. } => Ok(Some(ChangedPaths {
+            present: fs::read(tree.join(CHANGED_PATHS))?,
+            all: fs::read(tree.join(ALL_PATHS))?,
+        })),
     }
 }
 
@@ -823,16 +844,21 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_change_is_no_changed_content() -> Result<()> {
+    fn a_mode_change_is_no_changed_content_and_a_removal_is_apart() -> Result<()> {
         let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
                     :100644 100755 aa bb M\0crates/both.hgl\0\
                     :000000 100644 00 cc A\0crates/a new.hgl\0\
+                    :100644 000000 ee 00 D\0examples/gone.hgl\0\
                     :100644 120000 dd dd T\0crates/link.hgl\0";
         assert_eq!(
             content_paths(raw)?,
-            b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0"
+            ChangedPaths {
+                present: b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0".to_vec(),
+                all: b"crates/both.hgl\0crates/a new.hgl\0examples/gone.hgl\0crates/link.hgl\0"
+                    .to_vec(),
+            }
         );
-        assert!(content_paths(b"")?.is_empty());
+        assert_eq!(content_paths(b"")?, ChangedPaths::default());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
     }
@@ -892,8 +918,12 @@ mod tests {
         // HGL paths survive even when no Rust file needs hunk discovery.
         let paths = b"README.md\0crates/hgl_build_tool/tests/fixtures/changed/main.hgl\0";
         let files = changed_files(paths, root.path(), |_| unreachable!())?;
-        pack_cases_for_diff(&tree, root.path(), &pack, paths, &files)?;
-        assert_eq!(fixture_paths(&tree)?.as_deref(), Some(paths.as_slice()));
+        let diff = ChangedPaths {
+            present: paths.to_vec(),
+            all: [paths.as_slice(), b"examples/gone.hgl\0"].concat(),
+        };
+        pack_cases_for_diff(&tree, root.path(), &pack, &diff, &files)?;
+        assert_eq!(fixture_paths(&tree)?, Some(diff));
         assert_eq!(
             Plan::read(&tree)?,
             Plan::Compared {
@@ -943,7 +973,11 @@ mod tests {
                 b"@@ -0,0 +1,6 @@\n".to_vec()
             })
         })?;
-        pack_cases_for_diff(&tree, &source, &pack, edited, &files)?;
+        let diff = ChangedPaths {
+            present: edited.to_vec(),
+            all: edited.to_vec(),
+        };
+        pack_cases_for_diff(&tree, &source, &pack, &diff, &files)?;
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
