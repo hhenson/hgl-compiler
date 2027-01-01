@@ -48,4 +48,28 @@ test pair_role_kinds {
     assert eval config_first_flow(v: [7]) == [11]
     assert eval config_last_flow(v: [7]) == [11]
 }
-# eval-run: compiler, 3 tests: baseline 2026-12-06
+
+# GEN-2d.8, TYPE-9, OPS-2: a struct's default that a call computes, a part
+# behind an atomic and an equality of struct constants are values (#5324).
+const fn three() -> i64 => 3
+struct Counted<const n: i64 = three()> { v: i64 }
+const fn counted<const n: i64>(x: Counted<n>) -> i64 => n
+struct Point { x: i64 }
+struct Path { points: list<atomic<Point>> }
+const PATH: Path = Path(points: [Point(x: 4)])
+const HERE: Point = Point(x: 1)
+const THERE: Point = Point(x: 2)
+const STEPS: dict<i64, i64> = {1: 10, 2: 20}
+const fn step<const at: Point>() -> i64 => count<STEPS[(if at == THERE { 1 } else { 2 })]>()
+const fn scaled<const c: bool, const f: f64>() -> f64 =>
+    ratio<(f * (if c { HERE.x } else { THERE.x }))>()
+const fn ratio<const r: f64>() -> f64 => r
+test computed_arguments {
+    assert counted(Counted(v: 1)) == 3
+    assert count<PATH.points[0].x>() == 4
+    assert step<THERE>() == 10
+    assert step<HERE>() == 20
+    assert scaled<true, 2.5>() == 2.5
+    assert scaled<false, 2.5>() == 5.0
+}
+# eval-run: compiler, 4 tests: baseline 2026-12-06
