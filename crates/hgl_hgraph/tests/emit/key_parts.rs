@@ -99,7 +99,8 @@ fn an_atomic_key_is_selected_as_one_endpoint() {
         .collect();
     keys.sort_unstable();
     let one = "::hgraph::TS";
-    assert_eq!(keys, ["::hgraph::NativeTSB", one, one, one], "{unit}");
+    // `nested` is written twice, the second time with separate designations.
+    assert_eq!(keys, ["::hgraph::NativeTSB", one, one, one, one], "{unit}");
 }
 
 /// The second of the template arguments that `text` starts with.
