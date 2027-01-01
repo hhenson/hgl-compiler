@@ -255,6 +255,11 @@ fn the_record_fixtures_are_written_whole() {
     });
     files.sort();
     assert!(!files.is_empty());
+    // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
+    files.push(
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl"),
+    );
     let mut problems = Vec::new();
     for file in files {
         match unwritten(&file) {
