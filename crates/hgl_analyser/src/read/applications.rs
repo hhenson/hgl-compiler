@@ -2203,6 +2203,20 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
+    /// a call in a body that the typing pass may give one, with the declarations
+    /// read: a direct call, or a comparison of two struct constants, decides it.
+    fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
+        let root = self.body().parents.root(node.term);
+        matches!(root, Some(Slot::Body | Slot::Expect(_)))
+            && self.argument_of_a_call(node)
+            && !self.rejected_comparison_run(node)
+            && !self.may_read_field_name_at_call(node)
+            && self.constant_scope(|scope| {
+                crate::constant::waits_for_declarations((self.owner, node), expected, scope)
+            })
+    }
+
     /// GEN-14, condition 3: a comparison run is rejected when its first
     /// comparison is a malformed application.
     fn rejected_comparison_run(&self, mut node: Use) -> bool {
@@ -2405,6 +2419,16 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
+            }
+            // FN-7, GEN-8c: the typing pass follows what this one cannot.
+            ref value @ (Ok(_) | Err(Fault::NotConstant))
+                if place.is_some()
+                    && !failed
+                    && !value.as_ref().is_ok_and(crate::constant::worked_out)
+                    && self.waits_for_typing(node, expected) =>
+            {
                 self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }

@@ -106,7 +106,7 @@ pub(crate) use comparisons::{
 use comparisons::{has_comparison_operand, selected_in, told_in};
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument,
+    skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use given::{
     default_failure, fails_beside_repeats, fails_when_given, given_to, unvalued_when_given,

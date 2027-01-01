@@ -101,6 +101,9 @@ pub(super) struct Calls {
     /// Whether a call of a generic function is followed: one that an argument
     /// writes, and none that a module's constant is declared with ([`by_name`]).
     generic: Cell<bool>,
+    /// Set where the reading stops at what is followed only once the
+    /// declarations are read ([`waits_for_declarations`]).
+    waits: Option<Rc<Cell<bool>>>,
     spent: Spent,
     /// The defaults being evaluated, so that one that leads back to itself,
     /// which is reported as that (UNIT-8), ends here.
@@ -155,8 +158,32 @@ impl Calls {
 /// wherever it is read ([`by_name`]), and the typing pass has still to check
 /// the body of such a function in a written type.
 fn argument_calls<'s>(scope: &Scope<'s>) -> Option<&'s Calls> {
-    (scope.constants.followed.as_ref())
-        .filter(|calls| calls.generic.get() && !scope.constants.defer_type_queries)
+    let calls = (scope.constants.followed.as_ref()).filter(|calls| calls.generic.get())?;
+    if !scope.constants.defer_type_queries {
+        return Some(calls);
+    }
+    if let Some(waits) = &calls.waits {
+        waits.set(true);
+    }
+    None
+}
+
+/// GEN-8c: whether the argument `used` of a call, which has no value while the
+/// declarations are read, stops at a part that is followed once they are
+/// ([`argument_calls`]). The typing pass then reads it again.
+pub(crate) fn waits_for_declarations(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> bool {
+    let waits = Rc::new(Cell::new(false));
+    let calls = Calls {
+        generic: Cell::new(true),
+        waits: Some(waits.clone()),
+        ..Calls::default()
+    };
+    let _ = follow_calls(used, expected, scope, calls, false);
+    waits.get()
 }
 
 /// Counts a copy of `value`, which a name stands for, where `scope` follows
@@ -372,9 +399,6 @@ fn follow_calls(
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     let root = at.location(scope.file);
-    if names(at, |name| runtime_name(name, scope, root)) {
-        return Err(Fault::NotConstant);
-    }
     // What a part comes to with calls followed is not what an ordinary
     // reading holds it as, so this reading keeps its own.
     let constants = following(scope, calls);
@@ -382,6 +406,9 @@ fn follow_calls(
         constants: &constants,
         ..*scope
     };
+    if names(at, |name| runtime_name(name, &calling, root)) {
+        return Err(Fault::NotConstant);
+    }
     let read = if dictionary {
         super::braced(at.own(), super::Keyed::Key, None, &calling)
     } else {
@@ -960,13 +987,20 @@ fn runtime_name(at: At, scope: &Scope, root: Location) -> bool {
             // CTRL-10: the evaluator binds each let inside this expression
             // as it reaches it. An enclosing let remains a runtime read.
             // FN-7: so it does each parameter of a function called in place.
+            // While the declarations are read only a reading that asks what
+            // waits for them goes as far as that call.
+            let constants = scope.constants;
+            let calls_in_place = || {
+                !constants.defer_type_queries
+                    || (constants.followed.as_ref()).is_some_and(|calls| calls.waits.is_some())
+            };
             let inside = root.file == declared.file
                 && root.span.start <= declared.span.start
                 && declared.span.end <= root.span.end;
             if inside
                 && (*kind == LocalKind::Let
                     || *kind == LocalKind::Parameter
-                        && !scope.constants.defer_type_queries
+                        && calls_in_place()
                         && called_in_place(at, *declared))
             {
                 return false;
@@ -2203,9 +2237,10 @@ fn decided(
                 let read = super::selected_in(read, scope);
                 // OPS-2, UNIT-13: two struct constants are compared by their
                 // fields, or by the program's `compare_`.
-                match argument_calls(scope) {
-                    Some(_) => super::told_in(read, scope),
-                    None => read,
+                if super::holds_comparison(&read.value) && argument_calls(scope).is_some() {
+                    super::told_in(read, scope)
+                } else {
+                    read
                 }
             }
             Match::Default => return follow(Some(arm.body)),
@@ -2238,7 +2273,11 @@ fn decided(
                 return match types {
                     (_, Some(result)) => Ok(End::Return(waiting(result))),
                     (Some(expected), None) => Ok(End::Tail(waiting(expected))),
-                    _ => Err(Fault::NotConstant),
+                    _ => {
+                        // Noted for `waits_for_declarations`.
+                        let _ = argument_calls(scope);
+                        Err(Fault::NotConstant)
+                    }
                 };
             }
             guard if symbolic(&guard) && worked_out(&guard) => {

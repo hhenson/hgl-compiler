@@ -997,6 +997,14 @@ fn a_comparison_of_struct_constants_selects_an_argument() {
         )),
         [""; 0]
     );
+    // The arm that is not taken is checked as well.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 2> => \
+             wide<f64, (if settings == WIDE {{ \"a\" }} else {{ 2 }})>(1.0)\n"
+        )),
+        ["37 type/type.mismatch"]
+    );
     let chosen = |size: i64| {
         format!(
             "const fn a() -> list<f64, {size}> => \
@@ -1037,24 +1045,30 @@ fn a_direct_call_computes_a_generic_argument() {
              let z = x * y\n    return z\n}})(2, 3)>(1.0)\n\
              const fn f() -> list<f64, 7> => wide<f64, (fn(x: i64) => (fn(y: i64) => x + y)(4))(3)>(1.0)\n\
              const fn g<const m: i64>() -> i64 => sized<f64, (fn(x: i64) => x + m)(1)>(1.0)\n\
-             const fn h() -> i64 => g<2>()\n"
+             const fn h() -> i64 => g<2>()\n\
+             operator sizes<const n: i64>(x: f64) -> i64\n\
+             impl const fn sizes<const n: i64>(x: f64) -> i64 => n\n\
+             const fn i() -> i64 => sizes<(fn(x: i64) => x + 1)(3)>(1.0)\n"
         )),
         [""; 0]
     );
-    // The cases start on line 36.
+    // The cases start on line 36. A written type takes no such call yet.
     assert_eq!(
         found(&format!(
             "{COMPUTED}const fn a() -> list<f64, 5> => wide<f64, (fn(x: i64) => x + 1)(3)>(1.0)\n\
              const fn b(p: i64) -> i64 => sized<f64, (fn(x: i64) => x + p)(3)>(1.0)\n\
              const fn c() -> i64 => sized<f64, (fn(x: i64) => 1 // x)(0)>(1.0)\n\
              const fn d() -> i64 => sized<f64, fall(100000)>(1.0)\n\
-             const fn fall(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ (fn(x: i64) => fall(x))(n - 1) }}\n"
+             const fn fall(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ (fn(x: i64) => fall(x))(n - 1) }}\n\
+             struct Fixed<const n: i64> {{ v: f64 }}\n\
+             const fn e(f: Fixed<(fn(x: i64) => x + 1)(3)>) -> i64 => 1\n"
         )),
         [
             "36 type/type.mismatch",
             "37 type/generic.argument_constant",
             "38 type/constant.failure",
             "39 type/generic.argument_constant",
+            "42 type/generic.argument_constant",
         ]
     );
 }

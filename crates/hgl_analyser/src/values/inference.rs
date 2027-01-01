@@ -1345,10 +1345,26 @@ impl<'a> Typer<'a> {
                                 Some(&place),
                             )
                         };
-                        found[position] = Some(Argument::Constant(Constant {
+                        let resolved = Constant {
                             text: constant.text.clone(),
                             value,
-                        }));
+                        };
+                        // FN-7, GEN-8c: an argument that waited for the
+                        // declarations is typed as any computed one is. The
+                        // operand of a `type(e)` has been checked by itself.
+                        if !loop_argument
+                            && matches!(constant.value, ConstantValue::DeferredTypeQuery(_))
+                            && let Some(node) = sources[position]
+                            && !super::type_queries::holds_type_query(&node.retain())
+                            && !self.computed_argument_fits(
+                                node,
+                                &resolved,
+                                (signature, slots[position]),
+                            )
+                        {
+                            faulty = true;
+                        }
+                        found[position] = Some(Argument::Constant(resolved));
                     } else {
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]
