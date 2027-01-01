@@ -2345,6 +2345,15 @@ fn partial_pack_reports_an_entry_inside_a_list() {
         "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true",
         &[("maybe()", "f([(null, 1), (chosen, 1)])", &[])],
     );
+    // GEN-2b (item 4, #5380): a later tuple still decides the pack, and with it
+    // the place of the null. So the null is not reported before that is read.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>, b: tuple<...Ps>) -> bool => true",
+        &[
+            ("1", "f([(1, 1), (chosen, null)], (1, maybe()))", &[]),
+            ("1", "f([(1, 1), (chosen, null)], (1, 1))", &[MISMATCH]),
+        ],
+    );
 }
 
 /// GEN-2b, EXPR-8, EXPR-5: a tuple written before the pack is decided has
