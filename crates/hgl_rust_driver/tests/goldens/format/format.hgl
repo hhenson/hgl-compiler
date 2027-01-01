@@ -94,7 +94,8 @@ impl const fn convert(value: Lot) -> str => format("{} {}", value.side, value.si
 
 const fn lots() -> list<Lot> => [Lot(size: 2, side: .buy), Lot(size: 1, side: .sell)]
 const fn sides() -> tuple<Side, str, f64?> => (.sell, "a\"b", null)
-const fn book() -> dict<str, list<f64>> => {"x": [1.0, 2.5], "y": []}
+const fn book() -> dict<str, list<f64>> => {"x": [1.0, 2.5]}
+const fn pages() -> dict<str, list<f64>> => {"x": [1.0], "y": []}
 const fn nothing() -> dict<str, i64> => {:}
 const fn ones() -> set<i64> => {7,}
 const fn days() -> list<date?> => [@2026-05-02, null]
@@ -105,7 +106,10 @@ test a_value_of_parts_has_the_text_of_each {
     assert format("{} and {}", lots(), lots()[0]) == "[buy 2, sell 1] and buy 2"
     assert convert<str>(lots()) == "[buy 2, sell 1]"
     assert format("{}", sides()) == "(sell, \"a\\\"b\", null)"
-    assert format("{}", book()) == "{\"x\": [1.0, 2.5], \"y\": []}"
+    assert format("{}", book()) == "{\"x\": [1.0, 2.5]}"
+    # FMT-5, CTRL-12: the entries are in the order of a `for`, which no rule gives.
+    let two = format("{}", pages())
+    assert two == "{\"x\": [1.0], \"y\": []}" || two == "{\"y\": [], \"x\": [1.0]}"
     assert format("{} {}", nothing(), ones()) == "{:} {7,}"
     assert convert<str>(days()) == "[2026-05-02, null]"
     assert format("{}", (90s,)) == "(1m30s,)"

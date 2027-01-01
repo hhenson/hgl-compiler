@@ -523,10 +523,7 @@ const fn told(by: tenor?) -> str => format(\"{}\", by)
     // Nor is one a setting of a lifted call: a graph takes no literal of the type.
     let (_, said) =
         module("module m\nfn show(span: duration) -> str => format(\"{} {}\", span, 3M)\n");
-    assert_eq!(
-        said,
-        ["2: an ordinary value that is no literal and no local"]
-    );
+    assert_eq!(said, ["2: the type `tenor`"]);
 }
 
 /// TYPE-7, OPS-6, OPS-7: a number that is written in the declaration is no place, and each

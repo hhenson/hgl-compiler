@@ -207,8 +207,15 @@ Steps 1 and 2 cover `expected_calls`. In layer 5,
 `known_constants/evaluation.rs` owns the frames and budget.
 `Reader::evaluate` runs each admitted argument, omitted default or
 condition with a fresh root. Nested calls and their defaults share that
-root. The recursive depth guard remains 64. FN-20 stops at either
-`ReaderLimit` or `Unsupported` and leaves the runtime guard in place.
+root. The recursive depth guard remains 64.
+
+`Outcome` is what a root comes to (#5550): its value, a runtime input, a
+provider, a failure, an unsupported operation or a spent limit, each but
+the value with its place. A limit names its counter, bound and root.
+`Limits` holds the bounds of a root. FN-20 stops at a limit or an
+unsupported operation and leaves the runtime guard in place. No caller
+reports a limit yet. Pending requests and errors already reported get
+their outcomes with the change that first gives one.
 
 The source and computed readers remain. Formatting, store keys,
 configured labels and const inputs still use their existing bounded
@@ -217,8 +224,8 @@ helper budget before switching the pattern reader.
 
 ## Independently landable changes
 
-1. Preserve `ConstInputFault::ReaderLimit` as a separate outcome in
-   `condition_value`. Map it and `Evaluated::Unsupported` to today's
+1. Preserve a spent limit as a separate outcome in
+   `condition_value`. Map it and `Outcome::Unsupported` to today's
    stop at the FN-20 boundary. Add one small-budget unit test and one
    two-line regression proving the later code stays silent. No new syntax
    or diagnostic.
