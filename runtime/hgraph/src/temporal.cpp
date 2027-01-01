@@ -2,6 +2,7 @@
 #include "instant_text.h"
 #include "numbers.h"
 
+#include <hglrt/conversions.h>
 #include <hglrt/temporal.h>
 
 #include <hgraph/runtime/logger.h>
@@ -98,14 +99,25 @@ const hgraph::TimeZoneProvider& zones() {
     return *provider;
 }
 
-/// The instant `instant` in the zone of `like`. hgraph refuses a zoned
-/// datetime whose wall clock is outside the years 1 to 9999 with an
-/// `std::overflow_error`.
-zoned_datetime in_zone(i64 instant, const zoned_datetime& like, std::source_location where) {
+/// The instant `instant` in `zone`. hgraph refuses a zoned datetime whose
+/// wall clock is outside the years 1 to 9999 with an `std::overflow_error`.
+zoned_datetime in_zone(i64 instant, const timezone& zone, std::source_location where) {
     try {
-        return hgraph::at_zone(datetime{duration{instant}}, like.zone(), zones());
+        return hgraph::at_zone(datetime{duration{instant}}, zone, zones());
     } catch (const std::overflow_error&) {
         fail(codes::out_of_range, "the wall clock of a zoned result is outside the years 1 to 9999", where);
+    }
+}
+
+/// What is said of a zone that the provider does not have.
+std::string not_catalogued(std::string_view name) {
+    return "the zone `" + std::string{name} + "` is not in the run provider's zone catalogue";
+}
+
+/// Fails at `where` unless the provider's catalogue has `zone` (LEX-12).
+void check_catalogued(const timezone& zone, std::source_location where) {
+    if (!zones().contains(zone)) {
+        fail(codes::zone_resolution, not_catalogued(zone.name()), where);
     }
 }
 
@@ -113,11 +125,60 @@ zoned_datetime in_zone(i64 instant, const zoned_datetime& like, std::source_loca
 /// otherwise a failure at `where`.
 hgraph::ZoneId catalogued(std::string_view name, std::source_location where) {
     const hgraph::ZoneId zone{name};
-    if (!zones().contains(zone)) {
-        fail(codes::zone_resolution,
-             "the zone `" + std::string{name} + "` is not in the run provider's zone catalogue", where);
-    }
+    check_catalogued(zone, where);
     return zone;
+}
+
+/// Whether `name` has the form of a zone's name (LEX-12): at most 255 bytes,
+/// and components of zone characters with one `/` between each two, none of
+/// them empty, `.` or `..`.
+bool is_zone_name(std::string_view name) {
+    if (name.size() > 255) {
+        return false;
+    }
+    while (true) {
+        const std::size_t end = name.find('/');
+        const std::string_view component = name.substr(0, end);
+        if (component.empty() || component == "." || component == "..") {
+            return false;
+        }
+        for (const char byte : component) {
+            const bool letter = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z');
+            const bool digit = byte >= '0' && byte <= '9';
+            if (!letter && !digit && std::string_view{"_-+."}.find(byte) == std::string_view::npos) {
+                return false;
+            }
+        }
+        if (end == std::string_view::npos) {
+            return true;
+        }
+        name.remove_prefix(end + 1);
+    }
+}
+
+/// A wall clock found in a zone: how often it occurs there, and the zoned
+/// datetime taken for it.
+struct Placed {
+    hgraph::LocalResolution found;
+    zoned_datetime taken;
+};
+
+/// The wall clock `local` in `zone`, which the provider has, at "the offset
+/// in force before the change" where it occurs twice or not at all (LEX-12).
+/// None where the instant or its wall clock is outside the years 1 to 9999.
+std::optional<Placed> placed(civil_datetime local, const timezone& zone) {
+    try {
+        const hgraph::LocalResolution found = zones().resolve(local, zone);
+        // `first` is the offset before the change, of every kind.
+        // `NonexistentTimePolicy::NextValid` would give the end of the gap
+        // instead.
+        const i64 instant = local.epoch_microseconds() - i64{found.first.offset_seconds} * 1'000'000;
+        if (instant >= first_instant && instant <= last_instant) {
+            return Placed{found, hgraph::at_zone(datetime{duration{instant}}, zone, zones())};
+        }
+    } catch (const std::overflow_error&) {
+    }
+    return std::nullopt;
 }
 
 /// A wall clock, counted from the epoch, as a literal writes it.
@@ -190,32 +251,68 @@ zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view 
                                          OffsetChoice choice, std::source_location where) {
     const hgraph::ZoneId zone = catalogued(name, where);
     const i64 clock = local.epoch_microseconds();
-    std::optional<hgraph::LocalResolution> found;
-    std::optional<zoned_datetime> taken;
-    try {
-        found = zones().resolve(local, zone);
-        // LEX-12: "the offset in force before the change", which `first` is
-        // of every kind. `NonexistentTimePolicy::NextValid` would give the
-        // end of the gap instead.
-        const i64 instant = clock - i64{found->first.offset_seconds} * 1'000'000;
-        if (instant >= first_instant && instant <= last_instant) {
-            taken = hgraph::at_zone(datetime{duration{instant}}, zone, zones());
-        }
-    } catch (const std::overflow_error&) {
-    }
-    if (!taken.has_value()) {
+    const std::optional<Placed> at = placed(local, zone);
+    if (!at.has_value()) {
         fail(codes::zone_resolution,
              "the instant of `" + local_text(clock) + "` in the zone `" + std::string{name} +
                  "` is outside the years 1 to 9999",
              where);
     }
-    if (found->kind != hgraph::LocalResolutionKind::Unique && choice == OffsetChoice::warned &&
+    if (at->found.kind != hgraph::LocalResolutionKind::Unique && choice == OffsetChoice::warned &&
         first_choice_at(place)) {
         hgraph::log::logger().log(spdlog::level::warn,
                                   std::format("date_time.offset_chosen: {}:{}:{}: {}", place.file, place.line,
-                                              place.column, offset_choice(clock, name, *found, *taken)));
+                                              place.column, offset_choice(clock, name, at->found, at->taken)));
     }
-    return *taken;
+    return at->taken;
+}
+
+// ---- Conversions to a time and in a zone -------------------------------------
+
+time fn_time_after_midnight(duration since) {
+    return time{since.count()};
+}
+
+zoned_datetime fn_zoned_at(datetime instant, const timezone& zone, std::source_location where) {
+    check_catalogued(zone, where);
+    return in_zone(instant.time_since_epoch().count(), zone, where);
+}
+
+zoned_datetime fn_zoned_from_local(civil_datetime local, const timezone& zone, std::source_location where) {
+    check_catalogued(zone, where);
+    const std::optional<Placed> at = placed(local, zone);
+    if (!at.has_value()) {
+        fail(codes::out_of_range,
+             "`" + local_text(local.epoch_microseconds()) + "` in the zone `" + std::string{zone.name()} +
+                 "` is outside the years 1 to 9999",
+             where);
+    }
+    return at->taken;
+}
+
+datetime fn_zoned_instant(const zoned_datetime& value) {
+    return value.instant();
+}
+
+timezone fn_zoned_zone(const zoned_datetime& value) {
+    return value.zone();
+}
+
+str fn_timezone_name(const timezone& zone) {
+    return str{zone.name()};
+}
+
+result<timezone> fn_timezone_named(std::string_view name) {
+    // The form first: a provider may read a name as the path of a file.
+    if (!is_zone_name(name)) {
+        return std::unexpected(
+            detail::invalid_conversion("`" + std::string{name} + "` is not the name of a zone"));
+    }
+    const timezone zone{name};
+    if (!zones().contains(zone)) {
+        return std::unexpected(detail::invalid_conversion(not_catalogued(name)));
+    }
+    return zone;
 }
 
 // ---- Durations -------------------------------------------------------------
@@ -344,12 +441,14 @@ civil_datetime add__date_time(date lhs, time rhs) {
 
 zoned_datetime add__zoned_datetime_duration(const zoned_datetime& lhs, duration rhs,
                                             std::source_location where) {
-    return in_zone(moved(lhs.instant().time_since_epoch().count(), rhs.count(), false, where), lhs, where);
+    return in_zone(moved(lhs.instant().time_since_epoch().count(), rhs.count(), false, where), lhs.zone(),
+                   where);
 }
 
 zoned_datetime sub__zoned_datetime_duration(const zoned_datetime& lhs, duration rhs,
                                             std::source_location where) {
-    return in_zone(moved(lhs.instant().time_since_epoch().count(), rhs.count(), true, where), lhs, where);
+    return in_zone(moved(lhs.instant().time_since_epoch().count(), rhs.count(), true, where), lhs.zone(),
+                   where);
 }
 
 bool eq__zoned_datetime_zoned_datetime_bool(const zoned_datetime& lhs, const zoned_datetime& rhs, bool utc) {

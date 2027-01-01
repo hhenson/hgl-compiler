@@ -4065,8 +4065,14 @@ fn operand_types(equality: bool, left: &Typed, right: &Typed, scope: &Scope) -> 
     if unfit(left) || unfit(right) {
         return None;
     }
-    let known =
-        |read: &Typed| (read.ty.clone()).filter(|ty| !unknown(ty) && !partly_unknown(non_null(ty)));
+    // OPS-2: the positions of a list or a tuple answer where a part of its type
+    // is open at any depth ([`waits_for_selection`]). Nothing does for another
+    // collection, which is held, and has no value, rather than folded.
+    let open = |ty: &Type| match non_null(ty) {
+        ty @ (Type::List { .. } | Type::Tuple(_)) => ty.holds_unsolved(),
+        ty => partly_unknown(ty),
+    };
+    let known = |read: &Typed| read.ty.clone().filter(|ty| !unknown(ty) && !open(ty));
     // EXPR-9: `[]` has the type of what is beside it.
     let types = match (known(left), known(right)) {
         (Some(left), Some(right)) => [left, right],
@@ -4420,11 +4426,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let read = |used| {
-        let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
-    };
-    let value = match equated(operator, read(left)?, read(right)?, scope) {
+    let value = match equated_as_written(left, right, scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4439,6 +4441,39 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
     }
+}
+
+/// [`equated`] of two operands of `==` read where they are written. `None`
+/// where one is no compile-time constant.
+fn equated_as_written(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<Result<(Typed, Typed), Box<Typed>>> {
+    let read = |used| {
+        let node = at(scope.program, used).ok()?;
+        Some((node, value(node, None, scope).ok()?))
+    };
+    Some(equated(
+        BinaryOperator::Equal,
+        read(left)?,
+        read(right)?,
+        scope,
+    ))
+}
+
+/// GEN-3: the values that [`equal`] compares, known but for the generic
+/// parameters in them. `None` where either is not, and where no `==` takes the
+/// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
+/// member with no enum yet (TYPE-7).
+pub(crate) fn compared_operands(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<(ConstantValue, ConstantValue)> {
+    let (left, right) = equated_as_written(left, right, scope)?.ok()?;
+    let told = |value: &ConstantValue| worked_out(value) && !contains_unknown(value);
+    (told(&left.value) && told(&right.value)).then_some((left.value, right.value))
 }
 
 /// GEN-3: evaluate a Boolean connective. A missing operand is distinct

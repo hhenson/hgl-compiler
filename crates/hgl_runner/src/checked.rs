@@ -21,12 +21,13 @@ use hgl_analyser::{
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use crate::discovery::Discovery;
+use crate::discovery::{Discovery, Places, surviving_examples};
 use crate::{Case, CaseKind, Problem};
 
-/// How the surviving source is analysed for a command. Its rejection
-/// cases are checked in the tests' view, documentation examples among
-/// them, whatever the command reads (TST-13, SDOC-9).
+/// How the surviving source is analysed for a command. Each checks the
+/// named tests (TST-24). The rejection cases are checked in the tests' view,
+/// documentation examples among them, whatever the command reads (TST-13,
+/// SDOC-9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Analysis {
     /// With its tests and documentation examples, as `hgl check` reads
@@ -35,8 +36,8 @@ pub enum Analysis {
     /// With its tests and without its documentation examples, as `hgl
     /// emit` writes it.
     TestsWithoutExamples,
-    /// For a production build or run (TST-1, TST-2), without its
-    /// documentation examples.
+    /// For a production build or run: with the errors of its tests, no test
+    /// in its program (TST-1, TST-2), and without its documentation examples.
     Production,
 }
 
@@ -79,11 +80,12 @@ impl Checked {
 /// the core in `kept`.
 ///
 /// Each case is checked in the tests' view of the whole surviving
-/// source, whatever `analysis` is: a case may be a test's (TST-13). That
-/// view may reject what the command reads: a production build reads no
-/// test candidate (TST-1), and `hgl emit` no example. The command is not
-/// rejected by it; each case is still checked, and judged by its own
-/// errors, not by those the surviving source has in that view.
+/// source, whatever `analysis` is: a case may be a test's (TST-13). Its
+/// examples may reject what a command without them accepts. That command
+/// is not rejected by it; each case is still checked, and judged by its
+/// own errors: not by those the surviving source has in that view, and not
+/// by one that its owner causes in an example of that source (TST-24). An
+/// error in the owner's own example stays the case's.
 pub fn check_program(
     sources: &SourceMap,
     files: &[ParsedFile],
@@ -136,7 +138,14 @@ pub fn check_program(
                 (&analysed, &baseline)
             }
         };
-        let found = discovery.check_cases(sources, files, &discovery.owning, checks, baseline);
+        let passed_over = match analysis {
+            Analysis::Tests => Places::default(),
+            Analysis::TestsWithoutExamples | Analysis::Production => {
+                surviving_examples(&surviving_files)
+            }
+        };
+        let owning = &discovery.owning;
+        let found = discovery.check_cases(sources, files, owning, checks, baseline, &passed_over);
         for warning in found.warnings {
             surviving.emit(warning);
         }
@@ -222,7 +231,7 @@ mod tests {
 
     use super::*;
     use crate::Outcome;
-    use crate::discovery::ORIGIN_READS;
+    use crate::discovery::{ORIGIN_READS, PLACE_READS};
     use crate::test_support::Parsed;
 
     /// What the parser says of a helper after an example's statements.
@@ -249,7 +258,8 @@ mod tests {
     }
 
     /// SDOC-6, TST-13: the examples' errors are parted from the surviving
-    /// source's in no more than linear work. An owner's example error
+    /// source's in no more than linear work, and looked up among the owners
+    /// and the surviving examples by binary search (TST-24). An owner's example error
     /// stays its case's; a surviving example's is not reported.
     #[test]
     fn example_errors_are_parted_in_linear_work() {
@@ -270,9 +280,19 @@ mod tests {
 
             for analysis in [Analysis::Production, Analysis::TestsWithoutExamples] {
                 ORIGIN_READS.set(0);
+                PLACE_READS.set(0);
                 let checked = check(&parsed, analysis);
                 let reads = ORIGIN_READS.get();
                 assert!((1..=count).contains(&reads), "{analysis:?}: {reads}");
+                // One lookup for each of the `2 * count` examples and for
+                // each diagnostic of a case, two and a few to spare. A scan
+                // of the owners or of the examples reads more than this.
+                let lookup = count.ilog2() as usize + 2;
+                let places = PLACE_READS.get();
+                assert!(
+                    (count..=8 * count * lookup).contains(&places),
+                    "{analysis:?}: {places}"
+                );
                 assert!(!checked.prevented(), "{analysis:?}");
                 assert!(
                     checked

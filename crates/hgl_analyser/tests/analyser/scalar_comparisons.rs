@@ -475,6 +475,15 @@ fn a_position_compares_where_the_type_of_the_tuple_is_open() {
 ";
     let checked = case(&format!("{GREATER}{empty}"));
     assert!(checked.rejected, "{}", checked.report);
+    // Two dictionaries with such a value have no answer of their own yet. They
+    // are not told apart by their text.
+    let direct = "const fn calls() -> i64 {
+    let x = flag<({\"k\": (\"a\", null)} == {\"k\": (\"b\", null)})>()
+    return 1
+}
+";
+    let checked = case(&format!("{SAME_TEXT}{direct}"));
+    assert!(checked.rejected, "{}", checked.report);
     let checked = case(&format!(
         "{SAME_TEXT}const fn only<const P: tuple<str, Marker>>() -> bool
     requires P == (\"b\", Marker.ready) => true
