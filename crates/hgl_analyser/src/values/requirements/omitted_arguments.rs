@@ -595,24 +595,37 @@ impl Typer<'_> {
         {
             return None;
         }
-        self.instance_value_with_keys(
-            crate::values::part_equalities::compare_constants,
-            constant.view(),
-            expected,
-            bindings,
-            keys,
-        )
-        .ok()
-        .filter(|value| {
-            !crate::constant::contains_unknown(value)
-                && crate::constant::worked_out(value)
-                && !value.names_one_of(own)
-        })
-        .map(|value| {
-            Argument::Constant(Constant {
-                text: constant.text().trim().to_string(),
-                value,
+        let read = |keys: &[(Location, &Argument)]| {
+            self.instance_value_with_keys(
+                crate::values::part_equalities::compare_constants,
+                constant.view(),
+                expected,
+                bindings,
+                keys,
+            )
+        };
+        read(keys)
+            .or_else(|fault| {
+                // GEN-3c.1, EXPR-7: what the call has resolved is known. A
+                // tuple's index needs its value before its element has a type.
+                if fault != crate::constant::Fault::NotConstant {
+                    return Err(fault);
+                }
+                let own = bindings.0.iter().map(|generic| generic.at);
+                let known: Vec<_> = own.zip(bindings.1).chain(keys.iter().copied()).collect();
+                read(&known)
             })
-        })
+            .ok()
+            .filter(|value| {
+                !crate::constant::contains_unknown(value)
+                    && crate::constant::worked_out(value)
+                    && !value.names_one_of(own)
+            })
+            .map(|value| {
+                Argument::Constant(Constant {
+                    text: constant.text().trim().to_string(),
+                    value,
+                })
+            })
     }
 }
