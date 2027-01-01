@@ -38,7 +38,7 @@ use nix::sys::stat::Mode;
 use regex::{Regex, bytes};
 use tempfile::TempDir;
 
-use super::{Program, order, runs_alone};
+use super::{Program, order};
 
 /// The tests that the second table names.
 const SLOWEST: usize = 30;
@@ -156,9 +156,8 @@ pub(super) struct Times(Mutex<Vec<Ended>>);
 struct Ended {
     /// The crate's folder and the label that Cargo prints, as the order list has them.
     name: String,
-    /// Whether the order list names it, or none where the list says nothing
-    /// of it: a program that runs alone has no place in the queue.
-    listed: Option<bool>,
+    /// Whether the order list names it.
+    listed: bool,
     cpu: Duration,
     wall: Duration,
     threads: usize,
@@ -237,7 +236,7 @@ impl Times {
         };
         self.0.lock().unwrap().push(Ended {
             name: format!("{} {}", program.crate_dir.display(), program.label),
-            listed: (!runs_alone(program)).then(|| order::is_listed(program)),
+            listed: order::is_listed(program),
             cpu: used.cpu,
             wall: used.wall,
             threads: used.threads,
@@ -283,9 +282,7 @@ impl Times {
             )?;
         }
         if whole {
-            let queued = programs
-                .iter()
-                .filter_map(|p| Some((p.name.as_str(), p.listed?, p.cpu)));
+            let queued = programs.iter().map(|p| (p.name.as_str(), p.listed, p.cpu));
             for note in order::misplaced(queued, total) {
                 writeln!(out, "{note}")?;
             }
