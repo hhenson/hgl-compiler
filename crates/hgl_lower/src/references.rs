@@ -2114,6 +2114,12 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
+            // TYPE-10: the growing list takes each position of the fixed one.
+            Wired::Unsized { of: Ok(op), .. } => {
+                if let Some(src) = self.operand_node(op, run, locals, demand) {
+                    demand.seed_proj(src);
+                }
+            }
             Wired::Capture { capture, .. } => {
                 // ERR-8, EXPR-2: the option is evaluated before the inputs.
                 if let Some(restart) = &capture.restart {
@@ -2249,6 +2255,7 @@ impl<'a> RefUseAnalysis<'a> {
             },
             Wired::Alias { of: Err(_), .. }
             | Wired::View { of: Err(_), .. }
+            | Wired::Unsized { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
         if let Some((local, node)) = write {

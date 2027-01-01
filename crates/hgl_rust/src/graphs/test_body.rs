@@ -155,7 +155,7 @@ impl Writer<'_> {
                     return;
                 };
                 let run = self.written(test.index, plan, depth, None, None);
-                self.make(&run, "", None, statement, depth);
+                self.make(&run, None, None, statement, depth);
             }
             TestStatement::Compare {
                 left,
@@ -267,12 +267,12 @@ impl Writer<'_> {
                 if within.is_empty() {
                     let run = self.written(test.index, plan, depth, Some(cells), None);
                     let trace = expected(&format!("&[{}]", run.cells), negated, false, "None");
-                    return self.make(&run, "", Some(&trace), statement, depth);
+                    return self.make(&run, None, Some(&trace), statement, depth);
                 }
                 let _ = writeln!(self.piece.text, "{outer}{{");
                 let run = self.written(test.index, plan, depth + 1, Some(cells), None);
                 let seen = names::temporary(0);
-                self.keep(&run, &seen, statement, depth + 1);
+                self.keep(&run, (&seen, "Whole"), statement, depth + 1);
                 let within = self.within(test, within, at, statement, depth + 1);
                 let trace = expected(&format!("&[{}]", run.cells), negated, false, &within);
                 let _ = writeln!(self.piece.text, "{pad}{seen}.check({trace})?;\n{outer}}}");
@@ -286,7 +286,7 @@ impl Writer<'_> {
                 if within.is_empty() && !computed(&plan.bounds.given) {
                     let run = self.written(test.index, plan, depth, Some(cells), None);
                     let trace = expected(&format!("&[{}]", run.cells), negated, true, "None");
-                    return self.make(&run, "", Some(&trace), statement, depth);
+                    return self.make(&run, None, Some(&trace), statement, depth);
                 }
                 let _ = writeln!(self.piece.text, "{outer}{{");
                 let run = self.written(test.index, plan, depth + 1, Some(cells), None);
@@ -299,7 +299,7 @@ impl Writer<'_> {
                 );
                 let within = self.within(test, within, at, statement, depth + 1);
                 let trace = expected(&trace, negated, true, &within);
-                self.make(&run, "", Some(&trace), statement, depth + 1);
+                self.make(&run, None, Some(&trace), statement, depth + 1);
                 let _ = writeln!(self.piece.text, "{outer}}}");
             }
             (Side::Eval(first), Side::Eval(second)) => {
@@ -313,7 +313,7 @@ impl Writer<'_> {
                 let run = self.written(test.index, first, depth + 1, None, None);
                 // The two options are 1 and 2.
                 let (ours, theirs) = (names::temporary(0), names::temporary(3));
-                self.keep(&run, &ours, statement, depth + 1);
+                self.keep(&run, (&ours, "Change"), statement, depth + 1);
                 let within = self.within(test, within, at, statement, depth + 1);
                 // The names of a composite's parts are a type of their own, which the two
                 // share.
@@ -326,7 +326,7 @@ impl Writer<'_> {
                         "a comparison of two evals with results of different types",
                     );
                 }
-                self.keep(&other, &theirs, statement, depth + 1);
+                self.keep(&other, (&theirs, "Change"), statement, depth + 1);
                 let _ = writeln!(
                     self.piece.text,
                     "{pad}{ours}.compare(&{theirs}, {negated}, {within})?;\n{outer}}}"
@@ -496,12 +496,12 @@ impl Writer<'_> {
         }
     }
 
-    /// Makes the run, with what it is compared with as it goes, if anything. `bound` is the
-    /// start of a `let` where the statement gives a value.
+    /// Makes the run, with what it is compared with as it goes, if anything. One that is
+    /// `kept` is bound to this name, and the host's `Kept` says how much of it.
     fn make(
         &mut self,
         run: &Written,
-        bound: &str,
+        kept: Option<(&str, &str)>,
         compared: Option<&str>,
         statement: usize,
         depth: usize,
@@ -513,9 +513,11 @@ impl Writer<'_> {
             ..
         } = run;
         let real_time = run.mode == Mode::RealTime;
-        let call = if !bound.is_empty() {
+        let mut bound = String::new();
+        let call = if let Some((name, kept)) = kept {
+            bound = format!("let {name} = ");
             let keep = if real_time { "keep_run" } else { "keep" };
-            format!("test.{keep}::<{result}>({statement}, {config}")
+            format!("test.{keep}::<{result}>({statement}, {config}, ::hgl_test_host::Kept::{kept}")
         } else if compared.is_none() && config == "None" && !real_time {
             format!("test.eval::<{result}>({statement}")
         } else {
@@ -534,9 +536,9 @@ impl Writer<'_> {
         );
     }
 
-    /// TST-16. Makes the run and keeps what it published as `name`.
-    fn keep(&mut self, run: &Written, name: &str, statement: usize, depth: usize) {
-        self.make(run, &format!("let {name} = "), None, statement, depth);
+    /// TST-16. Makes the run and keeps what it published, as [`make`](Self::make) has it.
+    fn keep(&mut self, run: &Written, kept: (&str, &str), statement: usize, depth: usize) {
+        self.make(run, Some(kept), None, statement, depth);
     }
 
     /// RUN-6, CRUN-2: the host resolves these before calling the wiring closure.

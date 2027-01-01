@@ -1,8 +1,9 @@
 module demo.trace_tolerance
 
-# eval-run: compiler, 8 tests: what each form of recorded data gives the runtime's tolerant comparison
+# eval-run: compiler, 7 tests: what each form of recorded data gives the runtime's tolerant comparison
 # TST-4, NUM-4: each number of the data is compared with the tolerance.
-# Times, presence, keys, indices and sizes are exact.
+# Times, presence, keys, indices and sizes are exact. The order of evaluation is in
+# `demo.tolerance_order`.
 fn pass(x: f64) -> f64 => x
 fn third(value: f64) -> f64 => value / 3.0
 fn count(x: i64) -> i64 => x
@@ -115,36 +116,4 @@ test bad_tolerances {
     assert raises("numeric.invalid_tolerance") {
         assert eval pass([]) =={abs: 1.0 /{zero: .ieee} 0.0} eval pass([])
     }
-}
-
-# EXPR-13: the left trace, the options in the order written, the right trace,
-# and only then the check of the options.
-const fn inverse(x: i64) -> f64 => 1.0 * (12 // x)
-const fn past(x: i64) -> f64 => 1.0 * (9223372036854775807 + x)
-fn divides(x: i64) -> i64 => 12 // x
-
-test order {
-    assert raises("numeric.division_by_zero") { assert eval divides([0]) =={abs: past(1)} [1] }
-    assert raises("numeric.out_of_range") { assert [1] =={abs: past(1)} eval divides([0]) }
-    assert raises("numeric.out_of_range") { assert eval divides([1]) =={rel: past(1), abs: inverse(0)} [12] }
-    assert raises("numeric.division_by_zero") { assert eval divides([1]) =={abs: -1.0} eval divides([0]) }
-    # What an option does comes after the left trace and before the right one.
-    var x = 1.0
-    assert eval pass([x]) =={abs: {
-        x = 2.0
-        0.5
-    }} [1.0]
-    assert [x] =={abs: {
-        x = 3.0
-        0.5
-    }} eval pass([2.0])
-    assert eval pass([4.0]) =={abs: {
-        x = 4.0
-        0.0
-    }} [x]
-    # TST-3: an option can hold a statement of the test.
-    assert eval pass([1.0]) =={abs: {
-        eval pass([2.0])
-        0.2
-    }} eval pass([1.1])
 }

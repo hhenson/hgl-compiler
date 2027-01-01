@@ -185,7 +185,7 @@ pub(crate) struct Touched {
 }
 
 impl Touched {
-    fn set(&mut self, index: usize, changed: bool) {
+    pub(crate) fn set(&mut self, index: usize, changed: bool) {
         let bit = 1 << (index % 64);
         let at = index / 64;
         let word = if at < self.first.len() {
@@ -841,6 +841,17 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
         Self {
             change: Some(change),
             ..Self::default()
+        }
+    }
+
+    /// The publication without the whole value: all that a comparison of two recordings
+    /// reads (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+            valid: self.valid.clone(),
+            names: PhantomData,
         }
     }
 

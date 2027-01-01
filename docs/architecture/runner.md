@@ -364,7 +364,8 @@ of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
 An eval that is compared with another, or whose comparison has options after it, is kept
-whole as a `Recording` and compared afterwards (TST-16, EXPR-13).
+as a `Recording` and compared afterwards (TST-16, EXPR-13). For another eval that has the
+changes alone, and for a trace written out what the result held after each too.
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
 the first differing offset and both values after a successful run. A run that

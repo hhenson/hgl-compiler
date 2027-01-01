@@ -14,7 +14,7 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 use super::entries::{element, struct_text, tuple_text};
 use super::{Both, Described, Kind, Names, Row};
-use crate::collections::{dict_literal, set_literal, sorted};
+use crate::collections::{close_pairs, dict_literal, set_literal, sorted};
 use crate::memory::Stored;
 use crate::stored::registered;
 use crate::tolerance::Tolerance;
@@ -40,6 +40,12 @@ pub trait Told: Clone + PartialEq {
     #[doc(hidden)]
     fn near_members(&self, _: &Self, _: &[(&'static str, Names)], _: &mut Tolerance) -> bool {
         true
+    }
+
+    /// The text of its key, of an entry of a dictionary.
+    #[doc(hidden)]
+    fn told_key(&self, _: &Names) -> String {
+        String::new()
     }
 
     /// Whether the two are entries of a dictionary with one key, which is exact.
@@ -116,6 +122,13 @@ impl<K: Told, V: Told> Told for (K, V) {
         self.same_key(expected, names) && self.1.near(&expected.1, value, within)
     }
 
+    fn told_key(&self, names: &Names) -> String {
+        let [(_, key), _] = names.parts else {
+            panic!("a dictionary names its key and its value");
+        };
+        self.0.told(key)
+    }
+
     fn same_key(&self, other: &Self, names: &Names) -> bool {
         let [(_, key), _] = names.parts else {
             panic!("a dictionary names its key and its value");
@@ -171,8 +184,8 @@ fn same_set<T: Told>(seen: &[T], expected: &[T], member: &Names) -> bool {
 }
 
 /// Of the entries of two dictionaries of one length. Each key is there once. Of the
-/// values that are not near, the tolerance keeps the numbers of the first in the order of
-/// the text, as it does for a dictionary that publishes its entries.
+/// values that are not near, the tolerance keeps the numbers of the first by the text of its
+/// key, as it does for a dictionary that publishes its entries.
 fn near_entries<T: Told>(
     seen: &[T],
     expected: &[T],
@@ -186,22 +199,12 @@ fn near_entries<T: Told>(
     let Some(pairs) = pairs.collect::<Option<Vec<_>>>() else {
         return false;
     };
-    let mut first = None;
-    for (one, other) in pairs {
-        if one.near(other, names, within) {
-            continue;
-        }
-        let apart = within.take_apart();
-        let place = one.told(names);
-        if first.as_ref().is_none_or(|(before, _)| place < *before) {
-            first = Some((place, apart));
-        }
-    }
-    let Some((_, apart)) = first else {
-        return true;
-    };
-    within.put_apart(apart);
-    false
+    close_pairs(
+        pairs,
+        within,
+        |one| one.told_key(names),
+        |one, other, within| one.near(other, names, within),
+    )
 }
 
 fn list_text<T: Told>(elements: &[T], names: &Names) -> String {
@@ -421,6 +424,10 @@ mod tests {
         ));
         // The first key by its text, whichever entry comes first.
         assert!(!seen.near(&book(1, [(8, 3.0), (7, 4.0)]), &BOOK, &mut half));
+        assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
+        // A key that is the start of another comes before it.
+        let seen_tens = book(1, [(10, 2.0), (1, 1.0)]);
+        assert!(!seen_tens.near(&book(1, [(10, 3.0), (1, 4.0)]), &BOOK, &mut half));
         assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
         let mut wide = Tolerance::new(1.0, 0.0);
         for other in [book(2, [(7, 1.0), (8, 2.0)]), book(1, [(7, 1.0), (9, 2.0)])] {

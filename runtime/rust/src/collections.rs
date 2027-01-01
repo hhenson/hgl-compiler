@@ -241,6 +241,17 @@ pub type SetRecord<K> = Record<SetDelta<K>, K>;
 /// What a dictionary published in one cycle.
 pub type DictRecord<K, V> = Record<DictDelta<K, V>, (K, V)>;
 
+impl<D: Clone, E> Record<D, E> {
+    /// The record without what is held: all that a comparison of two recordings reads
+    /// (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+}
+
 impl<K: Key> SetRecord<K> {
     /// Whether it is what `cell` expects. TST-5: "A cell written as a `delta<T>` is
     /// compared with the delta its tuple holds, and one written as a T with the value
@@ -418,13 +429,31 @@ fn close_entries<K: Eq + Hash, V, O: Ord>(
     if seen.len() != expected.len() || !seen.keys().all(|key| expected.contains_key(key)) {
         return false;
     }
+    let pairs = seen.into_iter().map(|entry| (entry, expected[entry.0]));
+    close_pairs(
+        pairs,
+        within,
+        |(key, _)| order(key),
+        |(_, value), expected, within| close(value, expected, within),
+    )
+}
+
+/// Whether each two entries of one key, the one published and what is expected of it, are
+/// `close` (TST-4). Of those that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key. Every comparison of dictionaries names its mismatch so.
+pub(crate) fn close_pairs<A: Copy, B, O: Ord>(
+    pairs: impl IntoIterator<Item = (A, B)>,
+    within: &mut Tolerance,
+    order: impl Fn(A) -> O,
+    close: impl Fn(A, B, &mut Tolerance) -> bool,
+) -> bool {
     let mut first = None;
-    for (key, value) in seen {
-        if close(value, expected[key], within) {
+    for (seen, expected) in pairs {
+        if close(seen, expected, within) {
             continue;
         }
         let apart = within.take_apart();
-        let place = order(key);
+        let place = order(seen);
         if first.as_ref().is_none_or(|(before, _)| place < *before) {
             first = Some((place, apart));
         }
@@ -866,6 +895,26 @@ mod tests {
         assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
     }
 
+    /// TST-4. Of the values that are not close, the one whose key has the first text is
+    /// named, where that key is the start of another too.
+    #[test]
+    fn the_first_key_by_its_text_is_named() {
+        let seen = DictRecord {
+            change: DictDelta {
+                updated: vec![(10, 2.0), (1, 1.0)],
+                removed: vec![],
+            },
+            held: None,
+        };
+        let expected = DictEdit::Delta(DictDelta {
+            updated: vec![(10, 3.0), (1, 4.0)],
+            removed: vec![],
+        });
+        let mut half = Tolerance::new(0.5, 0.0);
+        assert!(!seen.meets(&expected, &mut half));
+        assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
+    }
+
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
     /// A record without what is held meets no whole cell.
     #[test]
@@ -885,7 +934,9 @@ mod tests {
             &DictEdit::Delta(change(&[(1, 10)], &[])),
             &mut Tolerance::default()
         ));
-        seen.held = None;
+        let alone = seen.change_alone();
+        assert!(alone.same_change(&seen, &mut Tolerance::default()));
+        seen = alone;
         assert!(!seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
         assert_eq!(
             [1, 2].map(|now| Held::At(vec![2, 5]).at(now)),

@@ -81,7 +81,7 @@ hgraph: partial
   deltas at the recorded instants, even when their runs start at different times
   or they hold different types (TYPE-16, TST-16).
 - Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
-- Compares each number of the data within `abs` and `rel`, at any depth, for written traces and for two recordings (NUM-4, NUM-5). Keys, set members, positions, sizes, times and presence are exact. The options are evaluated between the operands and checked when the traces are compared, empty ones too. A mismatch of two numbers gives both and the tolerance. Tests: `demo.trace_tolerance`, `traces_tests.cpp`.
+- Compares each number of the data within `abs` and `rel`, at any depth, for written traces and for two recordings (NUM-4, NUM-5). Keys, set members, positions, sizes, times and presence are exact. The options are evaluated between the operands and checked when the traces are compared, empty ones too. A mismatch of two numbers gives both and the tolerance. Tests: `demo.trace_tolerance`, `demo.tolerance_order`, `traces_tests.cpp`.
 - Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
 runner: planned
@@ -91,7 +91,7 @@ runner: planned
 hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Two evals are compared by their instants and changes (TST-16).
-- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. The left trace, the options and the right trace are evaluated in this order (EXPR-13), and an option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `recordings_and_options_are_evaluated_in_order`, `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. The left trace, the options and the right trace are evaluated in this order (EXPR-13), and an option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
 - Left: a trace that is bound by a `let` or chosen by a branch (#5388), and two evals whose results have different types.
 
 ## TST-5

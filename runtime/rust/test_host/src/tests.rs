@@ -497,6 +497,56 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
     );
 }
 
+/// TST-16. A run that is kept for another eval has the changes of a collection alone, also
+/// where the run is written out with what it holds: that is a copy of the whole for each
+/// publication. For a trace written out it is kept.
+#[test]
+fn a_kept_run_has_what_its_comparison_reads() {
+    use hgl_engine::Dict;
+    use hgl_engine::collections::{DictDelta, DictEdit, DictRecord};
+
+    fn texts(test: &mut Running<'_>, kept: Kept) -> Result<Vec<String>, TestFailure> {
+        let run = test.keep::<DictRecord<i64, i64>>(1, None, kept, |wiring| {
+            let added = |key: i64| DictDelta {
+                updated: vec![(key, 10 * key)],
+                removed: vec![],
+            };
+            let trace = (1..=3).map(|key| (key - 1, DictEdit::Delta(added(key))));
+            let made = wiring.replay_edits::<Dict<i64, i64>>(trace.collect());
+            wiring.result(made);
+        })?;
+        Ok(run.cells.iter().map(|(_, value)| value.text()).collect())
+    }
+    let changes = [
+        "delta<dict<i64, i64>>(updated: {1: 10})",
+        "delta<dict<i64, i64>>(updated: {2: 20})",
+        "delta<dict<i64, i64>>(updated: {3: 30})",
+    ];
+    let tests = [Test {
+        name: "kept",
+        body: |test| {
+            let (alone, whole) = (texts(test, Kept::Change)?, texts(test, Kept::Whole)?);
+            Err(TestFailure::Assertion([alone, whole].concat().join("; ")))
+        },
+    }];
+    let said = [
+        &changes.join("; "),
+        &format!("{}, holding {{1: 10}}", changes[0]),
+        &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
+        &format!("{}, holding {{1: 10, 2: 20, 3: 30}}", changes[2]),
+    ]
+    .map(String::as_str)
+    .join("; ");
+    for option in [None, Some("--record")] {
+        let text = results_of("kept", option, &["kept"], &tests);
+        assert!(text.contains(&format!("failed 0 1 {said}\n")), "{text}");
+        // The record has what is held in both runs.
+        let written = format!("cell 0 2 {}, holding {{1: 10, 2: 20, 3: 30}}\n", changes[2]);
+        let runs = if option.is_some() { 2 } else { 0 };
+        assert_eq!(text.matches(&written).count(), runs, "{text}");
+    }
+}
+
 /// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
 /// each change of a list, including before the list has a whole value.
 #[test]

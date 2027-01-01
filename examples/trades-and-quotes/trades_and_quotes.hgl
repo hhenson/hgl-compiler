@@ -140,6 +140,25 @@ test reads_a_fill_side_member {
     assert getattr_(side, "is_buy")
 }
 
+# GEN-19: brackets select the program's candidate, by the type of the key.
+struct FillPrices {
+    bought: f64
+    sold: f64
+}
+
+impl const fn getitem_(container: FillPrices, key: FillSide) -> f64 =>
+    if key == FillSide.buy { container.bought } else { container.sold }
+
+/** The price of the side that filled, each time the prices or the side tick. */
+fn filled_at(prices: atomic<FillPrices>, side: FillSide) -> f64 => prices[side]
+
+test reads_a_fill_price_by_side {
+    let prices = FillPrices(bought: 100.5, sold: 99.5)
+    assert prices[.buy] == 100.5
+    assert getitem_(prices, .sell) == 99.5
+    assert eval filled_at(prices: [prices, _], side: [FillSide.buy, FillSide.sell]) == [100.5, 99.5]
+}
+
 /** The magnitude of any reading, whatever its kind. */
 fn reading_size(sample: atomic<Reading>) -> f64 => magnitude(sample)
 

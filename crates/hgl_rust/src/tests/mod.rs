@@ -1081,7 +1081,7 @@ test exact { assert eval pass([1.0]) == [1.0] }
     in_order(
         &tests[0],
         &[
-            "let temp0 = test.keep::<f64>(1, None, |wiring| {",
+            "let temp0 = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Whole, |wiring| {",
             "test.reach(1);\nlet temp1: f64 = 0.5_f64;\nlet temp2: f64 = 0.25_f64;\n",
             "temp0.check(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, \
              within: Some(::hgl_test_host::Within { abs: temp2, rel: temp1, at: crate::at(3) }) })?;",
@@ -1126,12 +1126,12 @@ test parts { assert eval same([Quote(bid: 1.0)]) != eval same([Quote(bid: 2.0)])
     in_order(
         &tests[0],
         &[
-            "let temp0 = test.keep::<f64>(1, None, |wiring| {",
+            "let temp0 = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring| {",
             "(0, 1.0)",
             "let temp1: f64 = ",
             "test.eval::<f64>(1, |wiring| {",
             "(0, 2.0)",
-            "let temp3 = test.keep::<f64>(1, None, |wiring| {",
+            "let temp3 = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring| {",
             "(0, 3.0)",
             "temp0.compare(&temp3, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(6) }))?;",
         ],

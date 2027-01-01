@@ -122,6 +122,14 @@ impl<V: Value + PartialEq> ListRecord<V> {
         }
     }
 
+    /// The record without what is held, as [`Record`](super::Record) has it.
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+
     /// Whether `other`, of another recording, has the same change, each number of an
     /// element `within` the tolerance (TST-4, TST-16).
     pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {

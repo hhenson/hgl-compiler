@@ -77,6 +77,15 @@ pub trait Recorded: Stored {
     /// number of it `within` the tolerance (TST-4, TST-16).
     fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool;
 
+    /// A copy for a comparison with another recording: of a collection or a composite, its
+    /// change without what it holds.
+    fn change_alone(&self) -> Self
+    where
+        Self: Clone,
+    {
+        self.clone()
+    }
+
     /// Puts the node after the result that observes it. `held` says in which cycles
     /// the test needs what a collection holds, and not its change alone.
     fn observe(wiring: &mut Wiring, held: Held)
@@ -199,6 +208,10 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
         self.meets(other, within)
     }
 
+    fn change_alone(&self) -> Self {
+        PartsRecord::change_alone(self)
+    }
+
     // The group of wires already feeds a single recorder (CEVAL-4).
     fn observe(_: &mut Wiring, _: Held) {}
 }
@@ -304,6 +317,11 @@ macro_rules! recorded_collection {
                 self.same_change(other, within)
             }
 
+            fn change_alone(&self) -> Self {
+                // The method of the record itself.
+                <$record>::change_alone(self)
+            }
+
             fn observe(wiring: &mut Wiring, held: Held) {
                 wiring.$($observe)+(held);
             }
@@ -353,6 +371,16 @@ impl Recorded for () {
     fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
         same(self, other, within)
     }
+}
+
+/// What a [`Recording`] keeps of each publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Its change alone, for a comparison with another recording (TST-16). What a
+    /// collection holds would be a copy of the whole for each publication.
+    Change,
+    /// What it holds too, for a trace written out, whose cells can be whole (TST-5).
+    Whole,
 }
 
 /// A test of the program.
@@ -531,14 +559,15 @@ impl Running<'_> {
     }
 
     /// TST-16. Makes the run as [`evaluate`](Self::evaluate) does, and keeps what it
-    /// published, for a comparison after it.
+    /// published, as much as `kept` says, for a comparison after it.
     pub fn keep<T: Recorded + Clone + Default>(
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
+        kept: Kept,
         wire: impl FnOnce(&mut Wiring),
     ) -> Result<Recording<T>, TestFailure> {
-        self.keep_in(Mode::Simulated, statement, config, wire)
+        self.keep_in(Mode::Simulated, statement, config, kept, wire)
     }
 
     /// The same in real time, as [`run`](Self::run) has it.
@@ -546,9 +575,10 @@ impl Running<'_> {
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
+        kept: Kept,
         wire: impl FnOnce(&mut Wiring),
     ) -> Result<Recording<T>, TestFailure> {
-        self.keep_in(Mode::Real, statement, config, wire)
+        self.keep_in(Mode::Real, statement, config, kept, wire)
     }
 
     fn keep_in<T: Recorded + Clone + Default>(
@@ -556,12 +586,21 @@ impl Running<'_> {
         mode: Mode,
         statement: usize,
         config: Option<(RunConfig, Place)>,
+        kept: Kept,
         wire: impl FnOnce(&mut Wiring),
     ) -> Result<Recording<T>, TestFailure> {
         let mut cells = Vec::new();
-        let held = |_| Held::Always;
+        let held = |_| match kept {
+            Kept::Change => Held::At(Vec::new()),
+            Kept::Whole => Held::Always,
+        };
+        // A run that is written out observes what is held, whatever is kept of it.
         let start = self.observe::<T>(mode, statement, config, held, wire, |time, value| {
-            cells.push((time, value.clone()));
+            let value = match kept {
+                Kept::Change => value.change_alone(),
+                Kept::Whole => value.clone(),
+            };
+            cells.push((time, value));
         })?;
         Ok(Recording { start, cells })
     }

@@ -1,0 +1,54 @@
+module demo.tolerance_order
+
+# eval-run: compiler, 2 tests: when each target evaluates the options of a trace comparison
+# Both targets run this file (`generated` of hgl_rust_driver), so no trace is bound by a `let`.
+fn pass(x: f64) -> f64 => x
+
+# EXPR-13: the left trace, the options in the order written, the right trace,
+# and only then the check of the options.
+const fn inverse(x: i64) -> f64 => 1.0 * (12 // x)
+const fn past(x: i64) -> f64 => 1.0 * (9223372036854775807 + x)
+fn divides(x: i64) -> i64 => 12 // x
+
+test order {
+    assert raises("numeric.division_by_zero") { assert eval divides([0]) =={abs: past(1)} [1] }
+    assert raises("numeric.out_of_range") { assert [1] =={abs: past(1)} eval divides([0]) }
+    assert raises("numeric.out_of_range") { assert eval divides([1]) =={rel: past(1), abs: inverse(0)} [12] }
+    assert raises("numeric.division_by_zero") { assert eval divides([1]) =={abs: -1.0} eval divides([0]) }
+    # What an option does comes after the left trace and before the right one.
+    var x = 1.0
+    assert eval pass([x]) =={abs: {
+        x = 2.0
+        0.5
+    }} [1.0]
+    assert [x] =={abs: {
+        x = 3.0
+        0.5
+    }} eval pass([2.0])
+    assert eval pass([4.0]) =={abs: {
+        x = 4.0
+        0.0
+    }} [x]
+    assert eval pass([x]) =={abs: {
+        x = 5.0
+        0.5
+    }} eval pass([4.5])
+    # TST-3: an option can hold a statement of the test.
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.2
+    }} eval pass([1.1])
+}
+
+# The options are not evaluated where the left trace fails.
+test failures {
+    var n = 1
+    assert raises("numeric.division_by_zero") {
+        assert eval divides([0]) =={abs: {
+            n = 2
+            0.5
+        }} [12]
+    }
+    assert n == 1
+    assert raises("numeric.division_by_zero") { assert eval pass([1.0]) =={abs: inverse(0), rel: -1.0} [1.0] }
+}

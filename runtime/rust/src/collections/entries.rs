@@ -126,6 +126,14 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
         }
     }
 
+    /// The record without what is held, as [`Record`] has it.
+    pub fn change_alone(&self) -> Self {
+        Self {
+            record: self.record.change_alone(),
+            of: PhantomData,
+        }
+    }
+
     /// Whether `other`, of another recording, has the same change, each number of an
     /// entry `within` the tolerance (TST-4, TST-16).
     pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
