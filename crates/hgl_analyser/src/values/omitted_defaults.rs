@@ -4,12 +4,13 @@
 //! Each used default is checked with the arguments of the call that omits
 //! it, and the calls it makes are followed (UNIT-8, TYPE-5, GEN-16). What
 //! an operator's default is and how it fits its place is in
-//! [`super::operator_defaults`].
+//! [`super::operator_defaults`]. The types a default writes are held to
+//! GEN-7's I10 and I11 there too, by [`super::instance_types`].
 
 use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
-use crate::values::constants::FieldDefaults;
+use crate::values::constants::{FieldDefaults, field_initializer};
 use crate::values::instance_requests::InstanceRequests;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,18 +24,20 @@ use super::operator_defaults::{
     ConfigurationDefaults, FieldDefaultReads, OperatorDefaultReads, applied_parameter,
     follows_omitted_default, omitted_fields, provisional_callback, with_configuration_typer,
 };
+use super::requirements::branch_types::InstanceBranches;
 use super::requirements::{
     Made, MakingCall, MakingPath, concrete_default_calls, contains_location,
     default_arguments_settled, dependent_default_call_sites, emit_labeled_instance_report,
     past_the_limit,
 };
+use super::tables::{self, BranchTables};
 use super::{PackTypes, Written};
 use crate::body::OwnerId;
 use crate::codes;
 use crate::declared::names_parameter;
 use crate::hir::{self, Callee, Expr, ExprKind};
 use crate::program::Program;
-use crate::types::{Argument, Detail, Parameter, Type};
+use crate::types::{Argument, Detail, FieldRef, Parameter, Type};
 
 /// Visit the selected calls once the declaration pass has read every default.
 pub(super) fn check(
@@ -624,10 +627,12 @@ impl<'a> Defaults<'a> {
             if !default_arguments_settled(default, &own, &slotted, &packs) {
                 continue;
             }
+            let writer = (field.module, field.declaration);
+            let slotted = slotted.into_owned();
             let used = DefaultUse {
-                owner: (field.module, field.declaration),
-                generics: slotted.into_owned(),
-                type_packs: packs,
+                owner: writer,
+                generics: slotted.clone(),
+                type_packs: packs.clone(),
                 tests: None,
                 expected: expected.clone(),
             };
@@ -635,7 +640,7 @@ impl<'a> Defaults<'a> {
                 continue;
             }
             let mut reports = Diagnostics::new();
-            let read = program.read_field_default(
+            let mut read = program.read_field_default(
                 field,
                 &applied,
                 split.as_deref(),
@@ -645,6 +650,15 @@ impl<'a> Defaults<'a> {
             if let Some(coverage) = &mut self.coverage {
                 coverage.pending.extend(read);
                 continue;
+            }
+            if read.is_some()
+                && let Some(written) = written_field_default(program, field)
+            {
+                let given = (&slotted[..], &packs[..]);
+                check_written_types(program, writer, written, given, &mut reports);
+                if reports.has_errors() {
+                    read = None;
+                }
             }
             let containing = self.containing_default.clone();
             let path = || {
@@ -824,6 +838,12 @@ impl<'a> Defaults<'a> {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
+        if !reports.has_errors()
+            && let Some(written) = written
+        {
+            let given = (generics, type_packs);
+            check_written_types(program, owner, written, given, &mut reports);
+        }
         let containing = self.containing_default.clone();
         let path = || {
             MakingPath::new(
@@ -869,6 +889,70 @@ impl<'a> Defaults<'a> {
             });
         }
     }
+}
+
+/// UNIT-8, GEN-7 I10 and I11: the types that the default `written` writes, as
+/// the call or the construction that leaves it out makes them: how many
+/// arguments each struct application has (GEN-10c), and a `signal` in one
+/// (TYPE-12). `owner` is the declaration that writes the default, and the
+/// arguments are what it is given, one for each generic parameter.
+fn check_written_types(
+    program: &Program,
+    owner: (usize, usize),
+    written: Written<'_>,
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    reports: &mut Diagnostics,
+) {
+    let (declared, unjudged) = match &program.modules[owner.0].details[owner.1] {
+        // GEN-7j: a branch that a test of a type selects is judged where it
+        // is selected.
+        Detail::Callable(signature) => (
+            &signature.generics,
+            tables::unjudged_branches(program, written.owner),
+        ),
+        // CTRL-16: [`InstanceBranches`] reads no struct, so what an arm or a
+        // loop of a field's default writes is left unjudged.
+        Detail::Struct(read) => {
+            let loops = tables::iterations(program, written.owner);
+            let mut unjudged = tables::selected_branches(program, written.owner);
+            unjudged.extend(loops.iter().map(|node| node.site()));
+            (&read.generics, unjudged)
+        }
+        _ => return,
+    };
+    if declared.is_empty() {
+        return;
+    }
+    let types: Vec<_> = program.site_types(written.site(), unjudged).collect();
+    if types.is_empty() {
+        return;
+    }
+    let map: Vec<(Location, &Argument)> = declared
+        .iter()
+        .map(|generic| generic.at)
+        .zip(generics)
+        .collect();
+    let packs = PackTypes::new(declared, type_packs);
+    // CTRL-16: an arm on a pack's key counts only where the call selects it.
+    let places: Vec<_> = types.iter().map(|(at, _)| *at).collect();
+    let branches = InstanceBranches::of(program, owner, &map, &packs, &places);
+    super::instance_types::branch_types(
+        program,
+        types.into_iter().filter(|(at, _)| branches.composes(*at)),
+        (&map, &packs),
+        |ty| packs.project(ty, &map).ok(),
+        reports,
+    );
+}
+
+/// Where the default of `field` is written, if its struct writes one.
+fn written_field_default(program: &Program, field: FieldRef) -> Option<Written<'_>> {
+    let unit = program.modules.get(field.module)?;
+    let declared = unit.declarations.get(field.declaration)?;
+    let Detail::Struct(read) = unit.details.get(field.declaration)? else {
+        return None;
+    };
+    field_initializer(program, declared, read.fields.get(field.field)?)
 }
 
 /// Where each generic parameter of a function or a struct is declared.

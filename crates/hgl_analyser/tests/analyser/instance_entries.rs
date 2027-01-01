@@ -368,6 +368,108 @@ const F: bool = relay((1, 2, 3))
     );
 }
 
+/// UNIT-8, GEN-10c, GEN-7 I10: a default that spreads a pack is counted for
+/// the call or the construction that leaves it out, through a generic body
+/// too, and not for one that gives it (#3113).
+#[test]
+fn a_pack_spread_in_a_default_is_counted_where_it_is_left_out() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B>? = null }
+struct Duo<...Us> { both: Pair<...Us>? = null }
+const fn unit<T>() -> i64 => 1
+const fn named<...Ts>(xs: tuple<...Ts>, n: i64 = unit<Pair<...Ts>>()) -> i64 => n
+const fn nested<...Ts>(xs: tuple<...Ts>, n: i64 = unit<list<Duo<...Ts>>>()) -> i64 => n
+const fn configured<...Ts>{n: i64 = unit<Pair<...Ts>>()}(xs: tuple<...Ts>) -> i64 => n
+const fn made<...Ts>(xs: tuple<...Ts>, n: bool = Duo<...Ts>().both == null) -> bool => n
+struct Holds<...Ts> { xs: tuple<...Ts>
+    n: i64 = unit<Pair<...Ts>>() }
+const fn relay<...Ts>(xs: tuple<...Ts>) -> i64 => named(xs)
+const GOOD: i64 = named((1, 2)) + nested((1, 2)) + configured((1, 2)) + relay((1, 2))
+const FINE: bool = made((1, 2)) && Holds(xs: (1, 2)).n == 1 && made((1,), true)
+const GIVEN: i64 = named((1,), 2) + nested((1,), 2) + configured{n: 2}((1,))
+const FIELD: i64 = Holds(xs: (1,), n: 2).n
+const A: i64 = named((1,))
+const B: i64 = nested((1,))
+const C: i64 = configured((1,))
+const D: bool = made((1,))
+const E: i64 = Holds(xs: (1,)).n
+const F: i64 = relay((1, 2, 3))
+"
+        ),
+        [
+            "15:16 type/generic.argument_count",
+            "16:16 type/generic.argument_count",
+            "17:16 type/generic.argument_count",
+            "18:17 type/generic.argument_count",
+            "19:16 type/generic.argument_count",
+            "20:16 type/generic.argument_count",
+        ]
+    );
+}
+
+/// CTRL-16, UNIT-8, GEN-10c: an arm of a default that a pack's key leaves out
+/// is no part of it, so what it spreads is not counted (#3113).
+#[test]
+fn a_pack_spread_in_an_arm_of_a_default_is_counted_where_it_is_selected() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B>? = null }
+const fn unit<T>() -> i64 => 1
+const fn chosen<...Ts>(xs: tuple<...Ts>, n: i64 = if 1 in arg_keys(Ts) { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
+const GOOD: i64 = chosen((1,)) + chosen((1, 2))
+const A: i64 = chosen((1, 2, 3))
+"
+        ),
+        ["5:16 type/generic.argument_count"]
+    );
+}
+
+/// UNIT-8, TYPE-12, GEN-7 I11: a default that puts a `signal` within another
+/// type rejects the call that leaves it out, and not one that gives it
+/// (#3113).
+#[test]
+fn a_signal_in_a_default_rejects_where_it_is_left_out() {
+    assert_eq!(
+        findings(
+            "\
+const fn unit<T>() -> i64 => 1
+fn held<T>(x: T, const n: i64 = unit<list<T>>()) -> i64 => 1
+fn packed<...Ts>{n: i64 = unit<tuple<...Ts>>()}(xs: ...Ts) -> i64 => 1
+fn relay<T>(x: T) -> i64 => held(x)
+fn good(n: i64) -> i64 => held(n) + packed(n) + relay(n)
+fn given(tick: signal) -> i64 => held(tick, 2) + packed{n: 2}(tick)
+fn a(tick: signal) -> i64 => held(tick)
+fn b(tick: signal) -> i64 => packed(tick)
+fn c(tick: signal) -> i64 => relay(tick)
+"
+        ),
+        [
+            "7:30 type/signal.position",
+            "8:30 type/signal.position",
+            "9:30 type/signal.position",
+        ]
+    );
+}
+
+/// FN-1, TYPE-12: a value function takes no `signal`, though its body never
+/// reads the input (#3113).
+#[test]
+fn a_signal_given_to_a_value_function_that_ignores_it_rejects() {
+    assert_eq!(
+        findings(
+            "\
+const fn ignore<T>(x: T) -> i64 => 1
+fn good(n: i64) -> bool => ignore(n) > 0
+fn a(tick: signal) -> bool => ignore(tick) > 0
+"
+        ),
+        ["3:31 type/type.not_ordinary"]
+    );
+}
+
 /// GEN-10c, GEN-7 I10: a pack that holds nothing gives no arguments, which
 /// is a number like another: in a body, in a signature, through a field, and
 /// where a struct whose only parameter is a pack is named bare (#3113).
