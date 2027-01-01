@@ -103,7 +103,9 @@ fn replacement_saves_each_parent_before_writing_back() {
     let mut writes = Vec::new();
     let positions = place.positions().map(|position| match position {
         Position::Member(index) => *index,
-        Position::At(_) | Position::Indexed { .. } => panic!("a field of a struct"),
+        Position::Payload | Position::At(_) | Position::Indexed { .. } => {
+            panic!("a field of a struct")
+        }
     });
     let result = place.rebuild(
         "drawing",

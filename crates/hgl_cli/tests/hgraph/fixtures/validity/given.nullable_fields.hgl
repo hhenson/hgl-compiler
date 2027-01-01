@@ -1,0 +1,149 @@
+module given.nullable_fields
+
+# TIME-9a, EXPR-34.8, EXPR-34.9: a struct with a nullable struct field is one of
+# its abstract parent's, as any other is (#5343).
+
+abstract struct Shape { name: str }
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+struct Big : Shape {
+    n: i64
+    mp: Pair?
+}
+
+struct Row : Shape { spare: Pair? }
+
+struct Small : Shape { n: i64 }
+
+fn is_big(s: Shape) -> bool => s is Big
+
+fn big_is(x: Big) -> bool => is_big(x)
+
+fn row_is(x: Row) -> bool => is_big(x)
+
+fn small_is(x: Small) -> bool => is_big(x)
+
+fn is_row(s: Shape) -> bool => s is Row
+
+fn row_is_row(x: Row) -> bool => is_row(x)
+
+fn count(s: Shape) -> i64 {
+    let b = s as Big
+    if b == null { return -1 }
+    return b.n
+}
+
+fn big_count(x: Big) -> i64 => count(x)
+
+fn row_count(x: Row) -> i64 => count(x)
+
+test a_test_and_a_cast_know_the_struct {
+    let big = Big(name: "a", n: 1, mp: Pair(a: 1, b: 2))
+    let row = Row(name: "r", spare: Pair(a: 3, b: 4))
+    assert eval big_is(x: [big]) == [true]
+    assert eval big_is(x: [Big(name: "a", n: 1, mp: null)]) == [true]
+    assert eval row_is(x: [row]) == [false]
+    assert eval small_is(x: [Small(name: "s", n: 1)]) == [false]
+    assert eval row_is_row(x: [row]) == [true]
+    assert eval big_count(x: [big, delta<Big>(n: 2)]) == [1, 2]
+    assert eval row_count(x: [row]) == [-1]
+}
+
+fn on(s: Shape) -> str { when valid(s.name) { return s.name } }
+
+fn big_on(x: Big) -> str => on(x)
+
+fn row_on(x: Row) -> str => on(x)
+
+test a_node_of_the_parent_reads_it {
+    # A field that `Shape` does not declare wakes no reader of one.
+    assert eval big_on(
+        x: [Big(name: "a", n: 1, mp: Pair(a: 1, b: 2)), delta<Big>(n: 2), delta<Big>(name: "b")]
+    ) == ["a", _, "b"]
+    assert eval row_on(x: [Row(name: "r", spare: null)]) == ["r"]
+}
+
+# The field is the struct's own where the test proves it.
+fn first(p: Pair?) -> i64 {
+    when modified(p) {
+        if p == null { return 0 }
+        if valid(p.a) { return p.a }
+    }
+}
+
+fn first_of(s: Shape) -> i64 {
+    if s is Big { return first(s.mp) }
+    return -1
+}
+
+fn big_first(x: Big) -> i64 => first_of(x)
+
+test the_nullable_field_is_kept {
+    # TYPE-16: `mp: null` is no update, and the empty delta of a `Pair?` a null.
+    assert eval big_first(x: [Big(name: "a", n: 1, mp: Pair(a: 5, b: 2)), delta<Big>(mp: delta<Pair?>())]) == [5, 0]
+}
+
+# TIME-9a.2: a lifted call takes the whole value of what was given.
+const fn total(s: Shape) -> i64 {
+    if s is Big { return s.n }
+    return 0
+}
+
+fn total_of(s: Shape) -> i64 => total(s)
+
+fn big_total(x: Big) -> i64 => total_of(x)
+
+test a_lifted_call_takes_the_whole_value {
+    assert eval big_total(x: [Big(name: "a", n: 7, mp: Pair(a: 1, b: 2))]) == [7]
+}
+
+# TYPE-3: the nullable field is the abstract parent's, which has a parent itself.
+abstract struct Noted : Shape { mark: Pair? }
+
+struct Seen : Noted { n: i64 }
+
+struct Other : Noted { m: i64 }
+
+fn is_seen(s: Noted) -> bool => s is Seen
+
+fn seen_is(x: Seen) -> bool => is_seen(x)
+
+fn other_is(x: Other) -> bool => is_seen(x)
+
+fn is_noted(s: Shape) -> bool => s is Noted
+
+fn seen_noted(x: Seen) -> bool => is_noted(x)
+
+fn big_noted(x: Big) -> bool => is_noted(x)
+
+fn mark_of(s: Noted) -> i64 => first(s.mark)
+
+fn seen_mark(x: Seen) -> i64 => mark_of(x)
+
+fn mark_on(s: Noted) -> i64 {
+    when modified(s.mark) {
+        if s.mark == null { return 0 }
+        return 1
+    }
+}
+
+fn seen_mark_on(x: Seen) -> i64 => mark_on(x)
+
+fn seen_on(x: Seen) -> str => on(x)
+
+test a_parent_with_the_nullable_field {
+    let seen = Seen(name: "s", mark: Pair(a: 3, b: 4), n: 1)
+    assert eval seen_is(x: [seen]) == [true]
+    assert eval other_is(x: [Other(name: "o", mark: null, m: 1)]) == [false]
+    assert eval seen_noted(x: [seen]) == [true]
+    assert eval big_noted(x: [Big(name: "a", n: 1, mp: null)]) == [false]
+    assert eval seen_mark(x: [seen]) == [3]
+    assert eval seen_mark_on(x: [seen, delta<Seen>(n: 2), delta<Seen>(mark: delta<Pair?>())]) == [1, _, 0]
+    assert eval seen_on(x: [seen]) == ["s"]
+}
+
+# eval-run: compiler, 5 tests: the value bundle of a struct with a nullable struct field, registered as a child of its parents' #5343
