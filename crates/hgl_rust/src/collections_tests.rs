@@ -385,24 +385,226 @@ test t {
     );
 }
 
-/// TYPE-10, FN-6. A dictionary of growing lists and a lifted set call
-/// are still declined at their respective sites.
+/// TYPE-10, TYPE-16c, TYPE-25, FN-15. What has no form yet is named where it stands: a
+/// dictionary of growing lists, a key of a connection that has parts, the entries of a
+/// change that are changes themselves, and a place inside a local in a call.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
         "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
 fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
     when valid(rows[id][0]) { return rows[id][0] }
 }
-fn counted(ids: set<str>) -> i64 => len(ids)
+fn counted(ids: set<tuple<str, i64>>) -> i64 { when { return len(ids) } }
+fn changed(book: dict<str, Quote>) -> i64 { when { return len(delta_value(book).updated) } }
+const fn grown() -> i64 {
+    var rows: list<list<i64>> = [[]]
+    append(rows[0], 1)
+    return len(rows[0])
+}
 ",
     );
     assert_eq!(
         said,
         [
-            "2: the type `dict<str, list<f64>>` of the input `rows`",
-            "5: the lifted call of `len`",
+            "6: the type `dict<str, list<f64>>` of the input `rows`",
+            "9: the type `set<tuple<str, i64>>` of the input `ids`",
+            "10: the argument type `dict<str, delta<Quote>>` of `len`",
+            "13: this place in a call of `append`",
         ]
+    );
+}
+
+/// TYPE-16c, END-3: a property is taken from the change that an input received, and of a
+/// change in a local that property alone is copied.
+#[test]
+fn a_node_reads_the_properties_of_a_change() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn gone(book: dict<str, f64>, id: str) -> bool {
+    when modified(book) { return has(delta_value(book).removed, id) }
+}
+fn at(book: dict<str, f64>, id: str) -> f64 {
+    when modified(book) {
+        let change = delta_value(book)
+        return change.updated[id]
+    }
+}
+fn joined(ids: set<str>) -> set<str> { when { return delta_value(ids).added } }
+fn withdrawn(book: dict<str, Quote>) -> i64 {
+    when { return len(delta_value(book).removed) }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "(book.delta()).ok_or_else(",
+            "?).removed; let temp4",
+            "let temp3 = &change.updated; ",
+            "\"value.missing_key\"",
+            "(ids.delta()).ok_or_else(",
+            "?).added;",
+            "(book.changes()).ok_or_else(",
+        ],
+    );
+}
+
+/// FN-6, FN-11, FN-12, COLL-5, TIME-7: a lifted function takes the members or the entries
+/// as a list and publishes a collection whole. `len` and `has` read the engine's own.
+#[test]
+fn a_call_is_lifted_over_a_collection() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+const fn total(book: dict<str, f64>) -> i64 => len(book)
+const fn same(ids: set<str>) -> set<str> => ids
+const fn kept(book: dict<str, Quote>) -> dict<str, Quote> => book
+fn totalled(book: dict<str, f64>) -> i64 => total(book)
+fn again(ids: set<str>) -> set<str> => same(ids)
+fn whole(book: dict<str, Quote>) -> dict<str, Quote> => kept(book)
+fn size(ids: set<str>) -> i64 => len(ids)
+fn known(book: dict<str, f64>, id: str) -> bool => has(book, id)
+fn quoted(book: dict<str, Quote>) -> bool => has(book, \"VOD\")
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let Some(p0) = p0.value().map(|held| held.entries().collect::<::std::vec::Vec<_>>())",
+            "let Some(p0) = p0.value().map(|held| held.members().collect::<::std::vec::Vec<_>>())",
+            "let Some(p0) = p0.wholes()",
+            "out.replace(crate::same(p0)?, Self::DESC.at)?;",
+            "out.replace_wholes(crate::kept(p0)?, Self::DESC.at)?;",
+            "if let Some(p0) = p0.value() {",
+            "out.write(i64::try_from(p0.size()).unwrap_or(i64::MAX));",
+            "out.write(p0.has(&p1));",
+            "let Some(p0) = p0.value().filter(|_| p0.all_whole())",
+            "out.write(p0.has(&settings.p1.clone()));",
+        ],
+    );
+}
+
+/// LIST-1, LIST-2, COLL-4, SET-1, FN-15: a native changes the local itself, after what it
+/// is given is evaluated. The keys of an input are read in place.
+#[test]
+fn a_native_changes_a_local_in_place() {
+    let (text, said) = module(
+        "module m
+fn kept(ids: set<str>, id: str) -> i64 {
+    when {
+        var rest: set<str> = ids
+        remove(rest, id)
+        return len(rest)
+    }
+}
+const fn grown(n: i64) -> list<i64> {
+    var xs: list<i64> = []
+    append(xs, n)
+    extend(xs, [n, n])
+    return xs
+}
+const fn without(book: dict<str, i64>, id: str) -> set<str> {
+    var rest = book
+    remove(rest, id)
+    return keys(rest)
+}
+fn named(book: dict<str, i64>) -> i64 { when { return len(keys(book)) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "rest.retain(|temp5| *temp5 != temp3) };",
+            "xs.push(temp3) };",
+            "xs.extend(temp3) };",
+            "rest.retain(|temp5| temp5.0 != temp3) };",
+            "(rest).iter().map(|temp5| temp5.0.clone()).collect::<",
+            "?.valid_keys().collect::<",
+        ],
+    );
+}
+
+/// EXPR-3, EXPR-18, ERR-6: a field of a local and what several steps lead to are written in
+/// place, after each key, each index and the value are evaluated.
+#[test]
+fn a_part_of_a_local_is_written_in_place() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+const fn moved(quotes: dict<str, Quote>, id: str, by: i64) -> dict<str, Quote> {
+    var book = quotes
+    book[id].ask += by
+    return book
+}
+const fn placed(x: i64) -> list<dict<str, i64>> {
+    var rows: list<dict<str, i64>> = [{:}]
+    rows[-1][\"a\"] = x
+    return rows
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let core = "::hgl_engine::collections";
+    holds(
+        &text,
+        &[
+            "let temp10: ::hgl_engine::types::Str = id.clone();",
+            &format!("let temp3 = &book; let temp3 = ({core}::entry(temp3, &temp10)).ok_or_else("),
+            "let temp3 = &temp3.rest.first; temp3.clone() }",
+            "let temp3 = &mut book;\n",
+            &format!("let temp3 = ({core}::entry_mut(temp3, &temp10)).ok_or_else("),
+            "let temp3 = &mut temp3.rest.first;\n        *temp3 = temp4;\n",
+            &format!("let temp3 = ({core}::element_mut(temp3, temp10)).ok_or_else("),
+            &format!("{core}::put(temp3, temp11, temp4);"),
+        ],
+    );
+}
+
+/// COLL-7, COLL-11, TYPE-1: a key with parts is compared and hashed by all of them. One
+/// that holds an `f64` has no form.
+#[test]
+fn a_key_can_have_parts() {
+    let (text, said) = module(
+        "module m
+struct Listing {
+    venue: str
+    line: i64
+}
+const fn held(venue: str) -> i64 {
+    let book: dict<tuple<str, i64>, i64> = {(venue, 1): 2}
+    let listed: set<Listing> = {Listing(line: 1, venue: venue),}
+    return book[(venue, 1)] + len(listed)
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let key = "::hgl_engine::composite::Both<::hgl_engine::types::Str, \
+               ::hgl_engine::composite::Both<i64, ()>>";
+    holds(
+        &text,
+        &[
+            &format!("let book: ::std::vec::Vec<({key}, i64)> = "),
+            &format!("::hgl_engine::collections::set::<{key}>("),
+            "temp5.0 == temp4",
+        ],
     );
 }
 
