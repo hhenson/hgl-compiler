@@ -263,8 +263,8 @@ pub enum Pass {
 /// An endpoint given to a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lent {
-    /// The callee is a native function, which borrows it until it returns
-    /// (TIME-9). Any other captures it.
+    /// The callee is a native function or candidate, which borrows it until it
+    /// returns (TIME-9, GEN-6). Any other captures it.
     pub native: bool,
     /// The parameter is `var` (FN-15).
     pub writes: bool,
@@ -771,7 +771,7 @@ impl Values<'_> {
         let native = call.declaration.is_some_and(|(module, declaration)| {
             matches!(
                 program.modules[module].declarations[declaration].kind,
-                DeclarationKind::NativeFunction(_)
+                DeclarationKind::NativeFunction(_) | DeclarationKind::NativeCandidate(..)
             )
         });
         let store_key = program
