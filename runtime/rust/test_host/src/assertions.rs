@@ -3,8 +3,9 @@
 
 use std::fmt;
 
-use hgl_engine::{Failure, Failures, Fault, Time};
-use hgl_value_rules::{temporal::Duration, text::duration_text};
+use hgl_engine::{Failure, Failures, Fault, Place, Time, Tolerance};
+use hgl_value_rules::temporal::Duration;
+use hgl_value_rules::text::duration_text;
 
 use super::{Cell, Recorded, Running};
 
@@ -123,34 +124,100 @@ pub struct Expected<'a, C> {
     pub negated: bool,
     /// Whether the trace was written to the left of the eval.
     pub left: bool,
+    /// The options of the comparison, where it has any.
+    pub within: Option<Within>,
+}
+
+/// The options of a comparison, `=={abs: 0.01, rel: 0.1}` (TST-4, NUM-4), which the test
+/// evaluated between the two traces (EXPR-13). One that is left out is zero.
+#[derive(Clone, Copy, Debug)]
+pub struct Within {
+    /// The absolute tolerance.
+    pub abs: f64,
+    /// The relative one.
+    pub rel: f64,
+    /// The comparison.
+    pub at: Place,
+}
+
+impl Within {
+    /// What each number is compared with, exactly where there are no options.
+    pub(super) fn tolerance(within: Option<&Self>) -> Tolerance {
+        within.map_or_else(Tolerance::default, |of| Tolerance::new(of.abs, of.rel))
+    }
+
+    /// NUM-4: a bad option fails even where there is nothing to compare. A test calls it
+    /// where it holds the times of a trace to an order, which comes after this.
+    pub fn check(within: Option<&Self>) -> Result<(), Fault> {
+        let Some(Self { at, .. }) = within else {
+            return Ok(());
+        };
+        let checked = Self::tolerance(within).check();
+        checked.map_err(|bad| Fault::new(bad.code(), *at))
+    }
+}
+
+/// What the message of a mismatch adds where it is one of two numbers: these and the
+/// tolerance. `reversed` says that the second is of the left operand.
+pub(super) fn apart(tolerance: &mut Tolerance, reversed: bool) -> String {
+    let Some((mut left, mut right)) = tolerance.take_apart() else {
+        return String::new();
+    };
+    if reversed {
+        std::mem::swap(&mut left, &mut right);
+    }
+    format!(": {left} and {right} are not within {}", tolerance.text())
+}
+
+/// Whether a comparison holds whose traces have this first `difference`.
+pub(super) fn settle(negated: bool, difference: Option<String>) -> TestResult {
+    match (negated, difference) {
+        (false, Some(message)) => Err(TestFailure::Difference(message)),
+        (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
+        _ => Ok(()),
+    }
 }
 
 impl<C: Cell> Expected<'_, C> {
+    /// What each number is compared with.
+    pub(super) fn tolerance(&self) -> Tolerance {
+        Within::tolerance(self.within.as_ref())
+    }
+
     /// The first mismatch wins, but the eval must still run to completion.
-    pub(super) fn compare(&mut self, time: Time, value: &C::Of) -> Option<String> {
+    pub(super) fn compare(
+        &mut self,
+        time: Time,
+        value: &C::Of,
+        tolerance: &mut Tolerance,
+    ) -> Option<String> {
         match self.cells.split_first() {
             Some(((at, expected), _)) if *at < time => {
                 Some(self.difference(*at, None, Some(expected)))
             }
             Some(((at, expected), rest)) if *at == time => {
                 self.cells = rest;
-                (!expected.met_by(value))
-                    .then(|| self.difference(time, Some(value), Some(expected)))
+                if expected.met_by(value, tolerance) {
+                    return None;
+                }
+                let mut said = self.difference(time, Some(value), Some(expected));
+                if self.within.is_some() {
+                    said.push_str(&apart(tolerance, self.left));
+                }
+                Some(said)
             }
             _ => Some(self.difference(time, Some(value), None)),
         }
     }
 
+    /// The result, once the run has ended.
     pub(super) fn finish(self, mismatch: Option<String>) -> TestResult {
+        Within::check(self.within.as_ref())?;
         let difference = mismatch.or_else(|| {
             let (time, value) = self.cells.first()?;
             Some(self.difference(*time, None, Some(value)))
         });
-        match (self.negated, difference) {
-            (false, Some(message)) => Err(TestFailure::Difference(message)),
-            (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
-            _ => Ok(()),
-        }
+        settle(self.negated, difference)
     }
 
     fn difference(&self, time: Time, actual: Option<&C::Of>, expected: Option<&C>) -> String {
