@@ -47,8 +47,9 @@ fn identity(path: &Path) -> Read<Option<Handle>> {
     }
 }
 
-/// Refuses two of `files` that are one file, by a link of either kind. Names that differ only in case
-/// are one on some file systems, so they are refused on all.
+/// Refuses two of `files` that are one file, by a link of either kind. Names
+/// that differ only in case are one on some file systems, so they are refused
+/// on all.
 pub(super) fn distinct(files: &[PathBuf]) -> Read<()> {
     let mut names = BTreeMap::new();
     let mut identities = HashMap::new();

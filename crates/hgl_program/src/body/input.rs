@@ -236,10 +236,10 @@ pub fn declared_tests(files: &[ParsedFile]) -> Vec<(String, String, Location)> {
     let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
     // What is wrong with the program is for its analysis to report.
     let mut unreported = Diagnostics::new();
-    let mut program = crate::assemble::assemble(&store, &[], &mut unreported);
+    let program = crate::assemble::assemble(&store, &[], &mut unreported);
     let mut found = Vec::new();
-    for module in &mut program.modules {
-        crate::declare::declare(module, &store, &omitted, &mut unreported);
+    for mut module in program.modules {
+        crate::declare::declare(&mut module, &store, &omitted, &mut unreported);
         let tests = module.tests.iter();
         found.extend(tests.map(|test| (module.path.clone(), test.name.clone(), test.at)));
     }
