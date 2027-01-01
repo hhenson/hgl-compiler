@@ -90,12 +90,27 @@ impl Typer<'_> {
                 }
             }
         }
+        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
+        self.bind_unheld(declaration, generics, (packs, &held), found);
+        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
+        // GEN-2d.2, GEN-10b: a default does not stand in for a witness that
+        // only the caller's instances can choose.
+        if (found.iter().zip(defaults)).any(|(found, default)| found.is_none() && default.is_some())
+        {
+            let search = quantifiers::Witnesses {
+                program: self.env.program,
+                declaration,
+                generics,
+                packs,
+                held: &held,
+                typer: Some(self),
+            };
+            let withheld = search.withheld(found);
+            held.extend(withheld.into_iter().map(|slot| generics[slot].at));
+        }
         let bind = |found: &mut [Option<Argument>]| {
             self.bind_unheld(declaration, generics, (packs, &held), found);
         };
-        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
-        bind(found);
-        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
         take_defaults(

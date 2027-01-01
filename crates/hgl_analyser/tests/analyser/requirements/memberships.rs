@@ -709,6 +709,152 @@ fn caller_equalities_can_supply_a_nested_list_shape() {
     );
 }
 
+/// `ap`, whose `any` takes U from the first argument that `body` fits, and a
+/// generic `g` that calls it with `arguments` and keeps the result.
+fn first_fitting(body: &str, generics: &str, inputs: &str, call: &str, guard: &str) -> String {
+    format!(
+        "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
+         const fn g<{generics}>({inputs}) -> list<str> {guard} {{\n    let made = {call}\n    return made\n}}\n"
+    )
+}
+
+/// GEN-10b.1–2, GEN-7a: V can be a list in an instance, and would then come
+/// first. What a later argument offers does not decide U (#2484).
+#[test]
+fn an_any_does_not_pass_over_the_callers_own_type() {
+    for (body, later) in [
+        ("T == list<U>", "list<str>"),
+        ("list<U> == T", "list<str>"),
+        ("T in {list<U, 2>, U}", "str"),
+        ("T in {list<U, 2>, set<U>}", "set<str>"),
+        ("T in {dict<U, i64>, list<U>}", "list<str>"),
+    ] {
+        let inputs = format!("x: V, y: {later}");
+        unresolved(&first_fitting(body, "V", &inputs, "ap(x, y)", ""));
+        // The first argument is known to fit, so V is never reached.
+        inferred(&first_fitting(body, "V", &inputs, "ap(y, x)", ""));
+    }
+    // A size that only an instance has is in doubt as a type is.
+    unresolved(&first_fitting(
+        "T == list<U, 2>",
+        "const n: i64",
+        "x: list<i64, n>, y: list<str, 2>",
+        "ap(x, y)",
+        "",
+    ));
+}
+
+/// GEN-10b.1–2: the same call outside a generic body takes U from the first
+/// list, and `g` takes what the call writes (GEN-10b.4, #2484).
+#[test]
+fn a_call_with_known_or_written_types_is_not_in_doubt() {
+    let source = first_fitting("T == list<U>", "V", "x: V, y: list<str>", "[\"a\"]", "");
+    inferred(&format!(
+        "{source}const fn direct(x: list<i64>, y: list<str>) -> list<i64> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+    ));
+    inferred(&first_fitting(
+        "T == list<U>",
+        "V",
+        "x: V, y: list<str>",
+        "ap<V, list<str>, str>(x, y)",
+        "",
+    ));
+}
+
+/// GEN-10b.1–2, GEN-7a: an element that fits in no instance is passed over:
+/// by its shape, as V is no type that holds a V, or by what the caller states.
+#[test]
+fn an_any_passes_over_what_no_instance_makes_fit() {
+    for (body, generics, inputs, guard) in [
+        (
+            "T == dict<str, U>",
+            "V",
+            "x: list<V, 2>, y: dict<str, str>",
+            "",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in {i64, f64}",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V == i64",
+        ),
+        (
+            "T in {list<U>, set<U>}",
+            "V",
+            "x: V, y: set<str>",
+            "requires V in {i64, f64}",
+        ),
+        // Where the tuple fits it gives the same U as the later one.
+        (
+            "T == tuple<list<i64>, U>",
+            "V",
+            "x: tuple<V, str>, y: tuple<list<i64>, str>",
+            "",
+        ),
+    ] {
+        inferred(&first_fitting(body, generics, inputs, "ap(x, y)", guard));
+    }
+    inferred(
+        "const fn ap<...As, U>(a: ...As) -> list<U> requires any k in arg_keys(As) { As[k] == dict<U, As[0]> } => []\n\
+         const fn g<V>(x: V, y: dict<str, V>) -> list<str> {\n    let made = ap(x, y)\n    return made\n}\n",
+    );
+}
+
+/// GEN-10b.1–2, GEN-7a: a list shape that the caller states for V fits, and
+/// so V comes first and gives its element (#2484).
+#[test]
+fn an_any_takes_the_shape_the_caller_states() {
+    for body in ["T == list<U>", "T in {list<U>, set<U>}"] {
+        inferred(&first_fitting(
+            body,
+            "V",
+            "x: V, y: list<i64>",
+            "ap(x, y)",
+            "requires V == list<str>",
+        ));
+    }
+}
+
+/// GEN-2d.2, GEN-10b: a default does not stand in for the size that an
+/// instance of the caller would take from V (#2484).
+#[test]
+fn a_default_does_not_hide_a_witness_in_doubt() {
+    unresolved(
+        "const fn size<...As, const n: i64 = 2>(a: ...As) -> i64 requires any T in types(As) { T == list<i64, n> } => n\n\
+         const fn g<V>(x: V, y: list<i64, 2>) -> i64 => size(x, y)\n",
+    );
+}
+
+/// MAP-2, GEN-10b: core's `map` takes an argument of the caller's own type
+/// whole, before the collection it splits as after it (#2484).
+#[test]
+fn map_takes_an_argument_of_the_callers_type_in_either_place() {
+    for (split, result) in [
+        ("dict<str, i64>", "dict<str, i64>"),
+        ("list<i64>", "list<i64>"),
+        ("list<i64, 2>", "list<i64, 2>"),
+    ] {
+        for (parameters, arguments) in [("n: i64, v: V", "xs, v"), ("v: V, n: i64", "v, xs")] {
+            inferred(&format!(
+                "fn beside<V>({parameters}) -> i64 => n\n\
+                 fn g<V>(v: V, xs: {split}) -> {result} => map(beside<V>, {arguments})\n"
+            ));
+        }
+    }
+    for (parameters, arguments) in [("k: str, v: V", "ks, v"), ("v: V, k: str", "v, ks")] {
+        inferred(&format!(
+            "fn beside<V>({parameters}) -> str => k\n\
+             fn g<V>(v: V, ks: set<str>) -> dict<str, str> => map(beside<V>, {arguments})\n"
+        ));
+    }
+}
+
 /// Proposed GEN-34.6–7: two equally good shapes per entry give one
 /// binding for the entire pack. Enumerating all paths exhausts the limit.
 #[test]
