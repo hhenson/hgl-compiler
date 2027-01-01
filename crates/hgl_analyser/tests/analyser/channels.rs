@@ -683,7 +683,9 @@ channel member_ordinary<const k: i64, ...Ts>(send: Ts[k]?)
 }
 
 /// GEN-17a, GEN-17b, TYPE-12, SVC-41: fields use the same key through
-/// forwarding, and each use counts from the appropriate end of its pack.
+/// forwarding, and each use counts from the appropriate end of its pack. An
+/// `atomic` that a struct's own declaration puts in the pack leaves the
+/// struct ordinary where the key selects it.
 #[test]
 fn symbolic_pack_keys_follow_forwarding_and_agree() {
     channels(
@@ -697,9 +699,11 @@ struct TimedPrefix<const k: i64, ...Us> { inner: Pick<k, TimedHold<atomic<Pair>>
 struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
 channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
-channel nested_bad<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_atomic<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?)
+channel nested_first(send: AtomicPrefix<0, atomic<Pair>>?)
+channel nested_second(send: AtomicPrefix<1, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
-channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?)
 channel nested_timed<const k: i64>(send: TimedPrefix<k, atomic<Pair>>?)
 channel nested_prefix<const k: i64>(send: Prefix<k, atomic<Pair>, atomic<Pair>>?)
 channel shared<const k: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
@@ -713,7 +717,8 @@ channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<
 /// GEN-17, SVC-41, TYPE-12: a struct can put a type of its own, or one given
 /// for a parameter, before the pack it forwards. No key finds an ordinary
 /// member where that type is none either. One built from several is ordinary
-/// only where each of them is.
+/// only where each of them is. An `atomic` that the struct's own declaration
+/// writes does not count against it, and a window does.
 #[test]
 fn a_symbolic_key_sees_what_stands_before_a_forwarded_pack() {
     channels(
@@ -733,7 +738,8 @@ channel good_passed<const k: i64, ...Ts>(send: PassedHead<k, i64, ...tuple<Ts, a
 channel good_plain<const k: i64, ...Ts>(send: PlainHead<k, ...tuple<Ts, atomic<Pair>>>?)
 struct TuplePrefix<const k: i64, H, ...Us> { inner: Pick<k, tuple<H, atomic<Pair>>, ...Us> }
 struct PairPrefix<const k: i64, H, G, ...Us> { inner: Pick<k, tuple<H, G>, ...Us> }
-channel bad_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel own_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel bad_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel bad_pair<const k: i64, ...Ts>(send: PairPrefix<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel good_tuple<const k: i64>(send: TuplePrefix<k, i64, i64>?)
 channel good_pair<const k: i64, ...Ts>(send: PairPrefix<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
