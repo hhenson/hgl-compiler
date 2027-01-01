@@ -1097,7 +1097,7 @@ impl Program {
 
     /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
     /// parameters an instance has supplied, by the candidate selected.
-    fn settle_comparisons(&self, ty: &mut Type) {
+    pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
         for_each_part(ty, &mut |part| match part {
             TypePart::Type(ty) | TypePart::Key(ty) => self.settle_comparisons(ty),
             TypePart::Constant(constant) => {
