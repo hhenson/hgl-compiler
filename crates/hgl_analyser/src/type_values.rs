@@ -100,7 +100,7 @@ pub(crate) fn instance_parameter_names(
         .filter(|(generic, argument)| {
             generic.name == "Type"
                 && generic.kind == GenericKind::Plain
-                && (matches!(argument, Argument::Type(ty) if !matches!(ty, Type::Unknown))
+                && (matches!(argument, Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole))
                     || matches!(argument, Argument::NoResult))
         })
         .map(|(generic, _)| {

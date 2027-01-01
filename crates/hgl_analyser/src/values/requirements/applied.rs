@@ -42,7 +42,7 @@ pub(super) fn applied_packs(
         _ => None,
     })?;
     let mut pack = type_pack_argument(slot, packed)?;
-    if pack.types == [Type::Unknown] {
+    if matches!(pack.types.as_slice(), [only] if only.is_untold()) {
         return None;
     }
     pack.mark_sources(|ty| spread_source(program, ty));

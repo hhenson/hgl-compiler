@@ -612,7 +612,7 @@ esac
         let debug = tree.join("target/debug");
         fs::write(
             debug.join("changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
         )?;
         fs::write(debug.join("changed-test-paths"), paths.join("\0"))?;
         fs::write(
@@ -988,7 +988,7 @@ esac
         let tree = root.path();
         fs::write(
             tree.join("target/debug/changed-test-cases.json"),
-            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
         )?;
         fs::write(
             tree.join("target/debug/changed-test-paths"),

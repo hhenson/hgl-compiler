@@ -27,7 +27,7 @@ fn packed(path: &str, source: &str, patch: &str) -> Result<tempfile::TempDir> {
     write(&format!("{HARNESS}/integration.txt"), "")?;
     write(
         "target/debug/changed-test-cases.json",
-        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
     )?;
     write("target/debug/changed-test-paths", path)?;
     documents::pack(tree, tree, path.as_bytes(), |_| {

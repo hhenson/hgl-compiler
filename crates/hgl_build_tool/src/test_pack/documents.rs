@@ -48,7 +48,7 @@ pub(super) fn harness_test(document: &Path) -> Option<String> {
 }
 
 /// The cases in `file` that the change `hunks` adds or edits: each one that the
-/// old text did not have at the same place with the same lines. The runner says
+/// old text did not have at the same place with the same text. The runner says
 /// for both texts which cases they have and which lines are theirs. So an
 /// edited one can have only old lines, as where one of its annotations went
 /// (TST-12), and so can an added one, where the annotation of the whole file
@@ -58,27 +58,30 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
     let unread = |_| format!("cannot read {}", file.display());
     let sources = ProgramSources::read(&[SourcePath::given(file.to_owned())]).map_err(unread)?;
     let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
-    let mut cases = written(&parsed);
     let (_, text) = sources.files.first().ok_or("no source was read")?;
+    let mut cases = written(&parsed);
     // Where the patch does not fit the file, each case is taken.
     if let Some((before, kept)) = changed::before(text, hunks) {
-        let (now, then) = (lines(text), lines(&before));
         // The bytes, as the parser says what is not UTF-8 (LEX-16).
         let old = ProgramSources {
             files: vec![(shown.to_owned(), before.clone())],
             trees: Default::default(),
         };
         let old = parse_sources_as_written(&old, Default::default(), true).map_err(unread)?;
-        let old = written(&old);
+        let then: Vec<_> = written(&old)
+            .into_iter()
+            .filter_map(|case| Some((spot(&case, &old, &before)?, case)))
+            .collect();
         cases.retain(|case| {
-            let line = usize::try_from(case.place.line).ok();
-            let line = line.and_then(|line| kept.get(&line));
-            !old.iter().any(|old| {
-                old.kind == case.kind
-                    && line.is_some_and(|&line| old.place.line == line as u64)
-                    && old.place.column == case.place.column
-                    && lines_of(&then, old) == lines_of(&now, case)
-            })
+            let same = spot(case, &parsed, text).and_then(|now| {
+                let line = *kept.get(&now.line)?;
+                then.iter().find(|(old, was)| {
+                    was.kind == case.kind
+                        && was.place.column == case.place.column
+                        && *old == Spot { line, ..now }
+                })
+            });
+            same.is_none()
         });
     }
     for case in &mut cases {
@@ -87,13 +90,35 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
     Ok(cases)
 }
 
-fn lines(text: &[u8]) -> Vec<&[u8]> {
-    text.split(|&byte| byte == b'\n').collect()
+/// Where a case is in the bytes of its file. Git ends a line at a line feed
+/// alone, and HGL at a lone carriage return too (LEX-15), so a case's own line
+/// numbers are not Git's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Spot<'a> {
+    /// Git's number of the line that the case's place is in, from 1.
+    line: usize,
+    /// How far into that line the place's own line starts.
+    within: usize,
+    /// The case's own lines.
+    text: &'a [u8],
 }
 
-/// The lines among those of a file that are `case`'s own.
-fn lines_of<'a>(lines: &'a [&'a [u8]], case: &WrittenCase) -> Option<&'a [&'a [u8]]> {
-    lines.get(case.lines.start().checked_sub(1)?..*case.lines.end())
+/// The spot of `case` in `text`, the bytes that `parsed` has as its first file.
+/// None where its lines are not in them.
+fn spot<'a>(case: &WrittenCase, parsed: &Parsed, text: &'a [u8]) -> Option<Spot<'a>> {
+    let source = parsed.sources.file(parsed.files.first()?.file);
+    // The parsed text leaves out a byte order mark.
+    let mark = if source.has_byte_order_mark() { 3 } else { 0 };
+    let range = |line: usize| source.line_range(line.checked_sub(1)?);
+    let own = range(*case.lines.start())?.start + mark..range(*case.lines.end())?.end + mark;
+    let place = range(usize::try_from(case.place.line).ok()?)?.start + mark;
+    let above = text.get(..place)?;
+    let ended = above.iter().rposition(|&byte| byte == b'\n');
+    Some(Spot {
+        line: above.iter().filter(|&&byte| byte == b'\n').count() + 1,
+        within: place - ended.map_or(0, |end| end + 1),
+        text: text.get(own)?,
+    })
 }
 
 fn written(parsed: &Parsed) -> Vec<WrittenCase> {
@@ -330,6 +355,22 @@ test beside { assert true }
             assert_eq!(lines, [3, 5], "{header}");
             assert!(lines_on(&source, removal(1, "# A comment."))?.is_empty());
         }
+        Ok(())
+    }
+
+    /// LEX-15: a lone carriage return ends a line for HGL and not for Git.
+    #[test]
+    fn a_case_after_a_lone_carriage_return_is_packed() -> Result<()> {
+        let source = "module m\rtest smoke { assert false }\n# tail\ntest kept { assert true }\n";
+        let edited = "@@ -1 +1 @@\n-module m\rtest smoke { assert true }\n\
+                      +module m\rtest smoke { assert false }\n";
+        assert_eq!(lines_on(source, edited)?, [2]);
+        let tail = "@@ -2 +2 @@\n-# Another tail.\n+# tail\n";
+        assert!(lines_on(source, tail)?.is_empty());
+        // The lines that the change put above move both counts, each its own way.
+        let above = format!("# One.\r# Two.\n{source}");
+        let added = "@@ -0,0 +1 @@\n+# One.\r# Two.\n";
+        assert!(lines_on(&above, added)?.is_empty());
         Ok(())
     }
 
