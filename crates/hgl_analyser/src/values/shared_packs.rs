@@ -712,8 +712,19 @@ impl Typer<'_> {
             let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
             self.first_whole_tuple(shared, &evidence, pack, tuple)
         };
-        if tuple.is_some() {
+        if let Some(slot) = tuple {
+            let written = (shared.assigned.iter()).find(|entry| entry.slot == Some(slot));
             for callback in callbacks {
+                if let Some(written) = written {
+                    self.restore_deferred_entries(
+                        &mut pack,
+                        shared.generics,
+                        (shared.patterns[slot], &written.value),
+                        callback.original.forwarded_from,
+                        callback.original.types.len(),
+                        callback.range,
+                    );
+                }
                 restore_projected_pack(
                     &mut pack,
                     callback.original.forwarded_from,
@@ -799,6 +810,55 @@ impl Typer<'_> {
                 range,
             ),
             None => (pack, false, range),
+        }
+    }
+
+    /// GEN-7a.1, GEN-17a: [`restore_projected_pack`] for a tuple written with
+    /// entries of a value pack, `(rest[0],)`, whose types only an instance
+    /// gives (FN-19). Where each stands says which member it is. A capture
+    /// that they do not prove whole stays as it was. In an instance the
+    /// callback has its types, and there is nothing to restore (GEN-7e).
+    fn restore_deferred_entries(
+        &self,
+        capture: &mut TypePackArgument,
+        generics: &[GenericParameter],
+        (pattern, node): (&Type, &SourceUse),
+        source: Option<Location>,
+        prefix: usize,
+        range: (u64, Option<u64>),
+    ) {
+        if !capture.types.contains(&Type::Unknown)
+            || source.is_none_or(|source| self.instance_pack(source).is_some())
+        {
+            return;
+        }
+        let Type::Tuple(wanted) = pattern else { return };
+        // Only a place with one pack says which entries the pack takes.
+        let mut packs = (wanted.iter().enumerate())
+            .filter_map(|(place, ty)| Some((place, expanded_pack(ty, generics)?)));
+        let (Some((start, index)), None) = (packs.next(), packs.next()) else {
+            return;
+        };
+        let node = node.ungrouped();
+        let entries = written_entries(&node);
+        if index != capture.parameter
+            || !matches!(wanted[start], Type::Parameter { .. })
+            || !matches!(node.view().aggregate(), Some(Aggregate::Product))
+            || entries.len() + 1 != wanted.len() + capture.types.len()
+        {
+            return;
+        }
+        let mut restored = capture.clone();
+        for (ty, entry) in restored.types.iter_mut().zip(&entries[start..]) {
+            if *ty == Type::Unknown
+                && let Some(member) = self.type_pack_member(entry)
+            {
+                *ty = member;
+            }
+        }
+        restore_projected_pack(&mut restored, source, prefix, range);
+        if restored.forwarded_from.is_some() {
+            *capture = restored;
         }
     }
 
@@ -2355,6 +2415,16 @@ impl Typer<'_> {
                     .find(|current| current.parameter == index && current.reflected.is_none())
                 && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
             {
+                if let Some(node) = &given[argument].node {
+                    self.restore_deferred_entries(
+                        capture,
+                        generics,
+                        (&signature.parameters[tuple].ty, node),
+                        pack.forwarded_from,
+                        prefix,
+                        range,
+                    );
+                }
                 restore_projected_pack(capture, pack.forwarded_from, prefix, range);
                 // EXPR-5, GEN-2: a literal after the callback takes its
                 // leading places from it. Leave its width intact and let

@@ -1543,6 +1543,25 @@ fn an_entry_of_a_value_pack_proves_only_its_own_position() {
         &format!("{operator}{swapped}"),
         "operator/operator.no_candidate",
     );
+    // A tuple rebuilt from the entries is held to the same.
+    let tuple = |source: &str| {
+        source
+            .replace("xs: ...Ps", "xs: tuple<...Ps>")
+            .replace("g, rest[0], rest[1]", "g, (rest[0], rest[1])")
+            .replace("g, rest[1], rest[0]", "g, (rest[1], rest[0])")
+    };
+    accepts_each(&[
+        tuple(&format!("{function}{relay}")),
+        tuple(&format!("{operator}{relay}")),
+    ]);
+    rejects(
+        &tuple(&format!("{function}{swapped}")),
+        "type/type.mismatch",
+    );
+    rejects(
+        &tuple(&format!("{operator}{swapped}")),
+        "operator/operator.no_candidate",
+    );
 }
 
 #[test]
