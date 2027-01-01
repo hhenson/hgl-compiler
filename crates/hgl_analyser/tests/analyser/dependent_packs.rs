@@ -1061,6 +1061,78 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
     }
 }
 
+/// FN-8b, EXPR-2, EXPR-5 (#5544): a function reads an argument given by name
+/// in the place of the callback's parameter of that name.
+#[test]
+fn a_function_places_a_callbacks_arguments_by_name() {
+    for (arguments, admitted) in [
+        ("a: 1.5, b: 2", true),
+        ("b: 2, a: 1.5", true),
+        ("b: 2, a: 1", true),
+        ("b: 1.5, a: 2", false),
+    ] {
+        let checked = module(&format!(
+            "const fn sub(a: f64, b: i64) -> f64 => a
+const fn shared<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...{{Ps}}) -> f64 => f(...xs)
+const fn called() -> f64 => shared(sub, {arguments})"
+        ));
+        assert_eq!(
+            checked.findings.is_empty(),
+            admitted,
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
+/// knows is checked at the input it stands at, in whatever order the call
+/// writes the names. The pack has the callback's order too.
+#[test]
+fn a_forwarded_tail_is_checked_at_its_own_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    let parameters = "<...Us{1}>(g: const fn(a: f64, ...{Us}) -> bool, xs: tuple<...Us>)";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1.0, tail: xs[0]", true),
+            ("tail: xs[0], a: 1.0", true),
+            ("tail: xs[0], a: 1", true),
+            ("a: 1.0, tail: 2", false),
+            ("tail: 2, a: 1.0", false),
+            ("tail: 1.0, a: xs[0]", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}\nexport const fn probe{parameters} -> bool => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+    let ordered = "const fn rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true";
+    for arguments in ["a: 1.0, tail: xs[0]", "tail: xs[0], a: 1.0"] {
+        let checked = module(&format!(
+            "{ordered}
+export const fn probe{parameters} -> bool {{
+    let rows = rows_of(g, {arguments})
+    return starts_with_a(rows)
+}}"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {

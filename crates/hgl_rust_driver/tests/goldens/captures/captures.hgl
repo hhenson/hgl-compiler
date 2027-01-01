@@ -122,8 +122,8 @@ test no_result {
     assert eval of_sink([2, 0, 3]) == ["none", "division", "held"]
 }
 
-# A failure in a branch ends the whole part, and so does one in a member of a `map`,
-# whose other members finish the cycle first (MAP-12).
+# A failure in a branch ends the whole part, and so does one in a member of a `map`. Whether
+# the others run in that cycle is not said (MAP-12), so here no other has an input in it.
 fn chosen(on: bool, x: i64) -> i64 => if on { counted(x) } else { x }
 fn of_branch(on: bool, x: i64) -> i64 {
     let seen = capture(chosen, on, x)
@@ -138,7 +138,7 @@ fn of_members(xs: dict<i64, i64>) -> dict<i64, i64> {
     return seen.value
 }
 test members_in_the_part {
-    assert eval of_members([{1: 2, 2: 4}, {1: 0, 2: 6}, delta<dict<i64, i64>>(updated: {3: 1}, removed: {1,})]) == [{1: 106, 2: 103}, delta<dict<i64, i64>>(updated: {2: 202}), delta<dict<i64, i64>>(updated: {2: 102, 3: 112}, removed: {1,})]
+    assert eval of_members([{1: 2, 2: 4}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {2: 6, 3: 1}, removed: {1,})]) == [{1: 106, 2: 103}, _, delta<dict<i64, i64>>(updated: {2: 102, 3: 112}, removed: {1,})]
 }
 
 # A `capture` in a branch and in a member, and one around another.
@@ -218,8 +218,8 @@ test a_failure_is_raised {
     }
 }
 
-# ERR-8.5: `.value` goes on with an endpoint outside the part that has ended. The entry of
-# a key is one, in a branch and in another part too. What a node in the part gives is none.
+# ERR-8.5: `.value` goes on with an endpoint outside the part that has ended, and a node in the
+# part gives none. The entry of a key is one until the key leaves. A later one is new (END-10).
 fn entry(d: dict<str, i64>, key: str, x: i64) -> i64 {
     check(x)
     return d[key]
@@ -261,7 +261,7 @@ fn watched_quote(d: dict<str, Quote>, key: str, x: i64) -> i64 {
     return spread(seen.value)
 }
 test an_entry_outside_the_part {
-    assert eval watched([{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3, _, 5]
+    assert eval watched([{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
     assert eval watched_again([{"a": 1}, _, {"a": 3}, _, {"a": 5}], ["a"], [2, 0, _, 3]) == [1, _, 3, 3, 5]
     assert eval watched_branch([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3]
     assert eval watched_passed([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3]

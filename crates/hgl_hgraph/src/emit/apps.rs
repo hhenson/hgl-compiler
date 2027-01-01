@@ -29,6 +29,7 @@ use super::forms::Family;
 use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -71,7 +72,7 @@ impl Emitter<'_> {
                 .map(|run| run.at)
                 .or_else(|| declared.application_at())
             {
-                self.unsupported(at, "this application's run statement");
+                self.refuse(at, &reasons::RUN_STATEMENT);
             }
             return;
         };
@@ -135,7 +136,7 @@ impl Emitter<'_> {
                 return;
             }
             None => {
-                self.unsupported(run.at, "this application's run statement");
+                self.refuse(run.at, &reasons::RUN_STATEMENT);
                 return;
             }
         };
@@ -219,7 +220,7 @@ impl Emitter<'_> {
         let mut given: Vec<(usize, String)> = Vec::new();
         for (index, input) in plan.given.iter().enumerate() {
             let Given::Held { value, ty, .. } = input else {
-                self.missing(plan.at, "an input of this run");
+                self.missing_reason(plan.at, &reasons::RUN_INPUT);
                 return;
             };
             let at = match value {
@@ -236,7 +237,7 @@ impl Emitter<'_> {
                 }
                 Operand::Value { value, .. } => self.expression(&mut scope, &value.value),
                 _ => {
-                    self.missing(at, "an input of this run");
+                    self.missing_reason(at, &reasons::RUN_INPUT);
                     return;
                 }
             };
