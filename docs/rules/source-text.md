@@ -119,6 +119,10 @@ hgraph: partial
   twice or not at all, and the process's log warns of either once for each literal
   (`date_time.offset_chosen`). An instant outside the years 1 to 9999 is
   `date_time.zone_resolution` (`hglrt::zoned_datetime_from_local`).
+- The runtime has the natives for core's conversions to a `time` and in a zone, which the
+  pinned core does not declare yet (hgl_core#1046). `zoned_from_local` takes the offset
+  before the change, as a literal does, and warns of nothing. Tests: `temporal_tests.cpp`,
+  `unlisted_natives`.
 - The log states the zone data at a process's first use of the provider.
 - Left: `hgl test` does not show a run's log (#2560).
 

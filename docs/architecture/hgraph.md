@@ -1059,6 +1059,9 @@ is kept as
 Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
 
+A failed build is reported by the first step that failed: its name, up to ten
+of its lines with `error:`, and then the first twenty of its other lines.
+
 The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
 For module units, Ninja adds a forced include only when the toolchain has
