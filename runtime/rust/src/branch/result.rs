@@ -16,6 +16,7 @@ use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
 use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
 use crate::memory::Spot;
+use crate::mesh::Access;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
@@ -441,15 +442,23 @@ fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
     (one.0 || other.0, one.1 || other.1)
 }
 
-/// Publishes `value` as the leaf `number`.
+/// Publishes `value` as the leaf `number`. CTRL-13: where the leaf alone is the result of a
+/// member of `mesh`, a moving reader can ask for what it held, as
+/// [`Out::mesh_result`](crate::Out) provides for a whole output.
 fn publish<T: Stored + Default + Clone>(
     leaf: &mut Stamped<T>,
     value: &T,
-    now: Time,
+    (now, mesh): (Time, Option<&dyn Access>),
     at: Spot<Stamped<T>>,
     number: usize,
     told: &mut Told,
 ) {
+    if leaf.stamp() > NEVER
+        && let Some(mesh) = mesh
+        && mesh.retains(at.link().offset())
+    {
+        mesh.save(Box::new(leaf.inside().clone()));
+    }
     leaf.inside_mut().clone_from(value);
     *leaf.history_mut() = leaf.history().changed(now);
     told.part(number, at.link().offset(), true);
@@ -486,7 +495,7 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let Some(value) = input.value() else {
             return lose(self, gave.now, at, leaf, told);
         };
-        publish(self, value, gave.now, at, leaf, told);
+        publish(self, value, (gave.now, gave.mesh()), at, leaf, told);
     }
 
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
@@ -519,7 +528,7 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let (input, news) = held.look(seen);
         match input.value() {
             Some(value) if news == News::Value => {
-                publish(self, value, seen.now(), at, leaf, told);
+                publish(self, value, (seen.now(), seen.mesh()), at, leaf, told);
             }
             Some(_) => {}
             None => lose(self, seen.now(), at, leaf, told),
@@ -678,15 +687,23 @@ pub trait BranchWires: Connection + Copy {
     /// What the host has for them.
     #[doc(hidden)]
     type Out: BranchResult;
-    /// Those of the host.
+    /// Those of a host that wakes only the readers of the parts that changed.
     #[doc(hidden)]
     fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
+    /// Those of a host that wakes the readers of every part: a node for each part keeps
+    /// from them what another one did (TIME-3).
+    #[doc(hidden)]
+    fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
 }
 
 impl<V: Single> BranchWires for Wire<V> {
     type Out = V;
 
     fn of(whole: Self, _: &mut Wiring) -> Self {
+        whole
+    }
+
+    fn followed(whole: Self, _: &mut Wiring) -> Self {
         whole
     }
 }
@@ -698,6 +715,10 @@ macro_rules! composites {
             type Out = InPlace<<Self as Apart>::Places>;
 
             fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
+                wiring.parts(whole)
+            }
+
+            fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
                 wiring.parts(whole).follow(wiring)
             }
         }

@@ -243,6 +243,23 @@ mod tests {
         assert!(!seen.meets(&EntriesCell::new(whole(2))));
     }
 
+    /// TST-5, COLL-2: a dictionary that a test binds to a name is published, and a result is
+    /// held to it, by the expression that generated code has for it.
+    #[test]
+    fn a_dictionary_of_value_code_is_given_and_expected_whole() {
+        let bound = crate::collections::dict(vec![(1, quote(1, 3)), (2, quote(4, 9))]);
+        let whole = || -> EntriesEdit<i64, Quote> { EntriesEdit::Whole(bound.clone().into_vec()) };
+        let mut place = Stamped::never(Book::default());
+        let seen = published(&mut place, 1, &whole());
+        assert!(seen.meets(&EntriesCell::new(whole())));
+        assert_eq!(
+            seen.to_text(),
+            "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 3), \
+             2: delta<m::Quote>(bid: 4, ask: 9)}), \
+             holding {1: m::Quote(bid: 1, ask: 3), 2: m::Quote(bid: 4, ask: 9)}"
+        );
+    }
+
     /// TYPE-16c, TYPE-16i: a change has the value of a part that it gives, and the place
     /// of each that it takes away.
     #[test]
