@@ -9,7 +9,7 @@
 //! # Layers
 //!
 //! Each layer has one job. It can be understood, used and tested without those
-//! above it, and it does not name them. `tests/layers.rs` holds the table.
+//! above it, and it does not name them. `hgl_source_checks` holds the table.
 //!
 //! | Layer | Its one job | Knows |
 //! | --- | --- | --- |

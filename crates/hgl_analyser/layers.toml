@@ -1,5 +1,5 @@
 # The analyser's module layers and the dependencies that run against them.
-# Checked by `cargo test -p hgl_analyser --test layers`; read by
+# Checked by `cargo test -p hgl_source_checks analyser_layers`; read by
 # `hgl_build_tool check-analyser-layers`, which lets the totals only fall
 # (hgl-compiler#1957, stage 0 of #1951). See docs/architecture/analyser-layers.md.
 #

@@ -108,6 +108,7 @@ const STD_METHODS: &[&str] = &[
     "and_then",
     "or",
     "or_else",
+    "reduce",
     "unwrap_or",
     "unwrap_or_default",
     "unwrap_or_else",
