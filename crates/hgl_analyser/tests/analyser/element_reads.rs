@@ -519,13 +519,13 @@ fn settled_written_index_types() {
             "result<list<i64>, error>?",
             "list<i64>, i64, bool",
             "chosen, 0",
-            "#! type/type.mismatch ERR-15",
+            "#! type/type.mismatch EXPR-5",
         ),
         (
             "result<list<i64>, error>",
             "result<list<i64>, error>, i64, i64",
             "chosen, 0",
-            "",
+            "#! type/type.mismatch ERR-15",
         ),
     ] {
         let source = format!(
