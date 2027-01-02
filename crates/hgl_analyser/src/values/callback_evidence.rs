@@ -1579,6 +1579,9 @@ impl ArgumentPatterns {
     }
 }
 
+/// The arguments an enclosing call gives a reflected callback pack.
+type SuppliedArguments<'a> = &'a [(Option<&'a str>, &'a Expr)];
+
 /// The arguments the enclosing call gives the callback's own parameters.
 #[derive(Default)]
 pub(super) struct CallbackInputs<'a> {
@@ -1776,7 +1779,7 @@ impl<'a> Typer<'a> {
         (evidence, resolved): (&CallbackEvidence, &[Supplied]),
         choices: &'e [Vec<MemberReading<'e>>],
         (taken, open): (&[Option<ReachedInput<'_>>], &[(PackKey, Type)]),
-        (at, supplied, law_inputs): (Location, &[(Option<&str>, &Expr)], &[CallbackLawInput]),
+        (at, supplied, law_inputs): (Location, SuppliedArguments<'_>, &[CallbackLawInput]),
         complete: &dyn Fn(&[Option<&MemberReading<'_>>]) -> FunctionType,
     ) -> Result<(Vec<&'e MemberReading<'e>>, bool), ReadingFailure> {
         // GEN-34.3, GEN-34.6: one best interpretation of the whole call. The
