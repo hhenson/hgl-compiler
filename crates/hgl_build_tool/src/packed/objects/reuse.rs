@@ -494,10 +494,7 @@ fn line_splice(source: &[u8]) -> bool {
         {
             at += 1;
         }
-        if source
-            .get(at)
-            .is_some_and(|byte| [b'\n', b'\r'].contains(byte))
-        {
+        if source.get(at).is_some_and(|byte| b"\n\r".contains(byte)) {
             return true;
         }
     }
