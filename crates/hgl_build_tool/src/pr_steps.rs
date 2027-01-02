@@ -29,6 +29,9 @@ const PATHS_END: &str = "# End of generated paths.";
 const ENGINE: &str = "runtime/rust/";
 const ENGINE_BEGIN: &str = "    # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.\n";
 const ENGINE_END: &str = "    # End of generated engine paths.\n";
+const MIRI_TESTS_BEGIN: &str =
+    "    # Generated engine test paths from `inert` by hgl_build_tool generate-pr-steps.\n";
+const MIRI_TESTS_END: &str = "    # End of generated engine test paths.\n";
 const GATE_CONSUMERS: &[&str] = &[
     "gate-sdk",
     "sdk-integration",
@@ -49,9 +52,32 @@ pub(crate) fn write() -> Result<()> {
 }
 
 fn generate(build: &str, tests: &str) -> Result<(String, String)> {
-    let tests = engine_paths(build, &gate_paths(tests)?)?;
+    let build = miri_engine_test_paths(build)?;
+    let tests = engine_paths(&build, &gate_paths(tests)?)?;
     let tests = macos_runtime(&variants(&tests, CHECKS)?)?;
-    Ok((variants(build, &[PRODUCER])?, tests))
+    Ok((variants(&build, &[PRODUCER])?, tests))
+}
+
+/// Give `engine-miri` the standalone engine test paths from `inert`, keeping any new test file
+/// unknown to the planner (#3003, #5141).
+fn miri_engine_test_paths(build: &str) -> Result<String> {
+    let recipe: toml::Value = toml::from_str(build)?;
+    let inert = recipe["inert"].as_array().ok_or("missing inert paths")?;
+    let lines: String = inert
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .filter(|path| path.starts_with(ENGINE))
+        .map(|path| format!("    \"{path}\",\n"))
+        .collect();
+    let (before, generated) = build
+        .split_once(MIRI_TESTS_BEGIN)
+        .ok_or("missing generated engine test paths marker")?;
+    let (_, after) = generated
+        .split_once(MIRI_TESTS_END)
+        .ok_or("unterminated generated engine test paths")?;
+    Ok(format!(
+        "{before}{MIRI_TESTS_BEGIN}{lines}{MIRI_TESTS_END}{after}"
+    ))
 }
 
 /// Add `macos-runtime-changed-test`, the copy of `runtime-changed-test` for macOS, as the last
@@ -286,7 +312,9 @@ mod tests {
         assert!(build.contains(inert));
         let added = "    \"runtime/rust/tests/graph/added.rs\",\n";
         let build = build.replacen(inert, &format!("{inert}{added}"), 1);
-        let (_, generated) = generate(&build, tests)?;
+        let (generated_build, generated) = generate(&build, tests)?;
+        // `inert` and `engine-miri`.
+        assert_eq!(generated_build.matches(added).count(), 2);
         // `test-changed` and its pull-request variant.
         assert_eq!(generated.matches(added).count(), 2);
         assert_eq!(generated.replace(added, ""), tests);

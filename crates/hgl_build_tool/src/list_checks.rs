@@ -142,6 +142,7 @@ const STATIC: &[Check] = &[
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
             "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
+            "list_checks::step_inputs::the_engine_miri_step_starts_for_each_file_it_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",

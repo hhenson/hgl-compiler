@@ -66,6 +66,10 @@
 //! The macros and type registrations in `stored.rs` establish which types
 //! can lie there. These are the two places that write `unsafe` in the engine.
 //! The crate denies it elsewhere, and generated code forbids it.
+//!
+//! Linux CI runs this crate's tests under Miri with the nightly named in
+//! `runtime/rust/miri-nightly`. To raise the date, change that file, and the
+//! pull request's own gate tries it.
 
 /// The programs of the tests in `tests/`, for those that need the engine's own
 /// [`trial`]. They name it as another crate does.

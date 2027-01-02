@@ -130,13 +130,13 @@ fn step<'a>(plan: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("the step {name}"))
 }
 
-/// The folders of the workspace's crates that the driver's tests are built
-/// from: its own dependencies, those for its tests too, and theirs.
-fn driver_crates(tree: &Tree) -> BTreeSet<String> {
+/// The folders of the workspace's crates that `root` is built from: its own
+/// dependencies, optionally its dev-dependencies, and their dependencies.
+fn workspace_crates(tree: &Tree, root: &str, include_dev: bool) -> BTreeSet<String> {
     let workspace = tree.table("Cargo.toml");
     let shared = workspace["workspace"]["dependencies"].as_table().unwrap();
     let mut found = BTreeSet::new();
-    let mut open = vec![DRIVER.to_owned()];
+    let mut open = vec![root.to_owned()];
     while let Some(folder) = open.pop() {
         if !found.insert(folder.clone()) {
             continue;
@@ -147,7 +147,7 @@ fn driver_crates(tree: &Tree) -> BTreeSet<String> {
         let tables = platforms.into_iter().flat_map(|all| all.values());
         for table in tables.chain([&manifest]) {
             let mut kinds = vec!["dependencies", "build-dependencies"];
-            if folder == DRIVER {
+            if include_dev && folder == root {
                 kinds.push("dev-dependencies");
             }
             for kind in kinds {
@@ -167,6 +167,12 @@ fn driver_crates(tree: &Tree) -> BTreeSet<String> {
         }
     }
     found
+}
+
+/// The folders of the workspace's crates that the driver's tests are built
+/// from: its own dependencies, those for its tests too, and theirs.
+fn driver_crates(tree: &Tree) -> BTreeSet<String> {
+    workspace_crates(tree, DRIVER, true)
 }
 
 /// The build scripts of a crate: those that its manifest names, or `build.rs`.
@@ -489,6 +495,63 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     assert!(needed, "{needs:?}");
 }
 
+/// #3003: `engine-miri` runs on Linux only, for every input of `hgl_engine` and its workspace
+/// dependencies, and leaves out unrelated crates and documents.
+#[test]
+fn the_engine_miri_step_starts_for_each_file_it_reads() {
+    let tree = Tree::repository();
+    let pin = tree.text("runtime/rust/miri-nightly");
+    let lines: Vec<_> = pin.lines().collect();
+    assert_eq!(lines.len(), 1, "miri-nightly holds one line: {pin:?}");
+    assert!(
+        lines[0].starts_with("nightly-"),
+        "miri-nightly names a nightly: {:?}",
+        lines[0]
+    );
+
+    let plan = tree.table("recipe.toml");
+    let miri = step(&plan, "engine-miri");
+    assert_eq!(
+        miri["platforms"].as_array().unwrap(),
+        &[Value::from("linux")]
+    );
+
+    let crates = workspace_crates(&tree, "runtime/rust", true);
+    assert!(crates.contains("crates/hgl_value_rules"), "{crates:?}");
+    let mut inputs = BTreeSet::from([
+        "runtime/rust/miri-nightly".to_owned(),
+        "runtime/rust/tests/baseline/keys.hgl".to_owned(),
+        "runtime/hgraph/tests/value_cases.inc".to_owned(),
+    ]);
+    for folder in &crates {
+        inputs.extend(crate_inputs(&tree, folder, folder == "runtime/rust"));
+    }
+    inputs.extend(sources::compiled(
+        &tree,
+        "runtime/rust",
+        "runtime/rust/benches/table.rs",
+        true,
+    ));
+    for path in plan["inert"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        if path.starts_with("runtime/rust/") {
+            inputs.insert(path.to_owned());
+        }
+    }
+    let filter = Filter::new(&miri["paths"]);
+    filter.covers("engine-miri", &inputs);
+
+    for other in [
+        "crates/hgl_lexer/src/lib.rs",
+        "docs/rules.md",
+        "runtime/hgraph/src/made.cpp",
+        "runtime/rust/io/src/lib.rs",
+        "runtime/rust/net/src/lib.rs",
+    ] {
+        assert!(!filter.has(other), "engine-miri should not match {other}");
+    }
+}
+
 /// The commands of the eight runtime steps and of each build step that they
 /// need or unpack.
 fn runtime_commands(build: &Value, tests: &Value) -> Vec<String> {
@@ -653,7 +716,11 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     let changed = Filter::new(&step(&tests, "test-changed")["paths"]);
     for path in tree.files("runtime/rust") {
         assert!(
-            gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
+            gate.has(&path)
+                || excluded.contains(path.as_str())
+                // #3003: pins Miri's nightly toolchain alone, and does not affect native gates.
+                || path == "runtime/rust/miri-nightly"
+                || !is_known(&path),
             "{path} is known to the planner but does not start the native gates"
         );
         // #5418: an edited test of the engine runs before it lands.
