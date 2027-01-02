@@ -653,18 +653,8 @@ fn analyse_store(
 /// (`values::check`), for unit tests of per-program limits (GEN-13).
 #[cfg(test)]
 pub(crate) fn check_values_with_limits(source: &str, limits: crate::limits::Limits) -> Diagnostics {
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources.add("m.hgl", source).unwrap();
+    let store = crate::tests::store(source);
     let mut diagnostics = Diagnostics::new();
-    let tree = hgl_parser::parse_file(
-        &sources,
-        file,
-        hgl_parser::Entry::SourceFile,
-        hgl_parser::Limits::default(),
-        &mut diagnostics,
-    );
-    let parsed = ParsedFile::new(file, &tree);
-    let store = body::build(&[parsed]);
     let (mut program, _) = resolve_store(&store, &[&[]], &[false], None, &mut diagnostics);
     program.limits = limits;
     prepare_signatures(&mut program, &mut diagnostics);

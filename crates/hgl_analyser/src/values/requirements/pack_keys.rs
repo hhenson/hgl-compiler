@@ -1242,7 +1242,7 @@ fn field_search_honors_program_limits() {
     let source = "module m\n\
          struct Row { v: i64 }\n\
          struct Tag<const n: i64> { v: i64 }\n\
-         struct Box<T> { v: i64 }\n\
+         struct Box<T> { v: T }\n\
          struct Deep { row: Row }\n\
          struct Wide {\n\
              a: Tag<0>\n\
