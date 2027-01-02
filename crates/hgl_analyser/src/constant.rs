@@ -2482,8 +2482,8 @@ fn any_constant_part(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> 
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => part(left) || part(right),
-        ConstantValue::Choice(values)
-        | ConstantValue::List(values)
+        ConstantValue::Choice(values) => values.iter().any(part),
+        ConstantValue::List(values)
         | ConstantValue::Tuple(values)
         | ConstantValue::Set(values, _)
         | ConstantValue::Dict(values, _) => values.iter().any(part),

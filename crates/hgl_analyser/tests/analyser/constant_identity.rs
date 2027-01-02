@@ -2118,7 +2118,7 @@ fn a_computed_nan_and_signed_zero_keep_constant_identity() {
         )
     );
     let checked = module(&ok);
-    assert_eq!(found(&checked), NONE, "{}", checked.report);
+    assert!(found(&checked).is_empty(), "{}", checked.report);
     common::monomorphise(&checked.program);
     let unit = (checked.program.modules.iter())
         .position(|unit| unit.path == "m")
