@@ -644,6 +644,10 @@ pub type CompareConstants = fn(
 /// part of it, with no one of them selected (GEN-5).
 pub type HasOrder = fn(&Program, &Type, Option<crate::TestCandidateScope>) -> Option<bool>;
 
+/// GEN-8c: the value of a typed expression of constants, run with the bodies
+/// its calls select. `None` where it is none, or is not worked out.
+pub type EvaluateClosed = fn(&Program, &crate::hir::Expr) -> Option<ConstantValue>;
+
 /// A scoped selection reused by all comparisons of one type.
 #[derive(Clone, Debug)]
 pub enum ComparisonSelection {
@@ -691,6 +695,9 @@ pub enum Comparison {
 /// An operator, with the candidates in view.
 type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
 
+/// Where an evaluated expression is written, and the candidates in view.
+type EvaluatedAt = (Location, Option<crate::TestCandidateScope>);
+
 /// Declarations, each by its module and its position there.
 type Declared = Arc<[(usize, usize)]>;
 
@@ -706,6 +713,12 @@ pub struct ConstantComparisons {
     /// Given by the pipeline too: `values::part_orders` answers it with the
     /// equalities of `values::part_equalities`, which asks it here.
     pub has_order: Option<HasOrder>,
+    /// Given by the pipeline too: it types the bodies that a call in a bound
+    /// of a range runs, before the typing pass has come to them.
+    pub evaluate: Option<EvaluateClosed>,
+    /// What `evaluate` gave, by where the expression is and the candidates in
+    /// view of it.
+    evaluated: RefCell<HashMap<EvaluatedAt, Option<ConstantValue>>>,
     /// The signatures are read: what is selected from now on stays so.
     settled: bool,
     /// By the key of the type too, which finds it among any number of types.
@@ -750,6 +763,20 @@ impl ConstantComparisons {
             }
             found
         })
+    }
+
+    /// What `evaluate` gives for the expression at `at`, asked once.
+    pub fn evaluate_once(
+        &self,
+        at: EvaluatedAt,
+        evaluate: impl FnOnce() -> Option<ConstantValue>,
+    ) -> Option<ConstantValue> {
+        if let Some(kept) = self.evaluated.borrow().get(&at) {
+            return kept.clone();
+        }
+        let value = evaluate();
+        self.evaluated.borrow_mut().insert(at, value.clone());
+        value
     }
 
     /// What `compare` gives for two values of `ty`. `None` while two of that

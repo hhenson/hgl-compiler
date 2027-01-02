@@ -721,21 +721,43 @@ fn named_collection_defaults_keep_their_entry_types() {
     );
 }
 
-/// TYPE-14, EXPR-6: the two generic calls may both be absent. Their payload
-/// types cannot settle the comparison before the calls run.
+/// A generic function whose value takes more steps than a read may, so that a
+/// constant it computes is held by its name.
+const SLOW: &str = concat!(
+    "const fn slow<T>(x: T?) -> T? {\n",
+    "    var last = x\n",
+    "    for i in 0..<100_000 { last = x }\n",
+    "    return last\n",
+    "}\n",
+);
+
+/// TYPE-14, EXPR-6, UNIT-13: two calls with no value here may both be absent.
+/// Their payload types cannot settle the comparison before the calls run. Two
+/// that are worked out are both absent, and equal.
 #[test]
 fn lifted_calls_have_unresolved_presence() {
-    let checked = module(concat!(
-        "struct Flag<const X: bool> { v: i64 }\n",
-        "const fn missing<T>() -> T? => null\n",
-        "const I: i64? = missing<i64>()\n",
-        "const S: str? = missing<str>()\n",
-        "const A: any? = I\n",
-        "const B: any? = S\n",
-        "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
-    ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
-    assert_eq!(argument_keys(&checked, "probe"), [None]);
+    for (lifted, key) in [
+        ("const fn lifted<T>(x: T?) -> T? => x\n", Some("true")),
+        (SLOW.replace("slow", "lifted").as_str(), None),
+    ] {
+        let checked = module(&format!(
+            "{lifted}{}",
+            concat!(
+                "struct Flag<const X: bool> { v: i64 }\n",
+                "const I: i64? = lifted<i64>(null)\n",
+                "const S: str? = lifted<str>(null)\n",
+                "const A: any? = I\n",
+                "const B: any? = S\n",
+                "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
+            )
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(
+            argument_keys(&checked, "probe"),
+            [key.map(str::to_string)],
+            "{lifted}"
+        );
+    }
 }
 
 /// GEN-2d, ERR-9: a known type difference cannot skip a failing operand.
@@ -822,20 +844,28 @@ fn deferred_entries_keep_fitted_dictionary_keys() {
     assert_ne!(keys[0], keys[1]);
 }
 
-/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
-/// declaration for a call inside either kind of aggregate.
+/// GEN-5k, UNIT-13: canonical types and instance arguments use the same key for
+/// a call inside either kind of aggregate: its value, or its declaration where
+/// it has no value here. Either keeps the type in the box.
 #[test]
 fn nested_boxes_keep_declared_keys() {
-    let keys = probe_keys(concat!(
-        "const fn make_optional<const N: i64>() -> i64? => N\n",
-        "const CALLED: i64? = make_optional<7>()\n",
-        "struct Batch<const XS: list<any>> { v: i64 }\n",
-        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
-        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
-    ));
-    assert_eq!(keys.len(), 2);
-    for key in keys {
-        assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
+    for (called, held) in [
+        ("const fn slow<T>(x: T?) -> T? => x\n", "any<i64?>(7)"),
+        (SLOW, "any<i64?>(m::CALLED)"),
+    ] {
+        let keys = probe_keys(&format!(
+            "{called}{}",
+            concat!(
+                "const CALLED: i64? = slow<i64>(7)\n",
+                "struct Batch<const XS: list<any>> { v: i64 }\n",
+                "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
+                "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
+            )
+        ));
+        assert_eq!(keys.len(), 2);
+        for key in keys {
+            assert!(key.contains(held), "{key}");
+        }
     }
 }
 
@@ -2182,6 +2212,343 @@ fn candidates_for_one_type_made_of_an_input_tie() {
             ("U == list<T>", "U == list<T>", true),
             ("U == T", "U == list<T>", false),
         ],
+    );
+}
+
+/// Functions that the constant reader does not follow: a loop, and a generic
+/// function whose operator each instance selects.
+const COMPUTED: &str = concat!(
+    "const fn up_to(n: i64) -> i64 {\n",
+    "    var total = 0\n",
+    "    for i in 0..<n { total += i }\n",
+    "    return total\n",
+    "}\n",
+    "const fn twice_any<T>(x: T) -> T requires T in {i64, f64} => x + x\n",
+    "struct Box<const W: i64> { value: i64 }\n",
+);
+
+/// UNIT-13, TYPE-3 (#4749): "Two compile-time constants are one where those
+/// values are the same, however each is written": by an operator, a function of
+/// core's, a loop, a generic function or a constant computed from one of them.
+/// The order of the declarations says nothing (UNIT-6).
+#[test]
+fn a_constant_that_only_its_typed_expression_tells_is_its_value() {
+    let constants = [
+        "const A: i64 = 2 + 2\n",
+        "const B: i64 = twice_any(2)\n",
+        "const C: i64 = up_to(4)\n",
+        "const D: i64 = len([1, 2, 3, 4])\n",
+        "const E: i64 = D + 1\n",
+        "const F: i64 = up_to(E)\n",
+    ];
+    let uses = concat!(
+        "const fn a() -> Box<4> => Box<A>(value: 1)\n",
+        "const fn b() -> Box<4> => Box<B>(value: 1)\n",
+        "const fn c() -> Box<6> => Box<C>(value: 1)\n",
+        "const fn d() -> Box<4> => Box<D>(value: 1)\n",
+        "const fn e() -> Box<5> => Box<E>(value: 1)\n",
+        "const fn f(x: Box<F>, y: list<i64, D>) -> tuple<Box<10>, list<i64, 4>> => (x, y)\n",
+    );
+    let forward = constants.concat();
+    let backward: String = constants.iter().rev().copied().collect();
+    // GEN-5: the brackets of `D` also fit a set, which is a warning at each.
+    for (text, warned) in [
+        (format!("{COMPUTED}{forward}{uses}"), 12),
+        (format!("{uses}{backward}{COMPUTED}"), 10),
+    ] {
+        expect(&text, &[&format!("{warned} operator.sequence_reading")]);
+    }
+    // And is no other.
+    expect(
+        &format!(
+            "{COMPUTED}{forward}const fn c() -> Box<7> => Box<C>(value: 1)\n\
+             const fn d() -> Box<5> => Box<D>(value: 1)\n"
+        ),
+        &[
+            "12 operator.sequence_reading",
+            "15 type.mismatch",
+            "16 type.mismatch",
+        ],
+    );
+}
+
+/// UNIT-13: the value is one inside a composite too.
+#[test]
+fn a_computed_part_of_a_composite_is_its_value() {
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const fn totals(n: i64) -> list<i64> => [up_to(n), up_to(n + 1)]\n",
+                "const LISTED: list<i64> = totals(3)\n",
+                "const PAIR: tuple<i64, str> = (up_to(4), \"a\")\n",
+                "struct L<const X: list<i64>> { value: i64 }\n",
+                "struct P<const X: tuple<i64, str>> { value: i64 }\n",
+                "const fn listed(x: L<LISTED>) -> L<[3, 6]> => x\n",
+                "const fn pair(x: P<PAIR>) -> P<(6, \"a\")> => x\n",
+            )
+        ),
+        &[],
+    );
+}
+
+/// GEN-2, GEN-13 (#4749): an instance made for a computed constant and one made
+/// for its value are one instance.
+#[test]
+fn a_computed_constant_and_its_value_make_one_instance() {
+    let checked = module(&format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const C: i64 = up_to(4)\n",
+            "const D: i64 = len([1, 2, 3, 4])\n",
+            "const fn width<const N: i64>() -> i64 => N\n",
+            "const fn sum() -> i64 => width<D>() + width<4>() + width<C>() + width<6>()\n",
+        )
+    ));
+    assert_eq!(
+        found(&checked),
+        ["10 operator.sequence_reading"],
+        "{}",
+        checked.report
+    );
+    common::monomorphise(&checked.program);
+    let unit = (checked.program.modules.iter())
+        .position(|unit| unit.path == "m")
+        .expect("the module exists");
+    let width = (checked.program.modules[unit].declarations.iter())
+        .position(|declaration| declaration.name == "width")
+        .expect("the function exists");
+    let instances = checked.program.instances();
+    assert_eq!(instances.of_declaration((unit, width)).len(), 2);
+}
+
+/// UNIT-13, GEN-13 (#4749): a constant whose value takes more steps than a read
+/// may keeps its name: it is itself and no other, and the report says so only
+/// where the two types differ at that constant, never for an omitted offset
+/// (LEX-12) or an unrelated structural mismatch.
+#[test]
+fn a_constant_past_the_bounds_of_a_read_keeps_its_name() {
+    let text = format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const LONG: i64 = up_to(100_000)\n",
+            "const fn same() -> Box<LONG> => Box<LONG>(value: 1)\n",
+            "const fn other() -> Box<4> => Box<LONG>(value: 1)\n",
+        )
+    );
+    expect(&text, &["11 type.mismatch"]);
+    let checked = module(&text);
+    assert!(
+        (checked.report).contains("does not work out the value of `LONG`"),
+        "{}",
+        checked.report
+    );
+
+    // Unrelated structural mismatches and LEX-12 omitted-offset constants
+    // must not carry the unvalued-constant note.
+    let unrelated = module(&format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const LONG: i64 = up_to(100_000)\n",
+            "const fn wrong_kind(x: Box<LONG>) -> str => x\n",
+            "const fn wrong_second(x: tuple<Box<LONG>, str>) -> tuple<Box<LONG>, i64> => x\n",
+            "const fn wrong_both(x: tuple<Box<LONG>, str>) -> tuple<Box<4>, i64> => x\n",
+        )
+    ));
+    assert_eq!(
+        found(&unrelated),
+        ["10 type.mismatch", "11 type.mismatch", "12 type.mismatch"],
+        "{}",
+        unrelated.report
+    );
+    assert!(
+        !(unrelated.report).contains("does not work out the value of `LONG`"),
+        "{}",
+        unrelated.report
+    );
+
+    let offset = module(concat!(
+        "const Z: i64 = @2026-09-03T09:30[Europe/London].hour\n",
+        "struct Box<const W: i64> { value: i64 }\n",
+        "const fn other(x: Box<Z>) -> Box<9> => x\n",
+    ));
+    assert_eq!(found(&offset), ["4 type.mismatch"], "{}", offset.report);
+    assert!(
+        !(offset.report).contains("does not work out the value of `Z`"),
+        "{}",
+        offset.report
+    );
+}
+
+/// UNIT-13, NUM-5, GEN-3 (#4749): a NaN or signed zero computed by a loop keeps
+/// its canonical float identity: all NaNs are one type and one instance while
+/// `==` is false; `-0.0` and `0.0` are two types while `==` is true.
+#[test]
+fn a_computed_nan_and_signed_zero_keep_constant_identity() {
+    let shared = concat!(
+        "struct Scaled<const k: f64> { value: f64 }\n",
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const fn make_nan() -> f64 {\n",
+        "    var x = 0.0\n",
+        "    for i in 0..<1 { x = 0.0 / 0.0 }\n",
+        "    return x\n",
+        "}\n",
+        "const fn neg_zero() -> f64 {\n",
+        "    var x = 0.0\n",
+        "    for i in 0..<1 { x = -x }\n",
+        "    return x\n",
+        "}\n",
+        "const NAN: f64 = make_nan()\n",
+        "const NEG_ZERO: f64 = neg_zero()\n",
+        "const fn reciprocal<const k: f64>() -> f64 => 1.0 / k\n",
+    );
+    let ok = format!(
+        "{shared}{}",
+        concat!(
+            "const fn same_nan(x: Scaled<NAN>) -> Scaled<0.0 / 0.0> => x\n",
+            "const fn zero_eq(x: Flag<(NEG_ZERO == 0.0)>) -> Flag<true> => x\n",
+            "const fn nan_neq(x: Flag<(NAN == NAN)>) -> Flag<false> => x\n",
+            "const fn both() -> f64 => reciprocal<NAN>() + reciprocal<0.0 / 0.0>()\n",
+        )
+    );
+    let checked = module(&ok);
+    assert!(found(&checked).is_empty(), "{}", checked.report);
+    common::monomorphise(&checked.program);
+    let unit = (checked.program.modules.iter())
+        .position(|unit| unit.path == "m")
+        .expect("the module exists");
+    let reciprocal = (checked.program.modules[unit].declarations.iter())
+        .position(|declaration| declaration.name == "reciprocal")
+        .expect("the function exists");
+    assert_eq!(
+        checked
+            .program
+            .instances()
+            .of_declaration((unit, reciprocal))
+            .len(),
+        1
+    );
+
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn wrong_zero(x: Scaled<NEG_ZERO>) -> Scaled<0.0> => x\n",
+                "const fn wrong_nan_eq(x: Flag<(NAN == NAN)>) -> Flag<true> => x\n",
+            )
+        ),
+        &["17 type.mismatch", "18 type.mismatch"],
+    );
+}
+
+/// EXPR-9, UNIT-13 (#4749): a set or dictionary built from locals inside a
+/// called function merges duplicates (keeping the last dictionary value), while
+/// a literal with duplicate written constants is withheld, `set<str>` included.
+#[test]
+fn a_computed_set_or_dict_merges_locals_and_withholds_written_duplicates() {
+    let shared = concat!(
+        "const fn id<T>(x: T) -> T => x\n",
+        "const fn make_set<T>(a: T, b: T) -> set<T> => {a, b}\n",
+        "const fn make_dict<K, V>(k1: K, v1: V, k2: K, v2: V) -> dict<K, V> => {k1: v1, k2: v2}\n",
+        "struct SInt<const S: set<i64>> { v: i64 }\n",
+        "struct SStr<const S: set<str>> { v: i64 }\n",
+        "struct DInt<const D: dict<i64, str>> { v: i64 }\n",
+        "struct DStr<const D: dict<str, i64>> { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const S_INT: set<i64> = make_set(1, 1)\n",
+                "const S_STR: set<str> = make_set(\"a\", \"a\")\n",
+                "const D_INT: dict<i64, str> = make_dict(1, \"x\", 1, \"y\")\n",
+                "const fn s_int(x: SInt<S_INT>) -> SInt<{1,}> => x\n",
+                "const fn s_str(x: SStr<S_STR>) -> SStr<{\"a\",}> => x\n",
+                "const fn d_int(x: DInt<D_INT>) -> DInt<{1: \"y\"}> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const BAD_STR: set<str> = {id(\"a\"), \"a\"}\n",
+                "const BAD_INT: set<i64> = {id(1), 1}\n",
+                "const BAD_DICT: dict<str, i64> = {id(\"a\"): 1, \"a\": 2}\n",
+                "const fn bad_str(x: SStr<BAD_STR>) -> SStr<{\"a\",}> => x\n",
+                "const fn bad_int(x: SInt<BAD_INT>) -> SInt<{1,}> => x\n",
+                "const fn bad_dict(x: DStr<BAD_DICT>) -> DStr<{\"a\": 2}> => x\n",
+            )
+        ),
+        &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
+    );
+}
+
+/// UNIT-13, FN-14, TST-1 (#4749): a module constant read inside a closure is
+/// typed and checked on demand, and a non-generic helper called in a test
+/// demands its test-only operator candidate.
+#[test]
+fn a_constant_read_in_a_closure_and_test_only_candidate_are_demanded() {
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const BASE: i64 = up_to(4)\n",
+                "const CLOSED: i64 = (fn() => BASE)()\n",
+                "const fn closed(x: Box<CLOSED>) -> Box<6> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const BAD: i64 = \"nope\"\n",
+                "const CLOSED: i64 = (fn() => BAD)()\n",
+                "const fn closed(x: Box<CLOSED>) -> Box<0> => x\n",
+            )
+        ),
+        &["9 type.mismatch", "11 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "abstract struct Base { n: i64 }\n",
+            "struct Tag : Base {}\n",
+            "operator score<T>(t: T) -> i64\n",
+            "impl const fn score(t: Base) -> i64 => t.n + 1\n",
+            "const fn helper(t: Tag) -> i64 => score(t)\n",
+            "fn outside(offset: i64) -> list<i64, 2> => [for i in 0..<helper(Tag(n: 1)): offset + i]\n",
+            "test t {\n",
+            "    impl const fn score(t: Tag) -> i64 => t.n + 3\n",
+            "    let xs: list<i64, 4> = [for i in 0..<helper(Tag(n: 1)): i]\n",
+            "    assert xs[3] == 3\n",
+            "}\n",
+        ),
+        &[],
+    );
+}
+
+/// UNIT-13 (#4749): a composite constant whose element is an own operator or a
+/// configured operator (typed as `Unevaluated` by the source reader) is still
+/// discovered and evaluated on demand.
+#[test]
+fn a_composite_constant_with_own_or_configured_operator_is_evaluated() {
+    expect(
+        concat!(
+            "struct S { n: i64 }\n",
+            "const A: S = S(n: 1)\n",
+            "const B: S = S(n: 3)\n",
+            "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+            "const LISTED: list<i64> = [A + B, 1]\n",
+            "const PAIR: tuple<f64, i64> = (1.0 /{zero: .nan} 0.0, 1)\n",
+            "struct L<const X: list<i64>> { v: i64 }\n",
+            "struct P<const X: tuple<f64, i64>> { v: i64 }\n",
+            "const fn listed(x: L<LISTED>) -> L<[4, 1]> => x\n",
+            "const fn pair(x: P<PAIR>) -> P<(0.0 / 0.0, 1)> => x\n",
+        ),
+        &[],
     );
 }
 

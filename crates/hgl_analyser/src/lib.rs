@@ -155,6 +155,7 @@ mod tests;
 mod trace_order;
 mod type_parts;
 mod type_values;
+mod typed_constants;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{

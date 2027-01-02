@@ -1409,15 +1409,20 @@ impl BranchReader<'_> {
         used: bool,
         next: &mut Vec<Pass>,
     ) -> Option<bool> {
-        let bounds = self.read(pass, None, |typer, _| typer.range_bounds(domain))?;
-        // GEN-4a: what an operator of the program's own gives is not known.
-        let by_core = self.read(pass, Some(domain), |typer, _| {
-            let sequence = typer.lexical_read(|typer| typer.loop_iterable(domain));
-            typer.bounds_answered_by_core(&sequence)
-        });
-        if !by_core {
+        let folded = self.read(pass, None, |typer, _| typer.range_bounds(domain));
+        if folded.is_none() && !domain.has_value_operator() {
             return None;
         }
+        // GEN-4a, GEN-8c: what the program's own code gives is not what the
+        // constant reader folds, and is run.
+        let bounds = self.read(pass, Some(domain), |typer, _| {
+            let sequence = typer.lexical_read(|typer| typer.loop_iterable(domain));
+            if folded.is_some() && typer.bounds_answered_by_core(&sequence) {
+                folded
+            } else {
+                typer.passes_over(domain, &sequence)
+            }
+        })?;
         let numbers = match bounds {
             RangePasses::Known(numbers) => numbers,
             // GEN-7j: the declaration leaves its own parameters' to instances.
