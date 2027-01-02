@@ -893,6 +893,67 @@ fn a_request_with_a_default_index_outside_a_tuple_makes_no_instance() {
     }
 }
 
+/// EXPR-7, GEN-8a.3, GEN-15, ERR-9: a request of an operator reports an index
+/// that the operator's `requires` puts outside its tuple as a call does, once,
+/// whether or not its implementation is generic. Only a request without one
+/// makes an instance (#6003).
+#[test]
+fn an_operator_request_reports_an_index_outside_a_written_tuple_as_a_call_does() {
+    let index = "type/tuple.index";
+    let none = "operator/operator.no_candidate";
+    let skipped = "N == 2 || (4, 5)[N] == 5";
+    let refuted = "N != 2 && (4, 5)[N] == 5";
+    let untold = "(4, 5)[N] == 5";
+    // This index names no parameter: its error is in the declaration.
+    let written = "N != 2 && (4, 5)[2] == 5";
+    for (condition, given, expected) in [
+        (skipped, 2, vec![index]),
+        (skipped, 1, vec![]),
+        (skipped, 0, vec![none]),
+        (refuted, 2, vec![index]),
+        (refuted, 1, vec![]),
+        (untold, 2, vec![index]),
+        (written, 2, vec![index]),
+    ] {
+        for (generics, made) in [("", 0), ("<const N: i64>", 1)] {
+            let declared = format!(
+                "operator sized<const N: i64>() -> i64 requires {condition}\n\
+                 impl const fn sized{generics}() -> i64 => 1\n"
+            );
+            let call = format!("{declared}const fn e() -> i64 => sized<{given}>()\n");
+            let (codes, report) = reported(&call);
+            assert_eq!(codes, expected, "{call}: {report}");
+            let request = format!("{declared}instantiate sized<{given}>\n");
+            let checked = module(&request);
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(codes, expected, "{request}: {}", checked.report);
+            let requests = checked.modules()[0].instantiation_requests.len();
+            let made = if expected.is_empty() { made } else { 0 };
+            assert_eq!(requests, made, "{request}");
+        }
+    }
+}
+
+/// GEN-8a.3, EXPR-7: an operator's request that takes a default is not judged,
+/// and makes no instance where the default gives an index outside the tuple
+/// (#6003).
+#[test]
+fn an_operator_request_with_a_default_index_outside_a_tuple_makes_no_instance() {
+    for (default, made) in [(2, 0), (1, 1)] {
+        let checked = module(&format!(
+            "operator sized<const k: i64, const m: i64 = {default}>() -> i64 \
+             requires m == 2 || (4, 5)[m] == 5\n\
+             impl const fn sized<const k: i64, const m: i64>() -> i64 => 1\n\
+             instantiate sized<0>\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let requests = &checked.modules()[0].instantiation_requests;
+        assert_eq!(requests.len(), made, "{default}: {}", checked.report);
+    }
+}
+
 /// EXPR-7, GEN-8a.3, UNIT-1: a request in an imported module is reported once,
 /// in that module (#5928).
 #[test]

@@ -751,6 +751,63 @@ fn resolved_core_requires_all_unchanged_inputs() {
     assert!(checks.core.is_none());
 }
 
+/// GEN-6h, UNIT-14: a type that one application declares can witness a tie,
+/// whichever application comes first and with no comparison that needs the
+/// type (#6003).
+#[test]
+fn a_type_of_any_application_witnesses_a_tie() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let core = b"module core\n\
+        export operator pick<T>(x: i64) -> i64 requires T in enum\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n";
+    let tie = hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_CANDIDATES_TIE);
+    // The modules are in path order.
+    for (first, second, expected) in [
+        ("enum Side { buy, sell }\n", "", 2),
+        ("", "enum Side { buy, sell }\n", 2),
+        ("", "", 0),
+    ] {
+        let application = |name: &str, items: &str| {
+            let text = format!("application {name}\n{items}fn g() -> i64 => 1\neval g()\n");
+            (format!("{name}.hgl"), text.into_bytes())
+        };
+        let inputs = ProgramSources {
+            files: vec![
+                ("core.hgl".into(), core.to_vec()),
+                application("aaa", first),
+                application("bbb", second),
+            ],
+            trees: Default::default(),
+        };
+        let files =
+            parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+                .unwrap()
+                .files;
+        let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
+        let store = body::build(&files);
+        for core in [None, Some(&frozen)] {
+            let mut diagnostics = Diagnostics::new();
+            let omitted: [&[Span]; 3] = [&[], &[], &[]];
+            let (mut program, _) =
+                resolve_store(&store, &omitted, &[false; 3], core, &mut diagnostics);
+            prepare_signatures(&mut program, &mut diagnostics);
+            values::warn_ties(
+                &program,
+                &mut diagnostics,
+                true,
+                core.map(|core| &core.ties),
+            );
+            diagnostics.publish_warnings();
+            let ties = (diagnostics.as_slice().iter())
+                .filter(|report| report.code == tie)
+                .count();
+            assert_eq!(ties, expected, "{first:?} {second:?}: {}", core.is_some());
+        }
+    }
+}
+
 /// GEN-6h, GEN-16, TST-1: an enum and a test candidate each enable a
 /// different warning. A direct extension creates another tie (UNIT-11).
 #[test]
