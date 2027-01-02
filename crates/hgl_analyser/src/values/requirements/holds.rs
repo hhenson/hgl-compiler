@@ -1431,16 +1431,20 @@ fn holds_subtree(
                 // OPS-12: one whose type a candidate of the program's may take
                 // is compared by the one that the scope selects.
                 let wanted = node.predicate() == Some(Predicate::Equal);
-                named
-                    .and_then(|(name, constant)| {
-                        let value = (of.value_of)(name)?;
-                        if crate::constant::compares_in_scope(of.program, &value) {
-                            return in_scope(related(), &value, constant, name);
-                        }
-                        compared(&value, &operand(constant, name)?, of).map(|same| same == wanted)
-                    })
-                    .or_else(related)
-                    .or_else(|| described_alike(left, right).map(|same| same == wanted))
+                if let Some((name, constant)) = named
+                    && let Some(value) = (of.value_of)(name)
+                {
+                    if crate::constant::compares_in_scope(of.program, &value) {
+                        return in_scope(related(), &value, constant, name)
+                            .or_else(|| described_alike(left, right).map(|same| same == wanted));
+                    }
+                    if let Some(same) =
+                        operand(constant, name).and_then(|other| compared(&value, &other, of))
+                    {
+                        return Some(same == wanted);
+                    }
+                }
+                related().or_else(|| described_alike(left, right).map(|same| same == wanted))
             } else if within {
                 if !right.constraint_set() {
                     return None;
@@ -1454,13 +1458,18 @@ fn holds_subtree(
                     crate::constant::compares_in_scope(of.program, value)
                 });
                 one_of(right.parts().map(|member| {
-                    (named.as_ref())
-                        .and_then(|(name, value)| match scoped {
-                            true => in_scope(equal(left, &member), value, &member, name),
-                            false => compared(value, &operand(&member, name)?, of),
-                        })
-                        .or_else(|| equal(left, &member))
-                        .or_else(|| described_alike(left, &member))
+                    if let Some((name, value)) = named.as_ref() {
+                        if scoped {
+                            return in_scope(equal(left, &member), value, &member, name)
+                                .or_else(|| described_alike(left, &member));
+                        }
+                        if let Some(same) =
+                            operand(&member, name).and_then(|other| compared(value, &other, of))
+                        {
+                            return Some(same);
+                        }
+                    }
+                    equal(left, &member).or_else(|| described_alike(left, &member))
                 }))
             } else {
                 None

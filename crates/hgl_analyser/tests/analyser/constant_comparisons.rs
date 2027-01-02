@@ -1733,47 +1733,27 @@ const ONE: Ranked = Ranked(rank: 1)
     }
 }
 
-/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
-/// list, a tuple or another struct, by the candidate that `==` selects, and by
-/// their fields where the program declares none (#5750).
-#[test]
-fn a_requirement_compares_structs_by_the_declared_candidate() {
-    let declarations = r#"
+const QUOTE_FIXTURE: &str = r#"
 struct Quote {
     venue: str
     price: i64
 }
-struct Held { quote: Quote }
 const NORTH: Quote = Quote(venue: "north", price: 150)
 const SOUTH: Quote = Quote(venue: "south", price: 150)
 const DEAR: Quote = Quote(venue: "north", price: 151)
-const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
-const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
-const fn south<const a: Quote>() -> bool requires a == SOUTH => true
-const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
-const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
-const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
 "#;
-    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
-                    lhs.price <=> rhs.price\n";
-    let alike = [
-        "same<NORTH, SOUTH>()",
-        "south<NORTH>()",
-        "lists<[NORTH], [SOUTH]>()",
-        "pairs<(NORTH, 1), (SOUTH, 1)>()",
-        "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
-    ];
-    let cases = (alike.iter().map(|call| (*call, true))).chain([
-        ("apart<NORTH, SOUTH>()", false),
-        ("apart<NORTH, DEAR>()", true),
-        ("same<NORTH, DEAR>()", false),
-        ("same<NORTH, NORTH>()", true),
-    ]);
-    for (call, scoped) in cases {
-        // By the fields, only `NORTH` beside itself is equal.
-        let fields = call.starts_with("apart") || call == "same<NORTH, NORTH>()";
-        for (declared, held) in [(by_price, scoped), ("", fields)] {
-            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
+
+const QUOTE_BY_PRICE: &str =
+    "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price\n";
+
+fn assert_quote_guards<'a>(
+    guards: &str,
+    cases: impl IntoIterator<Item = (&'a str, bool, bool)>,
+    wrap: impl Fn(&str) -> String,
+) {
+    for (call, by_fields, scoped) in cases {
+        for (declared, held) in [(QUOTE_BY_PRICE, scoped), ("", by_fields)] {
+            let text = format!("{QUOTE_FIXTURE}{guards}{declared}{}", wrap(call));
             let expected = match held {
                 true => &NONE[..],
                 false => &["constraint/requires.unmet"][..],
@@ -1781,6 +1761,40 @@ const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
             assert_eq!(codes(&text), expected, "{text}");
         }
     }
+}
+
+/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
+/// list, a tuple or another struct, by the candidate that `==` selects, and by
+/// their fields where the program declares none (#5750).
+#[test]
+fn a_requirement_compares_structs_by_the_declared_candidate() {
+    let guards = r#"
+struct Held { quote: Quote }
+const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn south<const a: Quote>() -> bool requires a == SOUTH => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
+const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
+"#;
+    let cases = [
+        ("same<NORTH, SOUTH>()", false, true),
+        ("south<NORTH>()", false, true),
+        ("lists<[NORTH], [SOUTH]>()", false, true),
+        ("pairs<(NORTH, 1), (SOUTH, 1)>()", false, true),
+        (
+            "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
+            false,
+            true,
+        ),
+        ("apart<NORTH, SOUTH>()", true, false),
+        ("apart<NORTH, DEAR>()", true, true),
+        ("same<NORTH, DEAR>()", false, false),
+        ("same<NORTH, NORTH>()", true, true),
+    ];
+    assert_quote_guards(guards, cases, |call| {
+        format!("const fn calls() -> bool => {call}\n")
+    });
 }
 
 /// GEN-3, OPS-12: a collection held by its name, and one that is a field of a
@@ -1926,21 +1940,12 @@ const fn same<const a: list<i64>, const b: list<i64>>() -> i64 requires a == b =
 /// their fields where there is none (#5926).
 #[test]
 fn a_requirement_membership_uses_the_declared_equality() {
-    let declarations = r#"
-struct Quote {
-    venue: str
-    price: i64
-}
-const NORTH: Quote = Quote(venue: "north", price: 5)
-const SOUTH: Quote = Quote(venue: "south", price: 5)
-const DEAR: Quote = Quote(venue: "north", price: 6)
+    let guards = r#"
 const fn outside<const a: Quote, const b: Quote>() -> i64 requires !(a in {b,}) => 1
 const fn within<const a: Quote, const b: Quote>() -> i64 requires a in {DEAR, b} => 1
 const fn listed<const a: list<Quote>, const b: list<Quote>>() -> i64 requires a in {b,} => 1
 "#;
-    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
-                    lhs.price <=> rhs.price\n";
-    for (call, by_fields, scoped) in [
+    let cases = [
         ("outside<NORTH, SOUTH>()", true, false),
         ("outside<NORTH, DEAR>()", true, true),
         ("outside<NORTH, NORTH>()", false, false),
@@ -1948,14 +1953,68 @@ const fn listed<const a: list<Quote>, const b: list<Quote>>() -> i64 requires a 
         ("within<DEAR, SOUTH>()", true, true),
         ("listed<[NORTH], [SOUTH]>()", false, true),
         ("listed<[NORTH], [DEAR]>()", false, false),
+    ];
+    assert_quote_guards(guards, cases, |call| {
+        format!("test guard {{\n    assert {call} == 1\n}}\n")
+    });
+}
+
+/// GEN-3, OPS-12, UNIT-13: whole-set `ne_` and `compare_` candidates are
+/// selected for `!=` and membership in a `requires`, for literal and named
+/// `set<i64>` and `set<str>` constants alike (#5926).
+#[test]
+fn a_requirement_asks_a_whole_set_candidate() {
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = r#"
+const ONE: set<i64> = {1,}
+const TWO: set<i64> = {2,}
+const ALPHA: set<str> = {"a",}
+const BETA: set<str> = {"b",}
+const fn apart<const a: set<i64>, const b: set<i64>>() -> i64 requires a != b => 1
+const fn from_one<const a: set<i64>>() -> i64 requires {1,} != a => 1
+const fn same<const a: set<i64>, const b: set<i64>>() -> i64 requires a == b => 1
+const fn apart_str<const a: set<str>, const b: set<str>>() -> i64 requires a != b => 1
+const fn outside<const a: set<i64>, const b: set<i64>>() -> i64 requires !(a in {b,}) => 1
+const fn within<const a: set<i64>, const b: set<i64>>() -> i64 requires a in {b,} => 1
+"#;
+    let ne_ints = "impl const fn ne_(lhs: set<i64>, rhs: set<i64>) -> bool => false\n";
+    let ne_strs = "impl const fn ne_(lhs: set<str>, rhs: set<str>) -> bool => false\n";
+    for (call, by_core, with_int_ne, with_str_ne) in [
+        ("apart<{1,}, {2,}>()", &NONE[..], unmet, &NONE[..]),
+        ("apart<ONE, TWO>()", &NONE[..], unmet, &NONE[..]),
+        ("from_one<{2,}>()", &NONE[..], unmet, &NONE[..]),
+        ("apart<{1,}, {1,}>()", unmet, unmet, unmet),
+        ("same<{1,}, {1,}>()", &NONE[..], &NONE[..], &NONE[..]),
+        ("same<{1,}, {2,}>()", unmet, unmet, unmet),
+        (
+            "apart_str<{\"a\",}, {\"b\",}>()",
+            &NONE[..],
+            &NONE[..],
+            unmet,
+        ),
+        ("apart_str<ALPHA, BETA>()", &NONE[..], &NONE[..], unmet),
     ] {
-        for (declared, held) in [(by_price, scoped), ("", by_fields)] {
+        for (candidate, expected) in [
+            ("", by_core),
+            (ne_ints, with_int_ne),
+            (ne_strs, with_str_ne),
+        ] {
             let text =
-                format!("{declarations}{declared}test guard {{\n    assert {call} == 1\n}}\n");
-            let expected = match held {
-                true => &NONE[..],
-                false => &["constraint/requires.unmet"][..],
-            };
+                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+    let alike_ints =
+        "impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n";
+    for (call, by_core, scoped) in [
+        ("outside<{1,}, {2,}>()", &NONE[..], unmet),
+        ("outside<ONE, TWO>()", &NONE[..], unmet),
+        ("within<{1,}, {2,}>()", unmet, &NONE[..]),
+        ("within<ONE, TWO>()", unmet, &NONE[..]),
+    ] {
+        for (candidate, expected) in [("", by_core), (alike_ints, scoped)] {
+            let text =
+                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
             assert_eq!(codes(&text), expected, "{text}");
         }
     }

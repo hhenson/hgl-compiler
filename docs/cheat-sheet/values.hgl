@@ -1218,16 +1218,31 @@ test paired_fees_compare_by_amount {
     assert paired(a, b)
 }
 
-# GEN-3, OPS-12: the condition compares two amounts as `==` does elsewhere.
+# GEN-3, OPS-12, UNIT-13: `==`, `!=` and listed membership compare amounts as
+# `==` does elsewhere; a declared `ne_` takes `!=` instead of core's complement.
 const NET: Money = Money(amount: 1, note: "net")
 const GROSS: Money = Money(amount: 1, note: "gross")
 const DOUBLED: Money = Money(amount: 2, note: "net")
 const fn same_amount<const a: Money, const b: Money>() -> bool requires a == b => true
+const fn listed_amount<const a: Money, const b: Money>() -> bool requires a in {b,} => true
+const fn outside_amount<const a: Money, const b: Money>() -> bool requires !(a in {b,}) => true
+const fn apart_amount<const a: Money, const b: Money>() -> bool requires a != b => true
+const fn apart_amounts<const a: list<Money>, const b: list<Money>>() -> bool requires a != b => true
+impl const fn ne_(lhs: list<Money>, rhs: list<Money>) -> bool => false
 # expect-error(constraint, "requires.unmet")
 const fn other_amount() -> bool => same_amount<NET, DOUBLED>()
+# expect-error(constraint, "requires.unmet")
+const fn same_outside_amount() -> bool => outside_amount<NET, GROSS>()
+# expect-error(constraint, "requires.unmet")
+const fn same_apart_amount() -> bool => apart_amount<NET, GROSS>()
+# expect-error(constraint, "requires.unmet")
+const fn declared_apart_amounts() -> bool => apart_amounts<[NET], [DOUBLED]>()
 
 test a_condition_compares_by_amount {
     assert same_amount<NET, GROSS>()
+    assert listed_amount<NET, GROSS>()
+    assert outside_amount<NET, DOUBLED>()
+    assert apart_amount<NET, DOUBLED>()
 }
 
 export abstract struct Shape { area: f64 }

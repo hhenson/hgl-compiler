@@ -38,11 +38,13 @@ fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(..)))
 }
 
-/// GEN-3, OPS-12: whether `==` of the known constant `value` is for the scope to
-/// answer ([`compares`](super::compares)): the program declares a candidate that may take
-/// the type of a scalar or an enum member, or any at all for a struct, a list, a
-/// tuple or a dictionary, whose parts it may take. A set finds its members by key
-/// (COLL-11). One held by its name, and a part of one, is of its declared type.
+/// GEN-3, OPS-12: whether `==` or `!=` of the known constant `value` is for the
+/// scope to answer ([`compares`](super::compares)): the program declares a
+/// candidate that may take the type of a scalar or an enum member, a whole-set
+/// candidate for a set (COLL-11 leaves elements to keys), or any equality
+/// candidate at all for a struct, a list, a tuple or a dictionary, whose parts
+/// it may take. One held by its name, and a part of one, is of its declared
+/// type.
 pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } | ConstantValue::Field(..) | ConstantValue::Entry(..) => {
@@ -55,6 +57,7 @@ pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> boo
                     kind: NamedKind::Struct,
                     ..
                 } => operator_calls::declares_equality(program),
+                Type::Set(_) => operator_calls::type_may_compare(program, &ty),
                 ty => operator_calls::may_select(program, true, Some(ty)),
             })
         }
@@ -62,6 +65,9 @@ pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> boo
         | ConstantValue::List(_)
         | ConstantValue::Tuple(_)
         | ConstantValue::Dict(..) => operator_calls::declares_equality(program),
+        ConstantValue::Set(..) | ConstantValue::StringSet(_) => {
+            operator_calls::positions_may_compare(program, value)
+        }
         ConstantValue::Boxed(_, value, _) => compares_in_scope(program, value),
         _ => ordinary_type(program, value)
             .is_some_and(|ty| operator_calls::may_select(program, true, Some(&ty))),
