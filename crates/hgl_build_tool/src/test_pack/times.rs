@@ -24,7 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -365,9 +365,7 @@ fn banner(line: &[u8]) -> Option<usize> {
     BANNER.captures(line)?[1].parse().ok()
 }
 
-/// Read libtest's file. An ignored test has no time. A test ends once, so a line
-/// of a message that ends in the name and a time of one that has ended is no
-/// entry, and the message goes on.
+/// Read libtest's file. An ignored test has no time.
 fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Written> {
     let mut written = Written::default();
     // Whether the lines are of a failure's message, which goes on at least to a
@@ -375,8 +373,6 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
     let mut message = false;
     // Whether there has been such a message.
     let mut any_message = false;
-    // The tests with an entry that is not the end of a message.
-    let mut ended = HashSet::new();
     for line in lines {
         let line = line?;
         if !message {
@@ -387,12 +383,6 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
             any_message |= message;
         }
         if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
-            if message && ended.contains(&entry[1]) {
-                continue;
-            }
-            if !message && (line.starts_with(b"ok ") || line.starts_with(b"failed ")) {
-                ended.insert(entry[1].to_owned());
-            }
             let outcome = match line.starts_with(b"ok ") {
                 true if message => Outcome::Failed,
                 true if any_message => Outcome::Unknown,
@@ -818,40 +808,54 @@ ok
         assert_eq!(str::from_utf8(&plain).unwrap(), expected);
     }
 
-    /// #5849: a line of a failure's message can end in the name and the time of a
-    /// test that has ended. It takes no result from the tests between the two,
-    /// whether they passed or failed in that time.
-    #[test]
-    fn a_time_in_a_failure_message_hides_no_test() {
-        let message = "failed: first line\n details a0 <0.000s>\nlast line";
-        for (first, first_result) in [
-            ("ok", "ok x <0.002s>"),
-            ("FAILED", "failed: first line\nlast line x <0.002s>"),
-        ] {
-            for (between, begin) in [("ok", "ok"), ("FAILED", "failed")] {
-                let results = format!(
-                    "{first_result}\nok a0 <0.000s>\nok a1 <0.000s>\n\
-                     {begin} z <0.000s>\n{message} b <0.001s>\n"
-                );
-                let log = |x: &str, zero: &str, b: &str| {
-                    format!(
-                        "test x ... {first}{x}\ntest a0 ... ok{zero}\ntest a1 ... ok{zero}\n\
-                         test z ... {between}{zero}\ntest b ... FAILED{b}\n"
-                    )
-                };
-                let timed = log(" <0.002s>", " <0.000s>", " <0.001s>");
-                let (plain, tests) = printed(timed.as_bytes(), &results);
-                let expected = [
-                    ("x", "0.002"),
-                    ("a0", "0.000"),
-                    ("a1", "0.000"),
-                    ("z", "0.000"),
-                    ("b", "0.001"),
-                ];
-                assert_eq!(tests, named(&expected), "{results}");
-                assert_eq!(str::from_utf8(&plain).unwrap(), log("", "", ""));
-            }
+    /// #5849: `x` fails with a message, `a0` and `a1` pass, `z` has the result
+    /// `between`, and a line in the message of `b` ends in the name `quoted` and
+    /// the time that all but `x` and `b` have. Each test keeps its own time.
+    fn check_a_quoted_time(quoted: &str, between: &str) {
+        let begin = if between == "ok" { "ok" } else { "failed" };
+        for last in ["last line", "\nlast line", "ok then"] {
+            let results = format!(
+                "failed: first line\nlast line x <0.002s>\nok a0 <0.000s>\nok a1 <0.000s>\n\
+                 {begin} z <0.000s>\n\
+                 failed: first line\n details {quoted} <0.000s>\n{last} b <0.001s>\n"
+            );
+            let log = |x: &str, zero: &str, b: &str| {
+                format!(
+                    "test x ... FAILED{x}\ntest a0 ... ok{zero}\ntest a1 ... ok{zero}\n\
+                     test z ... {between}{zero}\ntest b ... FAILED{b}\n"
+                )
+            };
+            let timed = log(" <0.002s>", " <0.000s>", " <0.001s>");
+            let (plain, tests) = printed(timed.as_bytes(), &results);
+            let expected = [
+                ("x", "0.002"),
+                ("a0", "0.000"),
+                ("a1", "0.000"),
+                ("z", "0.000"),
+                ("b", "0.001"),
+            ];
+            assert_eq!(tests, named(&expected), "{results}");
+            assert_eq!(str::from_utf8(&plain).unwrap(), log("", "", ""));
         }
+    }
+
+    /// The tests between the quoted one and the failure passed.
+    #[test]
+    fn a_time_in_a_failure_message_hides_no_passed_test() {
+        check_a_quoted_time("a0", "ok");
+        check_a_quoted_time("x", "ok");
+    }
+
+    /// One between them failed, as the quoted line seems to say of its test.
+    #[test]
+    fn a_passed_test_in_a_failure_message_hides_no_failed_test() {
+        check_a_quoted_time("a0", "FAILED");
+    }
+
+    /// The quoted test failed too, with a message of its own.
+    #[test]
+    fn a_failed_test_in_a_failure_message_hides_no_failed_test() {
+        check_a_quoted_time("x", "FAILED");
     }
 
     /// The log that is printed has every other byte as it was.
