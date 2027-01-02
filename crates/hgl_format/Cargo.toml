@@ -8,7 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 # These four and no other: the formatter works before the analyser.
-# `tests/dependencies.rs` checks it.
+# `format_dependencies` of `hgl_source_checks` checks it.
 [dependencies]
 hgl_source.workspace = true
 hgl_diagnostics.workspace = true
@@ -20,5 +20,4 @@ workspace = true
 
 [dev-dependencies]
 hgl_test_paths.workspace = true
-toml.workspace = true
 walkdir.workspace = true
