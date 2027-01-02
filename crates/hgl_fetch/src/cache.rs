@@ -106,6 +106,13 @@ impl Cache {
             .is_ok_and(|actual| expected.as_slice() == actual.as_bytes())
     }
 
+    /// Whether the cache has put a tree of `name` at `commit`, also one that
+    /// was damaged since and that [`Cache::has`] gives as missing.
+    pub fn placed(&self, name: &str, commit: &str) -> bool {
+        let path = self.inventory(name).join(commit);
+        path.symlink_metadata().is_ok()
+    }
+
     /// Keep metadata outside the checkout, even when the release uses every filename.
     fn inventory(&self, name: &str) -> PathBuf {
         self.root.join(".inventory").join(name)
