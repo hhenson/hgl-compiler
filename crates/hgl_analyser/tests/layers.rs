@@ -1166,6 +1166,10 @@ fn a_macro_rules_body_a_type_qualified_path_and_a_block_use_are_read() {
 fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
     let cases = [
         ("surprise = 1\n", "unknown section `surprise`"),
+        (
+            "[constant_reader]\n\"a.rs\" = -1\n",
+            "`constant_reader.a.rs` is not a count",
+        ),
         ("[layers]\n\"a\" = 18\n", "`layers.a`"),
         ("[layers]\n\"a\" = 0\n", "`layers.a`"),
         (

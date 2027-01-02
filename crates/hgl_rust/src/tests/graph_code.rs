@@ -32,7 +32,7 @@ fn all(x: i64, const n: i64) -> i64 {
 ",
     );
     assert_eq!(said, [""; 0]);
-    let left = "wiring.fail(fault); return wiring.replay::<i64>(vec![]); }";
+    let left = "wiring.fail(fault); return wiring.silent::<i64>(); }";
     in_order(
         function(&text, "all"),
         &[
@@ -256,10 +256,7 @@ fn checks(xs: list<i64, 2>) { map(check, xs) }
 ",
     );
     assert_eq!(said, [""; 0]);
-    for (name, rest) in [
-        ("parts", " wiring.replay::<i64>(vec![]); }"),
-        ("checks", "; }"),
-    ] {
+    for (name, rest) in [("parts", " wiring.silent::<i64>(); }"), ("checks", "; }")] {
         let body = function(&text, name);
         let (_, pass) = body.split_once("(|wiring, position| {").unwrap();
         let guard = format!("if wiring.failure().is_some() {{ return{rest}");
