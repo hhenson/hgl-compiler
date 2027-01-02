@@ -53,7 +53,7 @@ mod comparison_order;
 mod core_comparison;
 mod listed;
 pub(super) use listed::{
-    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name_with, written_bindings,
 };
 mod literals;
 mod pack_literals;

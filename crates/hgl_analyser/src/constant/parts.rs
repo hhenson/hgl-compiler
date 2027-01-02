@@ -537,46 +537,86 @@ fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
     )
 }
 
-/// The reads that [`outside_literal_tuple`] judges in the `requires` written
-/// at `used`, each with what it reads from.
-pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
-    let Ok(root) = super::at(program, used) else {
-        return Vec::new();
-    };
-    literal_paths(root).map(|(at, _)| at.used).collect()
+/// The expressions in one [`LiteralPath`] whose value can choose an index or
+/// the length of a tuple that a step of `reads` indexes into (EXPR-7).
+///
+/// Keys inside an element deeper than `reads.len()` are not indexed by this
+/// path; any tuple read written there is its own [`LiteralPath`] in
+/// [`literal_paths`].
+fn path_indices(literal: At<'_>, reads: &[At<'_>]) -> Vec<Use> {
+    let mut indices = Vec::new();
+    for at in reads {
+        if base_of(*at).is_none_or(|base| !constructs(base, Aggregate::Sequence))
+            && let Some(key) = operand(*at, Operand::Key)
+        {
+            indices.push(key.value);
+        }
+    }
+    value_indices(literal, reads.len(), &mut indices);
+    indices
 }
 
-/// The indices in the expression at `used` that can choose the type of what is
-/// read, in every read in it. All the entries of a list written in place have
-/// one type, so its index is none of them (EXPR-7).
-pub(crate) fn type_choosing_indices(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
+/// Expressions inside `node` that can choose the type or length of a tuple
+/// indexed by `depth` enclosing reads (EXPR-7).
+fn value_indices(node: At<'_>, depth: usize, indices: &mut Vec<Use>) {
+    if depth == 0 {
+        return;
+    }
+    let node = node.own();
+    if constructs(node, Aggregate::Product) || constructs(node, Aggregate::Sequence) {
+        for input in written_inputs(node) {
+            value_indices(node.to(input.value), depth - 1, indices);
+        }
+    } else if reads_a_part(node) {
+        // All entries of a list written in place share one type, so its index
+        // cannot change the length of a tuple inside it.
+        if base_of(node).is_none_or(|base| !constructs(base, Aggregate::Sequence))
+            && let Some(key) = operand(node, Operand::Key)
+        {
+            indices.push(key.value);
+        }
+        if let Some(base) = base_of(node) {
+            value_indices(base, depth + 1, indices);
+        }
+    } else {
+        indices.push(node.used);
+    }
+}
+
+/// The reads that [`outside_literal_tuple`] judges in the `requires` written
+/// at `used`, each paired with the expressions that can choose an index or
+/// the length of a tuple it indexes into.
+pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<(Use, Vec<Use>)> {
     let Ok(root) = super::at(program, used) else {
         return Vec::new();
     };
-    walk::written(root.body, [root.used])
-        .into_iter()
-        .map(|written| {
-            root.to(Use {
-                term: written.term,
-                at: written.site,
-            })
-        })
-        .filter(|at| reads_a_part(*at))
-        .filter(|at| base_of(*at).is_none_or(|base| !constructs(base, Aggregate::Sequence)))
-        .filter_map(|at| Some(operand(at, Operand::Key)?.value))
+    literal_paths(root)
+        .map(|(at, (literal, reads))| (at.used, path_indices(literal, &reads)))
         .collect()
+}
+
+/// EXPR-7: whether the literal read `path` puts a known index outside its
+/// tuple.
+fn outside_of_path(path: LiteralPath<'_>, scope: &Scope) -> Option<OutsideTuple> {
+    let mut outside = None;
+    // A read that is no constant may hold one that is outside.
+    let _ = entry_of_literal(path, scope, &mut outside);
+    outside
 }
 
 /// EXPR-7: the first index in the `requires` written at `used` that is known
 /// and outside the tuple written before it.
 pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
     let root = super::at(scope.program, used).ok()?;
-    literal_paths(root).find_map(|(_, path)| {
-        let mut outside = None;
-        // A read that is no constant may hold one that is outside.
-        let _ = entry_of_literal(path, scope, &mut outside);
-        outside
-    })
+    literal_paths(root).find_map(|(_, path)| outside_of_path(path, scope))
+}
+
+/// EXPR-7: whether the single literal read at `used` puts a known index
+/// outside its tuple, without re-checking independent reads inside its
+/// elements.
+pub(crate) fn outside_literal_read(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    outside_of_path(required_literal(root)?, scope)
 }
 
 /// True where the expression `at` names a parameter or another local.

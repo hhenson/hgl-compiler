@@ -139,6 +139,20 @@ pub(super) fn requirement_tuple_index(
     })
 }
 
+/// EXPR-7: whether the single literal tuple read `read` puts a known index
+/// outside its tuple, with `given` in place of the declaration's generic
+/// parameters and of the keys that quantifiers bind.
+pub(super) fn requirement_tuple_read(
+    read: &SourceUse,
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    constants: (&Program, &Constants),
+) -> Option<crate::constant::OutsideTuple> {
+    with_operand_scope(read.at().file, generics, given, constants, |scope| {
+        crate::constant::outside_literal_read((read.owner, read.used), scope)
+    })
+}
+
 /// EXPR-7: the rejection of an index at `at` that selects no element of a
 /// tuple of `length` elements, `None` where a pack's length can vary.
 pub(super) fn outside_tuple(at: Location, length: Option<u64>) -> hgl_diagnostics::Diagnostic {

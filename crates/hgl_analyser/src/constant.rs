@@ -122,8 +122,8 @@ pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
-    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
-    type_choosing_indices,
+    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
+    position,
 };
 pub(crate) use refusals::{NoDefault, Refused, Repeated, Unvalued, unknown_reason};
 use scalars::{

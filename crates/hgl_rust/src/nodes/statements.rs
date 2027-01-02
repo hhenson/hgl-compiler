@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
+use hgl_diagnostics::Location;
 use hgl_lower::code::{
     Append, Block, Change, Collection, Effect, Otherwise, Over, StatementKind, ValueKind,
 };
@@ -294,73 +295,13 @@ impl Writer<'_> {
                     let pass = self.statements(body, depth + 1, appended);
                     let _ = writeln!(text, "{tab}while ({cond}) {{\n{pass}{tab}}}");
                 }
-                StatementKind::For {
-                    binds,
-                    over: Over::Range { from, to },
-                    body,
-                } if binds.len() == 1 => {
-                    let lo = self.value(from, depth);
-                    let hi = self.value(to, depth);
-                    let pass = self.statements(body, depth + 1, appended);
-                    let _ = writeln!(
-                        text,
-                        "{tab}for {} in ({lo})..({hi}) {{\n{pass}{tab}}}",
-                        self.locals[binds[0].0]
-                    );
-                }
-                StatementKind::For {
-                    binds,
-                    over: Over::Values { value, .. },
-                    body,
-                } => {
-                    // CTRL-17. No statement changes an input, so its parts are read
-                    // one by one.
-                    if let [(local, _)] = binds.as_slice() {
-                        let name = self.locals[*local].clone();
-                        if let Some(head) = self.each_part(value, &name, &tab) {
-                            let pass = self.statements(body, depth + 1, appended);
-                            let _ = writeln!(text, "{head}{pass}{tab}}}");
-                            continue;
-                        }
-                    }
-                    // CTRL-17. Read one snapshot even if the body changes the source.
-                    let sequence = match self.looped(value) {
-                        Some(entries) => entries,
-                        None => self.value(value, depth),
-                    };
-                    // A list of scalars has another form in an entry than in a local.
-                    let mut first = String::new();
-                    let entries = self.entries(&value.ty);
-                    let pattern = match (self.repr(&value.ty), binds.as_slice()) {
-                        (None, [(key, _), (held, _)]) if let Some(entries) = &entries => {
-                            let held_name = &self.locals[*held];
-                            if matches!(entries.shape, Shape::List(..))
-                                && self.repr(&self.bindings[*held].ty).is_some()
-                            {
-                                first =
-                                    format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
-                            }
-                            format!("({}, {held_name})", self.locals[*key])
-                        }
-                        (Some(Repr::Elements(_) | Repr::Members(_)), [(local, _)]) => {
-                            self.locals[*local].clone()
-                        }
-                        (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
-                            format!("({}, {})", self.locals[*key], self.locals[*value])
-                        }
-                        _ => {
-                            self.decline(statement.at, "an unsupported collection loop binding");
-                            continue;
-                        }
+                StatementKind::For { binds, over, body } => {
+                    let names: Vec<_> = binds.iter().map(|(local, _)| *local).collect();
+                    let Some(head) = self.loop_head(&names, over, statement.at, depth) else {
+                        continue;
                     };
                     let pass = self.statements(body, depth + 1, appended);
-                    let _ = writeln!(
-                        text,
-                        "{tab}for {pattern} in ({sequence}) {{\n{first}{pass}{tab}}}"
-                    );
-                }
-                StatementKind::For { .. } => {
-                    self.decline(statement.at, "a range without one binding")
+                    let _ = writeln!(text, "{head}{pass}{tab}}}");
                 }
                 StatementKind::Switch {
                     reserve,
@@ -400,6 +341,67 @@ impl Writer<'_> {
             }
         }
         text
+    }
+
+    /// CTRL-12, CTRL-17, EXPR-16. The head of a loop over `over`, up to where a pass begins,
+    /// with `names` bound. It is that of a `for` and of a list made by a loop (EXPR-17). What
+    /// follows is the pass, and then a `}` at `depth`. `None` where it is declined, at `at`.
+    pub(super) fn loop_head(
+        &mut self,
+        names: &[LocalId],
+        over: &Over,
+        at: Location,
+        depth: usize,
+    ) -> Option<String> {
+        let tab = indent(depth);
+        let value = match over {
+            Over::Range { from, to } => {
+                let [local] = names else {
+                    self.decline(at, "a range without one binding");
+                    return None;
+                };
+                let lo = self.value(from, depth);
+                let hi = self.value(to, depth);
+                let name = &self.locals[*local];
+                return Some(format!("{tab}for {name} in ({lo})..({hi}) {{\n"));
+            }
+            Over::Values { value, .. } => value,
+        };
+        // CTRL-17. No statement changes an input, so its parts are read one by one.
+        if let [local] = names {
+            let name = self.locals[*local].clone();
+            if let Some(head) = self.each_part(value, &name, &tab) {
+                return Some(head);
+            }
+        }
+        // CTRL-17. Read one snapshot even if the body changes the source.
+        let sequence = match self.looped(value) {
+            Some(entries) => entries,
+            None => self.value(value, depth),
+        };
+        // A list of scalars has another form in an entry than in a local.
+        let mut first = String::new();
+        let entries = self.entries(&value.ty);
+        let pattern = match (self.repr(&value.ty), names) {
+            (None, [key, held]) if let Some(entries) = &entries => {
+                let held_name = &self.locals[*held];
+                if matches!(entries.shape, Shape::List(..))
+                    && self.repr(&self.bindings[*held].ty).is_some()
+                {
+                    first = format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
+                }
+                format!("({}, {held_name})", self.locals[*key])
+            }
+            (Some(Repr::Elements(_) | Repr::Members(_)), [local]) => self.locals[*local].clone(),
+            (Some(Repr::Entries(..)), [key, value]) => {
+                format!("({}, {})", self.locals[*key], self.locals[*value])
+            }
+            _ => {
+                self.decline(at, "an unsupported collection loop binding");
+                return None;
+            }
+        };
+        Some(format!("{tab}for {pattern} in ({sequence}) {{\n{first}"))
     }
 
     /// TYPE-11, END-5. The call that gives the output the whole value `temp2`. In a

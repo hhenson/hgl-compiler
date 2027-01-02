@@ -503,16 +503,25 @@ fn a_tuple_read_is_tried_with_the_keys_it_names_alone() {
 }
 
 /// EXPR-7, GEN-10a: a key that only an element of the tuple names changes no
-/// index, so eight of them over 20 keys are not tried in each of their 25
-/// billion choices. The keys in an index still are (#5981).
+/// index, and independent reads inside elements are judged separately, so eight
+/// of them over 20 keys are not tried in each of their 25 billion choices. The
+/// keys in an index still are (#5981).
 #[test]
 fn a_tuple_read_is_not_tried_with_each_key_of_its_elements() {
     let elements = "(p0, p1, p2, p3, p4, p5, p6, p7)";
+    let element_reads = "((0, 1)[p0 - p0], (0, 1)[p1 - p1], (0, 1)[p2 - p2], (0, 1)[p3 - p3], \
+                         (0, 1)[p4 - p4], (0, 1)[p5 - p5], (0, 1)[p6 - p6], (0, 1)[p7 - p7])";
+    let bad_element = "((0, 1)[p0], (0, 1)[p1 - p1], (0, 1)[p2 - p2], (0, 1)[p3 - p3], \
+                       (0, 1)[p4 - p4], (0, 1)[p5 - p5], (0, 1)[p6 - p6], (0, 1)[p7 - p7])";
     let pairs = "((p0, p1), (p2, p3), (p4, p5))";
     for (read, arguments, expected) in [
         (format!("{elements}[0]"), 20, vec![]),
         (format!("{elements}[p7]"), 8, vec![]),
         (format!("{elements}[p7]"), 9, vec!["type/tuple.index"]),
+        (format!("{element_reads}[0]"), 20, vec![]),
+        (format!("{element_reads}[p7]"), 8, vec![]),
+        (format!("{element_reads}[p7]"), 9, vec!["type/tuple.index"]),
+        (format!("{bad_element}[0]"), 20, vec!["type/tuple.index"]),
         (format!("{pairs}[p6][p7]"), 2, vec![]),
         (format!("{pairs}[p6][p7]"), 3, vec!["type/tuple.index"]),
     ] {

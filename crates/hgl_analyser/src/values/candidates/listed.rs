@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::body::terms::Predicate;
+use crate::values::quantifiers::admitting_alternatives;
 use crate::values::requests::{ordinary_arguments, written_packs};
 use crate::values::requirements::{conjoined_terms, trial_arguments};
 use crate::values::shared_packs::with_written_packs;
@@ -357,23 +358,55 @@ pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericPar
 /// those that are [`named_alone`]. The match with a candidate says nothing of
 /// them, so only the name does.
 ///
-/// One that the operator's `requires` settles is none of them ([`settled`]).
-pub(in crate::values) fn taken_by_name<'s>(
+/// One that the operator's `requires` settles is none of them ([`settled`]):
+/// `O in {T, result<T, error>}` holds the written `T` to what the candidate
+/// gives (GEN-5c), as core's `convert<T, V, O>` does, whose candidates declare
+/// no `T`. At a call the alternative that admits the type can settle fewer:
+/// see [`taken_by_name_with`].
+fn taken_by_name<'s>(
     program: &Program,
     declared: &Declaration,
     public: &'s Signature,
+) -> Vec<(usize, &'s GenericParameter)> {
+    untied(program, declared, public, None)
+}
+
+/// GEN-8d: [`taken_by_name`] at a call that gives the operator the arguments
+/// in `found`. A membership then settles only what every alternative that
+/// admits the type uniquely recovers: with `T in {i64, list<U>}`, a `T` that
+/// is `i64` says nothing of `U`, and a `list<bool>` says that `U` is `bool`.
+/// While more than one alternative may admit it, only a parameter uniquely
+/// recovered by each of them (with disjoint alternatives, or a GEN-5c result
+/// membership) is settled.
+pub(in crate::values) fn taken_by_name_with<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
+    found: &[Option<Argument>],
+) -> Vec<(usize, &'s GenericParameter)> {
+    untied(program, declared, public, Some(found))
+}
+
+/// The type parameters of [`taken_by_name`], or of [`taken_by_name_with`]
+/// where the arguments in `found` are known.
+fn untied<'s>(
+    program: &Program,
+    declared: &Declaration,
+    public: &'s Signature,
+    found: Option<&[Option<Argument>]>,
 ) -> Vec<(usize, &'s GenericParameter)> {
     let mut alone: Vec<_> = (public.generics.iter().enumerate())
         .filter(|(_, generic)| named_alone(public, generic))
         .collect();
     if !alone.is_empty() {
-        let settled = settled(program, declared, public);
+        let settled = settled(program, declared, public, found);
         alone.retain(|(_, generic)| !settled.contains(&generic.at));
     }
     alone
 }
 
 /// One side of an equality, or one type of a membership, in a `requires`.
+#[derive(Clone)]
 struct Side {
     /// The generic parameters it reads.
     reads: Vec<Location>,
@@ -390,9 +423,10 @@ impl Side {
         }
     }
 
-    /// Whether its type names the generic parameter declared at `at`.
-    fn names(&self, at: Location) -> bool {
-        self.ty.as_ref().is_some_and(|ty| mentions(ty, &[at]))
+    /// Whether the normalized form of its type uniquely recovers the type
+    /// parameter declared at `at`.
+    fn recovers(&self, at: Location, is_pack: &dyn Fn(Location) -> bool) -> bool {
+        self.ty.as_ref().is_some_and(|ty| recovers(ty, at, is_pack))
     }
 
     /// Whether it reads some generic parameters, and all are among `known`.
@@ -401,18 +435,152 @@ impl Side {
     }
 }
 
+/// Whether an instantiation of `ty` can normalize to a nullable type (TYPE-14).
+fn may_be_nullable(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
+    match ty {
+        Type::Nullable(_)
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Unknown
+        | Type::Hole => true,
+        Type::Atomic(inner) | Type::Keyed(inner, _) => may_be_nullable(inner, is_pack),
+        Type::Delta(inner) => {
+            may_be_nullable(inner, is_pack) || may_normalize_delta(inner, is_pack)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an instantiation of `ty` can be its own `atomic` (TYPE-9), so
+/// `atomic<ty>` can normalize by dropping or collapsing the wrapper.
+fn may_be_own_atomic(ty: &Type) -> bool {
+    !matches!(
+        ty,
+        Type::List { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
+            | Type::Tuple(_)
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+            | Type::RollingWindow { .. }
+            | Type::Endpoint(_)
+            | Type::Function(_)
+            | Type::Signal
+    )
+}
+
+/// Whether `delta<ty>` can normalize to another shape or collapse a nested
+/// `delta` (TYPE-16).
+fn may_normalize_delta(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
+    match ty {
+        Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. }
+        | Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => false,
+        Type::Tuple(elements) => {
+            elements.is_empty()
+                || elements.iter().any(|item| match item {
+                    Type::Parameter { at, .. } => is_pack(*at),
+                    Type::Expansion { .. } => true,
+                    _ => false,
+                })
+        }
+        _ => true,
+    }
+}
+
+/// Whether the normalized form of `ty` uniquely determines the type parameter
+/// declared at `at`: two distinct types for `at` cannot normalize `ty` to the
+/// same type (TYPE-9, TYPE-14, TYPE-16, GEN-3d).
+fn recovers(ty: &Type, at: Location, is_pack: &dyn Fn(Location) -> bool) -> bool {
+    match ty {
+        Type::Parameter { at: own, .. } => *own == at && !is_pack(*own),
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Endpoint(element)
+        | Type::RollingWindow { value: element, .. }
+        | Type::Keyed(element, _) => recovers(element, at, is_pack),
+        Type::Dict { key, value } => recovers(key, at, is_pack) || recovers(value, at, is_pack),
+        Type::Result { value, error } => {
+            recovers(value, at, is_pack) || recovers(error, at, is_pack)
+        }
+        Type::Tuple(items) => {
+            let has_pack = items.iter().any(|item| match item {
+                Type::Parameter { at, .. } => is_pack(*at),
+                Type::Expansion { .. } => true,
+                _ => false,
+            });
+            !has_pack && items.iter().any(|item| recovers(item, at, is_pack))
+        }
+        Type::Named { arguments, .. } => {
+            let has_pack = arguments.iter().any(|arg| match arg {
+                Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
+                Argument::Type(Type::Expansion { .. }) => true,
+                _ => false,
+            });
+            !has_pack
+                && arguments.iter().any(|arg| match arg {
+                    Argument::Type(ty) => recovers(ty, at, is_pack),
+                    _ => false,
+                })
+        }
+        Type::Function(function) => {
+            let has_pack = function.named_pack.is_some()
+                || function.ordinary_parameters().any(|parameter| {
+                    parameter
+                        .declared()
+                        .is_some_and(|declared| declared.pack.is_some())
+                        || matches!(parameter.ty(), Type::Parameter { at, .. } if is_pack(*at))
+                        || matches!(parameter.ty(), Type::Expansion { .. })
+                });
+            !has_pack && function.types().any(|ty| recovers(ty, at, is_pack))
+        }
+        // TYPE-14, GEN-3d: `T?` and `strip_null(T)` collapse `i64` and `i64?`
+        // unless `inner` can never be nullable (such as `list<T>?`).
+        Type::Nullable(inner) | Type::StripNull(inner) => {
+            !may_be_nullable(inner, is_pack) && recovers(inner, at, is_pack)
+        }
+        // TYPE-9: `atomic<T>` collapses `T` and `atomic<T>` when `inner` may be
+        // its own atomic.
+        Type::Atomic(inner) => !may_be_own_atomic(inner) && recovers(inner, at, is_pack),
+        // TYPE-16: `delta<T>` collapses `T` and `delta<T>` when `inner` may
+        // normalize under `delta`.
+        Type::Delta(inner) => !may_normalize_delta(inner, is_pack) && recovers(inner, at, is_pack),
+        _ => false,
+    }
+}
+
 /// Where each generic parameter of the operator `declared` is declared that a
 /// match with a candidate settles: one that stands in the signature, and one
-/// that the `requires` ties to it, so that no more than one type is left.
+/// that the `requires` ties to it so that a type can be uniquely recovered.
 ///
 /// - `L == list<T>` and `L in {list<T>, set<T>}` give `T` where `L` is known,
 ///   and `U == list<T>` gives `U` where `T` is. `U in {T, list<T>}` leaves `U`
-///   a choice, and so does `T in {U, list<U>}`: only the call says which.
+///   a choice, and collapsing forms such as `L == T?` or `T? == L` leave `T`
+///   open between `i64` and `i64?`.
 /// - `O in {T, result<T, error>}`, with `O` in the result, holds the written
 ///   `T` to what the candidate gives (GEN-5c), as core's `convert<T, V, O>`
-///   does, whose candidates declare no `T`.
-fn settled(program: &Program, declared: &Declaration, public: &Signature) -> Vec<Location> {
+///   does, because every alternative uniquely recovers `T`.
+/// - With `found` (`taken_by_name_with`), a membership keeps only the
+///   alternatives that admit the call's known arguments, and settles a
+///   parameter only when every admitting alternative uniquely recovers it.
+///   Without `found` (`taken_by_name`), a membership whose subject is known
+///   settles a parameter if some alternative uniquely recovers it, so
+///   candidates for that alternative (`x: list<K>` under `T in {i64, list<U>}`)
+///   keep their own parameter names (#5940).
+fn settled(
+    program: &Program,
+    declared: &Declaration,
+    public: &Signature,
+    found: Option<&[Option<Argument>]>,
+) -> Vec<Location> {
     let all = || public.generics.iter().map(|generic| generic.at);
+    let is_pack = |at: Location| program.is_type_pack(at);
     let mut known: Vec<_> = (public.generics.iter())
         .filter(|generic| stands_in_signature(public, generic))
         .map(|generic| generic.at)
@@ -428,17 +596,18 @@ fn settled(program: &Program, declared: &Declaration, public: &Signature) -> Vec
         )
     };
     conjoined_terms(&condition, &ties, &mut terms);
-    let relations: Vec<(Side, Vec<Side>)> = (terms.iter())
+    let relations: Vec<(SourceUse, Side, Vec<Side>, bool)> = (terms.iter())
         .filter_map(|term| {
             let (left, right) = term.predicate_pair()?;
-            let listed = match term.predicate()? {
-                Predicate::Equal => vec![Side::of(program, &right)],
-                _ if right.constraint_set() => {
-                    (right.parts().map(|part| Side::of(program, &part))).collect()
-                }
+            let (listed, is_equality) = match term.predicate()? {
+                Predicate::Equal => (vec![Side::of(program, &right)], true),
+                _ if right.constraint_set() => (
+                    (right.parts().map(|part| Side::of(program, &part))).collect(),
+                    false,
+                ),
                 _ => return None,
             };
-            Some((Side::of(program, &left), listed))
+            Some((term.clone(), Side::of(program, &left), listed, is_equality))
         })
         .collect();
     let in_result = |at: &Location| {
@@ -449,27 +618,61 @@ fn settled(program: &Program, declared: &Declaration, public: &Signature) -> Vec
     let apart = |listed: &[Side]| {
         listed.iter().enumerate().all(|(index, one)| {
             listed[index + 1..].iter().all(|two| {
-                one.ty.as_ref().zip(two.ty.as_ref()).is_some_and(|(a, b)| {
-                    !crate::values::types_may_meet(a, b, &|at| program.is_type_pack(at))
-                })
+                one.ty
+                    .as_ref()
+                    .zip(two.ty.as_ref())
+                    .is_some_and(|(a, b)| !crate::values::types_may_meet(a, b, &is_pack))
             })
         })
     };
     // A term can settle a parameter that another term then reads.
     loop {
         let before = known.len();
-        for (element, listed) in &relations {
+        for (term, element, listed, is_equality) in &relations {
             let mut told: Vec<Location> = Vec::new();
-            if element.reads.iter().any(in_result) {
-                told.extend(listed.iter().flat_map(|side| &side.reads));
-            }
-            if element.told(&known) && apart(listed) {
-                told.extend(all().filter(|at| listed.iter().all(|side| side.names(*at))));
+            if element.told(&known) {
+                let active: Vec<Side> = match found.filter(|_| !*is_equality) {
+                    Some(found) => {
+                        // Mask still-open parameters so a written argument does
+                        // not hide an ambiguity such as `T in {i64, U}` at `i64`.
+                        let known_only: Vec<Option<Argument>> = (public.generics.iter().zip(found))
+                            .map(|(generic, argument)| {
+                                if known.contains(&generic.at) {
+                                    argument.clone()
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        match admitting_alternatives(program, term, &public.generics, &known_only) {
+                            Some(admitting) => {
+                                (admitting.iter().map(|part| Side::of(program, part))).collect()
+                            }
+                            None => listed.clone(),
+                        }
+                    }
+                    None => listed.clone(),
+                };
+                if !active.is_empty() {
+                    if found.is_none() && !*is_equality {
+                        told.extend(
+                            all().filter(|at| {
+                                active.iter().any(|side| side.recovers(*at, &is_pack))
+                            }),
+                        );
+                    } else if apart(&active) || element.reads.iter().any(in_result) {
+                        told.extend(
+                            all().filter(|at| {
+                                active.iter().all(|side| side.recovers(*at, &is_pack))
+                            }),
+                        );
+                    }
+                }
             }
             if let [one] = listed.as_slice()
                 && one.told(&known)
             {
-                told.extend(all().filter(|at| element.names(*at)));
+                told.extend(all().filter(|at| element.recovers(*at, &is_pack)));
             }
             for at in told {
                 if !known.contains(&at) {
@@ -488,27 +691,29 @@ fn settled(program: &Program, declared: &Declaration, public: &Signature) -> Vec
 /// position in the operator's list and in the candidate's own.
 ///
 /// They are those of [`taken_by_name`], and those that the operator's
-/// `requires` settles but that are [`named_alone`] in the candidate too: its
-/// match says nothing of these, so its own `requires` would bind one to
-/// another type than the operator's (GEN-3c).
+/// `requires` settles (or settles in some alternative) but that are
+/// [`named_alone`] in the candidate too: its match says nothing of these, so
+/// its own `requires` would bind one to another type than the operator's
+/// (GEN-3c).
 pub(super) fn slots_by_name(
     program: &Program,
     (declared, public): (&Declaration, &Signature),
     signature: &Signature,
 ) -> Vec<(usize, usize)> {
+    let settled = settled(program, declared, public, None);
     (public.generics.iter().enumerate())
         .filter(|(_, generic)| named_alone(public, generic))
         .filter_map(|(index, generic)| {
             let slot = type_parameter(signature, &generic.name)?;
-            let takes = named_alone(signature, &signature.generics[slot])
-                || !settled(program, declared, public).contains(&generic.at);
+            let takes =
+                named_alone(signature, &signature.generics[slot]) || !settled.contains(&generic.at);
             takes.then_some((index, slot))
         })
         .collect()
 }
 
 /// The position of the type parameter of `signature` with the `name`.
-pub(super) fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
+fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
     signature.generics.iter().position(|own| {
         own.name == name && matches!(own.kind, GenericKind::Type | GenericKind::Plain)
     })

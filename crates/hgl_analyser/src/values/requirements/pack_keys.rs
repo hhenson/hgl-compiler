@@ -11,7 +11,7 @@ use super::{
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::{OriginId, walk};
-use crate::constant::{Constants, OutsideTuple, literal_tuple_reads, type_choosing_indices};
+use crate::constant::{Constants, OutsideTuple, literal_tuple_reads};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
 use crate::instance_set::bounded_instance_key;
@@ -20,7 +20,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericParameter, NamedKind, Pack, Signature,
     StructWidths, Type,
 };
-use crate::values::constants::requirement_tuple_index;
+use crate::values::constants::{requirement_tuple_index, requirement_tuple_read};
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -335,27 +335,27 @@ pub(super) fn outside_tuple_index(
     // One that names nothing a quantifier binds is judged above.
     let reads: Vec<_> = literal_tuple_reads(program, (condition.owner, condition.used))
         .into_iter()
-        .filter_map(|read| {
+        .filter_map(|(read, indices)| {
             let read = condition.to(read);
             let names = names_bound(program, &read, generics);
-            (!names.is_empty()).then_some((read, names))
+            (!names.is_empty()).then_some((read, indices, names))
         })
         .collect();
     if reads.is_empty() {
         return None;
     }
-    let around = enclosing(reads.iter().map(|(read, _)| read));
+    let around = enclosing(reads.iter().map(|(read, _, _)| read));
     let quantifiers = Quantifiers::of(program, condition, &around, (generics, given, packs));
     let outside: Vec<_> = reads
         .iter()
-        .filter_map(|(read, names)| {
+        .filter_map(|(read, indices, names)| {
             let keys = quantifiers.keys_among(names);
             if keys.is_empty() {
                 return None;
             }
-            let indexing: Vec<_> = type_choosing_indices(program, (read.owner, read.used))
-                .into_iter()
-                .flat_map(|index| names_bound(program, &read.to(index), generics))
+            let indexing: Vec<_> = indices
+                .iter()
+                .flat_map(|index| names_bound(program, &read.to(*index), generics))
                 .collect();
             let tried: Vec<(Location, Cow<'_, [Argument]>)> = (keys.into_iter())
                 .map(|(at, values)| {
@@ -759,7 +759,7 @@ fn outside_with_keys(
     constants: (&Program, &Constants),
 ) -> Option<OutsideTuple> {
     let Some(((at, values), rest)) = keys.split_first() else {
-        return requirement_tuple_index(read, generics, given, constants);
+        return requirement_tuple_read(read, generics, given, constants);
     };
     values.iter().find_map(|value| {
         let mut nested = given.to_vec();

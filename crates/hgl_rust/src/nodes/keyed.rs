@@ -241,6 +241,7 @@ impl Writer<'_> {
                     entries.join(", ")
                 )
             }
+            Collection::Each(each) => self.made_by_loop(each, value, depth),
             Collection::Delta(properties) => {
                 let Some(Repr::Delta(keyed)) = self.repr(&value.ty) else {
                     return self.unheld(value);
