@@ -2575,14 +2575,25 @@ fn a_cold_field_query_reads_the_field_types_constants() {
     let dict_value = "dict<str, Plain> = {\"a\": Plain(items: [1], n: 1)}";
     let tuple_value = "tuple<i64, Plain> = (1, Plain(items: [1], n: 1))";
     let cases = [
-        // The whole value and a field whose type names no constant.
+        // The whole value and a field whose type names no constant. `SIZE` is 1
+        // where the query is an `i64`, and 2 elsewhere.
         (plain, plain_value, "L", false),
-        (plain, plain_value, "L.n", false),
+        (plain, "Plain = Plain(items: [10], n: 1)", "L.n", false),
         (generic, "Box = Box(items: [1, 2])", "L", false),
         (nested, outer_value, "L.inner", false),
-        (inherited, child_value, "L.n", false),
-        (boxes, boxes_value, "L.boxes[0]", false),
-        (plain, list_value, "L[0]", false),
+        (inherited, "Child = Child(items: [1], n: 1)", "L.n", false),
+        (
+            boxes,
+            "Outer = Outer(boxes: [Plain(items: [1, 2]), Plain(items: [3, 4])])",
+            "L.boxes[0]",
+            false,
+        ),
+        (
+            plain,
+            "list<Plain, 2> = [Plain(items: [1, 2], n: 1), Plain(items: [3, 4], n: 2)]",
+            "L[0]",
+            false,
+        ),
         (plain, list_value, "L[0].n", false),
         (plain, dict_value, "L[\"a\"].n", false),
         (plain, tuple_value, "L[1].n", false),
