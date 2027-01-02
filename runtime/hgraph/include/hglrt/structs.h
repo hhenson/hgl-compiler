@@ -2369,6 +2369,11 @@ using window_value = typename detail::window_value<V>::type;
 /// schema name when value arguments are also present (TYPE-3, TYPE-9).
 struct type_arg_slot {};
 
+/// Expands a generic type pack into one `type_arg_slot` per pack member in a
+/// compile-time nominal struct schema name (GEN-10, TYPE-3, TYPE-9).
+template <class>
+using pack_arg_slot = type_arg_slot;
+
 /// Wraps a generic type argument for display naming (`applied_struct_name`).
 template <class T>
 struct type_arg {};
@@ -2652,15 +2657,27 @@ struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {}
 
 namespace hglrt::detail {
 /// The name of `parted`'s bundle: the struct's own in hgraph, in a namespace
-/// apart. A generic struct applied to an atomic shares its ordinary bundle, and
-/// has other forms.
+/// apart. A generic struct with type arguments or one applied to an atomic
+/// keeps its arguments in the name so distinct applications do not collide
+/// (TYPE-3, TYPE-9).
 template <class T>
 struct parted_name {
-    static constexpr std::string_view suffix{};
+    static std::string local(const hgraph::ValueTypeMetaData* own) {
+        if constexpr (requires {
+                          sizeof(type_named<T>);
+                          typename type_named<T>::type_arguments;
+                      }) {
+            return type_name<T>();
+        } else {
+            return std::string{own->bundle_local_name()};
+        }
+    }
 };
 template <class V, class D>
 struct parted_name<applied<V, D>> {
-    static constexpr std::string_view suffix{".applied"};
+    static std::string local(const hgraph::ValueTypeMetaData* own) {
+        return std::string{own->bundle_local_name()} + ".applied." + detail::member_name<V, D>();
+    }
 };
 } // namespace hglrt::detail
 
@@ -2676,7 +2693,7 @@ struct hgraph::value_schema_descriptor<hglrt::parted<T, Parents, F...>> {
         const ValueTypeMetaData* own = scalar_descriptor<T>::value_meta();
         return TypeRegistry::instance().bundle(
             "hgl.parted." + std::string{own->bundle_namespace()},
-            std::string{own->bundle_local_name()} + std::string{hglrt::detail::parted_name<T>::suffix},
+            hglrt::detail::parted_name<T>::local(own),
             {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...},
             parents::meta(), own->is_abstract_bundle());
     }

@@ -580,11 +580,16 @@ hgraph: partial
   each of the tuple's positions. An `atomic<S>` is one endpoint of the whole struct, whose
   value holds the tuple or nothing. Tests: `nullable_structs`, `given.nullable_fields`,
   `examples.pricing`.
+- Writes nominal bundle schemas for generic structs with both a generic value and a type
+  pack (`pack_arg_slot` in `hglrt::nominal_struct_name`, GEN-10, GEN-17), names atomic
+  collection type arguments in `BundleArguments`, and uses `hglrt::parted` for temporal
+  connections whose generic parameter supplies an atomic collection field (`Own<atomic<list<i64>>>?`,
+  `Given<atomic<list<i64>>>?`, #5956, #5988, #6026). Tests: `struct_templates`, `struct_names`,
+  `sheet.instants`, `examples.generic_stats`.
 - Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
-  not write alone, and a nullable of a generic struct applied to an atomic collection,
-  `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value
-  argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
-  value), a tuple field with an atomic position, a tuple as a
+  not write alone, structs with unsupported generic value
+  argument kinds (such as `str`, a struct or non-finite `f64`), a tuple field with an
+  atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
   dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
@@ -592,11 +597,11 @@ hgraph: partial
   dictionary or list inside another value, crossing an interface, or
   holding a window or an atomic, nullable
   struct or tuple connections other than a bundled struct whose fields (at any depth)
-  are scalars, enums, optional scalars or enums, nested structs or atomic
-  structs, and a tuple (including `tuple<>` and nested empty tuple positions)
+  are scalars, enums, optional scalars or enums, nested structs, atomic
+  structs or atomic lists, and a tuple (including `tuple<>` and nested empty tuple positions)
   whose positions (at any depth) are scalars other than `timezone`,
   `zoned_time` and `any`, enums, optional scalars or enums, such bundled
-  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
+  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994, #5956); a
   nullable tuple with a collection or an atomic position is reported, and so is
   a key that is a set, a dictionary, a
   fixed list or a nullable, or a tuple or list of one. The family dispatch
@@ -919,13 +924,15 @@ hgraph: partial
 - A live map child can widen an input or a local node field from `T` to
   `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
-  scalars, enums, optional scalars or enums, nested structs or atomic structs as
-  `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a null mark
-  beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields it names
-  valid and no other, after a null too, and is recorded as it was published. It
-  replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
-  between present values publishes nothing through a guarded read (#965,
-  #1234, #1228).
+  scalars, enums, optional scalars or enums, nested structs, atomic structs or
+  atomic lists — including generic structs applied to atomic arguments, whose
+  traces carry the application's delta (`Own<atomic<list<i64>>>?`, #5956, #6026)
+  — as `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a
+  null mark beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields
+  it names valid and no other, after a null too, and is recorded as it was
+  published. It replays, records, reads, tests against null and refines in a
+  graph (ERR-12) and a hook; a replayed null between present values publishes
+  nothing through a guarded read (#965, #1234, #1228).
 - Writes `set<T>?`, `dict<K, V>?` and both `list<T>?` and `list<T, N>?` as `hglrt::null_or<S>`, a
   mark that a null is held beside the collection's own form, whose parts stay
   endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
@@ -969,8 +976,8 @@ hgraph: partial
   a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key, nullable or not,
   an optional struct field (deferred in
-  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field) are declined, also where a connection of the
+  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a plain list field
+  (at any depth, including inside an atomic struct field) are declined, also where a connection of the
   struct or the tuple itself is given for one. A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
