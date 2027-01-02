@@ -381,7 +381,7 @@ fn read_or_success_per_instance() {
 /// `result<i64, error>` admits the first for a connection alone (GEN-5c).
 const CROSSED: &str = "operator price<A, B, O>(a: A, b: B) -> O\n\
                        impl const fn price(a: i64, b: i64?) -> i64 => a\n\
-                       impl const fn price(a: i64?, b: i64) -> result<i64, error> => ok(b)";
+                       impl const fn price(a: any, b: i64) -> result<i64, error> => ok(b)";
 
 #[test]
 fn crossed_connection() {

@@ -149,7 +149,7 @@ Reading back a date is not a rule of core yet. The reader takes only the written
 
 ## Slices
 
-Slices 1 to 4 are #5765. Each lands alone, with its rows in `docs/rules`, the cheat sheet and `docs/hgraph-target.md`. The issue says that Rust comes first where the two cannot go together. They cannot until slice 0, so slice 0 is first.
+Slice 1 is #5765, slices 2 to 4 are #5915, #5916 and #5917, and the Rust half is #5918. Each lands alone, with its rows in `docs/rules`, the cheat sheet and `docs/hgraph-target.md`. The issue says that Rust comes first where the two cannot go together. They cannot until slice 0, so slice 0 is first.
 
 | Slice | Delivers | Shown by |
 | --- | --- | --- |
