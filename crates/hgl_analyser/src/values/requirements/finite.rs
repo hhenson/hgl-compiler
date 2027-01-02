@@ -3,9 +3,9 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    Categories, MemberChoices, PackPredicate, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
-    pack_view, solving::resolved_argument, stated_types::declared_value_types,
+    ArmTerm, Categories, MemberChoices, PackPredicate, RequirementSource, StatedMemberTypes,
+    StatedPackKey, StatedPackMember, category_holds, conjoined_relations, conjoined_terms,
+    implied_terms, pack_view, solving::resolved_argument, stated_types::declared_value_types,
     strip_null_where_resolved, type_tests,
 };
 use crate::body::terms::{CollectionMode, Predicate};
@@ -30,8 +30,24 @@ use hgl_diagnostics::Location;
 use std::borrow::{Borrow, Cow};
 use std::rc::Rc;
 
-/// A stated relation and, inside an `each`, its binder and loop location.
-type DomainRelation = (SourceUse, Option<(Location, Location)>);
+/// A stated relation, whether it holds positively (`false` for a negated `!=`,
+/// which means `==`), and inside an `each`, its binder and loop location.
+struct DomainRelation {
+    term: SourceUse,
+    positive: bool,
+    field: Option<(Location, Location)>,
+}
+
+impl DomainRelation {
+    /// The positive predicate stated by this relation (`!(a != b)` is `a == b`).
+    fn predicate(&self) -> Option<Predicate> {
+        match (self.term.predicate(), self.positive) {
+            (Some(predicate), true) => Some(predicate),
+            (Some(Predicate::NotEqual), false) => Some(Predicate::Equal),
+            _ => None,
+        }
+    }
+}
 
 /// The type that a trial gives the member of a pack at a key.
 type MemberType = ((Location, Constant), Type);
@@ -189,7 +205,14 @@ impl Typer<'_> {
     ) -> Vec<DomainRelation> {
         let mut stated = Vec::new();
         implied_terms(condition, true, &|term| term.relation(), &mut stated);
-        let mut relations: Vec<_> = stated.into_iter().map(|term| (term, None)).collect();
+        let mut relations: Vec<_> = stated
+            .into_iter()
+            .map(|term| DomainRelation {
+                term,
+                positive: true,
+                field: None,
+            })
+            .collect();
         // GEN-10h: each loop selects its own field. Only positive universal
         // bounds on this loop's subject constrain that selection.
         for field in self.flow.fields() {
@@ -204,7 +227,11 @@ impl Typer<'_> {
                 if !own.contains(&name) {
                     own.push(name);
                 }
-                relations.push((fact.term, Some((name, field.at))));
+                relations.push(DomainRelation {
+                    term: fact.term,
+                    positive: true,
+                    field: Some((name, field.at)),
+                });
             }
         }
         relations
@@ -231,6 +258,77 @@ impl Typer<'_> {
         domains
     }
 
+    /// GEN-3b.5, GEN-7d, GEN-13b: true where the relations of `arm` leave a
+    /// parameter or the type of a value no surviving choice, either by an
+    /// empty intersection or because every finite candidate is ruled out by
+    /// the arm's exclusions (such as `type(N) == i64 && type(N) != i64`).
+    pub(super) fn arm_contradictory(&self, arm: &[ArmTerm]) -> bool {
+        let own = self.env.generic_locations();
+        let relations: Vec<_> = arm
+            .iter()
+            .filter(|(term, holds)| {
+                (*holds && term.relation())
+                    || (!*holds && term.predicate() == Some(Predicate::NotEqual))
+            })
+            .map(|(term, holds)| DomainRelation {
+                term: term.clone(),
+                positive: *holds,
+                field: None,
+            })
+            .collect();
+        let domains = self.domains_of_relations(relations, &own, false, None, None);
+        if domains.contradictory() {
+            return true;
+        }
+        let singletons: Vec<(Location, &Argument)> = domains
+            .groups
+            .iter()
+            .filter_map(|group| match group.choices.as_deref() {
+                Some([only]) => Some((group, only)),
+                _ => None,
+            })
+            .flat_map(|(group, only)| {
+                group.slots.iter().filter_map(move |slot| match slot {
+                    FiniteSlot::Parameter(at) | FiniteSlot::ValueType(at) => Some((*at, only)),
+                    FiniteSlot::Member(..) => None,
+                })
+            })
+            .collect();
+        for group in &domains.groups {
+            let Some(choices) = group.choices.as_deref() else {
+                continue;
+            };
+            if choices.len() > crate::INSTANCES {
+                continue;
+            }
+            let slots: Vec<Location> = group
+                .slots
+                .iter()
+                .filter_map(|slot| match slot {
+                    FiniteSlot::Parameter(at) | FiniteSlot::ValueType(at) => Some(*at),
+                    FiniteSlot::Member(..) => None,
+                })
+                .collect();
+            if slots.is_empty() {
+                continue;
+            }
+            let survives = choices.iter().any(|choice| {
+                let mut trial: Vec<(Location, &Argument)> =
+                    slots.iter().map(|&at| (at, choice)).collect();
+                for &(at, value) in &singletons {
+                    if !trial.iter().any(|(seen, _)| *seen == at) {
+                        trial.push((at, value));
+                    }
+                }
+                self.admits_trial_in(&trial, arm)
+            });
+            if !survives {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Read one condition. A disjunction branch supplies the pack bounds
     /// it has already collected, so named keys use evidence from that branch.
     fn domains_in(
@@ -239,28 +337,42 @@ impl Typer<'_> {
         exact: bool,
         members: Option<&[StatedPackMember]>,
     ) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
         let mut own = self.env.generic_locations();
         let relations = self.domain_relations(condition, &mut own);
+        self.domains_of_relations(relations, &own, exact, members, Some(condition))
+    }
+
+    fn domains_of_relations(
+        &self,
+        relations: Vec<DomainRelation>,
+        own: &[Location],
+        exact: bool,
+        members: Option<&[StatedPackMember]>,
+        condition: Option<&SourceUse>,
+    ) -> FiniteDomains {
+        let mut domains = FiniteDomains::default();
         let mut present = Vec::new();
         let mut dependent = Vec::new();
         // Each `T is S` whose S names a parameter: what is left for that one
         // tells whether S is an abstract struct.
         let mut open_exact: Vec<(Location, Type)> = Vec::new();
-        self.add_value_types(&mut domains, &relations, &own);
-        for (relation, field) in relations {
+        self.add_value_types(&mut domains, &relations, own);
+        for relation in relations {
+            let field = relation.field;
             let named = |at: Location| match field {
                 Some((name, item)) if name == at => item,
                 _ => at,
             };
-            let is = relation.predicate() == Some(Predicate::Is);
-            if (exact || !is)
+            let predicate = relation.predicate();
+            let is = predicate == Some(Predicate::Is);
+            if relation.positive
+                && (exact || !is)
                 && let Some((at, choices)) =
-                    self.stated_membership(&relation, &own, true, field.map(|(name, _)| name))
+                    self.stated_membership(&relation.term, own, true, field.map(|(name, _)| name))
             {
                 let at = named(at);
                 if let (true, [Argument::Type(only)]) = (is, choices.as_slice()) {
-                    if mentions(only, &own) {
+                    if mentions(only, own) {
                         open_exact.push((at, only.clone()));
                         continue;
                     }
@@ -270,7 +382,7 @@ impl Typer<'_> {
                 }
                 let alternatives: Vec<_> = choices
                     .iter()
-                    .map(|choice| TypeAlternative::of(choice, &own))
+                    .map(|choice| TypeAlternative::of(choice, own))
                     .collect();
                 if !(alternatives.iter()).all(|one| matches!(one, TypeAlternative::Fixed(_))) {
                     dependent.push((at, alternatives));
@@ -281,66 +393,41 @@ impl Typer<'_> {
             }
             // GEN-3c, NUM-5: `M == 0.0` admits both zeros, as `M in {0.0}`
             // does. Any other constant is bound to M ([`Typer::bindings`]).
-            if relation.predicate() == Some(Predicate::Equal)
-                && let Some((at, constant)) = self.equal_constant(&relation, &own)
+            if relation.positive
+                && predicate == Some(Predicate::Equal)
+                && let Some((at, constant)) = self.equal_constant(&relation.term, own)
                 && other_signed_zero(&constant).is_some()
             {
                 let zeros = admitted_identities(vec![Argument::Constant(constant)]);
                 domains.restrict(FiniteSlot::Parameter(at), zeros);
                 continue;
             }
-            let Some((left, right)) = relation.predicate_pair() else {
+            let Some((left, right)) = relation.term.predicate_pair() else {
                 continue;
             };
-            if relation.predicate() == Some(Predicate::Membership)
+            if predicate == Some(Predicate::Membership)
                 && let Some(member) = self.present_member(&left, &right)
             {
                 present.push(member);
                 continue;
             }
-            let written = |node: &SourceUse| {
-                let node = node.ungrouped();
-                self.env.written_of(node.owner, node.used)
-            };
-            if relation.predicate() == Some(Predicate::Equal) {
-                let (Some(left), Some(right)) = (written(&left), written(&right)) else {
-                    continue;
-                };
-                let restrict = |domains: &mut FiniteDomains, slot, ty: &Type| {
-                    if whole(ty) && !mentions(ty, &own) {
-                        domains.restrict(slot, vec![Argument::Type(ty.clone())]);
-                    }
-                };
-                let slot = |ty: &Type| match FiniteSlot::from_type(ty) {
-                    Some(FiniteSlot::Parameter(at)) => Some(FiniteSlot::Parameter(named(at))),
-                    other => other,
-                };
-                match (slot(left), slot(right)) {
-                    (Some(a), Some(b)) => domains.join(a, b),
-                    // GEN-7d.1: `T == list<U>` says as much as `T in {list<U>}`.
-                    (Some(FiniteSlot::Parameter(at)), None)
-                        if exact && mentions(right, &own) && !self.names_a_pack(right) =>
-                    {
-                        let written = Argument::Type(right.clone());
-                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
-                    }
-                    (None, Some(FiniteSlot::Parameter(at)))
-                        if exact && mentions(left, &own) && !self.names_a_pack(left) =>
-                    {
-                        let written = Argument::Type(left.clone());
-                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
-                    }
-                    (Some(slot), None) => restrict(&mut domains, slot, right),
-                    (None, Some(slot)) => restrict(&mut domains, slot, left),
-                    (None, None) => {}
-                }
-            } else if let Some(StatedPackMember {
-                pack,
-                key: StatedPackKey::One(key),
-                types: StatedMemberTypes::Alternatives(types),
-                ..
-            }) = self.stated_member_membership(&relation)
-                && types.iter().all(|ty| !mentions(ty, &own))
+            if predicate == Some(Predicate::Equal) {
+                self.restrict_equal_types(
+                    (&left, &right),
+                    field,
+                    own,
+                    exact,
+                    &mut domains,
+                    &mut dependent,
+                );
+            } else if relation.positive
+                && let Some(StatedPackMember {
+                    pack,
+                    key: StatedPackKey::One(key),
+                    types: StatedMemberTypes::Alternatives(types),
+                    ..
+                }) = self.stated_member_membership(&relation.term)
+                && types.iter().all(|ty| !mentions(ty, own))
             {
                 domains.restrict(
                     FiniteSlot::Member(pack, key),
@@ -357,7 +444,7 @@ impl Typer<'_> {
                     &collected
                 }
             };
-            self.apply_present_member_bounds(&mut domains, &present, &own, members);
+            self.apply_present_member_bounds(&mut domains, &present, own, members);
         }
         // GEN-3e.3: `T is U` leaves the types of U once each that is left is
         // known to be no abstract struct. One such bound can settle another.
@@ -366,17 +453,71 @@ impl Typer<'_> {
             self.bound_booleans(&mut bounded, &dependent);
             bounded.add_dependent_memberships(dependent.clone());
             let waiting = open_exact.len();
-            open_exact.retain(|(at, only)| {
-                let alone = self.exact_as_left(condition, &bounded, only);
-                if alone {
-                    let only = Argument::Type(only.clone());
-                    dependent.push((*at, vec![TypeAlternative::of(&only, &own)]));
-                }
-                !alone
-            });
+            if let Some(condition) = condition {
+                open_exact.retain(|(at, only)| {
+                    let alone = self.exact_as_left(condition, &bounded, only);
+                    if alone {
+                        let only = Argument::Type(only.clone());
+                        dependent.push((*at, vec![TypeAlternative::of(&only, own)]));
+                    }
+                    !alone
+                });
+            }
             if open_exact.len() == waiting {
                 return bounded;
             }
+        }
+    }
+
+    /// Record a type equality relation (`T == U` or `T == Concrete`) in `domains`
+    /// or `dependent`.
+    fn restrict_equal_types(
+        &self,
+        (left, right): (&SourceUse, &SourceUse),
+        field: Option<(Location, Location)>,
+        own: &[Location],
+        exact: bool,
+        domains: &mut FiniteDomains,
+        dependent: &mut Vec<(Location, Vec<TypeAlternative>)>,
+    ) {
+        let written = |node: &SourceUse| {
+            let node = node.ungrouped();
+            self.env.written_of(node.owner, node.used)
+        };
+        let (Some(left), Some(right)) = (written(left), written(right)) else {
+            return;
+        };
+        let named = |at: Location| match field {
+            Some((name, item)) if name == at => item,
+            _ => at,
+        };
+        let restrict = |domains: &mut FiniteDomains, slot, ty: &Type| {
+            if whole(ty) && !mentions(ty, own) {
+                domains.restrict(slot, vec![Argument::Type(ty.clone())]);
+            }
+        };
+        let slot = |ty: &Type| match FiniteSlot::from_type(ty) {
+            Some(FiniteSlot::Parameter(at)) => Some(FiniteSlot::Parameter(named(at))),
+            other => other,
+        };
+        match (slot(left), slot(right)) {
+            (Some(a), Some(b)) => domains.join(a, b),
+            // GEN-7d.1: `T == list<U>` says as much as `T in {list<U>}`.
+            (Some(FiniteSlot::Parameter(at)), None)
+                if exact && mentions(right, own) && !self.names_a_pack(right) =>
+            {
+                let written = Argument::Type(right.clone());
+                dependent.push((at, vec![TypeAlternative::of(&written, own)]));
+            }
+            (None, Some(FiniteSlot::Parameter(at)))
+                if exact && mentions(left, own) && !self.names_a_pack(left) =>
+            {
+                let written = Argument::Type(left.clone());
+                dependent.push((at, vec![TypeAlternative::of(&written, own)]));
+            }
+            (Some(slot), None) => restrict(domains, slot, right),
+            (None, Some(slot)) => restrict(domains, slot, left),
+            (None, None) => {}
         }
     }
 
@@ -408,8 +549,8 @@ impl Typer<'_> {
             let ty = strip_null_where_resolved(ty.clone());
             plain_value_type(&ty).then_some(Argument::Type(ty))
         };
-        for (relation, _) in relations.iter().filter(|(_, field)| field.is_none()) {
-            let Some((left, right)) = relation.predicate_pair() else {
+        for relation in relations.iter().filter(|relation| relation.field.is_none()) {
+            let Some((left, right)) = relation.term.predicate_pair() else {
                 continue;
             };
             let others: Vec<_> = match relation.predicate() {
@@ -1340,13 +1481,11 @@ impl FiniteDomains {
 
     /// GEN-3b.5: whether the bounds on one class have no type or constant in
     /// common, so that no combination is left. [`Self::memberships`] lists only
-    /// ordinary parameters and does not tell this of a pack member.
+    /// ordinary parameters and does not tell this of a pack member, or of the
+    /// type of a value (GEN-13b).
     pub(in crate::values) fn contradictory(&self) -> bool {
-        self.groups.iter().any(|domain| {
-            let of_values = |slot: &FiniteSlot| matches!(slot, FiniteSlot::ValueType(_));
-            domain.choices.as_ref().is_some_and(Vec::is_empty)
-                && !domain.slots.iter().all(of_values)
-        })
+        let mut choices = self.groups.iter().map(|domain| &domain.choices);
+        choices.any(|choices| choices.as_ref().is_some_and(Vec::is_empty))
     }
 
     /// GEN-10h, GEN-7d: a selected field has no generic read in the

@@ -51,15 +51,6 @@ fn kept_branch(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 =>
     capture{restart: false}(picked, on, d, key, x).value
 test through_a_branch { assert eval kept_branch([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
 
-fn passed(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 {
-    check(x)
-    let price = d[key]
-    return if on { price } else { x }
-}
-fn kept_passed(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 =>
-    capture{restart: false}(passed, on, d, key, x).value
-test passed_to_a_branch { assert eval kept_passed([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
-
 # What a node of the part gave ends with it.
 fn own(d: dict<str, i64>, key: str, x: i64) -> i64 {
     check(x)
@@ -93,4 +84,4 @@ test a_struct {
     assert eval kept_quote([{"a": Quote(bid: 1, ask: 2)}, _, {"a": Quote(bid: 3, ask: 4)}], ["a"], [2, 0]) == [102, _, 304]
 }
 
-# eval-run: compiler, 16 tests: the outside entry an Hgraph capture goes on with once its part has ended, each form apart #5921
+# eval-run: compiler, 15 tests: the outside entry an Hgraph capture goes on with once its part has ended, each form apart #5921

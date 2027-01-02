@@ -17,6 +17,7 @@
 //! | `set<K>`, `dict<K, V>` | `::hglrt::set<K>`, `::hglrt::dict<K, V>`: hash containers, in no order (CTRL-12) |
 //! | `{1, 2}`, `{"a": 1}` | `::hglrt::set<K>{1, 2}`, `::hglrt::dict_of<K, V>({{"a", 1}})` |
 //! | `book[key]`, `book[key] = value`, `book[key] += value` | `::hglrt::entry_at(book, key)`, which fails with `value.missing_key` (ERR-6); `::hglrt::entry(book, key) = value`, which adds the key (EXPR-3); `::hglrt::entry_at(book, key) = ...`; `bump(book[key])` gives `::hglrt::entry_at(book, key)`, which fails where the key is not there (FN-15) |
+//! | `set<Option with key {.id}>` (TYPE-25) | `::hglrt::set<::hglrt::keyed<Option, By>>`, whose loop goes over `::hglrt::plain_keys(members)` |
 //! | `for x in members`, `for k, v in book` | `for (const K& x : members)`, `for (const auto& [k, v] : book)` |
 //! | `delta<set<i64>>(added: {1,})`, of a dictionary, a list, a tuple, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::tuple_delta_of<D>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
@@ -160,7 +161,7 @@ fn delta_type(
         // In a generic struct's delta layout, `atomic<T>`'s template only
         // instantiates for a T whose value is no nullable
         // (`template_keeps`), whose delta is that value whole.
-        Type::Atomic(inner) if within.is_some() && template_argument(inner).is_some() => {
+        Type::Atomic(inner) if within.is_some() && template_argument(program, inner).is_some() => {
             cpp_type_in_with(program, inner, within, keeps)?
         }
         Type::Named {
@@ -173,17 +174,19 @@ fn delta_type(
         Type::Parameter { .. } | Type::PackMember { .. } if within.is_some() => format!(
             "::{}::delta_t<{}>",
             runtime::NAMESPACE,
-            template_argument(of)?
+            template_argument(program, of)?
         ),
         // TYPE-16a: once T is known, delta<T> is most often T itself or a
         // delta that publishes itself, and its own delta is no other type. A
         // window's is the arrival (TYPE-11), and a set that arrives has a
         // delta of its own. `delta_t` of a delta is that delta.
-        Type::Delta(inner) if within.is_some() && template_argument(inner).is_some() => format!(
-            "::{}::delta_t<{}>",
-            runtime::NAMESPACE,
-            cpp_type_in_with(program, of, within, keeps)?
-        ),
+        Type::Delta(inner) if within.is_some() && template_argument(program, inner).is_some() => {
+            format!(
+                "::{}::delta_t<{}>",
+                runtime::NAMESPACE,
+                cpp_type_in_with(program, of, within, keeps)?
+            )
+        }
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
             cpp_type_in_with(program, &Type::delta(other.clone()), within, keeps)?

@@ -135,7 +135,8 @@ pub(crate) const ENGINE: [&str; 8] = [
 
 /// One operand of a lifted call.
 pub(crate) struct Given<'a> {
-    /// The parameter's name in core.
+    /// The name that the Rust body uses for it ([`Native::operand`]): the
+    /// parameter's in core, or the body's own, as `since` for `elapsed`.
     pub(crate) name: &'a str,
     /// Its Rust type.
     pub(crate) ty: &'static str,

@@ -27,7 +27,7 @@
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
 use std::cell::{LazyCell, OnceCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
@@ -35,12 +35,13 @@ use hgl_source::FileId;
 
 use super::computed::{Chosen, chosen, failure};
 use super::{
-    At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
-    fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
-    written_type,
+    At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Repeated, Scope,
+    Typed, bound, fit, fits, module_constant, name, names_constant_of, operand, value,
+    written_inputs, written_type,
 };
 use crate::body::terms::{
-    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Literal, Match, NameKey, Operand, Policy, Primitive,
+    Role, TypeConstructor,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -51,7 +52,9 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::{same_type, substitute_within};
-use crate::type_facts::{held_value, plain_value_type, symbolic, temporal_type};
+use crate::type_facts::{
+    StructArguments, held_value, held_value_as, plain_value_type, symbolic, temporal_type,
+};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -446,8 +449,19 @@ fn entry_of_literal(
     scope: &Scope,
     outside: &mut Option<OutsideTuple>,
 ) -> Result<Typed, Fault> {
-    let mut of = value(literal, None, scope)?;
-    for at in reads.into_iter().rev() {
+    apply_literal_reads(literal, reads.into_iter().rev(), scope, outside)
+}
+
+/// Applies the innermost-first `reads` to `base`, setting `outside` when a
+/// known index falls outside its tuple.
+fn apply_literal_reads<'b>(
+    base: At<'b>,
+    reads: impl Iterator<Item = At<'b>>,
+    scope: &Scope,
+    outside: &mut Option<OutsideTuple>,
+) -> Result<Typed, Fault> {
+    let mut of = value(base, None, scope)?;
+    for at in reads {
         let Some((_, Step::Entry(key))) = step(at, scope)? else {
             return Err(Fault::NotConstant);
         };
@@ -523,17 +537,22 @@ fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)
 
 /// True where `literal` constructs a tuple, and not a list.
 fn is_tuple(literal: At<'_>) -> bool {
+    constructs(literal, Aggregate::Product)
+}
+
+/// True where `literal` constructs an `aggregate`.
+fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
     matches!(
         literal.term(),
         Term::Apply {
-            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            head: Head::Primitive(Primitive::Aggregate(written)),
             ..
-        }
+        } if *written == aggregate
     )
 }
 
 /// The reads that [`outside_literal_tuple`] judges in the `requires` written
-/// at `used`, each with what it reads from.
+/// at `used`.
 pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
     let Ok(root) = super::at(program, used) else {
         return Vec::new();
@@ -541,14 +560,242 @@ pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Ve
     literal_paths(root).map(|(at, _)| at.used).collect()
 }
 
+/// EXPR-7: whether the literal read `path` puts a known index outside its
+/// tuple.
+fn outside_of_path(path: LiteralPath<'_>, scope: &Scope) -> Option<OutsideTuple> {
+    let mut outside = None;
+    // A read that is no constant may hold one that is outside.
+    let _ = entry_of_literal(path, scope, &mut outside);
+    outside
+}
+
 /// EXPR-7: the first index in the `requires` written at `used` that is known
 /// and outside the tuple written before it.
 pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
     let root = super::at(scope.program, used).ok()?;
-    literal_paths(root).find_map(|(_, path)| {
+    literal_paths(root).find_map(|(_, path)| outside_of_path(path, scope))
+}
+
+/// EXPR-7: whether the single literal read at `used` puts a known index
+/// outside its tuple under some choice of `keys` for quantifier variables it
+/// names. Follows each selected element step by step so independent keys in
+/// unselected elements do not multiply.
+pub(crate) fn outside_literal_read<'k>(
+    used: (OwnerId, Use),
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    let (literal, mut reads) = required_literal(root)?;
+    reads.reverse();
+    outside_of_node(literal, &reads, scope, keys)
+}
+
+/// Unbound quantifier keys referenced by `expr` that `keys` provides values
+/// for, in first-occurrence order.
+fn unbound_keys<'k>(
+    expr: At<'_>,
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Vec<(Location, &'k [Argument])> {
+    let mut found = Vec::new();
+    for name in walk::references(expr.body, expr.used) {
+        if let Some(Binding::Local { at, .. }) = scope.program.binding_of(expr.owner, name)
+            && !scope.arguments.iter().any(|(bound, _)| bound == at)
+            && !found.iter().any(|(seen, _)| seen == at)
+            && let Some(values) = keys(*at)
+        {
+            found.push((*at, values));
+        }
+    }
+    found
+}
+
+/// Runs `check` with each combination of values for `choices` added to
+/// `scope`, stopping at the first [`OutsideTuple`] found.
+fn with_bound_keys(
+    scope: &Scope,
+    choices: &[(Location, &[Argument])],
+    check: &mut impl FnMut(&Scope) -> Option<OutsideTuple>,
+) -> Option<OutsideTuple> {
+    let Some(((at, values), rest)) = choices.split_first() else {
+        return check(scope);
+    };
+    values.iter().find_map(|value| {
+        let mut arguments = scope.arguments.to_vec();
+        arguments.push((*at, value));
+        let next = Scope {
+            parameter: &|query| {
+                if query == *at
+                    && let Argument::Constant(constant) = value
+                {
+                    return super::given_type(scope.program, &constant.value);
+                }
+                (scope.parameter)(query)
+            },
+            arguments: &arguments,
+            ..*scope
+        };
+        with_bound_keys(&next, rest, check)
+    })
+}
+
+/// True where `expr` or any key expression in `reads` references a key in
+/// `choices`.
+fn mentions_any_choice(
+    program: &Program,
+    expr: At<'_>,
+    reads: &[At<'_>],
+    choices: &[(Location, &[Argument])],
+) -> bool {
+    if choices.is_empty() {
+        return false;
+    }
+    let mentioned = |at: At<'_>| {
+        walk::references(at.body, at.used).into_iter().any(|name| {
+            matches!(
+                program.binding_of(at.owner, name),
+                Some(Binding::Local { at, .. }) if choices.iter().any(|(chosen, _)| chosen == at)
+            )
+        })
+    };
+    mentioned(expr)
+        || reads
+            .iter()
+            .filter_map(|&read| operand(read, Operand::Key).map(|key| read.to(key.value)))
+            .any(mentioned)
+}
+
+/// Outcome of indexing an aggregate literal at one read step.
+enum AggregateStep {
+    /// No element can be selected for this key value.
+    Skip,
+    /// The index falls outside a tuple literal.
+    Outside(OutsideTuple),
+    /// Descend into the input at this position when further reads follow.
+    Select(usize),
+}
+
+/// Evaluates one indexing step `at` against an aggregate literal `node`,
+/// binding only the unbound keys of `at`'s index and deduplicating repeated
+/// selections whose keys do not appear in the chosen element or `rest`.
+fn outside_of_aggregate<'k>(
+    node: At<'_>,
+    at: At<'_>,
+    rest: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+    choose: impl Fn(&Typed, Location) -> AggregateStep,
+) -> Option<OutsideTuple> {
+    let key_at = at.to(operand(at, Operand::Key)?.value);
+    let inputs = written_inputs(node);
+    let choices = unbound_keys(key_at, scope, keys);
+    // When `choices` do not appear in the selected element or later reads,
+    // checking that element once covers every value landing on it.
+    let mut checked_independent = HashSet::new();
+    with_bound_keys(scope, &choices, &mut |scope| {
+        let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
+            return None;
+        };
+        let selected = match choose(&key, key_at.location(scope.file)) {
+            AggregateStep::Skip => return None,
+            AggregateStep::Outside(found) => return Some(found),
+            AggregateStep::Select(selected) => selected,
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let element = node.to(inputs[selected].value);
+        if !mentions_any_choice(scope.program, element, rest, &choices)
+            && !checked_independent.insert(selected)
+        {
+            return None;
+        }
+        outside_of_node(element, rest, scope, keys)
+    })
+}
+
+/// Follows `reads` (innermost first) from `node`, binding only the quantifier
+/// keys needed at each step and descending only into the selected element.
+fn outside_of_node<'k>(
+    node: At<'_>,
+    reads: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
+    let (&at, rest) = reads.split_first()?;
+    let node = node.own();
+    if let Some((literal, mut inner_reads)) = required_literal(node)
+        && !inner_reads.is_empty()
+    {
+        inner_reads.reverse();
+        inner_reads.extend_from_slice(reads);
+        return outside_of_node(literal, &inner_reads, scope, keys);
+    }
+    if constructs(node, Aggregate::Product) {
+        let count = written_inputs(node).len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, key_loc| {
+            if !index(key) || key.failed {
+                return AggregateStep::Skip;
+            }
+            let ConstantValue::Int(chosen) = key.value else {
+                return AggregateStep::Skip;
+            };
+            match position(chosen, count) {
+                Some(selected) => AggregateStep::Select(selected),
+                None => AggregateStep::Outside(OutsideTuple {
+                    at: key_loc,
+                    index: chosen,
+                    length: count as u64,
+                }),
+            }
+        });
+    }
+    if constructs(node, Aggregate::Sequence) {
+        if rest.is_empty() {
+            return None;
+        }
+        let inputs = written_inputs(node);
+        if inputs.is_empty()
+            || inputs
+                .iter()
+                .any(|input| matches!(node.to(input.value).own().term(), Term::Atom(Literal::Null)))
+        {
+            return None;
+        }
+        let fallback = inputs.iter().position(|input| {
+            let elem = node.to(input.value).own();
+            !(constructs(elem, Aggregate::Sequence) && written_inputs(elem).is_empty())
+        })?;
+        let count = inputs.len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, _| {
+            if !index(key) {
+                return AggregateStep::Skip;
+            }
+            let selected = match key.value {
+                ConstantValue::Int(chosen) if !key.failed => {
+                    position(chosen, count).unwrap_or(fallback)
+                }
+                _ => fallback,
+            };
+            AggregateStep::Select(selected)
+        });
+    }
+    // Any other base (constant, conditional, call, field read) evaluates whole
+    // with the unbound keys of this branch and its remaining reads alone.
+    let mut choices = unbound_keys(node, scope, keys);
+    for &read in reads {
+        if let Some(key) = operand(read, Operand::Key) {
+            for choice in unbound_keys(read.to(key.value), scope, keys) {
+                if !choices.iter().any(|(seen, _)| *seen == choice.0) {
+                    choices.push(choice);
+                }
+            }
+        }
+    }
+    with_bound_keys(scope, &choices, &mut |scope| {
         let mut outside = None;
-        // A read that is no constant may hold one that is outside.
-        let _ = entry_of_literal(path, scope, &mut outside);
+        let _ = apply_literal_reads(node, reads.iter().copied(), scope, &mut outside);
         outside
     })
 }
@@ -677,7 +924,7 @@ fn type_of_read<'s>(
     }
     // TYPE-9: what is read of an `atomic<i64>` field is an `i64`.
     let place = place_of_part(place, last, scope)?.held(scope);
-    Some((place_type(&place, scope)?, Some(place)))
+    Some((value_type(&place, scope)?, Some(place)))
 }
 
 /// The type of the field or the entry that `at` reads, without its value
@@ -756,7 +1003,7 @@ pub(super) fn read_out(
             ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
-        ConstantValue::Compared(of) => return part(of).compared_operand(),
+        ConstantValue::Compared(of, tests) => return part(of).compared_operand(*tests),
         ConstantValue::Boxed(ty, of, lifted) => {
             return super::box_value(ty.clone(), part(of), *lifted);
         }
@@ -847,13 +1094,22 @@ fn compare(
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let written = operands;
+    // TST-1: the module whose test wrote the comparison, where the mark says it.
+    let marked = match operands {
+        [
+            ConstantValue::Compared(_, tests),
+            ConstantValue::Compared(..),
+        ] => Some(*tests),
+        _ => None,
+    };
     // GEN-7, OPS-2: an instance can give two operands that were held as scalars
     // ([`ConstantValue::compared_operand`]), with no type of their own, a
     // collection, which has parts.
     let operands = match operands {
         [
-            ConstantValue::Compared(left),
-            ConstantValue::Compared(right),
+            ConstantValue::Compared(left, _),
+            ConstantValue::Compared(right, _),
         ] if equality && collection(left) && collection(right) => {
             if constants.defer_comparisons || symbolic(left) || symbolic(right) {
                 return None;
@@ -884,16 +1140,13 @@ fn compare(
         return None;
     }
     // TST-1: in a type, the declaration that wrote the comparison selects.
-    if constants.by_origin
-        && let Some((_, _, tests)) = super::held_operand(plain[0])
+    let origin = marked.or_else(|| super::held_operand(plain[0]).map(|(_, _, of, _)| of));
+    if let Some(tests) = origin
+        && let Some(apart) = of_writer(tests, program, constants)
     {
-        let view = tests
-            .and_then(|module| program.modules.get(module))
-            .and_then(|module| crate::TestCandidateScope::of(program, module, true));
-        if let Some(apart) = constants.apart_in(view) {
-            return compare(operator, plain, program, &apart, select);
-        }
+        return compare(operator, written, program, &apart, select);
     }
+    let origin = origin.flatten();
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
         let absent = equality.then(|| opened(tested, program, constants))??;
@@ -907,7 +1160,7 @@ fn compare(
         && super::of_parameter(of_left)
         && super::of_parameter(of_right)
     {
-        let marked = operands.map(|operand| operand.clone().compared_operand());
+        let marked = operands.map(|operand| operand.clone().compared_operand(origin));
         let whole = compare(
             operator,
             [&marked[0], &marked[1]],
@@ -932,6 +1185,48 @@ fn compare(
     if names_parameter(&left_type) || names_parameter(&right_type) {
         return None;
     }
+    let shapes =
+        plain.map(|operand| super::held_operand(operand).and_then(|(_, _, _, shape)| shape));
+    // OPS-2, OPS-12: an open collection keeps its known position types while
+    // another position waits on `null` or `[]`.
+    let open = left_type.any_part(&Type::is_untold, &|_| false)
+        || right_type.any_part(&Type::is_untold, &|_| false);
+    if open {
+        if !equality {
+            return None;
+        }
+        let positional = matches!(
+            (left, right),
+            (ConstantValue::List(_), ConstantValue::List(_))
+                | (ConstantValue::Tuple(_), ConstantValue::Tuple(_))
+                | (ConstantValue::Dict(..), ConstantValue::Dict(..))
+        );
+        if !positional {
+            return None;
+        }
+        let whole = {
+            let seen = constants.left_out.borrow();
+            super::operator_calls::may_take_whole(
+                program,
+                operator,
+                [left, right],
+                [Some(&left_type), Some(&right_type)],
+                shapes,
+                seen.candidates(),
+            )
+        };
+        if whole {
+            return None;
+        }
+        return equal_positions(
+            (operator, true, origin),
+            [left, right],
+            (Some([&left_type, &right_type]), shapes),
+            program,
+            constants,
+            select,
+        );
+    }
     // TYPE-14: a `T` beside a `T?` is compared as one.
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
@@ -945,12 +1240,24 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
-        && !super::may_compare(
-            program,
-            equality,
-            [&left_type, &right_type],
-            Some(candidates),
-        )
+        && !match (left, right) {
+            (ConstantValue::List(_), ConstantValue::List(_)) => {
+                super::operator_calls::may_take_whole(
+                    program,
+                    operator,
+                    [left, right],
+                    [Some(&left_type), Some(&right_type)],
+                    shapes,
+                    candidates,
+                )
+            }
+            _ => super::may_compare(
+                program,
+                operator,
+                [&left_type, &right_type],
+                Some(candidates),
+            ),
+        }
     {
         // OPS-2: core compares two lists of one element type, whatever their
         // sizes. One type is asked for below, so where a program declares a
@@ -982,7 +1289,19 @@ fn compare(
         Comparison::Value(value) => Some(value),
         Comparison::Failed => Some(super::computed::failing()),
         Comparison::Deferred | Comparison::NoOrder => None,
-        Comparison::Ordered if !equality => None,
+        Comparison::Ordered
+            if !equality
+                || matches!(
+                    ty,
+                    Type::Scalar(_)
+                        | Type::Named {
+                            kind: NamedKind::Enum,
+                            ..
+                        }
+                ) =>
+        {
+            None
+        }
         Comparison::Structural | Comparison::Ordered => {
             let ordered = matches!(selected, Comparison::Ordered);
             let known = (program, constants, field_selection);
@@ -1014,6 +1333,19 @@ fn answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
     }
 }
 
+/// TST-1: what selects for a comparison in a type, which the declaration that
+/// wrote it decides: a test of the module at `tests`, or else a module. `None`
+/// where `constants` does so itself, and where no type is settled.
+fn of_writer(tests: Option<usize>, program: &Program, constants: &Constants) -> Option<Constants> {
+    if !constants.by_origin {
+        return None;
+    }
+    let view = tests
+        .and_then(|module| program.modules.get(module))
+        .and_then(|module| crate::TestCandidateScope::of(program, module, true));
+    constants.apart_in(view)
+}
+
 /// GEN-5, OPS-12: what the comparison `held` of two scalars, of two members
 /// of an enum, or of two collections (OPS-2) comes to by the candidate
 /// selected in the view of `constants`. `None` for any other value, and where
@@ -1028,6 +1360,10 @@ fn compare_scalars(
     if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
         return None;
     }
+    let origin = held.compared_in_tests();
+    if let Some(apart) = of_writer(origin, program, constants) {
+        return compare_scalars(held, program, &apart, select);
+    }
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     let positional = equality
         && matches!(
@@ -1038,7 +1374,14 @@ fn compare_scalars(
         )
         && super::one_type(left, right);
     let core = |open| match positional {
-        true => equal_positions((operator, open), [left, right], program, constants, select),
+        true => equal_positions(
+            (operator, open, origin),
+            [left, right],
+            (None, [None, None]),
+            program,
+            constants,
+            select,
+        ),
         false => Some(super::combined(operator, left, right)),
     };
     // A `null` or an empty list leaves the type of the two open, and so
@@ -1047,7 +1390,14 @@ fn compare_scalars(
     let untyped = || {
         let open = positional && {
             let seen = constants.left_out.borrow();
-            super::operator_calls::may_take_whole(program, [left, right], seen.candidates())
+            super::operator_calls::may_take_whole(
+                program,
+                operator,
+                [left, right],
+                [None, None],
+                [None, None],
+                seen.candidates(),
+            )
         };
         if open { None } else { core(true) }
     };
@@ -1094,48 +1444,162 @@ fn compare_scalars(
 /// position is not told, and where the type of the two is `open` and core's
 /// `compare_` of the whole would have another answer for a number (OPS-14).
 fn equal_positions(
-    (operator, open): (BinaryOperator, bool),
+    (operator, open, origin): (BinaryOperator, bool, Option<usize>),
     operands: [&ConstantValue; 2],
+    (types, shapes): (Option<[&Type; 2]>, [Option<&ConstantValue>; 2]),
     program: &Program,
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
     use ConstantValue as V;
     let equality = BinaryOperator::Equal;
-    // OPS-12: core's own `==` of two numbers is the one selected, but where the
-    // program declares an `eq_` or a `ne_` of them.
-    let number = |value: &V| {
-        matches!(value, V::Int(_) | V::Float(_))
-            && !super::ordinary_type(program, value)
-                .is_some_and(|ty| super::operator_calls::may_select(program, true, Some(&ty)))
+    // OPS-12, TST-1, GEN-6f: core's own `==` of two numbers is the one
+    // selected unless a visible `eq_` taking just the two operands exists.
+    let has_user_eq = |pair: [&V; 2]| {
+        let (Some(left), Some(right)) = (
+            super::ordinary_type(program, pair[0]),
+            super::ordinary_type(program, pair[1]),
+        ) else {
+            return true;
+        };
+        let seen = constants.left_out.borrow();
+        super::operator_calls::may_equate_directly(program, [&left, &right], seen.candidates())
+    };
+    let is_number = |value: &V, ty: Option<&Type>| {
+        matches!(value, V::Int(_) | V::Float(_)) && !matches!(ty, Some(Type::Nullable(_)))
     };
     // Core's `compare_` of two dictionaries asks the `==` of their values, and
     // a number's `compare_` is not its `==`.
     let may_order = LazyCell::new(|| {
-        operands.into_iter().all(|operand| {
-            matches!(operand, V::List(_) | V::Tuple(_))
-                && may_order(operand, program, constants, select)
+        [0, 1].into_iter().all(|side| {
+            matches!(operands[side], V::List(_) | V::Tuple(_))
+                && may_order(
+                    operands[side],
+                    types.map(|types| types[side]),
+                    program,
+                    constants,
+                    select,
+                )
         })
     });
     // TST-1: by a candidate that this view sees.
     let ordered_apart = |value: &V| {
         super::ordinary_type(program, value).is_some_and(|ty| {
             let seen = constants.left_out.borrow();
-            super::may_compare(program, false, [&ty, &ty], Some(seen.candidates()))
+            super::may_compare(
+                program,
+                BinaryOperator::Compare,
+                [&ty, &ty],
+                Some(seen.candidates()),
+            )
         })
     };
-    let mut position = |pair: [&V; 2]| {
-        if pair.into_iter().all(number) {
+    let child_type = |side: usize, index: Option<usize>| -> Option<&Type> {
+        let ty = super::non_null(types?[side]);
+        match (ty, index) {
+            (Type::Tuple(parts), Some(index)) => parts.get(index),
+            (Type::List { element, .. }, _) => Some(&**element),
+            (Type::Dict { value, .. }, None) => Some(&**value),
+            _ => None,
+        }
+        .filter(|ty| !super::non_null(ty).is_untold())
+    };
+    let position = |pair: [&V; 2], index: Option<usize>| {
+        let pair_types = [child_type(0, index), child_type(1, index)];
+        if is_number(pair[0], pair_types[0]) && is_number(pair[1], pair_types[1]) {
+            // OPS-14: check whether an open ordered collection would use the
+            // number's `compare_` before any `eq_` check so a conservative
+            // `eq_` match cannot bypass it.
             if open && pair.into_iter().any(ordered_apart) && *may_order {
                 return None;
             }
-            return Some(super::combined(equality, pair[0], pair[1]));
+            if !has_user_eq(pair) {
+                return Some(super::combined(equality, pair[0], pair[1]));
+            }
         }
-        let part = compare(equality, pair, program, constants, select).or_else(|| {
-            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
-            let held = V::Binary(equality, left, right);
-            compare_scalars(&held, program, constants, select)
-        })?;
+        // OPS-2, TYPE-10: preserve each position's known declared type when
+        // present so a `null` or `[]` elsewhere cannot replace it with a
+        // value-inferred one. A bare `[]` beside a typed list takes only its
+        // element type, not its fixed size.
+        let bare_list =
+            |ty: &Type| matches!(ty, Type::List { element, size: None } if element.is_untold());
+        let inferred_list = |other: &Type| match super::non_null(other) {
+            Type::List { element, .. } => Type::List {
+                element: element.clone(),
+                size: None,
+            },
+            _ => other.clone(),
+        };
+        let typed_pair = match pair_types {
+            [Some(left_ty), Some(right_ty)]
+                if bare_list(right_ty)
+                    && matches!(super::non_null(left_ty), Type::List { .. })
+                    && !left_ty.any_part(&Type::is_untold, &|_| false) =>
+            {
+                Some([left_ty.clone(), inferred_list(left_ty)])
+            }
+            [Some(left_ty), Some(right_ty)]
+                if bare_list(left_ty)
+                    && matches!(super::non_null(right_ty), Type::List { .. })
+                    && !right_ty.any_part(&Type::is_untold, &|_| false) =>
+            {
+                Some([inferred_list(right_ty), right_ty.clone()])
+            }
+            [Some(left_ty), Some(right_ty)] => Some([left_ty.clone(), right_ty.clone()]),
+            [Some(ty), None] | [None, Some(ty)]
+                if !ty.any_part(&Type::is_untold, &|_| false)
+                    && !matches!(pair[0], V::Null)
+                    && !matches!(pair[1], V::Null) =>
+            {
+                Some([ty.clone(), ty.clone()])
+            }
+            _ => None,
+        };
+        let child_shape = |side: usize, child: &V| -> Option<V> {
+            let shape = shapes[side]?;
+            match (operands[side], shape, index) {
+                (V::List(_), V::List(parts), Some(index)) => parts.get(index).cloned(),
+                (V::Tuple(_), V::Tuple(parts), Some(index))
+                    if !matches!(parts.first(), Some(V::Int(_))) =>
+                {
+                    parts.get(index).cloned()
+                }
+                (V::Dict(..), _, None) => {
+                    if let Some(entries) = super::dict_shape_entries(Some(shape)) {
+                        let (at, (key, _)) = operands[side]
+                            .entries()
+                            .enumerate()
+                            .find(|(_, (_, value))| std::ptr::eq(*value, child))?;
+                        super::dict_entry_shapes(entries, at, key).1.cloned()
+                    } else {
+                        matches!(shape, V::Bool(false)).then_some(V::Bool(false))
+                    }
+                }
+                (_, V::Bool(false), _) => Some(V::Bool(false)),
+                _ => None,
+            }
+        };
+        let part = match typed_pair {
+            Some([left_ty, right_ty]) => {
+                let left_shape = left_ty
+                    .any_part(&Type::is_untold, &|_| false)
+                    .then(|| child_shape(0, pair[0]))
+                    .flatten();
+                let right_shape = right_ty
+                    .any_part(&Type::is_untold, &|_| false)
+                    .then(|| child_shape(1, pair[1]))
+                    .flatten();
+                let left = super::with_type(left_ty, pair[0].clone(), origin, left_shape);
+                let right = super::with_type(right_ty, pair[1].clone(), origin, right_shape);
+                compare(equality, [&left, &right], program, constants, select)
+            }
+            None => compare(equality, pair, program, constants, select).or_else(|| {
+                let [left, right] =
+                    pair.map(|value| Box::new(value.clone().compared_operand(origin)));
+                let held = V::Binary(equality, left, right);
+                compare_scalars(&held, program, constants, select)
+            }),
+        }?;
         // ERR-9: an entry is the comparison of a position that fails.
         matches!(part, V::Bool(_) | V::Entry(..)).then_some(part)
     };
@@ -1143,8 +1607,8 @@ fn equal_positions(
         [V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)] => {
             let mut equal = V::Bool(left.len() == right.len());
             if left.len() == right.len() {
-                for (left, right) in left.iter().zip(right) {
-                    if let Some(answer) = decided(position([left, right])?) {
+                for (index, (left, right)) in left.iter().zip(right).enumerate() {
+                    if let Some(answer) = decided(position([left, right], Some(index))?) {
                         equal = answer;
                         break;
                     }
@@ -1152,7 +1616,9 @@ fn equal_positions(
             }
             equal
         }
-        [V::Dict(..), V::Dict(..)] => equal_entries(operands[0], operands[1], &mut position)?,
+        [V::Dict(..), V::Dict(..)] => {
+            equal_entries(operands[0], operands[1], &mut |pair| position(pair, None))?
+        }
         _ => return None,
     };
     Some(answer(operator, equal))
@@ -1164,11 +1630,16 @@ fn equal_positions(
 /// empty list leaves open beside it. A `T?` has none.
 fn may_order(
     value: &ConstantValue,
+    ty: Option<&Type>,
     program: &Program,
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> bool {
-    if let Some(ty) = super::given_type(program, value) {
+    let known = ty
+        .filter(|ty| !ty.any_part(&Type::is_untold, &|_| false))
+        .cloned()
+        .or_else(|| super::given_type(program, value));
+    if let Some(ty) = known {
         let view = constants.left_out.borrow().view();
         let selections = super::ComparisonSelections::default();
         let compare = BinaryOperator::Compare;
@@ -1179,25 +1650,432 @@ fn may_order(
     }
     match value {
         ConstantValue::Null => false,
-        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
-            (parts.iter()).all(|part| may_order(part, program, constants, select))
+        ConstantValue::List(parts) => {
+            let element = ty.and_then(|ty| match super::non_null(ty) {
+                Type::List { element, .. } => Some(&**element),
+                _ => None,
+            });
+            parts
+                .iter()
+                .all(|part| may_order(part, element, program, constants, select))
+        }
+        ConstantValue::Tuple(parts) => {
+            let elements = ty.and_then(|ty| match super::non_null(ty) {
+                Type::Tuple(elements) => Some(elements.as_slice()),
+                _ => None,
+            });
+            parts.iter().enumerate().all(|(index, part)| {
+                let part_ty = elements.and_then(|elements| elements.get(index));
+                may_order(part, part_ty, program, constants, select)
+            })
         }
         _ => true,
     }
 }
 
+/// Shared step and materialization budget across one struct-argument fold.
+struct Room {
+    left: usize,
+    exhausted: bool,
+}
+
+impl Room {
+    fn new() -> Self {
+        Self {
+            left: super::computed::STEPS,
+            exhausted: false,
+        }
+    }
+
+    fn spent(&self) -> usize {
+        super::computed::STEPS - self.left
+    }
+
+    fn take(&mut self, steps: usize) -> Option<()> {
+        match self.left.checked_sub(steps) {
+            Some(left) => {
+                self.left = left;
+                Some(())
+            }
+            None => {
+                self.exhausted = true;
+                None
+            }
+        }
+    }
+}
+
+/// The result of folding struct constants inside one constant argument: its
+/// folded value (when any name changed within the step budget), the total step
+/// cost spent, and any EXPR-9 duplicate members or keys revealed by folding.
+pub(crate) struct FoldedArgument {
+    /// Folded value, or `None` when nothing changed or the step budget ran out.
+    pub(crate) value: Option<ConstantValue>,
+    /// Total materialization step cost spent across the argument.
+    pub(crate) cost: usize,
+    /// Duplicate set members or dictionary keys revealed before folding stopped.
+    pub(crate) repeats: Vec<Repeated>,
+}
+
+/// State carried across one [`give_fields`] or [`read_struct`] walk.
+struct FieldFold {
+    room: Room,
+    repeats: Vec<Repeated>,
+    read_bodies: bool,
+}
+
+impl FieldFold {
+    fn new(read_bodies: bool) -> Self {
+        Self {
+            room: Room::new(),
+            repeats: Vec::new(),
+            read_bodies,
+        }
+    }
+}
+
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has the same
 /// generic value as the equivalent constructor, in a written type as at a
-/// call. `slot` is the struct its parameter is declared with. TYPE-3: one in
-/// the place of an abstract struct is the concrete struct it holds. `None`
-/// where the name is kept: the fields are not known, or `slot` takes no such
-/// struct, which the typing pass reports with the declared type.
-pub(crate) fn struct_argument(
+/// call. `slot` is the type its parameter is declared with. TYPE-3: one in
+/// the place of an abstract struct is the concrete struct it holds. TYPE-14:
+/// one in the place of a nullable is its fields too, or `null`. So is each
+/// name that `value` holds in a field, a list, a tuple, a set or a dictionary.
+/// Returns the folded value (`None` where every name is kept because the fields
+/// are not known, `slot` takes no such struct, or expanding the whole argument
+/// exceeds the per-argument step budget), the total step cost spent, and any
+/// EXPR-9 duplicate members or keys revealed by folding (even when a later
+/// sibling exhausts the materialization budget).
+pub(crate) fn fold_struct_argument(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     constants: &Constants,
+) -> FoldedArgument {
+    fold_with_known(value, slot, program, constants, None)
+}
+
+/// Pre-read struct constants keyed by `(module, declaration)`, each with its
+/// materialization step cost ([`Program::struct_constants`]).
+type KnownStructs = HashMap<(usize, usize), (ConstantValue, usize)>;
+
+/// Cached outcome of decoding one named struct constant: its value and step
+/// cost when readable, together with any EXPR-9 repeats discovered inside it.
+type DecodedNamed = (Option<(ConstantValue, usize)>, Vec<Repeated>);
+
+/// Core implementation of [`fold_struct_argument`] and [`known_struct_argument`]:
+/// decodes each distinct struct constant at most once (reusing `known` where
+/// given), charges every occurrence against one shared per-argument [`Room`],
+/// and retains any EXPR-9 repeats found even when a later sibling exhausts the
+/// budget.
+fn fold_with_known(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &Program,
+    constants: &Constants,
+    known: Option<&KnownStructs>,
+) -> FoldedArgument {
+    let mut fold = FieldFold::new(true);
+    let mut cache: HashMap<(usize, usize), DecodedNamed> = HashMap::new();
+    let given = give_fields(
+        value,
+        slot,
+        program,
+        DEPTH,
+        &mut fold,
+        &mut |of, named, own, room, repeats| {
+            if let Some((decoded, cost)) = known.and_then(|known| known.get(&of)) {
+                room.take(*cost)?;
+                return Some(decoded.clone());
+            }
+            let (entry, found) = cache
+                .entry(of)
+                .or_insert_with(|| read_named_cost((of, named, own), program, constants));
+            repeats.extend(found.iter().copied());
+            let (decoded, cost) = entry.as_ref()?;
+            room.take(*cost)?;
+            Some(decoded.clone())
+        },
+    );
+    FoldedArgument {
+        value: (!fold.room.exhausted).then_some(given).flatten(),
+        cost: fold.room.spent(),
+        repeats: fold.repeats,
+    }
+}
+
+/// The fields of the constant `named`, which is held by its name, together with
+/// the step cost spent reading it and any EXPR-9 duplicates discovered inside
+/// it: `of` is its module and declaration, and `own` its declared type. Each
+/// declaration is decoded once against the step budget; callers charge its cost
+/// against a shared per-argument [`Room`].
+fn read_named_cost(
+    (of, named, own): ((usize, usize), &ConstantValue, &Type),
+    program: &Program,
+    constants: &Constants,
+) -> DecodedNamed {
+    let Some((_, file)) = body_of_declaration(program, of) else {
+        return (None, Vec::new());
+    };
+    let scope = plain_scope(program, file, constants);
+    let mut fold = FieldFold::new(true);
+    let decoded = read_struct(named, own, &scope, DEPTH, &mut fold);
+    let result = decoded.map(|value| (value, fold.room.spent()));
+    (result, fold.repeats)
+}
+
+/// The constants that are or hold a struct and whose fields can all be read,
+/// each by its module and its declaration together with its materialization
+/// step cost: [`Program::read_struct_constants`].
+pub(crate) fn read_struct_constants(program: &Program) -> HashMap<(usize, usize), usize> {
+    let constants = Constants::default();
+    let mut found = HashMap::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            let Detail::Constant(own) = detail else {
+                continue;
+            };
+            if !holds_struct(own) {
+                continue;
+            }
+            let named = ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+                shape: None,
+                nullable: matches!(own, Type::Nullable(_)),
+                alias: None,
+            };
+            let of = (module, declaration);
+            if let (Some((_, cost)), _) = read_named_cost((of, &named, own), program, &constants) {
+                found.insert(of, cost);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `value`, given to a parameter of the type `slot`, holds by its name
+/// a constant of [`Program::read_struct_constants`] where
+/// [`fold_struct_argument`] gives a name its fields within the per-argument
+/// step budget. It asks the finished program and reads no declaration's
+/// expression.
+pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Program) -> bool {
+    let mut fold = FieldFold::new(false);
+    give_fields(
+        value,
+        slot,
+        program,
+        DEPTH,
+        &mut fold,
+        &mut |of, named, _, room, _| {
+            let &cost = program.read_struct_constants.get(&of)?;
+            room.take(cost)?;
+            Some(named.clone())
+        },
+    )
+    .is_some()
+        && !fold.room.exhausted
+}
+
+/// [`fold_struct_argument`] where the fields and step costs of some constants
+/// are `known`, by the module and the declaration of each. Any other is read.
+pub(crate) fn known_struct_argument(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &Program,
+    known: &KnownStructs,
+) -> FoldedArgument {
+    fold_with_known(value, slot, program, &Constants::default(), Some(known))
+}
+
+/// What a constant held by its name comes to, for [`give_fields`]: it is given
+/// the constant's module and declaration, its value, its declared type, the
+/// shared per-argument [`Room`], and the repeat collector.
+type FieldsOf<'r> = dyn FnMut(
+        (usize, usize),
+        &ConstantValue,
+        &Type,
+        &mut Room,
+        &mut Vec<Repeated>,
+    ) -> Option<ConstantValue>
+    + 'r;
+
+/// [`fold_struct_argument`] with the fields that `read` has for a constant held
+/// by its name. It is asked only of one that its place takes. `fold.read_bodies`
+/// is false when asking a finished program, which reads no declaration's body.
+fn give_fields(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &Program,
+    depth: usize,
+    fold: &mut FieldFold,
+    read: &mut FieldsOf<'_>,
 ) -> Option<ConstantValue> {
+    let depth = depth.checked_sub(1)?;
+    if fold.room.exhausted || !holds_name(value) {
+        return None;
+    }
+    // Each part in its place: `None` where no part has changed or the shared
+    // materialization budget ran out.
+    let mut each = |parts: &[ConstantValue], places: &[&Type], fold: &mut FieldFold| {
+        if parts.len() != places.len() {
+            return None;
+        }
+        let mut changed = false;
+        let mut given = Vec::with_capacity(parts.len());
+        for (part, place) in parts.iter().zip(places) {
+            let fields = give_fields(part, place, program, depth, fold, read);
+            if fold.room.exhausted {
+                return None;
+            }
+            changed |= fields.is_some();
+            given.push(fields.unwrap_or_else(|| part.clone()));
+        }
+        changed.then_some(given)
+    };
+    match (value, held_in(slot)) {
+        (
+            ConstantValue::Named {
+                module,
+                declaration,
+                ..
+            },
+            _,
+        ) => read(
+            (*module, *declaration),
+            value,
+            taken_struct(value, slot, program, fold.read_bodies)?,
+            &mut fold.room,
+            &mut fold.repeats,
+        ),
+        // CTRL-10: an instance selects one of the two values.
+        (ConstantValue::Choice(parts), _) => {
+            let mut given = each(&parts[1..], &[slot, slot], fold)?;
+            given.insert(0, parts[0].clone());
+            let parts = <[ConstantValue; 3]>::try_from(given).ok()?;
+            Some(ConstantValue::Choice(Box::new(parts)))
+        }
+        // The constructor says its own type, which can be a child's (TYPE-3).
+        (ConstantValue::Struct(ty, fields), _) => {
+            let Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+                ..
+            } = &**ty
+            else {
+                return None;
+            };
+            let places = (fields.iter())
+                .map(|(name, _)| member_type(program, (*module, *declaration), arguments, name))
+                .collect::<Option<Vec<_>>>()?;
+            let (names, values): (Vec<_>, Vec<_>) = fields.iter().cloned().unzip();
+            let given = each(&values, &places.iter().collect::<Vec<_>>(), fold)?;
+            let fields = names.into_iter().zip(given).collect();
+            Some(ConstantValue::Struct(ty.clone(), fields))
+        }
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            each(values, &vec![&**element; values.len()], fold).map(ConstantValue::List)
+        }
+        (ConstantValue::Tuple(values), Type::Tuple(places)) => {
+            each(values, &places.iter().collect::<Vec<_>>(), fold).map(ConstantValue::Tuple)
+        }
+        // The members are put in order again: it is by the text of each.
+        // EXPR-9: two that are then one constant preserve their origins for
+        // reporting and leave the set no value.
+        (ConstantValue::Set(members, origins), Type::Set(element)) => {
+            let given = each(members, &vec![&**element; members.len()], fold)?;
+            let found = super::repeats_in(Keyed::Member, &given, origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return Some(ConstantValue::Unevaluated);
+            }
+            Some(super::distinct(Keyed::Member, given, origins))
+        }
+        (ConstantValue::Dict(entries, origins), Type::Dict { key, value }) => {
+            let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
+            let given = each(entries, &vec![&entry; entries.len()], fold)?;
+            let found = super::repeats_in(Keyed::Key, &given, origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return Some(ConstantValue::Unevaluated);
+            }
+            Some(super::distinct(Keyed::Key, given, origins))
+        }
+        _ => None,
+    }
+}
+
+/// What a place of the type `ty` holds: `ty` under any `?` (TYPE-14), under an
+/// `atomic`, which holds the value itself (TYPE-9), and without the parts of a
+/// key (TYPE-25), in whatever order they stand.
+fn held_in(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Keyed(inner, _) => held_in(inner),
+        ty => ty,
+    }
+}
+
+/// Whether `value` is a constant held by its name, or a constructor or a
+/// choice that holds one. A part read of one, `H.width`, is none.
+pub(crate) fn holds_name(value: &ConstantValue) -> bool {
+    any_held_name(value, &mut |_| true)
+}
+
+/// Adds to `found` each constant held by its name that [`holds_name`] sees in
+/// `value`.
+pub(crate) fn held_names<'v>(value: &'v ConstantValue, found: &mut Vec<&'v ConstantValue>) {
+    any_held_name(value, &mut |name| {
+        found.push(name);
+        false
+    });
+}
+
+/// Whether `holds` is true of a constant held by its name in `value`, at each
+/// place where [`fold_struct_argument`] can give one its fields. It stops at the
+/// first.
+fn any_held_name<'v>(
+    value: &'v ConstantValue,
+    holds: &mut dyn FnMut(&'v ConstantValue) -> bool,
+) -> bool {
+    let mut part = |value: &'v ConstantValue| any_held_name(value, holds);
+    match value {
+        ConstantValue::Named { .. } => holds(value),
+        ConstantValue::Choice(parts) => parts[1..].iter().any(part),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| part(value)),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(part),
+        _ => false,
+    }
+}
+
+/// Whether a value of the type `ty` is a struct, or can hold one in a place
+/// where [`fold_struct_argument`] gives a name its fields.
+pub(crate) fn holds_struct(ty: &Type) -> bool {
+    match ty {
+        Type::Named { kind, .. } => *kind == NamedKind::Struct,
+        Type::Nullable(inner)
+        | Type::Atomic(inner)
+        | Type::Keyed(inner, _)
+        | Type::Set(inner)
+        | Type::List { element: inner, .. } => holds_struct(inner),
+        Type::Tuple(places) => places.iter().any(holds_struct),
+        Type::Dict { key, value } => holds_struct(key) || holds_struct(value),
+        _ => false,
+    }
+}
+
+/// The type that the constant `value`, held by its name, is declared with,
+/// where it is or holds a struct that a place of the type `slot` takes.
+fn taken_struct<'p>(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &'p Program,
+    read_bodies: bool,
+) -> Option<&'p Type> {
     let ConstantValue::Named {
         module,
         declaration,
@@ -1222,24 +2100,59 @@ pub(crate) fn struct_argument(
         Some(alias) => declared(**alias)?,
         None => own,
     };
-    let plain = |ty: &Type| {
-        matches!(
-            ty,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-        )
-    };
-    if ![own, written, slot].into_iter().all(plain)
-        || same_type(written, slot) == Some(false) && !inherits(written, slot, program)
-    {
+    if !(holds_struct(own) && holds_struct(written) && holds_struct(slot)) {
         return None;
     }
-    let (_, file) = body_of_declaration(program, (*module, *declaration))?;
-    let scope = plain_scope(program, file, constants);
-    let mut room = super::computed::STEPS;
-    read_struct(value, own, &scope, DEPTH, &mut room)
+    // TYPE-9: a field of `atomic<S>?` is given what one of `S?` is.
+    let slot = &field_value(program, slot);
+    // ERR-9: a root that is no value of the type written for the name has been
+    // reported at that declaration, so the name keeps the type written for it.
+    let admits = |given: &Type, place: &Type| {
+        // TYPE-14: a `T` stands for a `T?`, and a `T?` for no `T`.
+        if matches!(given, Type::Nullable(_)) && !matches!(place, Type::Nullable(_)) {
+            return false;
+        }
+        let (given, place) = (held_in(given), held_in(place));
+        // TYPE-3: a collection is invariant, so only a whole struct can be a
+        // child. TYPE-10: a fixed-size list stands for an unsized one, and an
+        // unsized one can prove the size that its place asks for.
+        same_type(given, place) != Some(false)
+            || inherits(given, place, program)
+            || super::refines_list_size(place, given)
+            || if read_bodies {
+                super::sized_name(program, value, given, place)
+            } else {
+                super::refines_list_size(given, place)
+            }
+    };
+    (admits(written, slot) && admits(own, written)).then_some(own)
+}
+
+/// Decodes every item with `decode`, stopping only if `fold.room.exhausted`.
+/// Continues across siblings when an earlier child fails (such as a set with a
+/// duplicate member) so sibling EXPR-9 repeats are also collected, while
+/// returning `None` for the enclosing aggregate whenever any child failed.
+fn read_all<T, U, I>(
+    items: I,
+    fold: &mut FieldFold,
+    mut decode: impl FnMut(T, &mut FieldFold) -> Option<U>,
+) -> Option<Vec<U>>
+where
+    I: IntoIterator<Item = T>,
+{
+    let mut values = Vec::new();
+    let mut ok = true;
+    for item in items {
+        if fold.room.exhausted {
+            return None;
+        }
+        match decode(item, fold) {
+            Some(value) if ok => values.push(value),
+            Some(_) => {}
+            None => ok = false,
+        }
+    }
+    ok.then_some(values)
 }
 
 /// Read nested and inherited fields in their constructor slot order.
@@ -1249,10 +2162,13 @@ fn read_struct(
     ty: &Type,
     scope: &Scope,
     depth: usize,
-    room: &mut usize,
+    fold: &mut FieldFold,
 ) -> Option<ConstantValue> {
     let depth = depth.checked_sub(1)?;
-    *room = room.checked_sub(1)?;
+    fold.room.take(1)?;
+    if !crate::substitution::plain_struct(ty) && holds_struct(ty) {
+        return read_holder(value, ty, scope, depth, fold);
+    }
     let Type::Named {
         module,
         declaration,
@@ -1278,7 +2194,7 @@ fn read_struct(
                 ConstantValue::Str(text) => 1 + text.len(),
                 _ => 1,
             };
-            *room = room.checked_sub(size)?;
+            fold.room.take(size)?;
         }
         return Some(read);
     };
@@ -1293,27 +2209,104 @@ fn read_struct(
         let ConstantValue::Struct(concrete, _) = &held else {
             return None;
         };
-        return read_struct(&held, concrete, scope, depth, room);
+        return read_struct(&held, concrete, scope, depth, fold);
     }
-    let fields = structure
-        .members
-        .iter()
-        .map(|member| {
-            let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
-            let ty = member_type(scope.program, of, arguments, &member.name)?;
-            Some((
-                member.name.clone(),
-                read_struct(&field, &ty, scope, depth, room)?,
-            ))
-        })
-        .collect::<Option<_>>()?;
+    let fields = read_all(&structure.members, fold, |member, fold| {
+        let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
+        let ty = member_type(scope.program, of, arguments, &member.name)?;
+        Some((
+            member.name.clone(),
+            read_struct(&field, &ty, scope, depth, fold)?,
+        ))
+    })?;
     Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
 }
 
+/// [`read_struct`] for a type that holds a struct and is none itself: a
+/// nullable, an atomic, a list, a tuple, a set or a dictionary.
+fn read_holder(
+    value: &ConstantValue,
+    ty: &Type,
+    scope: &Scope,
+    depth: usize,
+    fold: &mut FieldFold,
+) -> Option<ConstantValue> {
+    // TYPE-9: an atomic field holds the value itself. TYPE-25: so does a key.
+    if let Type::Atomic(inner) | Type::Keyed(inner, _) = ty {
+        return read_struct(value, inner, scope, depth, fold);
+    }
+    let held = opened(value, scope.program, scope.constants)?;
+    // EXPR-9: braces in which two entries are then one have no value.
+    let apart =
+        |braces: ConstantValue| (!matches!(braces, ConstantValue::Unevaluated)).then_some(braces);
+    match (&held, ty) {
+        (ConstantValue::Null, Type::Nullable(_)) => Some(ConstantValue::Null),
+        (_, Type::Nullable(inner)) => read_struct(&held, inner, scope, depth, fold),
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            read_all(values, fold, |value, fold| {
+                read_struct(value, element, scope, depth, fold)
+            })
+            .map(ConstantValue::List)
+        }
+        (ConstantValue::Tuple(values), Type::Tuple(types)) if values.len() == types.len() => {
+            read_all(values.iter().zip(types), fold, |(value, ty), fold| {
+                read_struct(value, ty, scope, depth, fold)
+            })
+            .map(ConstantValue::Tuple)
+        }
+        (ConstantValue::Set(members, origins), Type::Set(element)) => {
+            let mut decoded = Vec::new();
+            let mut decoded_origins = Vec::new();
+            let members = read_all(members.iter().enumerate(), fold, |(index, member), fold| {
+                let read = read_struct(member, element, scope, depth, fold)?;
+                if let Some(&origin) = origins.get(index) {
+                    decoded.push(read.clone());
+                    decoded_origins.push(origin);
+                }
+                Some(read)
+            });
+            let found = super::repeats_in(Keyed::Member, &decoded, &decoded_origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return None;
+            }
+            apart(super::distinct(Keyed::Member, members?, origins))
+        }
+        (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
+            let mut decoded_keys = Vec::new();
+            let mut key_origins = Vec::new();
+            let entries = read_all(
+                held.entries().enumerate(),
+                fold,
+                |(index, (name, value)), fold| {
+                    let k = read_struct(name, key, scope, depth, fold);
+                    if let (Some(k), Some(&origin)) = (&k, origins.get(index)) {
+                        decoded_keys.push(ConstantValue::Tuple(vec![k.clone()]));
+                        key_origins.push(origin);
+                    }
+                    let v = if fold.room.exhausted {
+                        None
+                    } else {
+                        read_struct(value, of, scope, depth, fold)
+                    };
+                    Some(ConstantValue::Tuple(vec![k?, v?]))
+                },
+            );
+            let found = super::repeats_in(Keyed::Key, &decoded_keys, &key_origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return None;
+            }
+            apart(super::distinct(Keyed::Key, entries?, origins))
+        }
+        _ => None,
+    }
+}
+
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`
-/// (OPS-2), at every depth. It compares an abstract struct by the fields of
-/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
-/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// (OPS-2), at every depth. What a struct with an abstract struct, an `any` or
+/// a `T?` of a struct holds is known only of the value, so its type does not
+/// tell, and the comparison is kept as it is written. TYPE-6: nor is one told
 /// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
 /// which is only rejected later.
 pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
@@ -1361,11 +2354,7 @@ fn compares_parts(
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
                 return false;
             };
-            let concrete = program.modules[of.0].declarations[of.1]
-                .owner
-                .and_then(|owner| super::body_of(program, owner))
-                .is_some_and(|body| !body.declaration.abstract_struct);
-            concrete
+            abstract_struct(program, of) == Some(false)
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
                         compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
@@ -1662,7 +2651,8 @@ fn equal_fields(
         let read = |field: &ConstantValue| {
             opened(field, program, constants).filter(|part| !super::needs_evaluation(part))
         };
-        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
+        let (left, right) = (read(pair[0])?, read(pair[1])?);
+        return Some(ConstantValue::Bool(left.equals(&right)?));
     };
     let of = (*module, *declaration);
     // OPS-14: two of different concrete structs are not equal, and two of one
@@ -2071,6 +3061,40 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
     )
 }
 
+/// TYPE-9, TYPE-14: the type of the value that a field or an entry written at
+/// `place` holds: of an `atomic<T>` its T, and of an `atomic<T>?` a `T?`.
+fn value_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let place = place.clone().held(scope);
+    if matches!(
+        place.at.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            ..
+        }
+    ) && let Some(inner) = type_input(place.at.body, place.at.used)
+    {
+        let inner = place.to(inner).resolved(scope);
+        if matches!(
+            inner.at.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Atomic)),
+                ..
+            }
+        ) {
+            let inner = place_type(&inner.held(scope), scope)?;
+            return Some(field_value(scope.program, &Type::Nullable(Box::new(inner))));
+        }
+    }
+    place_type(&place, scope)
+}
+
+/// TYPE-9: `ty`, the type of a field, as its value is given: with no `atomic`
+/// around it, under its `?` or around an entry. A struct's own type arguments
+/// are kept, as they are part of which struct it is (TYPE-3).
+fn field_value(program: &Program, ty: &Type) -> Type {
+    held_value_as(program, ty, StructArguments::KeepAll, &Type::clone)
+}
+
 /// True where `ty` names a generic parameter.
 pub(super) fn names_parameter(ty: &Type) -> bool {
     ty.any_part(
@@ -2385,6 +3409,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
         Err(Fault::Failed) => return Err(Fault::Failed),
         Err(_) => return Err(Fault::Reported),
     };
+    let read = super::settle_in_scope(read, scope);
     if read.failed {
         return Ok(Some(failure(Some(ty))));
     }
@@ -2563,12 +3588,13 @@ pub(super) fn inline_struct<'s>(
             .map(|member| {
                 let name = &*member.name.as_ref()?.text;
                 let annotation = crate::constant_terms::written_type(body, member.annotation)?;
-                let written = written_type(
-                    (declared.owner?, body, annotation),
-                    scope.program,
-                    file,
-                    scope.constants,
-                )?;
+                let annotation = At {
+                    owner: declared.owner?,
+                    body,
+                    used: annotation,
+                };
+                let plain = plain_scope(scope.program, file, scope.constants);
+                let written = value_type(&Place::new(annotation, file), &plain)?;
                 Some((name, substitute_within(&written, &bindings)))
             })
             .collect::<Option<Vec<_>>>()?
@@ -2579,7 +3605,8 @@ pub(super) fn inline_struct<'s>(
     for (name, place) in field_types {
         let index = inputs.iter().position(|(key, _)| *key == name)?;
         let (_, used) = inputs.swap_remove(index);
-        let place = substitute_within(&place, scope.arguments);
+        // TYPE-9: an atomic field is given the value itself.
+        let place = field_value(scope.program, &substitute_within(&place, scope.arguments));
         let read = super::placed_value(at.to(used), Some(&place), scope).and_then(|read| {
             // ERR-9: fitting the field consumes its evaluation status.
             failed |= read.failed;
@@ -3243,7 +4270,7 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
         ConstantValue::Field(base, _, _)
         | ConstantValue::Boxed(_, base, _)
         | ConstantValue::BoxRead(_, base)
-        | ConstantValue::Compared(base)
+        | ConstantValue::Compared(base, _)
         | ConstantValue::Unary(_, base)
         | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
         ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {

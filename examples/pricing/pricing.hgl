@@ -223,6 +223,24 @@ test an_unknown_reference_is_told_from_a_known_one {
     assert eval has_reference(reference: [null, known, null]) == [false, true, false]
 }
 
+# TYPE-9, TYPE-14: the optional pair is a field of a plain struct connection.
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
+}
+
 # MAP-2, TYPE-14: each child gets the whole pair where it takes a `T?`.
 /** How far a mark is from the previous close, or zero while there is none. */
 const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>
@@ -297,6 +315,22 @@ test mark_updates_respect_the_published_depth {
     assert raises("value.index_out_of_range") {
         eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
     }
+}
+
+# TYPE-16c, TYPE-16e: the size in a change is null where the depth stayed as it was.
+/** The displayed depth, each time it changes. */
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
+}
+
+/** The depth of a display that a feed fills, each time it changes. */
+export fn displayed_depth(slot: i64, mark: f64, depth: i64) -> i64 => depth_changes(resize_marks(slot, mark, depth))
+
+test the_displayed_depth_is_given_as_it_changes {
+    assert eval displayed_depth(slot: [0, 0, 1], mark: [100.0, 101.0, 99.5], depth: [1, _, 2]) == [1, _, 2]
 }
 
 /** The mark at the position a user has selected, below zero from the deepest one shown. */

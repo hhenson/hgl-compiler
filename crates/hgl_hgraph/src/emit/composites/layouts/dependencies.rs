@@ -167,6 +167,7 @@ pub(super) fn incomplete(
             Type::Atomic(inner)
             | Type::List { element: inner, .. }
             | Type::Set(inner)
+            | Type::Keyed(inner, _)
             | Type::Delta(inner) => pending.push(*inner),
             Type::Dict { key, value } | Type::Result { value, error: key } => {
                 pending.push(*key);

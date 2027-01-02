@@ -1269,7 +1269,7 @@ test indirect_cycle { eval mutual(start_key: "run.output") }
     );
 }
 
-/// TIME-12: fixedness is per route. One helper is reached from a cycle that
+/// TIME-15: fixedness is per route. One helper is reached from a cycle that
 /// changes its key, "the call that uses it fails ... as it is evaluated",
 /// and from a node with a key the text fixes, which "rejects" in source
 /// at the call that fixes it (GEN-7, CAP-6). A key a computation gives
@@ -1307,7 +1307,7 @@ test t { eval routes(computed: supply("run.output")) }
     );
 }
 
-/// TIME-12: a key two `const` parameters exchange on the way round is the
+/// TIME-15: a key two `const` parameters exchange on the way round is the
 /// run's, though another check reads the parameter for each instance of
 /// the cycle: the instances give the helper no key of their own.
 #[test]
@@ -1340,7 +1340,7 @@ test t { eval hook(depth: 1) }
     );
 }
 
-/// TIME-12: a helper outside the cycle that formats its key is the run's on
+/// TIME-15: a helper outside the cycle that formats its key is the run's on
 /// the cycle's route, though the formatting makes an instance for each key:
 /// the instance records no fixed proof of a key its route leaves to the
 /// run. A fixed route through the same helper still rejects in source at
@@ -1461,7 +1461,7 @@ test src {
 }
 "#;
 
-/// TIME-12, CAP-6: this route fixes its one key in source (GEN-7).
+/// TIME-15, CAP-6: this route fixes its one key in source (GEN-7).
 #[test]
 fn one_key_forwarded_to_two_const_slots_stays_fixed() {
     let checked = check(&[("m.hgl", SAME_KEY_ROUTES)]);
@@ -1473,7 +1473,7 @@ fn one_key_forwarded_to_two_const_slots_stays_fixed() {
     );
 }
 
-/// TIME-12, CAP-6: this route fixes its one key in source (GEN-7).
+/// TIME-15, CAP-6: this route fixes its one key in source (GEN-7).
 #[test]
 fn a_selected_store_candidate_does_not_close_another_instances_cycle() {
     let checked = check(&[("m.hgl", SELECTED_KEY_ROUTE)]);
@@ -1485,7 +1485,7 @@ fn a_selected_store_candidate_does_not_close_another_instances_cycle() {
     );
 }
 
-/// TIME-12, CAP-6: the same routes admit a nonreserved effective key.
+/// TIME-15, CAP-6: the same routes admit a nonreserved effective key.
 #[test]
 fn fixed_store_routes_admit_their_nonreserved_key() {
     for source in [
@@ -1502,7 +1502,7 @@ fn fixed_store_routes_admit_their_nonreserved_key() {
     }
 }
 
-/// TIME-12, CAP-6 and UNIT-13: two stable reads before a swapping cycle
+/// TIME-15, CAP-6 and UNIT-13: two stable reads before a swapping cycle
 /// still supply one fixed key; a helper need not receive a bare local.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1564,7 +1564,7 @@ test source {{ eval node({argument}) }}
     }
 }
 
-/// TIME-12: different fields, indexes or expressions remain different ports;
+/// TIME-15: different fields, indexes or expressions remain different ports;
 /// swapping them defers the reserved-key check to the reached operation.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1623,7 +1623,7 @@ test source {{ eval node({argument}) }}
     }
 }
 
-/// TIME-12, CAP-6, UNIT-13: a constant, its aliases and its known literal
+/// TIME-15, CAP-6, UNIT-13: a constant, its aliases and its known literal
 /// supply one key, while another incoming string still permits a change.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1669,7 +1669,7 @@ test source {{ eval node() }}
     }
 }
 
-/// TIME-12, CAP-6, UNIT-13: entry equality is symmetric and independent of
+/// TIME-15, CAP-6, UNIT-13: entry equality is symmetric and independent of
 /// spelling. Exercise every ordered pair, plus benign and unequal values.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1744,7 +1744,7 @@ test source {{ eval node() }}
     }
 }
 
-/// TIME-12, CAP-6: a helper computes the key at graph build, not in source.
+/// TIME-15, CAP-6: a helper computes the key at graph build, not in source.
 #[test]
 fn fixed_store_routes_leave_computed_keys_to_the_build() {
     for (source, literal) in [
@@ -1771,7 +1771,7 @@ fn fixed_store_routes_leave_computed_keys_to_the_build() {
     }
 }
 
-/// TIME-12, CAP-6: an unrelated forwarding graph must not erase a fixed-key
+/// TIME-15, CAP-6: an unrelated forwarding graph must not erase a fixed-key
 /// proof. Core's explicitly supplied documentation contains this map form.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1798,7 +1798,7 @@ test unrelated_map {
     }
 }
 
-/// TIME-12: observers in both functions do not make two exchanged keys one.
+/// TIME-15: observers in both functions do not make two exchanged keys one.
 /// The effective key at depth one is safe, so source must leave the cycle to
 /// its runtime operation rather than reject the first key.
 #[test]
@@ -1830,7 +1830,7 @@ test t { eval node(key: "run.output", next: "user.next") }
     );
 }
 
-/// TIME-12, CAP-6: an uncalled exported helper has no fixed entry route.
+/// TIME-15, CAP-6: an uncalled exported helper has no fixed entry route.
 /// Reaching the same changing cycle must preserve the declaration's admission.
 #[test]
 fn exported_changing_store_cycle_keeps_runtime_keys_without_an_entry() {
@@ -1859,7 +1859,7 @@ test source { eval node() }
     }
 }
 
-/// TIME-12, CAP-6: selecting one member does not inspect its coarse-cycle peers.
+/// TIME-15, CAP-6: selecting one member does not inspect its coarse-cycle peers.
 #[test]
 fn unvisited_members_of_a_reached_store_cycle_keep_runtime_keys() {
     let source = r#"module m
@@ -1892,7 +1892,7 @@ test source { eval node(key:"safe") }
     }
 }
 
-/// TIME-12, CAP-6: unrelated entry routes cannot change a fixed call's stage.
+/// TIME-15, CAP-6: unrelated entry routes cannot change a fixed call's stage.
 #[test]
 fn an_unused_specialization_does_not_delay_a_fixed_store_key() {
     let source = r#"module m
@@ -1936,7 +1936,7 @@ test fixed { eval stable("run.output", 1) }
     }
 }
 
-/// TIME-12, CAP-6: unrelated entry routes cannot change a fixed call's stage.
+/// TIME-15, CAP-6: unrelated entry routes cannot change a fixed call's stage.
 #[test]
 fn an_unused_distinct_alias_entry_does_not_delay_a_fixed_store_key() {
     let source = r#"module m

@@ -806,7 +806,15 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                             diagnostics.emit(report);
                         }
                     }
-                    Ok(_) => {}
+                    Ok(value) => {
+                        let folded =
+                            crate::constant::fold_struct_argument(&value, ty, program, &constants);
+                        for repeated in folded.repeats {
+                            if !repeated.reported_in(diagnostics.as_slice(), repeated.again()) {
+                                diagnostics.emit(repeated.report_direct());
+                            }
+                        }
+                    }
                 }
             };
             for generic in generics {

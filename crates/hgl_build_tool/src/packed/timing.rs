@@ -117,6 +117,9 @@ pub(crate) fn report(
     // Hits whose object an earlier run made, and objects that are not kept
     // for a later run because they name a folder of this step (#5595).
     let (mut earlier, mut step_paths) = (0usize, 0usize);
+    // Those not kept because the unit read a file that no key covers (#5860),
+    // or because a dependency can probe for an optional header (#6047).
+    let (mut outside, mut optional) = (0usize, 0usize);
     let mut runtime_builds = 0;
     // The libraries made ready, built and taken, with their milliseconds.
     let mut libraries = [(0usize, 0u64); 2];
@@ -136,6 +139,10 @@ pub(crate) fn report(
                 earlier += 1;
             } else if line == "step-path" {
                 step_paths += 1;
+            } else if line == "outside-file" {
+                outside += 1;
+            } else if line == "optional-header" {
+                optional += 1;
             } else if line == "runtime-build" {
                 runtime_builds += 1;
             } else if let Some((taken, ms)) = library(line) {
@@ -172,6 +179,18 @@ pub(crate) fn report(
         out,
         "SDK units restored from earlier runs: {earlier}, not kept for a path of this step: {step_paths}"
     )?;
+    if outside > 0 {
+        writeln!(
+            out,
+            "SDK units not kept for a file outside the searched folders: {outside}"
+        )?;
+    }
+    if optional > 0 {
+        writeln!(
+            out,
+            "SDK units not kept for an optional header probe: {optional}"
+        )?;
+    }
     let wall = totals.wall(start, elapsed.as_millis());
     writeln!(
         out,

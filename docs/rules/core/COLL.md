@@ -19,7 +19,8 @@ hgl-rust: partial
   octets. Emission for these types waits.
 - Value code reads the length of lists, windows, sets and dictionaries. The
   three private collection lengths use the same readers (#5147). List length
-  lifts over windows, and that of a set or a dictionary over its connection (#5199).
+  lifts over windows, and that of a set, a dictionary (#5199) or a growing list (#5215) over
+  its connection.
   Other lifted collection lengths still wait.
 
 ## COLL-2
@@ -136,16 +137,17 @@ hgraph: planned
 
 ## COLL-11
 
-hgraph: planned
+hgraph: partial
 
-- Keep the first value of a key in a set and a dictionary, and compare a key by its declared parts (#3966).
+- A set and a dictionary keep the first value of a key and compare a key by its declared parts, in literals, `has`, `remove`, an index and an assignment (#3966). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- Left: `+` and `-` of two collections, and `make_set_` and `make_dict_` called by name, are not tested with such keys.
 
 hgraph and hgl-rust: partial
 
 - The private insertion preserves the first equal member and leaves earlier
   snapshots unchanged (#4950). Runtime tests cover atomic list payloads and
-  member types with equality on one field. The targets still lack HGL
-  projected set keys (TYPE-25, #3966).
+  member types with equality on one field. None covers it with a key that goes
+  by parts (TYPE-25, #3966), which hgl-rust does not write yet.
 
 hgl-rust: partial
 

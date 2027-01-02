@@ -4,7 +4,7 @@
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostic, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::{Head, Input, Operand, Primitive, Term, TypeConstructor};
@@ -1055,7 +1055,7 @@ impl Program {
         let origin = walk::own(self.body_tree.owner(owner), used).at;
         self.pack_branch_reports
             .get(&Site { owner, origin })
-            .map(Vec::as_slice)
+            .map(Diagnostics::as_slice)
     }
 
     /// CTRL-16: attach a deferred source diagnostic to its innermost pack branch.
@@ -1063,7 +1063,30 @@ impl Program {
         self.pack_branch_reports
             .entry(site)
             .or_default()
-            .push(report);
+            .emit(report);
+    }
+
+    /// CTRL-16: true where `site` holds a deferred report that says the same as
+    /// `told` ([`Diagnostic::same_report`]).
+    pub fn has_pack_branch_report(&self, site: Site, told: &Diagnostic) -> bool {
+        self.pack_branch_reports
+            .get(&site)
+            .is_some_and(|reports| reports.position(told).is_some())
+    }
+
+    /// CTRL-16: changes the deferred report at `site` that says the same as
+    /// `told` ([`Diagnostic::same_report`]).
+    pub fn amend_pack_branch_report(
+        &mut self,
+        site: Site,
+        told: &Diagnostic,
+        change: impl FnOnce(Diagnostic) -> Diagnostic,
+    ) {
+        if let Some(reports) = self.pack_branch_reports.get_mut(&site)
+            && let Some(index) = reports.position(told)
+        {
+            reports.amend(index, change);
+        }
     }
 
     /// TYPE-1: whether a generic declaration has inferred key expressions to

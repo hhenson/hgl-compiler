@@ -41,31 +41,54 @@ fn a_struct_of_a_channel_is_named_without_a_bundle() {
     assert!(!types.contains("native_bundle<"), "{types}");
 }
 
-/// TYPE-9, TYPE-3, GEN-10: a computed window maximum or a pack beside
-/// a generic value leaves the struct its name even without a bundle.
+/// TYPE-9, TYPE-3: a computed window maximum leaves the struct its name
+/// even without a bundle.
 #[test]
 fn a_struct_without_a_bundle_is_named() {
-    for (declared, arguments) in [
-        (
-            "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }",
-            "<N_p_>",
-        ),
-        (
-            "struct S<const N: i64, ...Ts> {\n    cells: tuple<...Ts>\n    sizes: list<i64, N>\n}",
-            "<N_p_, Ts_p_...>",
-        ),
-    ] {
-        let types = types(&format!("module m\n{declared}\n"));
-        for scope in ["", "d_::"] {
-            let named =
-                format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
-            assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
-        }
-        let scalar =
-            format!("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
-        assert_eq!(types.matches(&scalar).count(), 1, "{scalar}:\n{types}");
-        assert!(!types.contains("native_bundle<"), "{declared}:\n{types}");
+    let declared = "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }";
+    let arguments = "<N_p_>";
+    let types = types(&format!("module m\n{declared}\n"));
+    for scope in ["", "d_::"] {
+        let named =
+            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
+        assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
     }
+    let scalar = format!("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
+    assert_eq!(types.matches(&scalar).count(), 1, "{scalar}:\n{types}");
+    assert!(!types.contains("native_bundle<"), "{declared}:\n{types}");
+}
+
+/// TYPE-9, TYPE-3, GEN-10 (#6026): a struct with a type pack beside a generic
+/// value writes both `type_named` and `native_bundle` (with `pack_arg_slot`),
+/// and no `scalar_descriptor`.
+#[test]
+fn a_value_and_pack_struct_has_a_nominal_bundle() {
+    let types = types(
+        "module m\n\
+         struct S<const N: i64, ...Ts> {\n\
+             cells: tuple<...Ts>\n\
+             sizes: list<i64, N>\n\
+         }\n",
+    );
+    let arguments = "<N_p_, Ts_p_...>";
+    for scope in ["", "d_::"] {
+        let named =
+            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
+        assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
+    }
+    let bundle = format!("struct hgraph::native_bundle<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
+    assert_eq!(types.matches(&bundle).count(), 1, "{bundle}:\n{types}");
+    assert!(
+        types.contains(
+            "::hglrt::nominal_struct_name<\"S\", ::hglrt::value_arg<N_p_>, ::hglrt::pack_arg_slot<Ts_p_>...>"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
+        "{types}"
+    );
+    assert!(!types.contains("scalar_descriptor<"), "{types}");
 }
 
 /// TYPE-9, TYPE-6: a struct that holds itself is a scalar of hgraph's too.

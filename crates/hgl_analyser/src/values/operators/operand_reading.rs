@@ -630,7 +630,7 @@ impl<'a> Typer<'a> {
                 inputs.iter().any(|(key, node, ready)| {
                     key.public_parameter(public) == Some(slot)
                         && ready.is_none()
-                        && node.ungrouped().reference()
+                        && (node.ungrouped().reference() || node.ungrouped().lambda())
                         && !(candidate_evidence && self.uses_callback_evidence(node))
                 })
             })
@@ -1390,7 +1390,7 @@ impl<'a> Typer<'a> {
         for (index, parameter) in inputs {
             let argument = &mut given[index];
             let ty = packs.project(&parameter.ty, &bindings);
-            let ty = self.env.program.normalize_keys(ty.unwrap_or(Type::Unknown));
+            let ty = self.normalize_keys_reporting(ty.unwrap_or(Type::Unknown));
             let ty = placed(ty, &own);
             let ty = if argument.retried {
                 self.collection_context(ty)
@@ -1613,7 +1613,7 @@ impl<'a> Typer<'a> {
             return;
         }
         // GEN-5k: a nullable parameter makes no value nullable.
-        let pattern = match self.env.program.normalize_keys(pattern) {
+        let pattern = match self.normalize_keys_reporting(pattern) {
             Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
             pattern => pattern,
         };

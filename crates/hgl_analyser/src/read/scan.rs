@@ -618,6 +618,8 @@ impl Reader<'_> {
             written_len: self.written.len(),
             delta_inputs: self.delta_inputs.len(),
             key_type_inputs: self.key_type_inputs.len(),
+            set_blocks: self.set_blocks.len(),
+            ordinary_inputs: self.ordinary_inputs.len(),
             struct_applications: self.struct_applications.len(),
             calls_len: self.calls.len(),
             read: self.read.clone(),
@@ -628,6 +630,8 @@ impl Reader<'_> {
         self.written.truncate(snapshot.written_len);
         self.delta_inputs.truncate(snapshot.delta_inputs);
         self.key_type_inputs.truncate(snapshot.key_type_inputs);
+        self.set_blocks.truncate(snapshot.set_blocks);
+        self.ordinary_inputs.truncate(snapshot.ordinary_inputs);
         self.struct_applications
             .truncate(snapshot.struct_applications);
         self.calls.truncate(snapshot.calls_len);
@@ -648,14 +652,9 @@ impl Reader<'_> {
             .iter()
             .copied()
             .filter(|&index| {
-                matches!(
-                    self.program.modules[*module].declarations[index].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                )
+                self.program.modules[*module].declarations[index]
+                    .kind
+                    .instantiates()
             })
             .map(|index| (*module, index))
             .collect()
@@ -1058,6 +1057,8 @@ struct InstantiationSnapshot {
     written_len: usize,
     delta_inputs: usize,
     key_type_inputs: usize,
+    set_blocks: usize,
+    ordinary_inputs: usize,
     struct_applications: usize,
     calls_len: usize,
     read: std::collections::HashMap<TermId, Type>,
@@ -1078,6 +1079,7 @@ fn is_instantiation_signature_error(diagnostic: &hgl_diagnostics::Diagnostic) ->
             | codes::MEMBER_UNKNOWN
             | codes::ENUM_CONTEXT
             | codes::SET_DUPLICATE_MEMBER
+            | codes::DICT_DUPLICATE_KEY
             | codes::NAME_UNKNOWN
     )
 }
