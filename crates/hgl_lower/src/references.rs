@@ -33,6 +33,7 @@ use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
 pub mod follow;
 pub(crate) mod passes;
+use follow::{Designation, Path};
 use passes::PassCount;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
@@ -513,22 +514,43 @@ fn split_readers(
 /// parameter or whole-parameter follower (FN-16, TIME-10), so the node wiring
 /// layer emits a separate `*_refs_` helper receiving the original `REF` port
 /// for the node input and the value port for its follower(s).
-pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usize> {
+///
+/// `observed` has the lists whose designations the node observes
+/// ([`observed_inputs`](crate::nodes::observed_inputs)), and `designates` what
+/// its result can designate ([`Node::designates`](crate::nodes::Node::designates)).
+pub fn node_split_ref_params(
+    signature: &Signature,
+    observed: &[usize],
+    designates: &[Designation],
+) -> BTreeSet<usize> {
+    let designates = designates.iter().map(|designation| {
+        let whole = matches!(designation.path, Path::Sample | Path::Whole);
+        (designation.local, whole)
+    });
+    split_ref_params(signature, observed, designates)
+}
+
+/// [`node_split_ref_params`], where `designates` has the local of each designation and
+/// whether it is of the whole input.
+fn split_ref_params(
+    signature: &Signature,
+    observed: &[usize],
+    designates: impl Iterator<Item = (usize, bool)>,
+) -> BTreeSet<usize> {
     if !signature.reference {
         return BTreeSet::new();
     }
-    let mut whole = BTreeSet::new();
+    // TIME-10: an observed list keeps its whole designation.
+    let mut whole: BTreeSet<usize> = observed.iter().copied().collect();
     let mut child = BTreeSet::new();
     for (index, param) in signature.parameters.iter().enumerate() {
         if !param.constant && param.reference {
             whole.insert(index);
         }
     }
-    // TIME-10: an observed list keeps its whole designation.
-    whole.extend(crate::nodes::observed_inputs(signature, body));
-    for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
+    for (local, is_whole) in designates {
         if local < signature.parameters.len() {
-            if how == Designated::Whole {
+            if is_whole {
                 whole.insert(local);
             } else {
                 child.insert(local);
@@ -1658,13 +1680,13 @@ impl<'a> RefUseAnalysis<'a> {
         }
         // TIME-10: a node takes each observed list's designation as a
         // reference input too.
-        if phase == Some(Phase::Node)
-            && let Some(body) = body
-        {
-            summary
-                .ref_params
-                .extend(crate::nodes::observed_inputs(signature, body));
-        }
+        let observed = match body {
+            Some(body) if phase == Some(Phase::Node) => {
+                crate::nodes::observed_inputs(signature, body)
+            }
+            _ => Vec::new(),
+        };
+        summary.ref_params.extend(&observed);
         if signature.reference
             && let Some(body) = body
         {
@@ -1672,9 +1694,10 @@ impl<'a> RefUseAnalysis<'a> {
             // binds that parameter to an internal reference follower input;
             // non-whole followers (`Position`, `Field`, `Element`, `Key`) read
             // the structural value route instead (FN-16).
-            for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
+            let found = designations(&body.locals, Some(signature), &body.statements);
+            for &(local, ref how, _) in &found {
                 if local < signature.parameters.len() {
-                    if how == Designated::Whole {
+                    if *how == Designated::Whole {
                         if !is_reference(&body.locals, Some(signature), local) {
                             summary.ref_params.insert(local);
                         }
@@ -1689,9 +1712,11 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             if phase == Some(Phase::Node) {
-                summary
-                    .split_ref_params
-                    .extend(node_split_ref_params(signature, body));
+                let designates = found
+                    .iter()
+                    .map(|(local, how, _)| (*local, *how == Designated::Whole));
+                let split = split_ref_params(signature, &observed, designates);
+                summary.split_ref_params.extend(split);
             }
         }
         // CTRL-13: every other input of a node is read as it ticks.

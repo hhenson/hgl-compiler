@@ -613,8 +613,8 @@ struct LoweringArgs {
     #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.size)]
     instance_size_limit: usize,
 
-    /// Make no such instance once all of them would copy more nodes than
-    /// this.
+    /// Make no such instance that would take the nodes all of them copy above
+    /// this. A later one that still fits is made.
     #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.total)]
     instance_total_limit: usize,
 
@@ -622,8 +622,9 @@ struct LoweringArgs {
     #[arg(long, value_name = "LEVELS", default_value_t = hgl_lower::Limits::default().callable.depth)]
     instance_depth_limit: usize,
 
-    /// Make no such instance where one chain of calls asks for the same
-    /// function, given ever deeper functions, more often than this.
+    /// Make no such instance where more than this many earlier calls of its
+    /// chain ask for the same function, each given a shallower function for the
+    /// same parameter.
     #[arg(long, value_name = "REQUESTS", default_value_t = hgl_lower::Limits::default().callable.growth)]
     instance_growth_limit: usize,
 
@@ -889,7 +890,8 @@ fn main() -> ExitCode {
             .driver()
             .native_build_child(parent, &program, &arguments),
     };
-    // The summary of what the command did, after all it printed.
+    // The summary of what the command did, after all it printed. A failed
+    // check that names `hgl explain` has given it already, before that line.
     hgl_driver::progress::finish();
     hgl_driver::stdout::finish(status)
 }
@@ -1130,8 +1132,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
-            // The list fails the check.
-            explain::print_hint();
+            // The list fails the check, and has no code to explain.
             ExitCode::from(EXIT_REJECTED)
         } else {
             status
@@ -1200,10 +1201,12 @@ fn check(arguments: &CheckArgs) -> ExitCode {
 }
 
 /// Prints the diagnostics of `hgl check` and gives its exit status. Where
-/// the check failed, the last line says how to read the rule of a code.
+/// the check failed with a code that `hgl explain` knows, the last line names
+/// that command.
 fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
+    let explained = explain::knows_an_error(&diagnostics);
     let status = report(sources, diagnostics);
-    if status != ExitCode::SUCCESS {
+    if explained && status != ExitCode::SUCCESS {
         explain::print_hint();
     }
     status
@@ -1238,20 +1241,9 @@ impl DumpArgs {
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     let limits = arguments.limits.lowering.limits();
     arguments.with_program(|program, diagnostics| {
-        // UNIT-14: a concrete instance uses the module indices of the
-        // typed program that produced it, including in the dump.
-        let dump = |view: &Program| {
-            out!("{}", hgl_analyser::dump_typed_bodies(view));
-            if !diagnostics.has_errors() {
-                out!("{}", concrete_instances(view, &limits));
-            }
-        };
-        if program.application_views.is_empty() {
-            dump(program);
-        } else {
-            for view in &program.application_views {
-                dump(view);
-            }
+        out!("{}", hgl_analyser::dump_typed_bodies(program));
+        if !diagnostics.has_errors() {
+            out!("{}", concrete_instances(program, &limits, diagnostics));
         }
     })
 }
@@ -1297,10 +1289,14 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
 /// Every concrete instance the monomorphisation pass makes under
 /// `limits`, as lowering names them (GEN-2, GEN-8): by module, then
 /// declaration, then the instance's name suffix, which is unique within
-/// its declaration. Then any report the pass gave.
-fn concrete_instances(program: &Program, limits: &hgl_lower::Limits) -> String {
-    let mut reports = Diagnostics::new();
-    let lowered = Lowered::of(program, limits, &mut reports);
+/// its declaration. What lowering reports goes to `diagnostics`, as in
+/// `hgl check`.
+fn concrete_instances(
+    program: &Program,
+    limits: &hgl_lower::Limits,
+    diagnostics: &mut Diagnostics,
+) -> String {
+    let lowered = Lowered::of(program, limits, diagnostics);
     let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
@@ -1334,12 +1330,6 @@ fn concrete_instances(program: &Program, limits: &hgl_lower::Limits) -> String {
                 number += 1;
             }
         }
-    }
-    if !reports.as_slice().is_empty() {
-        out.push_str(&hgl_analyser::dump_payload(
-            "monomorphise reports",
-            &reports.as_slice(),
-        ));
     }
     out
 }

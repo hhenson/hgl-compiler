@@ -212,8 +212,10 @@ impl Emitter<'_> {
             StatementKind::Give(value) => self.give(scope, value.as_ref(), indent, text),
             StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
             StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
-            // EXPR-3. This target writes the typed statement that has the plan.
-            StatementKind::SetPart { .. } => unreachable!("a plan stands beside its statement"),
+            // EXPR-3, FN-16. This target writes the typed statement that has the plan.
+            StatementKind::SetPart { .. } | StatementKind::Designate { .. } => {
+                unreachable!("a plan stands beside its statement")
+            }
         }
         true
     }

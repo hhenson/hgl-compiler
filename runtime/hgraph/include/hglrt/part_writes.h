@@ -139,6 +139,7 @@ inline hgraph::TSDataView same_data(const hgraph::TSDataView& data) {
 template <class S>
 struct LeafWrites {
     using Writes = keyed_detail::KeyedWrites<S>;
+    static constexpr bool keeps_keys = Writes::keeps_keys;
 
     /// `value` takes the place of what the part holds. `original` is the part's data
     /// as the evaluation began, or none.
@@ -169,6 +170,14 @@ struct LeafWrites {
     void clear(bool valid) {
         state.clear(valid);
         writes = Writes{};
+    }
+
+    /// `KeyedWrites::replace`: a key that `before` had and that is here still stays
+    /// the one held (TYPE-25.4).
+    void keep_keys(const LeafWrites& before) {
+        if (state.action == PartState::Action::Written && before.state.action == PartState::Action::Written) {
+            writes.keep_keys(before.writes);
+        }
     }
 
     /// Whether the part is given a value that changes it or makes it valid.
@@ -229,6 +238,15 @@ template <with_fields S>
 struct part_records<S> {
     using type = typename field_writes<typename bundle_schema<S>::fields>::type;
 };
+
+/// Whether a part of these records has keys that can be equal and differ
+/// (`KeyedWrites::keeps_keys`).
+template <class Records>
+inline constexpr bool records_keep_keys = false;
+template <class... W>
+inline constexpr bool records_keep_keys<std::tuple<W...>> = (W::keeps_keys || ...);
+template <class W>
+inline constexpr bool records_keep_keys<std::vector<W>> = W::keeps_keys;
 
 /// The data of the part `index` of `whole`, or none.
 inline hgraph::TSDataView part_data(const hgraph::TSDataView& whole, std::size_t index) {
@@ -458,6 +476,9 @@ class StagedPart {
 
     /// What `detail::parts` asks of a list's position: whether the list has it.
     [[nodiscard]] bool present() const noexcept { return there_; }
+
+    /// Whether the dictionary has this one, an entry of it, after the writes so far.
+    [[nodiscard]] bool held_entry() const { return writes_ != nullptr || (!gone_ && detail::present(original_)); }
     [[nodiscard]] const StagedPart& view() const noexcept { return *this; }
 
     /// Whether it is a dictionary's own entry, which is never null for want of a
@@ -1130,6 +1151,8 @@ struct SettledParts {
 template <class S>
     requires(detail::staged_parts<S> && !detail::growing_list<S>)
 struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
+    static constexpr bool keeps_keys = detail::records_keep_keys<typename detail::part_records<S>::type>;
+
     /// Adds the change `delta` to what is held, over `original`, the data as the
     /// evaluation began, or none.
     template <class D>
@@ -1141,8 +1164,34 @@ struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
     /// `value`, given whole, takes the place of every part.
     template <class V>
     void replace(const hgraph::TSDataView& original, const V& value, std::source_location where) {
-        withdraw(original);
-        hglrt::publish(place(original), value, where);
+        if constexpr (keeps_keys) {
+            // A copy: what a part held as the evaluation began stays recorded.
+            const KeyedWrites before = *this;
+            withdraw(original);
+            hglrt::publish(place(original), value, where);
+            keep_keys(before);
+        } else {
+            withdraw(original);
+            hglrt::publish(place(original), value, where);
+        }
+    }
+
+    /// `replace`: the same of the keys in each part.
+    void keep_keys(const KeyedWrites& before) {
+        const auto keep = [](auto& part, const auto& earlier) {
+            if constexpr (std::remove_cvref_t<decltype(part)>::keeps_keys) {
+                part.keep_keys(earlier);
+            }
+        };
+        if constexpr (detail::with_fields<S>) {
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (keep(std::get<I>(parts), std::get<I>(before.parts)), ...);
+            }(std::make_index_sequence<detail::part_total<S>>{});
+        } else if (!before.parts.empty()) {
+            for (std::size_t index = 0; index < parts.size(); ++index) {
+                keep(parts[index], before.parts[index]);
+            }
+        }
     }
 
     void withdraw(const hgraph::TSDataView& original) { place(original).invalidate(); }
@@ -1211,6 +1260,7 @@ template <class S>
     requires(detail::staged_parts<S> && detail::growing_list<S>)
 struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
     using Part = detail::part_writes_t<typename detail::list_schema<S>::element>;
+    static constexpr bool keeps_keys = Part::keeps_keys;
 
     template <class D>
     void record(const hgraph::TSDataView& original, const D& delta,
@@ -1218,10 +1268,20 @@ struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
         hglrt::publish(place(original), delta, where);
     }
 
-    /// `value`, given whole, gives every position and the length.
+    /// `value`, given whole, gives every position and the length. A position that
+    /// stays keeps its record, and with it the keys held there (TYPE-25.4).
     template <class V>
     void replace(const hgraph::TSDataView& original, const V& value, std::source_location where) {
         hglrt::publish(place(original), value, where);
+    }
+
+    /// `replace` of what the list is in: the same of the keys in each position.
+    void keep_keys(const KeyedWrites& before) {
+        for (auto& [index, part] : positions) {
+            if (const Part* earlier = before.find(index)) {
+                part.keep_keys(*earlier);
+            }
+        }
     }
 
     void withdraw(const hgraph::TSDataView& original) { place(original).invalidate(); }
@@ -1315,6 +1375,7 @@ template <class S>
 struct KeyedWrites<S> {
     using Delta = typename endpoint_read<S>::delta_type;
     using Samples = schema_value_t<S>;
+    static constexpr bool keeps_keys = false;
 
     void record(const hgraph::TSDataView&, const Delta& value,
                 std::source_location = std::source_location::current()) {

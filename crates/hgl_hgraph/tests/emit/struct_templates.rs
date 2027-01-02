@@ -145,9 +145,8 @@ fn named_constants_supply_nullable_generic_values() {
 /// parameter, one declared after the pack among them (#2368). Such a struct
 /// has parents and is one, and passes its pack on inside a parent's own
 /// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
-/// on past its parent's own pack, or one indexed by a generic value or nested
-/// inside a type argument (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
-/// and none is held as a temporal bundle.
+/// on past its parent's own pack, or one nested inside a type argument
+/// (`Box<tuple<...Ts>>`) is still reported.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
     let emitted = emit_with(
@@ -259,7 +258,6 @@ test concrete {
         concat!(
             "module m\n",
             "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
             "struct Token<const K: Type> { n: i64 }\n",
             "const fn empty<T>() -> list<T> => []\n",
             "struct Queried<T, ...Ts> {\n",
@@ -283,13 +281,58 @@ test concrete {
         refused.reported,
         [
             format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
+            format!("m.hgl:5:8 {kind}"),
             // `Split`, whose pack can give `Ended` its `T`.
-            "m.hgl:12:35 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:15:8 {kind}"),
+            "m.hgl:11:35 the hgraph target does not write the type `_` yet".to_string(),
+            format!("m.hgl:14:8 {kind}"),
         ]
     );
+}
+
+/// GEN-10, GEN-17, TYPE-9, TYPE-14 (#5956, #5988, #6026): a struct with a
+/// generic value beside a type pack indexes the pack by that value and
+/// forwards the pack to another struct, with a nominal bundle schema. `Given`
+/// omits on bare `null`, while `Own` holds a nullable struct with an atomic
+/// list field and takes `[null]`.
+#[test]
+fn a_value_and_pack_struct_supports_omission_and_nullable_atomic_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Nth<const k: i64, ...Us> { value: Us[k] }\n",
+                "struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }\n",
+                "struct Own<T> { held: Led<0, T> }\n",
+                "struct Given<T> { held: Led<1, T> }\n",
+                "fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }\n",
+                "fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }\n",
+                "test own_null {\n",
+                "    assert eval own_is_null(xs: [null]) == [true]\n",
+                "}\n",
+                "test given_omitted {\n",
+                "    assert eval given_arrives(xs: null) == []\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    emitted.writes(&[
+        "::hglrt::member_t<k_p_, Us_p_...> value_hgl;",
+        "::hglrt::nominal_struct_name<\"Nth\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+        "::hgraph::BundleArguments<::hglrt::bundle_value<Us_p_>...>",
+        "Nth_hgl<k_p_, ::hglrt::list<::hgraph::Int>, Us_p_...> inner_hgl;",
+        "::hglrt::nominal_struct_name<\"Led\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Given_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hglrt::null_or<",
+        "::hglrt::never<",
+        "::hglrt::testing::Dense<::std::optional<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>>, ::hglrt::nullable_delta<",
+    ]);
 }
 
 /// GEN-1a, GEN-17, TYPE-16 (#5241): a window given to a struct that has the
@@ -416,6 +459,103 @@ fn a_struct_value_names_one_type_however_it_is_written() {
     let unit = emitted.module_cpp("m");
     assert!(unit.matches(tag).count() > 1, "{unit}");
     assert!(!unit.contains("type_tag{\"m::C\""), "{unit}");
+}
+
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): so it is for a nullable parameter, for a
+/// constant declared nullable, and for one that a field of another holds.
+#[test]
+fn a_nullable_struct_value_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Maybe<const s: Pair?> { q: i64 }\n",
+                "struct Hold { p: Pair? = C }\n",
+                "struct Held<const h: Hold> { q: i64 }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const A: Pair? = C\n",
+                "const H: Hold = Hold()\n",
+                "const fn plain(x: Maybe<C>) -> Maybe<Pair(a: 1, b: 2.0)> => x\n",
+                "const fn nullable(x: Maybe<A>) -> Maybe<Pair(a: 1, b: 2.0)> => x\n",
+                "const fn held(x: Held<H>) -> Held<Hold(p: Pair(a: 1, b: 2.0))> => x\n",
+                "test t {\n",
+                "    assert plain(Maybe<C>(q: 3)).q == 3\n",
+                "    assert nullable(Maybe<A>(q: 3)).q == 3\n",
+                "    assert held(Held<H>(q: 3)).q == 3\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "Maybe_hgl<::hglrt::type_tag{\"m::Pair(a: 1, b: 2.0)\", \"Pair(a: 1, b: 2.0)\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for name in ["C", "A", "H"] {
+        assert!(
+            !unit.contains(&format!("type_tag{{\"m::{name}\"")),
+            "{unit}"
+        );
+    }
+}
+
+/// UNIT-13, TYPE-3, GEN-8 (#5962): so it is for a list, a tuple, a set or a
+/// dictionary of structs, and for an atomic field that can be null. Each is
+/// one tag, whichever of its structs are named.
+#[test]
+fn a_collection_of_struct_values_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Id { n: i64 }\n",
+                "struct Whole { p: atomic<Pair>? }\n",
+                "struct Listed<const s: list<Pair?>> { q: i64 }\n",
+                "struct Paired<const s: tuple<Pair?, i64>> { q: i64 }\n",
+                "struct Keyed<const s: dict<str, Pair>> { q: i64 }\n",
+                "struct Bag<const s: set<Id>> { q: i64 }\n",
+                "struct Kept<const s: Whole> { q: i64 }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const ONE: Id = Id(n: 1)\n",
+                "const XS: list<Pair?> = [C, null]\n",
+                "const PAIR: tuple<Pair?, i64> = (C, 1)\n",
+                "const BOOK: dict<str, Pair> = {\"k\": C}\n",
+                "const IDS: set<Id> = {ONE, Id(n: 2)}\n",
+                "const fn listed(x: Listed<XS>) -> Listed<[Pair(a: 1, b: 2.0), null]> => x\n",
+                "const fn paired(x: Paired<PAIR>) -> Paired<(Pair(a: 1, b: 2.0), 1)> => x\n",
+                "const fn keyed(x: Keyed<BOOK>) -> Keyed<{\"k\": Pair(a: 1, b: 2.0)}> => x\n",
+                "const fn bag(x: Bag<IDS>) -> Bag<{Id(n: 2), Id(n: 1)}> => x\n",
+                "const fn kept(x: Kept<Whole(p: C)>) -> Kept<Whole(p: Pair(a: 1, b: 2.0))> => x\n",
+                "test t {\n",
+                "    assert listed(Listed<[C, null]>(q: 3)).q == 3\n",
+                "    assert paired(Paired<(C, 1)>(q: 3)).q == 3\n",
+                "    assert keyed(Keyed<{\"k\": C}>(q: 3)).q == 3\n",
+                "    assert bag(Bag<{Id(n: 1), Id(n: 2)}>(q: 3)).q == 3\n",
+                "    assert kept(Kept<Whole(p: C)>(q: 3)).q == 3\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <auto s_p_>\nstruct Listed_hgl",
+        "Listed_hgl<::hglrt::type_tag{\"[m::Pair(a: 1, b: 2.0), null]\", \"[Pair(a: 1, b: 2.0), null]\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for name in ["Listed", "Paired", "Keyed", "Bag", "Kept"] {
+        let tags: std::collections::BTreeSet<_> = unit
+            .split(&format!("{name}_hgl<::hglrt::type_tag{{"))
+            .skip(1)
+            .filter_map(|rest| rest.split("\"}>").next())
+            .collect();
+        assert_eq!(tags.len(), 1, "{name}: {tags:?}");
+    }
 }
 
 /// GEN-2, GEN-13a, EXPR-5 (#5835): a value whose type is another parameter is

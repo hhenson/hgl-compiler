@@ -41,6 +41,17 @@ hgraph::WiringPortRef joined_map_keys(
     MapKeyJoin join
 );
 
+/// MAP-5, TYPE-25: `keys`, keys with parts, each as `dictionary` holds it when it
+/// enters, or as `keys` does where `dictionary` has it not. Of a join, the split
+/// arguments are taken from the last to the first, as the program gives them: a
+/// copy that `map_split` keeps can hold the key of a dictionary given before.
+/// `first_split_members` (keyed.h) does the same of a split set.
+hgraph::WiringPortRef first_split_keys(
+    hgraph::Wiring& wiring,
+    const hgraph::WiringPortRef& keys,
+    const hgraph::WiringPortRef& dictionary
+);
+
 namespace keyed_detail {
 /// Bring a dictionary without a value in step with `source`, which holds keys
 /// and no value either: a map whose children are all still silent (SET-1,
@@ -56,6 +67,11 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 /// TIME-10, CTRL-2: take what the valid `source` holds, as a reader that comes
 /// to follow it does, with the keys of its entries without a value (SET-1).
 void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// MAP-2, MAP-7, TIME-10: bring `target`, the copy of a split dictionary that a
+/// map's children read, in step with `source`. `keys` is the key set of `source`.
+void split_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                   const hgraph::TSSInputView& keys);
 
 /// SET-1, CTRL-2: drop the keys that `target` holds without a value, as a
 /// writer before this one or a source before this one left them. hgraph empties

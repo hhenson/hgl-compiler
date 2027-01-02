@@ -3,6 +3,8 @@
 #![cfg(unix)]
 
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -498,10 +500,41 @@ struct Steps {
     root: tempfile::TempDir,
 }
 
+/// A new folder in the first of `places` whose path the reuse takes. It leaves
+/// out one with a space or another character that Make escapes.
+#[cfg(target_os = "linux")]
+fn plain_folder(places: &[&Path]) -> Option<tempfile::TempDir> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._+-".contains(&byte);
+    places
+        .iter()
+        .filter(|place| place.to_str().is_some_and(|path| path.bytes().all(plain)))
+        .find_map(|place| tempfile::tempdir_in(place).ok())
+}
+
+/// #5860: `TMPDIR` may have a space in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_reuse_is_not_tested_in_a_folder_that_it_leaves_out() {
+    let root = tempfile::tempdir().unwrap();
+    let spaced = root.path().join("with space");
+    fs::create_dir(&spaced).unwrap();
+    assert!(plain_folder(&[&spaced]).is_none());
+}
+
 #[cfg(target_os = "linux")]
 impl Steps {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+    /// The steps of the test `case`. `None` where no folder for temporary files
+    /// has a path that the reuse takes: the test is then left out by its name.
+    fn new(case: &str) -> Option<Self> {
+        let given = std::env::temp_dir();
+        let places = [given.as_path(), Path::new("/tmp"), Path::new("/var/tmp")];
+        let Some(root) = plain_folder(&places) else {
+            // Not by `eprintln!`, which a test that passes does not show.
+            let why = "no folder for temporary files has a plain path";
+            let mut shown = std::io::stderr();
+            writeln!(shown, "left out: {case}: {why}: {places:?}").unwrap();
+            return None;
+        };
         let path = root.path();
         fs::create_dir(path.join("offered")).unwrap();
         fs::create_dir(path.join("system")).unwrap();
@@ -515,6 +548,7 @@ impl Steps {
                        -print-prog-name=*) echo "$here/cc1plus"; exit 0 ;;
                        -I*) include=${last#-I} ;;
                        -E) list=yes ;;
+                       -fpch-deps) pch=yes ;;
                    esac
                done
                if [ "${list-}" ]; then
@@ -526,9 +560,24 @@ impl Steps {
                echo compiled >> "$CALLS"
                cat unit.cpp "$include/sdk.h" > unit.o
                if [ "${NAMES_STEP-}" ]; then echo "$include/sdk.h" >> unit.o; fi
-               echo "unit.o: unit.cpp $include/sdk.h" > unit.d"#,
+               beside=
+               if [ "${BESIDE-}" ]; then
+                   cat "$include/../config.h" >> unit.o
+                   if [ "$BESIDE" = include ] || [ "${pch-}" ]; then
+                       beside=" $include/../config.h"
+                   fi
+               fi
+               if [ "${OPTIONAL-}" ]; then
+                   if [ -f "$include/../config.h" ]; then
+                       cat "$include/../config.h" >> unit.o
+                       beside=" $include/../config.h"
+                   else
+                       echo one >> unit.o
+                   fi
+               fi
+               echo "unit.o: unit.cpp $include/sdk.h$beside" > unit.d"#,
         );
-        Self { root }
+        Some(Self { root })
     }
 
     /// Run the gate of a new step that compiles one unit with `flag`. Gives
@@ -554,6 +603,7 @@ impl Steps {
             .env_remove("HGL_PACKED_PREVIOUS_LOG")
             .env_remove("HGL_CPP_FLAGS")
             .env_remove("HGL_SDK_OBJECTS")
+            .env("TMPDIR", path)
             .env("HGL_SDK_KEPT_OBJECTS", path.join("offered"))
             .env("HGL_NATIVE_CACHE", step.join("native-cache"))
             .env("HGL_HGRAPH_SDK", step.join("sdk"))
@@ -594,7 +644,9 @@ struct Ran {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_later_step_takes_the_objects_of_an_earlier_one() {
-    let steps = Steps::new();
+    let Some(steps) = Steps::new("a_later_step_takes_the_objects_of_an_earlier_one") else {
+        return;
+    };
     let first = steps.run("first", "int x;\n", "header\n", "-O0", &[]);
     assert_eq!(first.calls, 1);
     let entries = steps.entries();
@@ -682,7 +734,9 @@ fn a_later_step_takes_the_objects_of_an_earlier_one() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_step_compiles_what_it_cannot_reuse() {
-    let steps = Steps::new();
+    let Some(steps) = Steps::new("a_step_compiles_what_it_cannot_reuse") else {
+        return;
+    };
     let run =
         |name: &str, set: &[(&str, &str)]| steps.run(name, "int x;\n", "header\n", "-O0", set);
     // The object would show the path of another step.
@@ -731,6 +785,144 @@ fn a_step_compiles_what_it_cannot_reuse() {
         list.log.contains("1 entries, ") && list.log.contains("received, 0 objects"),
         "{}",
         list.log
+    );
+}
+
+/// #5860: a header that a unit reads outside every searched folder is in no
+/// key, so its object is not kept. GCC names one that came in by a precompiled
+/// header only where it is asked to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_keeps_no_object_that_read_a_file_outside_the_key() {
+    for way in ["include", "precompiled"] {
+        let Some(steps) = Steps::new("a_step_keeps_no_object_that_read_a_file_outside_the_key")
+        else {
+            return;
+        };
+        let run = |name: &str, config: &str| {
+            let sdk = steps.root.path().join(name).join("sdk");
+            fs::create_dir_all(&sdk).unwrap();
+            fs::write(sdk.join("config.h"), config).unwrap();
+            steps.run(name, "int x;\n", "header\n", "-O0", &[("BESIDE", way)])
+        };
+        let first = run("first", "one\n");
+        assert_eq!(first.calls, 1, "{way}");
+        let second = run("second", "two\n");
+        assert_eq!(second.object, "int x;\nheader\ntwo\n", "{way}");
+        assert_eq!((second.calls, steps.entries().len()), (1, 0), "{way}");
+        assert!(
+            second
+                .log
+                .contains("not kept for a file outside the searched folders: 1"),
+            "{way}: {}",
+            second.log
+        );
+    }
+}
+
+/// #6047: an absent `__has_include` target leaves no dependency. Adding that
+/// header outside every searched folder must not take the old object.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_header_that_becomes_available_is_compiled_again() {
+    for (case, header) in [
+        (
+            "direct",
+            "#if __has_include(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "spliced",
+            "#if __has_\\\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "spaced-splice",
+            "#if __has_\\ \ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-splice",
+            "#if __has_??/\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "pasted",
+            "#define HAS_INCLUDE __has_ ## include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "digraph-paste",
+            "#define HAS_INCLUDE __has_ %:%: include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-paste",
+            "#define HAS_INCLUDE __has_ ??= include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+    ] {
+        let Some(steps) = Steps::new(case) else {
+            return;
+        };
+        let run = |name: &str, config: Option<&str>| {
+            let sdk = steps.root.path().join(name).join("sdk");
+            fs::create_dir_all(&sdk).unwrap();
+            if let Some(config) = config {
+                fs::write(sdk.join("config.h"), config).unwrap();
+            }
+            steps.run(name, "int x;\n", header, "-O0", &[("OPTIONAL", "yes")])
+        };
+        let first = run("first", None);
+        assert_eq!(first.calls, 1, "{case}");
+        assert_eq!(first.object, format!("int x;\n{header}one\n"), "{case}");
+        let second = run("second", Some("two\n"));
+        assert_eq!(second.object, format!("int x;\n{header}two\n"), "{case}");
+        assert_eq!((second.calls, steps.entries().len()), (1, 0), "{case}");
+        assert!(
+            first
+                .log
+                .contains("not kept for an optional header probe: 1"),
+            "{case}: {}",
+            first.log
+        );
+    }
+}
+
+/// #5860: a link beside the searched folder leads into it, to another header in
+/// each step. The folder is the same in both, so the key is too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_keeps_no_object_that_read_a_header_by_an_outside_link() {
+    let case = "a_step_keeps_no_object_that_read_a_header_by_an_outside_link";
+    let Some(steps) = Steps::new(case) else {
+        return;
+    };
+    let run = |name: &str, target: &str| {
+        let sdk = steps.root.path().join(name).join("sdk");
+        fs::create_dir_all(sdk.join("include")).unwrap();
+        for header in ["one", "two"] {
+            fs::write(sdk.join("include").join(header), format!("{header}\n")).unwrap();
+        }
+        let target = Path::new("include").join(target);
+        std::os::unix::fs::symlink(target, sdk.join("config.h")).unwrap();
+        let set = [("BESIDE", "include")];
+        steps.run(name, "int x;\n", "header\n", "-O0", &set)
+    };
+    assert_eq!(run("first", "one").object, "int x;\nheader\none\n");
+    let second = run("second", "two");
+    assert_eq!(second.object, "int x;\nheader\ntwo\n");
+    assert_eq!((second.calls, steps.entries().len()), (1, 0));
+}
+
+/// #5860: a list of paths cannot hold a folder with a colon in its name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cache_with_a_colon_in_its_path_is_left_out() {
+    let Some(steps) = Steps::new("a_cache_with_a_colon_in_its_path_is_left_out") else {
+        return;
+    };
+    let cache = steps.root.path().join("native:cache");
+    let set = [("HGL_NATIVE_CACHE", cache.to_str().unwrap())];
+    let ran = steps.run("colon", "int x;\n", "header\n", "-O0", &set);
+    assert_eq!((ran.calls, steps.entries().len()), (1, 0));
+    assert!(
+        ran.log.contains("SDK objects of earlier runs: not used: "),
+        "{}",
+        ran.log
     );
 }
 

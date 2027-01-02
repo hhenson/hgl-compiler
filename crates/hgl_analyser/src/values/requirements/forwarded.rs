@@ -4,6 +4,7 @@
 //! what the declaration states of its types. Part of [`super`].
 
 use super::*;
+use crate::body::Slot;
 use crate::constant::Fault;
 use crate::declared::{forward_match, mentions};
 use crate::types::Scalar;
@@ -145,7 +146,8 @@ impl Typer<'_> {
                         .map(|generic| generic.at)
                         .filter(|at| map.iter().all(|(given, _)| given != at))
                         .collect();
-                    self.refused_forward(*own, &expected, (generics, &open))
+                    let in_body = || self.written_in_body(at());
+                    self.refused_forward(*own, &expected, (generics, &open), in_body)
                         .map(|ty| Fault::Mismatch(Some(Box::new(ty))))
                 }
                 // GEN-8, TYPE-3: only now are the canonical arguments and
@@ -182,15 +184,36 @@ impl Typer<'_> {
         if matches!(value, ConstantValue::Null) {
             return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
         }
+        let declared = |(module, declaration): (usize, usize)| match self.env.program.modules
+            [module]
+            .details
+            .get(declaration)?
+        {
+            Detail::Constant(ty) => Some(ty),
+            _ => None,
+        };
         // `const M: Base<i64>? = CHILD` is held as `CHILD`, and is a value of
         // its own declared type all the same.
         let actual = match value {
             ConstantValue::Named {
-                alias: Some(alias), ..
-            } => match self.env.program.modules[alias.0].details.get(alias.1)? {
-                Detail::Constant(ty) => ty.clone(),
-                _ => return None,
-            },
+                module,
+                declaration,
+                alias: Some(alias),
+                ..
+            } => {
+                let written = declared(**alias)?;
+                // ERR-9: a declaration whose value does not fit has been
+                // reported there. Its use makes no instance, and says no more.
+                // A `T?` read as a `T` is for the evaluation (ERR-12).
+                if let Some(root) = declared((*module, *declaration))
+                    && crate::constant::struct_place(root)
+                    && crate::constant::struct_place(written)
+                    && !self.admits(written, crate::constant::non_null(root))
+                {
+                    return Some(Fault::Reported);
+                }
+                written.clone()
+            }
             value => self.value_type_from_signature(value)?,
         };
         ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))
@@ -203,12 +226,14 @@ impl Typer<'_> {
     /// declared (GEN-7a, D1). A slot whose type names one of `open`, which
     /// the call still infers, or a parameter of this declaration, the `T`
     /// of `x: Fixed<T, K>` (GEN-2), is one that a call decides. A type that
-    /// spreads a pack is not judged here.
+    /// spreads a pack is not judged here. `in_body` tells whether the place is
+    /// written in the body, and not in the signature.
     fn refused_forward(
         &self,
         own: Location,
         expected: &Type,
         (callee, open): (&[GenericParameter], &[Location]),
+        in_body: impl Fn() -> bool,
     ) -> Option<Type> {
         let generics = &self.env.signature.generics;
         let source = generics.iter().find(|generic| generic.at == own)?;
@@ -222,8 +247,12 @@ impl Typer<'_> {
             mentions(ty, &packs)
                 || ty.any_part(&|part| matches!(part, Type::Expansion { .. }), &|_| false)
         };
+        // GEN-7, TYPE-10: the body reads one that is the size of a list as an
+        // `i64`. What else the signature makes of it is judged at a call.
+        let size = Type::Scalar(Scalar::I64);
         let declared = match &source.kind {
             GenericKind::Value(ty) if !crate::constant::unknown(ty) => Some(ty),
+            GenericKind::Value(_) if source.inferred_list_size && in_body() => Some(&size),
             _ => None,
         };
         // GEN-13a: membership can list values directly, as well as
@@ -253,6 +282,16 @@ impl Typer<'_> {
                 !spreads(ty) && !spreads(expected) && !self.fits_as_stated(expected, ty, open)
             })
             .cloned()
+    }
+
+    /// Whether `at` is in the body of the declaration being read.
+    fn written_in_body(&self, at: Location) -> bool {
+        let declaration = self.env.declaration;
+        let body = self.env.program.body_tree.owner(declaration.typing_owner());
+        body.root(Slot::Body).is_some_and(|root| {
+            let span = body.origin(root.at).span;
+            at.file == declaration.at.file && (span.start..span.end).contains(&at.span.start)
+        })
     }
 
     /// True where every value of type `ty` is one of `expected`, for each

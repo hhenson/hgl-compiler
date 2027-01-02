@@ -33,7 +33,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{no_context, open, placed, rejected, uninferred, whole};
+use super::fit::{no_context, open, placed, rejected, rejected_call_of, uninferred, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, Source, Sources, generic_value_place, has_tuple_equation,
@@ -480,6 +480,17 @@ impl<'a> Typer<'a> {
             matches!(&found[*index], Some(Argument::Constant(constant))
                 if matches!(constant.value, ConstantValue::Unknown))
                 && !program.is_field_name_argument(node.owner, node.used)
+        });
+        // ERR-9: a written value that was refused where it stands is not read
+        // again for its place.
+        values.retain(|(index, node)| {
+            !(faulty
+                && sources
+                    .iter()
+                    .flatten()
+                    .any(|source| source.at() == node.at())
+                && matches!(&found[*index], Some(Argument::Constant(constant))
+                    if matches!(constant.value, ConstantValue::Unknown)))
         });
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
@@ -1048,6 +1059,7 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        self.report_type_struct_repeats(&ty);
         let (requirements, defer_pack_members) = self.function_requirements(
             call,
             &arguments,
@@ -1121,7 +1133,8 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
         {
-            return (kind, Type::Unknown);
+            let ty = rejected_call_of(&mut kind, Type::Unknown);
+            return (kind, ty);
         }
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
@@ -1129,14 +1142,15 @@ impl<'a> Typer<'a> {
             && matches!(&ty, Type::Result { value, .. } if value.is_untold())
             && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
-            return (kind, Type::Unknown);
+            let ty = rejected_call_of(&mut kind, Type::Unknown);
+            return (kind, ty);
         }
         if read.faulty
             || self.results.diagnostics.as_slice()[read.reported..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            ty = rejected(ty);
+            ty = rejected_call_of(&mut kind, ty);
         }
         (kind, ty)
     }

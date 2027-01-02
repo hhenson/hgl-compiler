@@ -2,7 +2,7 @@
 //! but all ports are inputs of one host in the enclosing plan (CTRL-2).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
@@ -11,6 +11,7 @@ use crate::memory::{Records, Stored};
 use crate::piece::{Fault, NodeDesc};
 use crate::types::{Member, Str};
 use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::once::{Selection, around};
 
 /// Each branch or member collects just the hosts placed in its plan
 /// (FN-3). Only the finished list of typed places goes into the plan.
@@ -18,7 +19,7 @@ pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 
 /// What a switch selects by: a truth value, an integer, a text or a
 /// member of an enum (CTRL-15).
-pub trait Selector: sealed::Selector + Stored + Clone + Eq {
+pub trait Selector: sealed::Selector + Stored + Clone + Eq + std::hash::Hash {
     /// The value as the path of a failure names it (ERR-4).
     fn name(&self) -> Box<str>;
 }
@@ -61,11 +62,23 @@ macro_rules! role {
 }
 crate::roles!(role);
 
+/// CTRL-5, FN-3. A selection, as what is wired in one of its branches knows it.
+#[derive(Clone)]
+pub(super) struct Chosen {
+    /// By which what is wired again makes its calls once.
+    selection: Selection,
+    /// Whether its branches are wired only up to what follows it
+    /// ([`Wiring::switch_in_order`]).
+    rehearses: bool,
+}
+
 /// The alternatives of [`Wiring::switch`]. Each closure wires a graph once.
 /// Use [`Wiring::outer`] inside it to read a wire of the surrounding graph.
 pub struct Cases<'a, K, W> {
     around: &'a mut Wiring,
-    branches: Vec<(Option<K>, Wiring)>,
+    branches: Vec<Wiring>,
+    labels: HashMap<K, usize>,
+    default: Option<usize>,
     edges: Vec<Edge>,
     uses: Uses,
     /// All that the branches take, whether a node reads it or not ([`Wiring::taken`]).
@@ -73,10 +86,29 @@ pub struct Cases<'a, K, W> {
     /// The first failure in what follows the selection, and how many more
     /// selections around it that follows ([`Wiring::continues`]).
     late: Option<(Fault, u32)>,
+    chosen: Chosen,
+    /// How many branches have begun.
+    begun: usize,
     result: std::marker::PhantomData<W>,
 }
 
-impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
+impl<'a, K: Selector, W: BranchWires> Cases<'a, K, W> {
+    fn new(around: &'a mut Wiring, chosen: Chosen) -> Self {
+        Cases {
+            around,
+            branches: Vec::new(),
+            labels: HashMap::new(),
+            default: None,
+            edges: Vec::new(),
+            uses: Uses::default(),
+            taken: Vec::new(),
+            late: None,
+            chosen,
+            begun: 0,
+            result: std::marker::PhantomData,
+        }
+    }
+
     /// Adds a case. Equal labels are refused at wiring (CTRL-6).
     pub fn case(&mut self, label: K, wire: impl FnOnce(&mut Wiring) -> W) {
         self.add(Some(label), wire);
@@ -88,10 +120,13 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
     }
 
     fn add(&mut self, label: Option<K>, wire: impl FnOnce(&mut Wiring) -> W) {
-        assert!(
-            self.branches.iter().all(|(key, _)| *key != label),
-            "duplicate case or default"
-        );
+        // CTRL-6. The index follows construction order, including the default.
+        let index = self.begun;
+        let previous = match label {
+            Some(key) => self.labels.insert(key, index),
+            None => self.default.replace(index),
+        };
+        assert!(previous.is_none(), "duplicate case or default");
         // ERR-17. Nothing wired after a failure can show.
         if self.around.fault.is_some() {
             return;
@@ -101,8 +136,19 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
         // Stop only where it reaches another copy of the failed work.
         let pending = self.late.as_ref().map_or(u32::MAX, |(_, around)| *around);
         child.skip_from = pending.min(self.around.skip_from).saturating_add(1);
+        child.selections.clone_from(&self.around.selections);
+        child.selections.push(self.chosen.clone());
+        let outside = around();
+        self.chosen.selection.branch(index);
+        self.begun += 1;
         let result = wire(&mut child);
+        // The branch ends, and a copy of what follows the selection with it.
+        drop(outside);
         self.around.finish_child(&mut child);
+        // FN-3. Its calls and its failure are kept, and its graph is wired again.
+        if self.chosen.rehearses {
+            return;
+        }
         // CTRL-5. The work of a later branch comes before what follows.
         if let Some(fault) = &child.fault
             && let Some(around) = child.late.checked_sub(1)
@@ -117,7 +163,7 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
         self.uses.sink |= uses.sink;
         self.uses.stops |= uses.stops;
         self.uses.clocked |= uses.clocked;
-        self.branches.push((label, child));
+        self.branches.push(child);
     }
 }
 
@@ -126,11 +172,24 @@ impl Wiring {
     /// around this branch, the innermost first. Each branch that goes on has a
     /// copy of it. So a failure in it is not the first one while a later branch
     /// of theirs fails in its own work (ERR-17).
-    /// Returns false when an earlier copy has already failed and the
-    /// branch should return immediately.
+    /// Returns false when an earlier copy has already failed, or where a
+    /// selection that it follows is only rehearsed
+    /// ([`switch_in_order`](Self::switch_in_order)). The branch should then
+    /// return immediately.
     pub fn continues(&mut self, selections: u32) -> bool {
+        let around = self.selections.len();
+        let left = &self.selections[around.saturating_sub(selections as usize)..];
+        // One that it leaves can have nothing of its own after it, so each one counts.
+        if left.iter().any(|chosen| chosen.rehearses) {
+            return false;
+        }
         self.follows = self.follows.max(selections);
-        self.follows < self.skip_from
+        let goes_on = self.follows < self.skip_from;
+        // FN-3. Of the calls that show, such as `write`, a later copy makes none again.
+        if goes_on && let Some(chosen) = left.first() {
+            chosen.selection.follows();
+        }
+        goes_on
     }
 
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
@@ -148,7 +207,37 @@ impl Wiring {
         K: Selector,
         W: BranchWires,
     {
-        self.conditional(desc, selector, false, wire)
+        self.conditional(desc, selector, false, Selection::new(), wire)
+    }
+
+    /// [`switch`](Self::switch), where the calls that a later branch makes as it is
+    /// wired, or its failure, can show beside those of what follows the selection
+    /// (CTRL-5, FN-3). The source has the work of all the branches first, and then what
+    /// follows, of which the first branch that goes on has a copy. So each branch is
+    /// wired up to that in turn, which makes its calls. Then each is wired whole, and
+    /// its calls give what they gave. `wire` is called for both.
+    ///
+    /// A branch that is wired again rehearses no selection in it again: a graph is
+    /// wired at most once more for each selection that it stands in.
+    pub fn switch_in_order<K, W>(
+        &mut self,
+        desc: &'static NodeDesc,
+        selector: Wire<K>,
+        wire: impl Fn(&mut Cases<'_, K, W>),
+    ) -> W
+    where
+        K: Selector,
+        W: BranchWires,
+    {
+        let selection = Selection::new();
+        if !selection.wired_before() {
+            let chosen = Chosen {
+                selection: selection.clone(),
+                rehearses: true,
+            };
+            wire(&mut Cases::new(self, chosen));
+        }
+        self.conditional(desc, selector, false, selection, wire)
     }
 
     /// A temporal if with an else (CTRL-13).
@@ -172,7 +261,9 @@ impl Wiring {
         condition: Wire<bool>,
         yes: impl FnOnce(&mut Wiring) -> W,
     ) -> W {
-        self.conditional(desc, condition, true, |cases| cases.case(true, yes))
+        self.conditional(desc, condition, true, Selection::new(), |cases| {
+            cases.case(true, yes);
+        })
     }
 
     fn conditional<K, W>(
@@ -180,6 +271,7 @@ impl Wiring {
         desc: &'static NodeDesc,
         selector: Wire<K>,
         omitted_else: bool,
+        selection: Selection,
         wire: impl FnOnce(&mut Cases<'_, K, W>),
     ) -> W
     where
@@ -188,18 +280,17 @@ impl Wiring {
     {
         // The record reads the selector first, then each child's ports.
         let selector = Edge::new(selector.node.of(self.layout.id()), 0);
-        let mut cases = Cases {
-            around: self,
-            branches: Vec::new(),
-            edges: vec![selector],
-            uses: Uses::default(),
-            taken: Vec::new(),
-            late: None,
-            result: std::marker::PhantomData,
+        let chosen = Chosen {
+            selection,
+            rehearses: false,
         };
+        let mut cases = Cases::new(self, chosen);
+        cases.edges.push(selector);
         wire(&mut cases);
         let Cases {
             branches,
+            labels,
+            default,
             mut edges,
             mut uses,
             taken,
@@ -222,14 +313,15 @@ impl Wiring {
         hosts.push(Pending {
             desc,
             branches: Cell::new(branches),
+            labels: Cell::new(labels),
+            default,
             omitted_else,
             place: HostPlace::new(uses.stops),
         });
         // TIME-2, FN-3. The host depends on all that a branch takes, read or not:
         // that has its rank, and stays in the graph.
         // These come last, as the record reads only what is before them.
-        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
-        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        Self::keep_arguments(&mut edges, taken);
         // In a branch itself, so does that one, whatever becomes of this result.
         for edge in &edges {
             self.take(edge.node());
@@ -242,7 +334,9 @@ impl Wiring {
 /// A host waiting for the surrounding graph to place its inputs.
 struct Pending<K, V> {
     desc: &'static NodeDesc,
-    branches: Cell<Vec<(Option<K>, Wiring)>>,
+    branches: Cell<Vec<Wiring>>,
+    labels: Cell<HashMap<K, usize>>,
+    default: Option<usize>,
     omitted_else: bool,
     place: HostPlace<V, State<K>>,
 }
@@ -267,12 +361,11 @@ impl<K: Selector, V: BranchResult> PendingHost for Pending<K, V> {
             .branches
             .take()
             .into_iter()
-            .map(|(key, mut child)| {
+            .map(|mut child| {
                 let ports = child.branch_ports(from);
                 let (mut plan, nested) = child.plan_with_hosts();
                 let result = plan.take_result();
-                Branch {
-                    key,
+                Branch::<V> {
                     plan,
                     ports,
                     result,
@@ -291,6 +384,8 @@ impl<K: Selector, V: BranchResult> PendingHost for Pending<K, V> {
                     .max()
                     .unwrap_or(0),
                 branches,
+                labels: self.labels.take(),
+                default: self.default,
                 omitted_else: self.omitted_else,
                 splitters: readers.splitters,
             },

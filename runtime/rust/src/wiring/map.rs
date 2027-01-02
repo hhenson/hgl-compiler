@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::refs::Leads;
+use super::refs::{Leads, Names};
 use super::{
     Edge, Heard, Hooks, HostPlace, Hosts, Kind, Kinds, NodeId, PendingHost, Sources, Uses, Wire,
     Wired, Wiring,
@@ -40,6 +40,8 @@ pub(crate) struct Outer {
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
     pub(super) leads: Leads,
+    /// Where that wiring is itself inside another, its ports for designations.
+    pub(super) names: Names,
     /// The ports. Those of the splits come first.
     pub(crate) ports: Vec<Port>,
     /// The node that holds the member's key, if a node asked for it.
@@ -343,7 +345,7 @@ impl Map {
             *at
         });
         let mut leaves = Vec::new();
-        V::parts(result, &mut |offset, _| leaves.push(offset));
+        V::parts(result, None, &mut |offset, _| leaves.push(offset));
         let template = Template {
             desc,
             join,
@@ -490,12 +492,7 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let taken: Vec<_> = member.taken().collect();
-        let (mut edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
-        // TIME-2.3, FN-3: the host depends on an argument that no node of a member
-        // reads too. These come last, as the record reads only what is before them.
-        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
-        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        let (edges, uses) = member.argument_edges(split, None, |port| self.is_by_key(port));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -516,7 +513,6 @@ impl Wiring {
     /// candidates and the store shared across the wiring of the run (FN-9).
     pub(super) fn child(&mut self, keys: Option<TypeId>) -> Wiring {
         Wiring {
-            depth: self.depth.clone(),
             storage: self.storage,
             // A branch saves the hosts in each of its members too (CTRL-2).
             kinds: Kinds {
@@ -527,11 +523,12 @@ impl Wiring {
                 keys,
                 around: self.layout.id(),
                 leads: std::mem::take(&mut self.graph.refs.leads),
+                names: std::mem::take(&mut self.graph.refs.names),
                 ports: Vec::new(),
                 key: None,
             }),
             globals: std::mem::take(&mut self.globals),
-            ..Wiring::with(self.settings)
+            ..Wiring::counting(self.settings, self.depth.clone())
         }
     }
 
@@ -540,6 +537,7 @@ impl Wiring {
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.graph.refs.names = std::mem::take(&mut outer.names);
         self.globals = std::mem::take(&mut child.globals);
         if let Some(fault) = &child.fault
             && child.late == 0
@@ -614,8 +612,8 @@ impl Wiring {
         self.whole_ports(around, |led, _| {
             let outside = match led.to {
                 To::Split(_) => None,
-                To::Whole(tell) => Some(tell),
-                To::Dict(..) => panic!("a step of a `reduce` selects no key of a dictionary"),
+                // A step selects no key, so it hears of a dictionary as of any value.
+                To::Whole(tell) | To::Dict(tell, _) => Some(tell),
             };
             (outside, led.seen.1)
         })
@@ -658,11 +656,15 @@ impl Wiring {
         self.import(board.node, Through::ByKey, lead_by_key::<Board<K>>, false)
     }
 
-    /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
+    /// A value of the graph around, for the nodes of a member or branch (CTRL-2). Where
+    /// it is what a reference leads to, a `ref` parameter that is given this wire has
+    /// that reference (TIME-10).
     ///
     /// Panics if it is of another one, or if this is no such inside.
     pub fn outer<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
-        self.port(wire.node, Through::Whole, lead_whole::<T>)
+        let port = self.port(wire.node, Through::Whole, lead_whole::<T>);
+        self.keep_name(wire, port);
+        port
     }
 
     /// As [`outer`](Self::outer), for a `var` that a branch may give another value
@@ -670,7 +672,9 @@ impl Wiring {
     /// [`reads`](Self::reads) the wire. Without that, the selection does not depend on
     /// it (TIME-2), and it keeps no producer in the graph (FN-3).
     pub fn held<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
-        self.import(wire.node, Through::Whole, lead_whole::<T>, true)
+        let port = self.import(wire.node, Through::Whole, lead_whole::<T>, true);
+        self.keep_name(wire, port);
+        port
     }
 
     /// The branch reads what `wire` gives, whatever comes of that. Only for a wire that
@@ -688,11 +692,29 @@ impl Wiring {
         self.port(dict.node, Through::ByKey, lead_by_key::<Dict<K, T>>)
     }
 
+    /// TIME-10, FN-16. Where `wire` is what a reference around leads to, gives `port`,
+    /// which has its value here, a port for the designation beside it. That one is no
+    /// argument of the graph, and goes where no `ref` parameter reads it.
+    fn keep_name<T: Stored>(&mut self, wire: Wire<T>, port: Wire<T>) {
+        if self.graph.refs.names.contains_key(&port.node.index) {
+            return;
+        }
+        let outer = self.outer.as_ref().expect(NO_OUTER);
+        let around = wire.node.of(outer.around);
+        let index = outer.names.get(&around).copied().unwrap_or(around);
+        if !outer.leads.contains_key(&index) {
+            return;
+        }
+        let named = Wire::<T>::of_node(NodeId { index, ..wire.node });
+        let name = self.import_name(named, false);
+        let names = &mut self.graph.refs.names;
+        names.insert(port.node.index, name.node.index);
+    }
+
     /// A dictionary reached through a reference is an implicit input.
     pub(super) fn reference_dict<K: Key, T: Stored>(&mut self, node: NodeId) -> u32 {
         let port =
             self.import::<Dict<K, T>>(node, Through::ByKey, lead_by_key::<Dict<K, T>>, false);
-        self.take(port.node.index);
         port.node.index
     }
 
@@ -704,6 +726,12 @@ impl Wiring {
     /// is no `ref` parameter takes the wire of `outer`: with this one,
     /// [`plan`](Self::plan) panics.
     pub fn outer_ref<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
+        self.import_name(wire, true)
+    }
+
+    /// The port for the designation that `wire` follows, and those for what it may name.
+    /// The graph takes them where the import is `explicit` ([`take`](Self::take)).
+    fn import_name<T: Stored>(&mut self, wire: Wire<T>, explicit: bool) -> Wire<T> {
         let outer = self.outer.as_ref().expect(NO_OUTER);
         let around = wire.node.of(outer.around);
         let leads = outer.leads.get(&around);
@@ -720,11 +748,17 @@ impl Wiring {
                 (dict.port)(self, node)
             } else {
                 let port = self.import::<T>(node, Through::Whole, lead_whole::<T>, false);
-                self.take(port.node.index);
                 port.node.index
             };
+            if explicit {
+                self.take(candidate.node);
+            }
         }
-        let name = self.port::<Name<T>>(wire.node, Through::Name, lead_whole::<Name<T>>);
+        let lead = lead_whole::<Name<T>>;
+        let name = self.import::<Name<T>>(wire.node, Through::Name, lead, explicit);
+        if explicit {
+            self.take(name.node.index);
+        }
         self.graph.refs.leads.insert(name.node.index, leads);
         self.wire(name.node.index)
     }
@@ -850,6 +884,29 @@ impl Wiring {
         self.child_edges(split, None, by_key)
     }
 
+    /// FN-3 item 5, TIME-2 item 3. Evaluate all supplied arguments outside
+    /// a live map or capture. Only the leading edges bind child ports.
+    pub(super) fn argument_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
+        let taken: Vec<_> = self.taken().collect();
+        let (mut edges, uses) = self.child_edges(split, capture, by_key);
+        Self::keep_arguments(&mut edges, taken);
+        (edges, uses)
+    }
+
+    /// Append missing dependencies without waking the host for them.
+    pub(super) fn keep_arguments(edges: &mut Vec<Edge>, taken: Vec<Edge>) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut seen: HashSet<_> = edges.iter().map(|e| e.node()).collect();
+        edges.extend(taken.into_iter().filter(|edge| seen.insert(edge.node())));
+    }
+
     /// ERR-8. A restartable capture reads every supplied argument
     /// itself while ended, even if no live node in the child reads it.
     pub(super) fn child_edges(
@@ -892,7 +949,10 @@ impl Wiring {
         let ports = self.outer.iter_mut().flat_map(|outer| {
             outer.ports.retain(|port| {
                 nth += 1;
-                capture == Some(true) || nth <= split || reads[port.node as usize].any
+                // ERR-8. A lead that nothing reads is no argument.
+                (capture == Some(true) && port.explicit)
+                    || nth <= split
+                    || reads[port.node as usize].any
             });
             &outer.ports
         });

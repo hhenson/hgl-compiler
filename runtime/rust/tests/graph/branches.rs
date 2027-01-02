@@ -569,6 +569,89 @@ fn what_follows_a_selection_fails_last() {
     }
 }
 
+/// CTRL-5, FN-3, FN-9. Each branch that goes on has a copy of what follows the selection,
+/// whose calls of the store are made once. A selection in it has copies of its own.
+#[test]
+fn what_follows_a_selection_acts_once() {
+    fn count(w: &Wiring) -> i64 {
+        let store = w.global_state();
+        let seen = store.get::<i64>("seen", IF.at).unwrap();
+        store.put("seen", seen + 1, IF.at).unwrap();
+        seen
+    }
+    let mut w = Wiring::new();
+    w.global_state().put("seen", 0_i64, IF.at).unwrap();
+    let side = w.replay(vec![(0, true)]);
+    let inner = |w: &mut Wiring| {
+        assert!(w.continues(1));
+        assert_eq!(count(w), 1);
+        w.replay::<i64>(vec![])
+    };
+    let outer = |w: &mut Wiring| {
+        let side = w.outer(side);
+        assert!(w.continues(1));
+        assert_eq!(count(w), 0);
+        w.if_else(IF, side, inner, inner)
+    };
+    w.if_else(IF, side, outer, outer);
+    assert_eq!(count(&w), 2);
+}
+
+/// CTRL-5, FN-3, ERR-17. In order, the work of every branch comes before what follows, which
+/// the first has a copy of, also where a selection in a branch leads there. Each call is made
+/// once. What follows a branch that fails is not wired.
+#[test]
+fn every_branch_comes_before_what_follows() {
+    fn mark(w: &Wiring, digit: i64) {
+        let store = w.global_state();
+        let seen = store.get::<i64>("order", IF.at).unwrap();
+        store.put("order", seen * 10 + digit, IF.at).unwrap();
+    }
+    for (fails, expected) in [(false, 123_456), (true, 12_345)] {
+        let mut w = Wiring::new();
+        w.global_state().put("order", 0_i64, IF.at).unwrap();
+        let side = w.replay(vec![(0, true)]);
+        let silent = |w: &mut Wiring| w.replay::<i64>(vec![]);
+        // What follows the inner selection, and then the outer one.
+        let inner = |w: &mut Wiring, digit| {
+            mark(w, digit);
+            if !w.continues(1) {
+                return silent(w);
+            }
+            mark(w, 4);
+            if w.continues(2) {
+                mark(w, 6);
+            }
+            silent(w)
+        };
+        w.switch_in_order(IF, side, |cases| {
+            cases.case(true, |w| {
+                let side = w.outer(side);
+                mark(w, 1);
+                w.switch_in_order(IF, side, |cases| {
+                    cases.case(true, |w| inner(w, 2));
+                    cases.case(false, |w| inner(w, 3));
+                })
+            });
+            cases.case(false, |w| {
+                mark(w, 5);
+                if fails {
+                    w.fail(Fault::new("own", IF.at));
+                    return silent(w);
+                }
+                if w.continues(1) {
+                    mark(w, 6);
+                }
+                silent(w)
+            });
+        });
+        assert_eq!(w.failure().map(|fault| fault.code), fails.then_some("own"));
+        let order = w.global_state().get::<i64>("order", IF.at).unwrap();
+        // The tail of the inner selection is work of its branch.
+        assert_eq!(order, expected);
+    }
+}
+
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
 /// the counter starts fresh with the held input. The hgraph SDK gate
 /// checks the same sequence separately (#3524).
@@ -791,6 +874,34 @@ fn further_walks_do_not_repeat_the_sample() {
 #[test]
 fn random_branches() {
     super::run_model(0, branches::random);
+}
+
+/// CTRL-6, CTRL-15. A default between labels must not shift the
+/// association between a label and its child plan.
+#[test]
+fn indexed_cases_keep_their_construction_order() {
+    for ordered in [false, true] {
+        let mut w = Wiring::new();
+        let key = w.replay((0..=256).map(|n| (n, n)).collect());
+        let values: Vec<_> = (0..=256).map(|n| w.replay(vec![(0, n)])).collect();
+        let wire = |cases: &mut hgl_engine::Cases<'_, i64, Wire<i64>>| {
+            for n in (0..256).rev() {
+                if n == 128 {
+                    cases.default(|b| b.outer(values[256]));
+                }
+                cases.case(n as i64, |b| b.outer(values[n]));
+            }
+        };
+        let selected = if ordered {
+            w.switch_in_order(SWITCH, key, wire)
+        } else {
+            w.switch(SWITCH, key, wire)
+        };
+        w.result(selected);
+        let mut seen = Vec::new();
+        drive::<i64>(w, |_| {}, |_, v| seen.push(*v.value().unwrap())).unwrap();
+        assert_eq!(seen, (0..=256).collect::<Vec<_>>());
+    }
 }
 
 /// CTRL-5, ERR-17. A nested branch of a later arm can do its own work.

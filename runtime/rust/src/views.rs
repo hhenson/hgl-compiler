@@ -347,6 +347,9 @@ pub struct Out<'c, T> {
     /// Whether the evaluation changed only keys that have no value (MAP-10), where
     /// `changed` says no.
     pub(crate) keyed: bool,
+    /// TYPE-9, END-5. Whether a nullable collection held a null as the evaluation began, once
+    /// this one wrote to it. Each write settles against that.
+    pub(crate) was_null: Option<bool>,
     /// What is left to do as the value changes, or at the end of the evaluation.
     pub(crate) after: Option<&'c After<'c, T>>,
     /// What a reference named before the evaluation, once it was given a name in
@@ -420,6 +423,7 @@ impl<'c, T> Out<'c, T> {
             last: entry.time(),
             changed: false,
             keyed: false,
+            was_null: None,
             named: None,
         }
     }
@@ -552,6 +556,20 @@ impl<'c, T> Out<'c, T> {
     pub(crate) fn take_back(&mut self) {
         self.place.stamp = self.entry;
         self.changed = false;
+    }
+
+    /// Saves the output's stamp and flags before a tentative write, to restore if the write
+    /// leaves no value and a held null stands (TIME-7, TIME-9).
+    pub(crate) fn snapshot_publication(&self) -> (Stamp, bool, bool) {
+        (self.place.stamp, self.changed, self.keyed)
+    }
+
+    /// Restores the stamp and flags saved by
+    /// [`snapshot_publication`](Self::snapshot_publication).
+    pub(crate) fn restore_publication(&mut self, (stamp, changed, keyed): (Stamp, bool, bool)) {
+        self.place.stamp = stamp;
+        self.changed = changed;
+        self.keyed = keyed;
     }
 
     /// The value after the writes so far, or `None` where it is not valid.

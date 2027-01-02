@@ -28,6 +28,18 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+# GEN-2d, OPS-12: the program's own comparison decides the default.
+enum Session { day, night }
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+struct Close<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> { v: i64 }
+
+const fn resolved_close(c: Close) -> Close<true, Session.night> => c
+
+test compared_defaults {
+    assert resolved_close(Close<true, Session.night>(v: 7)).v == 7
+}
+
 # GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
 operator make<T>() -> T
 impl const fn make() -> i64 => 1
@@ -243,6 +255,13 @@ const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
 const fn open_ladders(lots: i64, trading: bool) -> list<list<i64>?> {
     let ladders = [no_rungs(), if trading { [lots] } else { null }]
     return ladders
+}
+
+# EXPR-9: as an entry of a dictionary, such an `if` gives no type.
+const fn unnamed_ladders(lots: i64, trading: bool) -> i64 {
+    # expect-error(type, "generic.unresolved")
+    let ladders = {"a": no_rungs(), "b": if trading { [lots] } else { null }}
+    return lots
 }
 
 test a_null_arm_gives_a_call_its_type {
@@ -1084,6 +1103,13 @@ test value_code {
     # ERR-2, ERR-3
     let r: result<i64, error> = ok(3)
     assert r == ok(3)
+    # ERR-2, TYPE-14: the tag takes the type of `r`, and a null makes it a `?`.
+    let tagged = [r, ok(1)]
+    let sure: list<result<i64, error>> = tagged
+    assert len(sure) == 2 && sure[1] == ok(1)
+    let gapped = [r, null]
+    let maybe: list<result<i64, error>?> = gapped
+    assert maybe[1] == null
     assert counted(r, true, 7) == 3
     assert counted(lots(250), true, 7) == 0
     assert counted(lots(250), false, 7) == 7
@@ -1190,8 +1216,28 @@ test paired_fees_compare_by_amount {
     assert paired(a, b)
 }
 
+# GEN-3, OPS-12: the condition compares two amounts as `==` does elsewhere.
+const NET: Money = Money(amount: 1, note: "net")
+const GROSS: Money = Money(amount: 1, note: "gross")
+const DOUBLED: Money = Money(amount: 2, note: "net")
+const fn same_amount<const a: Money, const b: Money>() -> bool requires a == b => true
+# expect-error(constraint, "requires.unmet")
+const fn other_amount() -> bool => same_amount<NET, DOUBLED>()
+
+test a_condition_compares_by_amount {
+    assert same_amount<NET, GROSS>()
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
+
+# TYPE-3, GEN-13: a child given for its parent is read through the parent.
+const DISC: Round = Round(area: 4.0, radius: 2.0)
+const fn shape_area<const s: Shape>() -> f64 => s.area
+
+test a_child_given_for_its_parent {
+    assert shape_area<DISC>() == 4.0
+}
 
 # TYPE-3, TYPE-9
 fn current_area(shape: atomic<Shape>) -> f64 {
@@ -1215,6 +1261,29 @@ fn area_or_zero(shape: atomic<Shape?>) -> f64 {
     when { return if shape != null { shape.area } else { 0.0 } }
 }
 fn round_or_zero(circle: atomic<Round?>) -> f64 => area_or_zero(circle)
+
+# TIME-9a, TYPE-9: a plain abstract input is no whole value, an atomic one is.
+struct HeldShape { shape: atomic<Shape> }
+fn hold_plain(shape: Shape) -> HeldShape {
+    inject out
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        out.shape = shape
+    }
+}
+fn recent_plain(shape: Shape) -> rolling_window<Shape, 2> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return shape
+    }
+}
+fn hold_whole(shape: atomic<Shape>) -> HeldShape {
+    inject out
+    when { out.shape = shape }
+}
+fn recent_whole(shape: atomic<Shape>) -> rolling_window<Shape, 2> {
+    when { return shape }
+}
 
 # TYPE-3, EXPR-9, FN-12
 const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
@@ -1379,11 +1448,14 @@ fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
 fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
 
-# TIME-9a, TYPE-14: a nullable struct field leaves it one of its parent's.
+# TIME-9a, TYPE-14: a nullable struct or tuple field leaves it one of its parent's.
 struct Corner { x: f64 }
 struct Tile : Shape { corner: Corner? }
+struct Grid : Shape { origin: tuple<f64, f64>? }
 fn is_tile(shape: Shape) -> bool => shape is Tile
 fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn grid_known(grid: Grid) -> bool => is_tile(grid)
+fn grid_area(grid: Grid) -> f64 => grid.area
 fn round_known(circle: Round) -> bool => is_tile(circle)
 
 # TIME-9a, CTRL-14: each result keeps its concrete fields.
@@ -1498,6 +1570,8 @@ test the_struct_a_graph_is_given {
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
     assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
     assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
+    assert eval grid_known(grid: [Grid(area: 4.0, origin: (0.0, 1.0))]) == [false]
+    assert eval grid_area(grid: [Grid(area: 4.0, origin: null)]) == [4.0]
     let circle = Round(area: 12.5, radius: 2.0)
     assert eval cast_round(circle: [circle]) == [circle]
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
@@ -1580,6 +1654,7 @@ test a_computed_constant {
     assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert sized_by<kept_count<i64>(4)>(3) == 12
+    assert sized_by<(fn(n: i64) => n + 1)(RUNGS)>(3) == 9
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 
@@ -1603,6 +1678,33 @@ const OTHER: any? = 1
 test a_joined_generic_comparison {
     assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
     assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
+}
+
+# GEN-6f, GEN-8: a plain `==` gives no `forced`, so it skips this `eq_`.
+# branches.hgl has one with a default, which a plain `==` calls.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool) -> bool => forced
+const TICKET: Ticket = Ticket(id: 1)
+const SAME_TICKET: Ticket = Ticket(id: 1)
+const OTHER_TICKET: Ticket = Ticket(id: 2)
+
+test a_comparison_that_gives_no_option {
+    assert flag<(TICKET == SAME_TICKET)>()
+    assert !flag<(TICKET == OTHER_TICKET)>()
+    assert eq_(TICKET, OTHER_TICKET, forced: true)
+}
+
+# GEN-6f, GEN-8: nor does a plain `==` give the generic option `strict`.
+struct Voucher { id: i64 }
+impl const fn eq_<const strict: bool>(lhs: Voucher, rhs: Voucher) -> bool => strict
+const VOUCHER: Voucher = Voucher(id: 1)
+const SAME_VOUCHER: Voucher = Voucher(id: 1)
+const OTHER_VOUCHER: Voucher = Voucher(id: 2)
+
+test a_comparison_that_gives_no_generic_option {
+    assert flag<(VOUCHER == SAME_VOUCHER)>()
+    assert !flag<(VOUCHER == OTHER_VOUCHER)>()
+    assert eq_(VOUCHER, OTHER_VOUCHER, strict: true)
 }
 
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
@@ -1776,6 +1878,25 @@ test a_window_sized_by_a_constant_that_a_call_gives {
     assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
 }
 
+# TYPE-25.4: two bonds of one key retain the first rate.
+struct Bond {
+    id: str
+    rate: f64
+}
+
+const fn held_rate(held: set<Bond with key {type, .id}>) -> f64 {
+    for bond in held { return bond.rate }
+    return 0.0
+}
+
+test the_first_rate_stays {
+    let low = Bond(id: "A", rate: 1.0)
+    let high = Bond(id: "A", rate: 2.0)
+    assert low != high
+    let held: set<Bond with key {type, .id}> = {low, high}
+    assert held_rate(held) == 1.0
+}
+
 # OPS-2, UNIT-13: two structs are compared field by field, the collections in them too.
 struct Ladder {
     top: i64
@@ -1897,6 +2018,22 @@ const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool =
 struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
 const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
 
+# GEN-2a, GEN-10c, GEN-10d: among structs declaring packs, only one whose
+# sole parameter is a pack admitting none stands bare (all-defaulted structs
+# also stand bare); a flat list gives each later pack one argument.
+struct SinglePack<...Ts> { entry: i64 }
+const fn bare_single_pack(x: SinglePack) -> i64 => x.entry
+struct Columns<...As, ...Bs> { entry: i64 }
+# expect-error(type, "generic.argument_count")
+const fn bare_columns(x: Columns) -> i64 => x.entry
+const fn applied_columns(x: Columns<i64>) -> i64 => x.entry
+struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }
+const fn capped_fits(x: Capped<i64, str>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_over(x: Capped<i64, str, bool>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_spread<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry
+
 # TYPE-9, UNIT-13: a part behind an atomic is a constant too.
 struct LegBook { legs: list<atomic<Order>> }
 const BOOK: LegBook = LegBook(legs: [Order(lots: 4)])
@@ -1917,6 +2054,12 @@ const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 struct SizedLots<const size: LotSize> { v: i64 }
 const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
 
+# GEN-8, TYPE-14, UNIT-13: and so they do below a nullable and in a list.
+struct LimitedLots<const cap: LotSize?> { v: i64 }
+struct SteppedLots<const steps: list<LotSize?>> { v: i64 }
+const fn limited_lots(x: LimitedLots<ROUND_LOT>) -> LimitedLots<LotSize(size: 100)> => x
+const fn stepped_lots(x: SteppedLots<[ROUND_LOT, null]>) -> SteppedLots<[LotSize(size: 100), null]> => x
+
 # GEN-2, GEN-13a: the rate has the type that T is given.
 struct RatedLots<T, const rate: T> { lots: T }
 const fn rated_lots(x: RatedLots<f64, 1>) -> RatedLots<f64, 1.0> => x
@@ -1926,6 +2069,9 @@ const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
     sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
 
+# GEN-8c, OPS-2: the fields of the two constants say which size is taken.
+const fn chosen_lots() -> i64 => sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)
+
 test constants_in_types {
     assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
     assert sized_by<BOOK.legs[0].lots>(3) == 12
@@ -1933,9 +2079,13 @@ test constants_in_types {
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
     assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+    assert limited_lots(LimitedLots<ROUND_LOT>(v: 3)).v == 3
+    assert LimitedLots<null>(v: 4).v == 4
+    assert stepped_lots(SteppedLots<[ROUND_LOT, null]>(v: 3)).v == 3
     assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
+    assert chosen_lots() == 2
 }
 
 # GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
@@ -1955,8 +2105,27 @@ const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =
 const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
     cleared<([F] == [Floor.north])>(lots)
 
+# GEN-7: the instance says which enum the two are of too.
+const fn from_each<T, const A: T, const B: T>(lots: i64) -> Cleared<([A] == [B])>
+    requires T in {Pool, Floor} => cleared<([A] == [B])>(lots)
+
 test a_type_compares_lists_by_their_parts {
     let pools: Cleared<true> = from_pool<(Pool.south)>(3)
     let floors: Cleared<false> = from_floor<(Floor.south)>(3)
     assert pools.lots == floors.lots
+    let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
+    let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
+    assert each_pool.lots == each_floor.lots
+}
+
+# TYPE-5: a field left out has its default, or is null.
+struct Slip {
+    id: i64
+    lots: i64 = 1
+    note: str?
+}
+
+test a_field_left_out_has_its_default {
+    assert Slip(id: 7).lots == 1 && Slip(id: 7).note == null
+    assert Slip(lots: 2, id: 7).lots == 2
 }

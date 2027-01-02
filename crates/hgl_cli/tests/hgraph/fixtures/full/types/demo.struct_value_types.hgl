@@ -33,6 +33,53 @@ test passed_on_and_nullable {
     assert Maybe<C>(q: 1).q + Maybe<null>(q: 2).q == 3
 }
 
+# UNIT-13, TYPE-14: so they do for a nullable parameter, for a constant
+# declared nullable, and for one that a field takes by default (#5962).
+struct Holding { p: Pair? = C }
+struct HeldBy<const h: Holding> { q: i64 }
+const GIVEN: Pair? = C
+const HOLDING: Holding = Holding()
+
+test one_nullable_type {
+    let a: any = Maybe<C>(q: 3)
+    let b: any = Maybe<Pair(a: 1, b: 2.0)>(q: 3)
+    let c: any = Maybe<GIVEN>(q: 3)
+    let d: any = Maybe<Pair(a: 2, b: 2.0)>(q: 3)
+    assert a == b
+    assert a == c
+    assert a != d
+    assert type(Maybe<C>(q: 3)) == type(Maybe<Pair(a: 1, b: 2.0)>(q: 3))
+    assert type(HeldBy<HOLDING>(q: 1)) == type(HeldBy<Holding(p: Pair(a: 1, b: 2.0))>(q: 1))
+}
+
+# UNIT-13, GEN-8: and so they do in a list, a tuple, a set and a dictionary,
+# and in an atomic field that can be null (TYPE-9, #5962).
+struct Id { n: i64 }
+struct Whole { p: atomic<Pair>? }
+struct Listed<const s: list<Pair?>> { q: i64 }
+struct Paired<const s: tuple<Pair?, i64>> { q: i64 }
+struct Keyed<const s: dict<str, Pair>> { q: i64 }
+struct Bag<const s: set<Id>> { q: i64 }
+struct KeptWhole<const s: Whole> { q: i64 }
+const ONE: Id = Id(n: 1)
+const PAIRS: list<Pair?> = [C, null]
+const BESIDE: tuple<Pair?, i64> = (C, 1)
+const BOOK: dict<str, Pair> = {"k": C}
+const IDS: set<Id> = {ONE, Id(n: 2)}
+
+test one_collection_type {
+    let a: any = Listed<PAIRS>(q: 3)
+    let b: any = Listed<[Pair(a: 1, b: 2.0), null]>(q: 3)
+    let c: any = Listed<[Pair(a: 2, b: 2.0), null]>(q: 3)
+    assert a == b
+    assert a != c
+    assert type(Listed<[C, null]>(q: 1)) == type(Listed<PAIRS>(q: 1))
+    assert type(Paired<BESIDE>(q: 1)) == type(Paired<(Pair(a: 1, b: 2.0), 1)>(q: 1))
+    assert type(Keyed<BOOK>(q: 1)) == type(Keyed<{"k": Pair(a: 1, b: 2.0)}>(q: 1))
+    assert type(Bag<IDS>(q: 1)) == type(Bag<{Id(n: 2), Id(n: 1)}>(q: 1))
+    assert type(KeptWhole<Whole(p: C)>(q: 1)) == type(KeptWhole<Whole(p: Pair(a: 1, b: 2.0))>(q: 1))
+}
+
 # UNIT-13: the name of the constant and its fields name one type.
 struct LotSize { size: i64 }
 struct SizedLots<const size: LotSize> { v: i64 }

@@ -431,24 +431,10 @@ test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 
 /// TYPE-2, NATIVE-7 (#5738): `time_after_midnight`, which the pinned core does not declare
 /// yet, in value code and for a connection. A duration of a day or more, or below zero, fails.
+/// Its declaration stands beside the pinned core: see [`Checked::prepare_beside_core`].
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_time_after_midnight_compiles_and_runs() {
-    let times = "module core part times
-native const fn time_after_midnight(since: duration) -> time
-
-export const fn day_time(since: duration) -> time => time_after_midnight(since)
-export fn day_times(since: duration) -> time => time_after_midnight(since)
-";
-    let source = r#"module m
-test times {
-    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
-    assert day_time(24h - 1us) == @23:59:59.999999
-    assert raises("numeric.out_of_range") { day_time(24h) }
-    assert raises("numeric.out_of_range") { day_time(-1us) }
-}
-test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
-"#;
     let expected = "target hgl-rust
 test m::times
 passed
@@ -460,6 +446,163 @@ ended
 passed
 ";
     let directory = scratch();
-    let files = [("m.hgl", source), ("times.hgl", times)];
-    assert_eq!(record(directory.path(), &files), expected);
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let args = arguments(&root, &directory.path().join("w"));
+    let checked = Checked::prepare_beside_core(&args);
+    let (outcomes, record) = recorded_of(&args, checked, directory.path());
+    let said: Vec<_> = outcomes.iter().map(said).collect();
+    assert_eq!(said, ["passed"; 2]);
+    assert_eq!(record, expected);
 }
+
+/// TYPE-2, NATIVE-7, UNIT-11 (#5920). The program of the test before this one checks beside
+/// the pinned core, and the target writes both of its tests.
+#[test]
+fn a_time_after_midnight_is_written() {
+    let directory = scratch();
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let checked = Checked::prepare_beside_core(&arguments(&root, &root));
+    let cases = ["m::clocks", "m::times"].map(|name| (name.to_owned(), None));
+    assert_eq!(executable_cases_of(checked), Ok(cases.into()));
+}
+
+/// What `a_time_after_midnight_compiles_and_runs` runs, with its part of core.
+const TIMES: [(&str, &str); 2] = [
+    (
+        "m.hgl",
+        r#"module m
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
+"#,
+    ),
+    (
+        "times.hgl",
+        "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
+",
+    ),
+];
+
+/// TYPE-5, TYPE-7, TYPE-24, EXPR-2, EXPR-17, IDX-8 (#5306): fields left out, lists made by a
+/// loop, properties of scalars and members made from a value, in value functions, hooks, a
+/// source and assertions, with the order of their failures.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn defaults_loops_and_properties_compile_and_run() {
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", FORMS)]);
+    assert_eq!(made.matches("\npassed\n").count(), 6, "{made}");
+}
+
+/// TST-14, TYPE-5, TYPE-7, EXPR-17, IDX-8. The program of the test before this one checks,
+/// and the target writes all of it.
+#[test]
+fn defaults_loops_and_properties_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, FORMS).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `defaults_loops_and_properties_compile_and_run` runs.
+const FORMS: &str = r#"module m
+enum Side { buy = 4, sell = 7 }
+const fn zero() -> i64 => 0
+const fn past(xs: list<i64>) -> i64 => xs[9]
+struct Quote {
+    bid: f64 = 1.5
+    note: str?
+    tags: list<i64> = [for i in 0..<3: i * i]
+}
+abstract struct Slow { speed: i64 = 1 }
+struct Steady: Slow {}
+struct Fast: Slow { speed = 3 }
+struct Box<T> {
+    value: T
+    more: list<T> = []
+}
+struct Checked {
+    first: i64
+    second: i64 = 1 // zero()
+}
+struct Pair {
+    a: i64
+    b: i64 = {
+        let one = 1
+        one + 1
+    }
+}
+const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
+const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
+const fn of_set(s: set<i64>) -> list<i64> => [for x in s: x + 1]
+const fn of_dict(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
+const fn nested(n: i64) -> list<list<i64>> => [for row in [for i in 0..<n: [i, i + 1]]: [for x in row: x * 2]]
+const fn shares(xs: list<i64>) -> list<i64> => [for x in xs: 6 // x]
+const fn cut(xs: list<i64>) -> list<i64> => xs[0:2]
+const fn year(d: datetime) -> i64 => d.year
+const fn micros(t: time) -> i64 => t.hour * 100 + t.minute + t.second + t.microsecond
+const fn side(n: i64) -> Side => Side(n)
+const fn named(n: str) -> Side => Side(n)
+fn quoted(x: f64) -> f64 {
+    when {
+        let q = Quote(note: "a")
+        return q.bid + x
+    }
+}
+fn made(x: i64) -> Pair { when { return Pair(a: x) } }
+fn total(p: Pair) -> i64 { when all_valid(p) { return p.a + p.b } }
+fn both(x: i64) -> i64 => total(made(x))
+fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
+fn second(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[1] } }
+fn walked(x: i64) -> i64 => second(row(x))
+fn day(d: date) -> i64 { when { return d.day } }
+fn rows(const n: i64) -> list<i64, 2> {
+    let first: list<i64, 2> = [for i in 0..<2: i + n]
+    yield 1us: [for i in 0..<2: i * n]
+    yield 1us: first
+}
+test defaults {
+    let q = Quote()
+    assert q.bid == 1.5 && q.note == null && q.tags == [0, 1, 4]
+    assert Steady().speed == 1 && Fast().speed == 3
+    assert Box<i64>(value: 1).more == [] && Box<str>(value: "a").value == "a"
+    assert Checked(second: 5, first: 1).second == 5
+    assert raises("value.index_out_of_range") { Checked(first: past([1])) }
+    assert raises("numeric.division_by_zero") { Checked(first: 1) }
+}
+test loops {
+    assert squares(4) == [0, 1, 4, 9] && squares(0) == [] && squares(-1) == []
+    assert fixed(2) == [0, 2, 4]
+    assert of_set({4,}) == [5] && of_dict({"a": 2}) == [2]
+    assert nested(2) == [[0, 2], [2, 4]]
+    assert shares([1, 2]) == [6, 3] && cut([5, 6, 7]) == [5, 6]
+    assert raises("numeric.division_by_zero") { shares([1, 0]) }
+}
+test properties {
+    assert year(@2024-12-31T23:30Z) == 2024 && (@2024-02-29).month == 2
+    assert micros(@09:30:05.000012) == 947
+    assert convert<bytes>("ab").is_contiguous
+}
+test members {
+    assert side(7) == Side.sell && named("buy") == Side.buy
+    assert raises("enum.no_member") { side(5) }
+    assert raises("enum.no_member") { named("BUY") }
+}
+test hooks {
+    assert eval quoted([1.0]) == [2.5]
+    assert eval both([1, 2]) == [3, 4]
+    assert eval walked([1, 5]) == [2, 6]
+    assert eval day([@2024-02-29]) == [29]
+}
+test sources { assert eval rows(n: 3) == [_, [0, 3], [3, 4]] }
+"#;

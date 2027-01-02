@@ -86,7 +86,7 @@ lowering: done
 hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
-- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3966).
+- Clients share a stream by the key's declared parts. A change of the argument outside them moves no client and gives no tick (condition 2, TYPE-25, #3966).
 
 hgl-rust: partial
 
@@ -154,7 +154,7 @@ parser: done
 
 analyser: done
 
-- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (`node.in_composition` for a node's construct, local `adaptor.body` for a `return` or a `yield`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
 - An option may be a `BufferPool` or a `BufferPool?` (item 1, TIME-13, #2825). The body reads neither for anything, a comparison with `null` included. An adaptor of HGL is given a `null` as it is written, and a native one the run's own pool.
@@ -538,7 +538,7 @@ analyser: partial
 - The analyser accepts a generic channel with parameter `atomic<T>?` and checks each instance after substitution. It accepts `i64` because the parameter becomes `i64?` and rejects a struct because the `atomic` remains (TYPE-9, TYPE-14, #3074). It rejects `atomic<list<T>>?` at declaration because the list stays composite.
 - A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
 - A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member, also those that a struct puts before or behind the pack it forwards, its own types and the ones given for its other parameters. An `atomic` that the struct's own declaration writes does not itself make such a member nonordinary, but what its payload shows still counts, and so does a window there (TYPE-12, `channels::symbolic_pack_keys_follow_forwarding_and_agree`, #5585). A member built from several arguments needs each of them ordinary (`channels::a_symbolic_key_sees_what_stands_before_a_forwarded_pack`, #4131). Each use of a key needs an ordinary member of its own, also one inside a member (`channels::each_symbolic_key_finds_its_own_ordinary_member`, #4131). The declaration check tries positional keys consistently across fields and applications, counting from both ends. What is left untried at one end leaves out the types there, so fields that need different ends of one pack are rejected whatever its length (`channels::symbolic_pack_keys_do_not_select_both_ends`, #5755). The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
-- Left: fields that need different places at the same end of a pack of unknown length are accepted at the declaration, though no key suits them. Each instantiation is rejected (GEN-17a, #5761).
+- An index from one end selects one place there, so fields that need different places at the same end of a pack of unknown length are rejected too, including where a `delta` holds the pack indexing and its key upper bound constrains the same key. The places that a key selects are solved together with the pack lengths (GEN-10d, GEN-17a, `channels::symbolic_pack_keys_select_one_place_at_an_end`, #5761, #6020). A struct declaring several packs follows every pack, not only the first: in a flat application each pack after the first holds one argument, so indexing or expanding it still exposes a non-ordinary argument (`channels::a_channel_follows_every_pack_of_a_struct`, #6021). Left: what is ruled out only between whole numbers, or past the work limits, is accepted at the declaration, and each instantiation is checked (GEN-13).
 
 ## SVC-42
 

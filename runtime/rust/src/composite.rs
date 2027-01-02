@@ -32,11 +32,16 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
 mod forms;
+mod nullable;
 mod rolled;
 mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
+pub use nullable::{
+    NullChange, OrNull, PartsOrNull, all_valid_or_null, forwarded_or_null, given_or_null, is_null,
+    null, present, present_forwarded, read_or_null,
+};
 pub use rolled::Rolled;
 pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
@@ -99,8 +104,8 @@ registered! {
         P::remember(previous.map(|whole| &whole.0), edits);
     }
 
-    fn parts(whole: Link<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        P::leaves(whole.inside().parts(), show);
+    fn parts(whole: Link<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        P::leaves(whole.inside().parts(), nth, show);
     }
 
     fn into_part(mut self, whole: Link<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
@@ -404,9 +409,9 @@ pub trait Placed: Stored + Sized {
     /// `at` is where these parts lie.
     #[doc(hidden)]
     fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
-    /// Shows each leaf in order: its offset and its `Link`.
+    /// Shows one leaf by index or all in order, with offset and link.
     #[doc(hidden)]
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any));
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any));
     /// The connections of the leaves, each the next one in order.
     #[doc(hidden)]
     fn wires(next: &mut PartWires) -> Self::Wires;
@@ -459,7 +464,8 @@ impl<T: Stored + Default> Placed for Stamped<T> {
         held.then(|| Box::new(std::mem::take(self.inside_mut())) as _)
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        debug_assert!(nth.is_none_or(|i| i == 0));
         let link = at.link();
         show(link.offset(), &link);
     }
@@ -507,7 +513,7 @@ impl Placed for () {
         None
     }
 
-    fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
+    fn leaves(_: Spot<Self>, _: Option<u32>, _: &mut dyn FnMut(u32, &dyn Any)) {}
 
     fn wires(_: &mut PartWires) -> Self::Wires {}
 
@@ -565,9 +571,13 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
         }
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        A::leaves(at.first(), show);
-        B::leaves(at.rest(), show);
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if nth.is_none_or(|i| i < A::LEAVES) {
+            A::leaves(at.first(), nth, show);
+        }
+        if nth.is_none_or(|i| i >= A::LEAVES) {
+            B::leaves(at.rest(), nth.map(|i| i - A::LEAVES), show);
+        }
     }
 
     fn wires(next: &mut PartWires) -> Self::Wires {
@@ -639,9 +649,14 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         self.0[nth].take_leaf(at, part)
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        for nth in 0..N {
-            P::leaves(at.nth(nth), show);
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(i) = nth {
+            // TYPE-9. Each element has the same number of leaves.
+            P::leaves(at.nth((i / P::LEAVES) as usize), Some(i % P::LEAVES), show);
+        } else {
+            for i in 0..N {
+                P::leaves(at.nth(i), None, show);
+            }
         }
     }
 
@@ -804,7 +819,8 @@ pub fn all_valid(input: &impl Seen) -> bool {
 }
 
 /// TIME-1, TIME-9. The read of `part`, a nullable part of `parent`. One that is not valid
-/// is null where `all_valid` of the parent admits it, and `None` where nothing does.
+/// is null where `all_valid` of the parent admits it, and `None` where nothing does. This is
+/// for a read that a guard admits: any other takes the value of the part alone.
 pub fn optional<T: Stored + Clone>(
     parent: &impl Seen,
     part: In<'_, Option<T>>,
@@ -961,30 +977,60 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
+        match self.texts() {
+            (Some(change), held) => crate::collections::holding(change, held),
+            (None, held) => held.unwrap_or_default(),
+        }
+    }
+
+    /// The text of the change, and that of the whole, where each is there.
+    fn texts(&self) -> (Option<String>, Option<String>) {
         let held = self.held.as_ref().map(|value| value.told(D::NAMES));
-        let Some(change) = &self.change else {
-            return held.unwrap_or_default();
-        };
-        let delta = match P::describe_change(change, D::NAMES, true, &self.valid) {
-            Moved::Given(text) => text,
-            _ => format!("delta<{}>()", D::NAMES.ty),
-        };
-        crate::collections::holding(delta, held)
+        let change = self.change.as_ref().map(|change| {
+            match P::describe_change(change, D::NAMES, true, &self.valid) {
+                Moved::Given(text) => text,
+                _ => format!("delta<{}>()", D::NAMES.ty),
+            }
+        });
+        (change, held)
     }
 
     /// CEVAL-4. Observe all the result wires together at recorder rank.
     pub fn record(wiring: &mut crate::Wiring, wires: P::Wires) {
-        let result = wiring.node::<RecordParts<P, D>>((), (wires,));
-        wiring.result(result);
+        record::<Self>(wiring, wires);
     }
 }
 
-struct RecordParts<P, D>(PhantomData<crate::replay::Of<P, D>>);
-registered! {
-    [P: EntryParts, D: Described] RecordParts<P, D> { Self(marker) }
+/// The record of a result that has parts, made of the views of these.
+trait Observed: Stored + Default {
+    /// The parts of the result.
+    type Parts: Placed;
+
+    /// What they published in this cycle (TST-16).
+    fn observed(views: &<Self::Parts as Placed>::Views<'_>) -> Self;
 }
 
-impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
+impl<P: EntryParts, D: Described> Observed for PartsRecord<P, D> {
+    type Parts = P;
+
+    fn observed(views: &P::Views<'_>) -> Self {
+        Self::observed(views)
+    }
+}
+
+/// Adds the node that records the parts `wires` as an `R`, and gives that as the result.
+fn record<R: Observed>(wiring: &mut crate::Wiring, wires: <R::Parts as Placed>::Wires) {
+    let result = wiring.node::<RecordParts<R>>((), (wires,));
+    wiring.result(result);
+}
+
+struct RecordParts<R>(PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] RecordParts<R> { Self(marker) }
+}
+
+impl<R: Observed> crate::Piece for RecordParts<R> {
     const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
         name: "record",
         at: crate::Place {
@@ -993,8 +1039,8 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
         },
     };
     type Consts = ();
-    type In = (Group<P>,);
-    type Out = PartsRecord<P, D>;
+    type In = (Group<R::Parts>,);
+    type Out = R;
 
     fn init(_: &()) -> Result<Self, crate::Fault> {
         Ok(Self(PhantomData))
@@ -1003,12 +1049,12 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
     fn run(
         &mut self,
         _: &(),
-        (parts,): (P::Views<'_>,),
-        out: &mut Out<'_, Self::Out>,
+        (parts,): (<R::Parts as Placed>::Views<'_>,),
+        out: &mut Out<'_, R>,
         _: &mut crate::Cx<'_>,
     ) -> Result<(), crate::Fault> {
         if parts.modified() {
-            out.write(PartsRecord::<P, D>::observed(&parts));
+            out.write(R::observed(&parts));
         }
         Ok(())
     }
@@ -1300,4 +1346,33 @@ mod tests {
         evaluate(&mut place, 2, true, true);
         assert_eq!(seen(&place, 2), [false, true, true]);
     }
+}
+
+/// TYPE-5, TYPE-9. Planning all positions visits one link per request,
+/// including rows of nested pairs. Selection uses the same leaf order.
+#[cfg(test)]
+#[test]
+fn indexed_row_leaves() {
+    use crate::memory::{Layout, Node};
+    type Pair = Both<Leaf<i64>, Leaf<i64>>;
+    type List = Row<Pair, 128>;
+    let mut layout = Layout::new(crate::Settings::default());
+    let at = layout.place::<Node<InPlace<List>, ()>>().link();
+    let list = List::of(Row(std::array::from_fn(|i| Both {
+        first: 2 * i as i64,
+        rest: 2 * i as i64 + 1,
+    })));
+    let mut offsets = Vec::new();
+    InPlace::parts(at, None, &mut |offset, _| offsets.push(offset));
+    assert_eq!(offsets.len(), 256);
+    let mut visits = 0;
+    for i in 0..256 {
+        InPlace::parts(at, Some(i), &mut |offset, _| {
+            visits += 1;
+            assert_eq!(offset, offsets[i as usize]);
+        });
+        let leaf = list.leaf(i).unwrap().downcast_ref::<Leaf<i64>>().unwrap();
+        assert_eq!(*leaf.inside(), i as i64);
+    }
+    assert_eq!(visits, 256);
 }

@@ -16,19 +16,19 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, Span};
 
 use super::pack_lengths::states_a_member;
 use super::{Typer, tables};
 use crate::constant::{
-    Constants, Fault, QueryType, Refused, Scope, Typed, has_deferred_type_query,
-    type_has_deferred_query,
+    Constants, Fault, NoDefault, QueryType, Refused, Repeated, Scope, Typed,
+    has_deferred_type_query, type_has_deferred_query,
 };
 use crate::declared::{substitute_within, symbolic_argument};
 use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, StructType};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 
 /// The enclosing reader supplies the type visible under its declaration bounds.
@@ -491,7 +491,7 @@ fn settle_applied_types(
 /// TST-1, UNIT-14: the candidates that what `owner` writes in `module` sees.
 /// An `instantiate`, a `run` or a `store` belongs to no declaration and is no
 /// test's. A `bind` is one's where a test holds it (SVC-11).
-fn owner_view(
+pub(super) fn owner_view(
     program: &Program,
     module: &crate::Module,
     owner: OwnerId,
@@ -780,10 +780,12 @@ fn is_declaration_level(
 /// An unresolved constant compares unequal even to itself. Only replacing
 /// a query with a known value counts as progress through declaration dependencies.
 #[derive(Default)]
-struct QueryPass {
+pub(super) struct QueryPass {
     instance_dependent: bool,
     resolved: bool,
-    diagnosed: HashSet<Location>,
+    /// What has been reported: where it is written and, for a default that is
+    /// reported where it is taken, that place.
+    diagnosed: HashSet<(Location, Option<Location>)>,
 }
 
 /// What a type that [`changed_slots`] visits belongs to.
@@ -1007,8 +1009,10 @@ fn resolve_type_declared(
                 Some(Detail::Struct(read)) => Some(read),
                 _ => None,
             };
+            let arguments =
+                &applied_defaults(program, (read, name), arguments, sink.as_deref_mut(), pass);
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for argument in arguments {
+            for argument in arguments.iter() {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -1017,7 +1021,10 @@ fn resolve_type_declared(
                         pass,
                     )),
                     Argument::NoResult => Argument::NoResult,
-                    Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
+                    Argument::Constant(constant)
+                        if has_deferred_type_query(&constant.value)
+                            && waiting_default(argument).is_none() =>
+                    {
                         let (generic, map) = read
                             .map(|read| {
                                 read.query_slot(&resolved_args, arguments.len(), widths.as_deref())
@@ -1037,27 +1044,14 @@ fn resolve_type_declared(
                             }
                             None => (None, None),
                         };
-                        let value = if let ConstantValue::DeferredDefaultQuery(at) = constant.value
-                        {
-                            let instance = owned_arguments(&map);
-                            evaluate_deferred_declared(
-                                program,
-                                (at, Some(&instance)),
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        } else {
-                            resolve_constant_declared(
-                                program,
-                                &constant.value,
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        };
+                        let value = resolve_constant_declared(
+                            program,
+                            &constant.value,
+                            expected.as_ref(),
+                            place.as_deref(),
+                            sink.as_deref_mut(),
+                            pass,
+                        );
                         Argument::Constant(Constant {
                             text: constant.text.clone(),
                             value,
@@ -1236,38 +1230,164 @@ fn owned_arguments(map: &[(Location, &Argument)]) -> Vec<(Location, Argument)> {
         .collect()
 }
 
-/// A bare struct type in a body reads its defaults in their owner's scope,
-/// with earlier applied values, just as a field or signature does.
-pub(super) fn applied_default(
+/// Where the default that `argument` waits for is written: one of a struct
+/// named bare, kept until the declarations are read. With it the struct's name
+/// in the application that a failure is reported at, if it is one's.
+fn waiting_default(argument: &Argument) -> Option<(Location, Option<Location>)> {
+    match argument {
+        Argument::Constant(Constant {
+            value: ConstantValue::DeferredDefaultQuery { at, applied_at },
+            ..
+        }) => Some((*at, *applied_at)),
+        _ => None,
+    }
+}
+
+/// A default, or an equality, that a struct named bare takes.
+struct TakenDefault<'a> {
+    /// What the parameters that have their values are given.
+    instance: &'a [(Location, Argument)],
+    /// The name of the parameter that takes it, and the text of it.
+    spelling: (&'a str, &'a str),
+    /// The struct's name in the application that a failure is reported at
+    /// (GEN-2d, item 7). `None` where it is reported where it is written.
+    applied_at: Option<Location>,
+}
+
+impl TakenDefault<'_> {
+    /// The report of `why` at the application, where that is its place.
+    fn refused(&self, why: NoDefault) -> Option<Diagnostic> {
+        Some(why.report(self.spelling, "type", self.applied_at?))
+    }
+}
+
+/// GEN-2d: the `arguments` of the struct `read`, called `name`, with each
+/// default that waited for the declarations worked out in its owner's scope.
+/// A default may name a parameter declared after its own, so each is read once
+/// those it names, and those its type names, have their values. The reader has
+/// reported a cycle already.
+pub(super) fn applied_defaults<'a>(
     program: &Program,
-    at: Location,
-    applied: &[(Location, &Argument)],
-    expected: Option<&Type>,
-    place: Option<&str>,
-    diagnostics: &mut Diagnostics,
-) -> ConstantValue {
-    let instance = owned_arguments(applied);
-    evaluate_deferred_declared(
-        program,
-        (at, Some(&instance)),
-        expected,
-        place,
-        Some(diagnostics),
-        &mut QueryPass::default(),
-    )
+    (read, name): (Option<&StructType>, &str),
+    arguments: &'a [Argument],
+    mut sink: Option<&mut Diagnostics>,
+    pass: &mut QueryPass,
+) -> Cow<'a, [Argument]> {
+    if !arguments.iter().any(|one| waiting_default(one).is_some()) {
+        return Cow::Borrowed(arguments);
+    }
+    let generic = |index| read.and_then(|read| read.taker(index, arguments.len()));
+    // The position of each default that waits, where it is written, and the
+    // parameters it names.
+    let mut waiting: Vec<(usize, Location, Vec<Location>)> = (arguments.iter().enumerate())
+        .filter_map(|(index, argument)| {
+            let (at, _) = waiting_default(argument)?;
+            let mut names: Vec<_> = (program.declared_query(at).iter())
+                .flat_map(|(_, _, node)| node.generic_reads(program))
+                .collect();
+            if let Some(GenericKind::Value(pattern)) = generic(index).map(|own| &own.kind) {
+                let all = read.iter().flat_map(|read| &read.generics);
+                names.extend(
+                    all.map(|other| other.at)
+                        .filter(|at| crate::declared::mentions(pattern, &[*at])),
+                );
+            }
+            Some((index, at, names))
+        })
+        .collect();
+    let mut settled = arguments.to_vec();
+    while !waiting.is_empty() {
+        let waits = |at: &Location| {
+            (waiting.iter()).any(|(other, ..)| generic(*other).is_some_and(|own| own.at == *at))
+        };
+        let next = (waiting.iter())
+            .position(|(_, _, names)| !names.iter().any(waits))
+            .unwrap_or(0);
+        let (index, at, _) = waiting.remove(next);
+        let known: Vec<(Location, &Argument)> = (settled.iter().enumerate())
+            .filter(|(other, _)| {
+                *other != index && !waiting.iter().any(|(waits, ..)| waits == other)
+            })
+            .filter_map(|(other, argument)| Some((generic(other)?.at, argument)))
+            .collect();
+        let expected = match generic(index).map(|own| &own.kind) {
+            Some(GenericKind::Value(pattern)) => {
+                let placed = substitute_within(pattern, &known);
+                (!crate::declared::names_parameter(&placed)).then_some(placed)
+            }
+            _ => None,
+        };
+        let place = generic(index).map(|own| format!("`{}` of `{name}`", own.name));
+        let instance = owned_arguments(&known);
+        let text = match &arguments[index] {
+            Argument::Constant(constant) => constant.text.as_str(),
+            Argument::Type(_) | Argument::NoResult => "",
+        };
+        let taken = TakenDefault {
+            instance: &instance,
+            spelling: (generic(index).map_or("", |own| own.name.as_str()), text),
+            applied_at: waiting_default(&arguments[index]).and_then(|(_, applied)| applied),
+        };
+        let value = evaluate_deferred_declared(
+            program,
+            (at, Some(&taken)),
+            expected.as_ref(),
+            place.as_deref(),
+            sink.as_deref_mut(),
+            pass,
+        );
+        if let Argument::Constant(constant) = &mut settled[index] {
+            constant.value = value;
+        }
+    }
+    Cow::Owned(settled)
+}
+
+/// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a
+/// struct named bare ([`Program::bare_default`]), with its comparisons worked
+/// out by the candidates that the struct's declaration sees. `None` where none
+/// is kept. One that they do not tell stays deferred until the final pass,
+/// since a later one may resolve the fields, and is then kept as written.
+fn compared_default(program: &Program, at: Location, final_pass: bool) -> Option<ConstantValue> {
+    let (owner, value) = program.bare_default(at)?;
+    let module = program.module_of(owner)?;
+    let test = (module.declarations.iter())
+        .find(|declared| declared.owner == Some(owner))
+        .is_some_and(|declared| declared.test_only);
+    let constants = Constants::default();
+    constants.see(crate::TestCandidateScope::of(program, module, test));
+    let settled = crate::constant::settled_comparison(&value, program, &constants);
+    Some(settled.unwrap_or(match final_pass {
+        true => value,
+        false => ConstantValue::DeferredDefaultQuery {
+            at,
+            applied_at: None,
+        },
+    }))
 }
 
 fn evaluate_deferred_declared(
     program: &Program,
-    (expr_at, instance): (Location, Option<&[(Location, Argument)]>),
+    (expr_at, taken): (Location, Option<&TakenDefault<'_>>),
     expected: Option<&Type>,
     place: Option<&str>,
     mut sink: Option<&mut Diagnostics>,
     pass: &mut QueryPass,
 ) -> ConstantValue {
     let final_pass = sink.is_some();
-    let pending = if instance.is_some() {
-        ConstantValue::DeferredDefaultQuery(expr_at)
+    let instance = taken.map(|taken| taken.instance);
+    let applied_at = taken.and_then(|taken| taken.applied_at);
+    if taken.is_some()
+        && let Some(value) = compared_default(program, expr_at, final_pass)
+    {
+        pass.resolved |= !has_deferred_type_query(&value);
+        return value;
+    }
+    let pending = if taken.is_some() {
+        ConstantValue::DeferredDefaultQuery {
+            at: expr_at,
+            applied_at,
+        }
     } else {
         ConstantValue::DeferredTypeQuery(expr_at)
     };
@@ -1283,7 +1403,7 @@ fn evaluate_deferred_declared(
             pending
         };
     };
-    let should_report = final_pass && pass.diagnosed.insert(expr_at);
+    let should_report = final_pass && pass.diagnosed.insert((expr_at, applied_at));
     let constants = Constants::default();
     let test = (module.declarations.get(declaration)).is_some_and(|declared| declared.test_only);
     constants.see(crate::TestCandidateScope::of(program, module, test));
@@ -1342,6 +1462,7 @@ fn evaluate_deferred_declared(
     };
     let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
     let read = read.and_then(|read| crate::constant::fit(read, expected, program));
+    let at_application = |why| taken.and_then(|taken| taken.refused(why));
     match read {
         Ok(value)
             if crate::constant::worked_out(&value)
@@ -1355,22 +1476,38 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                let why = Refused::unvalued(program, (node.owner, node.used), failed, &constants);
-                sink.emit(why.report(expr_at, place));
+                let used = (node.owner, node.used);
+                let why = if failed {
+                    NoDefault::Fails
+                } else if constants.reads_left_out(program, used) {
+                    NoDefault::LeftOut
+                } else {
+                    NoDefault::Unknown
+                };
+                sink.emit(at_application(why).unwrap_or_else(|| {
+                    Refused::unvalued(program, used, failed, &constants).report(expr_at, place)
+                }));
             }
             ConstantValue::Unknown
         }
         Err(Fault::NotConstant) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
                 let why = Refused::NoConstant("it is known only when the program runs");
-                sink.emit(why.report(expr_at, place));
+                sink.emit(
+                    at_application(NoDefault::Unknown)
+                        .unwrap_or_else(|| why.report(expr_at, place)),
+                );
             }
             ConstantValue::Unknown
         }
         Err(fault) => {
             if should_report
                 && let (Some(sink), Some(place), Some(expected)) = (sink, place, expected)
-                && let Some(report) = fault.report(expr_at, place, expected)
+                // EXPR-9: one that repeats a member with what it is given fails
+                // for this application. Any other fault is the default's own.
+                && let Some(report) = Repeated::of(&fault)
+                    .and_then(|repeated| at_application(NoDefault::Repeats(repeated)))
+                    .or_else(|| fault.report(expr_at, place, expected))
             {
                 sink.emit(report);
             }
@@ -1656,6 +1793,18 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// Whether `value` is worked out, with no comparison or `type(e)` in it
+    /// that waits (OPS-12, TYPE-18).
+    pub(super) fn settled_constant(&self, node: super::Written<'_>, value: &ConstantValue) -> bool {
+        crate::constant::worked_out(value)
+            && !crate::constant::unsettled_comparison(
+                value,
+                self.env.program,
+                self.constants_at(node),
+            )
+            && !crate::constant::has_deferred_type_query(value)
+    }
+
     /// Evaluates the deferred constant expression at `expr_at` in the current
     /// body scope (or in its owning file if it came from a declaration default),
     /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
@@ -1678,17 +1827,7 @@ impl<'a> Typer<'a> {
             read => read,
         };
         let report = match read {
-            Ok(value)
-                if crate::constant::worked_out(&value)
-                    && !crate::constant::unsettled_comparison(
-                        &value,
-                        self.env.program,
-                        &self.constants,
-                    )
-                    && !crate::constant::has_deferred_type_query(&value) =>
-            {
-                return value;
-            }
+            Ok(value) if self.settled_constant(node, &value) => return value,
             Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
             Err(Fault::NotConstant) => refused(Refused::NoConstant(
                 "it is known only when the program runs",

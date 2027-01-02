@@ -320,7 +320,7 @@ fn the_other_maps_are_named() {
 fn five(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 => a + b + c + d + e
 fn many(xs: dict<str, i64>) -> dict<str, i64> => map(five, xs, xs, xs, xs, xs)
 fn total(rows: dict<str, dict<i64, i64>>) -> i64 { when { return len(rows) } }
-fn long(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn long(xs: list<list<i64>>) -> i64 { when { return len(xs) } }
 fn rows(xs: list<i64>) -> list<list<i64, 2>> => map(pair, xs)
 fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
 ",
@@ -330,7 +330,7 @@ fn pair(x: i64) -> list<i64, 2> { when { return [x, x] } }
         [
             "5: a `map` over more than 4 collections, its `keys` among them",
             "6: the type `dict<str, dict<i64, i64>>` of the input `rows`",
-            "7: the type `list<i64>` of the input `xs`",
+            "7: the type `list<list<i64>>` of the input `xs`",
             "8: the type `list<list<i64, 2>>`",
         ]
     );

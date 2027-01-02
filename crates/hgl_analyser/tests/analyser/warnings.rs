@@ -1305,8 +1305,7 @@ fn a_return_in_a_node_of_a_test_is_warned_of() {
     ));
 }
 
-/// CTRL-6, UNIT-14: one warning, though the program is read once for each of
-/// its applications and once for its modules alone.
+/// CTRL-6, UNIT-14: one warning, however many applications the program has.
 #[test]
 fn a_return_is_warned_of_once_for_all_applications() {
     let module = format!(
@@ -1320,7 +1319,6 @@ fn a_return_is_warned_of_once_for_all_applications() {
     );
     let application = "application p\n\
          use z::{o}\n\
-         impl const fn o(x: i64) -> i64 => x * 10\n\
          fn g() -> i64 => 1\n\
          eval g()\n";
     let other = application.replace("application p", "application q");
@@ -1360,6 +1358,33 @@ fn a_return_in_an_instantiation_is_warned_of() {
     assert!(found("(case)").is_empty());
 }
 
+/// CTRL-6, UNIT-14: "wherever it stands" includes a run statement that the
+/// program may not have: a second one, and one in a module.
+#[test]
+fn a_return_in_a_rejected_run_statement_is_warned_of() {
+    let found = |header: &str| {
+        let run = "eval chosen(fn(x: i64) -> i64 {\n    \
+                   switch x { case 1: return x default: return 0 }\n})\n";
+        let text =
+            format!("{header}\nfn chosen(f: const fn(i64) -> i64) -> i64 => f(1)\n{run}{run}");
+        let checked = common::check(&[("m.hgl", &text)]);
+        let summary = checked.summary().into_iter();
+        summary
+            .filter(|line| line.contains("switch.return_value"))
+            .collect::<Vec<_>>()
+    };
+    for header in ["application m", "module m"] {
+        assert_eq!(
+            found(header),
+            [
+                "m.hgl:4:31 warning/switch.return_value CTRL-6",
+                "m.hgl:7:31 warning/switch.return_value CTRL-6",
+            ],
+            "{header}"
+        );
+    }
+}
+
 /// CTRL-6: an error elsewhere does not change the form of the line.
 #[test]
 fn a_rejected_program_has_the_warning_of_a_return_too() {
@@ -1395,7 +1420,8 @@ fn a_return_that_is_left_out_is_not_warned_of() {
 }
 
 /// CTRL-6, SDOC-9: the code of a runnable example is a named test, and a
-/// `return` in a node it declares is warned of as in any other.
+/// `return` in a node it declares is warned of as in any other. One in a node
+/// that is left out is not (TST-13).
 #[test]
 fn a_return_in_a_documentation_example_is_warned_of() {
     let example = |switch: &str| {
@@ -1408,11 +1434,13 @@ fn a_return_in_a_documentation_example_is_warned_of() {
             hook("switch x { case 1: return case case -1: return 5 default: return 0 }")
         )
     };
-    let warned = |text: &str| {
+    let warned = |text: &str, omit: &[hgl_source::Span]| {
         // Core as every program has it: its files have IDs of their own.
         let core = hgl_driver::source::CoreBase::shared().expect("core parses");
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
-        files.push(common::clean_file("m.hgl", text).expect("the file parses"));
+        let mut file = common::clean_file("m.hgl", text).expect("the file parses");
+        file.omit = omit.to_vec();
+        files.push(file);
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         hgl_analyser::analyse_with(&files, &common::KEPT, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
@@ -1428,9 +1456,16 @@ fn a_return_in_a_documentation_example_is_warned_of() {
             .collect::<Vec<_>>()
     };
     let two = example("switch x { case 1: return case default: return 0 }");
-    assert_eq!(warned(&two), [9, 18]);
+    assert_eq!(warned(&two, &[]), [9, 18]);
     let one = example("switch x { case 1: return (case) default: return 0 }");
-    assert_eq!(warned(&one), [18]);
+    assert_eq!(warned(&one, &[]), [18]);
+
+    let unused = two.replace("assert eval sampled([1]) == [7]", "assert true");
+    assert_eq!(warned(&unused, &[]), [9, 18]);
+    let start = unused.find("fn sampled").expect("the node") as u32;
+    let end = unused.find("\n    > assert true").expect("the assertion") as u32;
+    let node = hgl_source::Span::new(start, end);
+    assert_eq!(warned(&unused, &[node]), [18]);
 }
 
 /// CTRL-6: each `return` of a line is warned of, at its own name.

@@ -69,6 +69,7 @@ impl Emitter<'_> {
             | Type::Set(inner)
             | Type::Delta(inner)
             | Type::RollingWindow { value: inner, .. }
+            | Type::Keyed(inner, _)
             | Type::Atomic(inner) => self.unprovided(inner),
             Type::Dict { key, value }
             | Type::Result {
@@ -223,8 +224,12 @@ impl Emitter<'_> {
         let Some(result) = self.written_type(ty, at) else {
             return;
         };
-        let mut parameters = Vec::new();
-        let mut arguments = Vec::new();
+        // The caller gives the description of each generic type (`described`).
+        let generics = signature.generics.iter();
+        let mut parameters: Vec<_> = (generics.clone())
+            .map(|generic| super::described::parameter(&generic.name))
+            .collect();
+        let mut arguments: Vec<_> = generics.map(|generic| identifier(&generic.name)).collect();
         for parameter in &signature.parameters {
             let (Some(written), Some(crossing)) = (
                 self.written_type(&parameter.ty, parameter.at),
