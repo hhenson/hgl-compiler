@@ -225,10 +225,10 @@ fn each_graph_has_one_place() {
     assert_eq!((plain, capturing), (1, 1));
 }
 
-/// ERR-12, END-4, CTRL-5 (#3733): the reader belongs to the consumer
-/// even when expansion gives its operand a fresh local in each pass.
+/// FN-3, ERR-15, CTRL-5 (#3733): each pass reads its own result as a
+/// nullable, in a step before the consumer, which stays one node.
 #[test]
-fn returning_loops_keep_reads_at_the_consumer() {
+fn returning_loops_read_each_result_before_its_consumer() {
     let source =
         include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/returning_readers.hgl");
     let program = program(&[("returning_readers.hgl", source)]);
@@ -243,14 +243,17 @@ fn returning_loops_keep_reads_at_the_consumer() {
         .filter(|line| line.contains("call returning_readers.watch "))
         .collect();
     assert!(calls.len() >= 6, "{graphs}");
-    for call in calls {
+    for call in &calls {
         assert!(
-            call.contains("variant ") && call.contains("reads [NullRead(Reader)"),
+            call.contains("p1@1 %") && !call.contains("variant "),
             "{call}"
         );
     }
-    // The two passes have distinct operands, even at the same source location.
-    assert_eq!(lowered.nodes.declared((module, watch), None).len(), 1 + 6);
+    let reads = graphs
+        .lines()
+        .filter(|line| line.contains(" = read ") && line.contains("[OrNull"));
+    assert_eq!(reads.count(), calls.len(), "{graphs}");
+    assert_eq!(lowered.nodes.declared((module, watch), None).len(), 1);
 }
 
 /// CTRL-5, CTRL-14 (#1571): each guard has two ways to continue. Three

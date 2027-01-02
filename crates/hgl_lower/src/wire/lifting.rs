@@ -881,17 +881,26 @@ fn nullable_sources(value: &Expr, visit: &mut impl FnMut(Option<LocalId>)) {
         ExprKind::Block { value: None, .. } => visit(None),
         _ => {
             let null = matches!(value.kind.placed_literal(), Some(Value::Null));
-            if null || matches!(value.ty, Type::Nullable(_)) {
+            if null || can_be_null(&value.ty) {
                 visit(nullable_connection_local(value));
             }
         }
     }
 }
 
+/// A `T?`, or an `atomic` that holds one, whose null test proves its payload
+/// (ERR-12, TYPE-9).
+fn can_be_null(ty: &Type) -> bool {
+    match ty {
+        Type::Atomic(held) => matches!(**held, Type::Nullable(_)),
+        ty => matches!(ty, Type::Nullable(_)),
+    }
+}
+
 fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
     if let ExprKind::Local(local) | ExprKind::Narrowed(local) = value.kind
         && value.is_connection()
-        && matches!(value.ty, Type::Nullable(_))
+        && can_be_null(&value.ty)
     {
         Some(local)
     } else {

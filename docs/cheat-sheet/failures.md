@@ -79,6 +79,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
 | `ok(attempt)`, `ok(quote)` | A success that holds the value. Of a connection, as `quote` is, it waits until the value is whole, each required field valid, and is cleared, with no failure, once it no longer is | none | [ERR-2][err], [ERR-15][err] |
+| `quoted(pulse, quote)` | In a graph, a connection given where its result is expected is made the success that `ok(quote)` is | none | [ERR-15][err], [GEN-5d][gen] |
+| `known_price(attempt_price(value))` | In a graph, a result given where an `i64?` is expected: null for a failure. Where an `i64` is expected it is refused, as an `i64?` is: give it whole to a node, or to `ok_value` or `not_null` | none | [ERR-15][err], [ERR-12][err] |
 | `err(error(message: "negative input", code: "lots.negative"))` | The failure of one. By itself it stops nothing | none | [ERR-2][err], [ERR-4][err] |
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `lots_found(value) == null` | In a graph, of a `result<i64?, error>`: true for a failure and for a success that holds null. The failure ends nothing | none | [ERR-15][err] |

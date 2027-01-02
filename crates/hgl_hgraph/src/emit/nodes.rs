@@ -47,7 +47,7 @@ use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
-use hgl_lower::wire::{Reading, watches_failure};
+use hgl_lower::wire::Reading;
 
 /// The name of every temporal function's struct, in a namespace of the
 /// function's own name (`Placed`): no member it has, `name`, `eval` or
@@ -78,8 +78,6 @@ const RESULT_FORM_LABEL: &str = "hgl.result.form";
 pub(super) struct Again<'a> {
     /// FN-16: what its `ref` result can designate.
     pub(super) designates: &'a [Designation],
-    /// The inputs whose failures it watches (ERR-12).
-    pub(super) watched: &'a [usize],
     /// The fixed lists whose designations this reader variant observes (TIME-10).
     pub(super) observed: &'a [usize],
     /// The same before reader-variant filtering, for wiring by the declared signature.
@@ -109,8 +107,7 @@ pub(super) const START_NOW: &str = "start_now_";
 /// whether the node's start cycle has an active `ref` parameter's initial
 /// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
 /// startup filter and the wake guards that follow, the designation
-/// prologue's and the failure-watched inputs', count it as an input wake,
-/// since that designation need not tick (hgl-compiler#2098).
+/// prologue's among them, count it as an input wake, since that designation need not tick (hgl-compiler#2098).
 const REF_START_DESIGNATED: &str = "ref_start_designated_";
 
 /// What the code being written is part of, where it is temporal: the
@@ -748,9 +745,8 @@ impl Emitter<'_> {
         context.result_forms = forms.clone();
         context.signature = Some(signature.clone());
         let mut physical = signature.clone();
-        let mut watched = Vec::new();
-        // The existing failure watches (#2157) need the original argument
-        // order and physical types. Infallible ERR-15 reads come from the node.
+        // An input given in another form has the type of the connection it is
+        // given (ERR-15). The node says what is read of it, none of which fails.
         let readers = self.readers;
         if let Some(number) = node.of.reads {
             let variant = readers
@@ -758,17 +754,12 @@ impl Emitter<'_> {
                 .nth(number)
                 .expect("a reader variant");
             for read in variant {
-                let reads = if let Some(form) = watches_failure(&read.reads) {
-                    watched.push((read.parameter, form));
-                    &read.reads
-                } else {
-                    &node
-                        .inputs
-                        .iter()
-                        .find(|input| input.local == read.parameter)
-                        .expect("a reader input")
-                        .reads
-                };
+                let reads = &node
+                    .inputs
+                    .iter()
+                    .find(|input| input.local == read.parameter)
+                    .expect("a reader input")
+                    .reads;
                 physical.parameters[read.parameter].ty = reads[0].input.clone();
                 context.input_reads.push(Reading {
                     parameter: read.parameter,
@@ -846,11 +837,10 @@ impl Emitter<'_> {
             .inputs
             .iter()
             .any(|input| input.reference && input.active);
-        // A failure watch must run before any handler is admitted.
         let valid = node
             .inputs
             .iter()
-            .filter(|input| watched.is_empty() && input.required == Demand::Valid)
+            .filter(|input| input.required == Demand::Valid)
             .map(|input| input.local)
             .collect();
         // FN-16: the ordinary inputs a `ref` result designates, which the
@@ -889,7 +879,6 @@ impl Emitter<'_> {
             || context.timer.is_some()
             || filters_ref_start
             || designated.holds()
-            || !watched.is_empty()
             || observed.iter().any(|local| waking.contains(local))
         {
             context.loses = waking
@@ -923,20 +912,6 @@ impl Emitter<'_> {
         };
         parameters.extend(designated.parameters());
         let indent = INDENT.repeat(2);
-        let mut checks = String::new();
-        for &(local, form) in &watched {
-            let parameter = &physical.parameters[local];
-            let Some(schema) = self.temporal_schema(&parameter.ty, form.last().unwrap().at) else {
-                return;
-            };
-            let view = names::input_watch(local);
-            // The extra subscription sees failures on passive inputs.
-            // A successful observation does not wake a handler.
-            parameters.push(format!(
-                "::hgraph::In<\"hgl.failure.input.{local}\", {schema}, ::hgraph::InputValidity::Unchecked> {view}"
-            ));
-            checks.push_str(&self.check_read_tick(form, &view, &indent));
-        }
         // The observers `start` subscribes, those of the lists a handler
         // subscribes to.
         let mut subscribed: Vec<(usize, String)> = Vec::new();
@@ -1164,7 +1139,6 @@ impl Emitter<'_> {
         if let Some(output) = &output {
             hook.push(output.clone());
         }
-        // Ahead of `checks`, which can fail the evaluation.
         let mut written = loss_watches(&context, body);
         let require = |locals: &[usize]| {
             if locals.is_empty() {
@@ -1185,7 +1159,6 @@ impl Emitter<'_> {
             )
         };
         written.push_str(&require(admitted));
-        written.push_str(&checks);
         written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
             hook.push(ResultForms::mode_parameter());
@@ -1281,7 +1254,7 @@ impl Emitter<'_> {
                     .iter()
                     .any(|&local| needs_wake_check(program, &physical.parameters[local].ty)));
         let needs_wake = !designated.holds() && (runs_quiet || !vacant.is_empty());
-        if !watched.is_empty() || needs_wake {
+        if needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
             let woke = if wakes.is_empty() {
@@ -1495,7 +1468,6 @@ impl Emitter<'_> {
                 &registered,
             ));
         }
-        let watched: Vec<usize> = watched.iter().map(|&(local, _)| local).collect();
         let Some((prototype, wiring)) = self.node_wiring(
             &physical,
             &placed,
@@ -1504,7 +1476,6 @@ impl Emitter<'_> {
             forms.as_ref(),
             Again {
                 designates: &node.designates,
-                watched: &watched,
                 observed: &observed,
                 declared_observed: &declared_observed,
             },
@@ -1941,13 +1912,6 @@ impl Emitter<'_> {
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
         for port in self.designated_ports(body, again.designates, &local_names) {
-            given.push(port.clone());
-            if !split_params.is_empty() {
-                split_given.push(port);
-            }
-        }
-        for &local in again.watched {
-            let port = local_names.local(&body.locals, local);
             given.push(port.clone());
             if !split_params.is_empty() {
                 split_given.push(port);

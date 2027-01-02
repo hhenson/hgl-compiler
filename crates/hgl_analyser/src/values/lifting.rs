@@ -22,11 +22,11 @@ use super::{CapturedOutput, Typer, non_null_read};
 use crate::declared::names_parameter;
 use crate::hir::{
     AnonymousFunction, Argument as CallArgument, BinaryOperator, Body, Callee, Expr, ExprKind,
-    Form, IfInference, LabelValue, Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory,
-    walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
+    Form, IfInference, LabelValue, Local, LocalId, Node, NodeMut, Raise, Run, Stmt, Value,
+    ValueCategory, walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
-use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Type};
 use crate::{codes, error};
 
 /// Immutable values known while checking an immediate call or counting channel sites.
@@ -338,6 +338,9 @@ impl<'a> Typer<'a> {
     /// What a value read in a graph is (FN-3), as [`category`] says,
     /// with the locals read so far.
     pub(super) fn category(&self, value: &Expr) -> ValueCategory {
+        if let Some(supposed) = self.modes.supposed(value.at) {
+            return supposed;
+        }
         let known = self
             .anonymous_flow
             .as_ref()
@@ -711,8 +714,14 @@ fn check_map_constants(
 
 /// GEN-7: a selected temporal candidate can make a formerly unsettled
 /// argument or a loop condition a connection. Check the graph's
-/// constant places after recording the instance.
-pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics {
+/// constant places after recording the instance, and those that read a
+/// value they are now given a connection of (ERR-12, ERR-15). ERR-9: a read
+/// that `told`, what fitting the body found, has a report of gets no other.
+pub(super) fn instance_constants(
+    program: &Program,
+    body: &Body,
+    told: &Diagnostics,
+) -> Diagnostics {
     let mut reports = Diagnostics::new();
     walk_statement_nodes(&body.statements, &mut |node| match node {
         Node::Expression(value) => {
@@ -728,7 +737,149 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
         }
         _ => {}
     });
+    let mut reads = Diagnostics::new();
+    connection_reads(program, body, &mut reads);
+    for report in reads.as_slice() {
+        if !type_told(told, report.primary) && !type_told(&reports, report.primary) {
+            reports.emit(report.clone());
+        }
+    }
     reports
+}
+
+/// What a graph writes in place of the read, for a report.
+pub(super) const WHOLE_TO_A_NODE: &str = "a place does not read a connection: give it whole to a node, whose handler says what a \
+     null or a failure does. Core's `not_null` and `ok_value` publish the values alone";
+
+/// Reports each place in `body`, a graph's with its categories recorded,
+/// that reads a connection of a `T?` or of a result as its T. One that has
+/// a report where it stands gets no other (ERR-9).
+///
+/// Where the category of a value is known as it is typed, its place takes
+/// or rejects it there ([`super::forms`]), and an operator drops the
+/// candidate that it does not fit (GEN-5d). What a call gives can become a
+/// connection only once the graph settles: in an instance, or where an
+/// operator selects a temporal candidate (GEN-7). The place was then typed
+/// as one that reads an ordinary value.
+///
+/// Four forms go through a nullable and stay: a child selected through it
+/// (TIME-9), the children that a loop over a fixed list binds (CTRL-15), a
+/// part of an error's context, which is no child and is read by a lifted
+/// call of its own (ERR-4, FN-6), and a slice of an `atomic` that holds a
+/// nullable row, whose lifted call reads the row it is given (GEN-21h).
+pub(super) fn connection_reads(program: &Program, body: &Body, reports: &mut Diagnostics) {
+    // The bases of children, by their address in the body: the walk visits
+    // each parent before its parts.
+    let mut selected: HashSet<*const Expr> = HashSet::new();
+    walk_statement_nodes(&body.statements, &mut |node| match node {
+        Node::Statement(Stmt::For { sequence, .. }) => through_nullable(sequence, &mut selected),
+        Node::Statement(_) => {}
+        Node::Expression(value) => {
+            match &value.kind {
+                ExprKind::Field { base, .. } if has_field_children(&base.ty) => {
+                    through_nullable(base, &mut selected);
+                }
+                ExprKind::Index { base, .. } if has_entry_children(&base.ty) => {
+                    through_nullable(base, &mut selected);
+                }
+                ExprKind::ListComprehension { sequence, .. } => {
+                    through_nullable(sequence, &mut selected);
+                }
+                ExprKind::ErrorPart { base, .. } if matches!(base.ty, Type::ErrorContext) => {
+                    through_nullable(base, &mut selected);
+                }
+                ExprKind::Call {
+                    callee: Callee::Anonymous(function),
+                    ..
+                } => connection_reads(program, &function.body, reports),
+                ExprKind::StaticCallable(callee) => {
+                    if let Callee::Anonymous(function) = &**callee {
+                        connection_reads(program, &function.body, reports);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(given) = read_connection(value)
+                // TYPE-14: a `?` that marks omission publishes no null.
+                && super::held::omission_removed(program, &given.ty) == &given.ty
+                && !(matches!(value.kind, ExprKind::NullRead { .. }) && atomic_row(&given.ty))
+                && !selected.contains(&std::ptr::from_ref(value))
+                && !type_told(reports, value.at)
+            {
+                let report = error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    value.at,
+                    format!(
+                        "this is a connection of `{}`, and its place takes one of `{}`",
+                        given.ty, value.ty
+                    ),
+                    if matches!(value.kind, ExprKind::Raised { .. }) {
+                        "ERR-15"
+                    } else {
+                        "ERR-12"
+                    },
+                );
+                reports.emit(report.with_note(WHOLE_TO_A_NODE));
+            }
+        }
+    });
+}
+
+/// Keeps `base` as one that a child is selected through. A result has no
+/// child (TYPE-13), so one below it is still a read.
+fn through_nullable(base: &Expr, selected: &mut HashSet<*const Expr>) {
+    if matches!(base.kind, ExprKind::NullRead { .. }) {
+        selected.insert(std::ptr::from_ref(base));
+    }
+}
+
+/// The connection that `value` reads as its T, as `lifting::record` marks
+/// one in composition.
+fn read_connection(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Raised {
+            result: given,
+            raise: Raise::Reader | Raise::CallNode,
+        }
+        | ExprKind::NullRead {
+            value: given,
+            raise: Raise::Reader,
+            ..
+        } => Some(given),
+        _ => None,
+    }
+}
+
+/// An `atomic` whose nullable row a lifted slice reads, or an `atomic<T>?` of a
+/// generic graph, whose instance says what its `?` is (TYPE-9, TYPE-14).
+fn atomic_row(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => matches!(**inner, Type::Atomic(_)),
+        ty => matches!(ty, Type::Atomic(_)),
+    }
+}
+
+/// A struct, whose fields are its children (TIME-9).
+fn has_field_children(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// The types whose elements are children, and no part of one value.
+fn has_entry_children(ty: &Type) -> bool {
+    matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
+}
+
+/// Whether a type is already reported as wrong at `at`.
+fn type_told(reports: &Diagnostics, at: Location) -> bool {
+    (reports.as_slice().iter())
+        .any(|report| report.primary == at && report.category == Category::Type)
 }
 
 /// Whether the first report tells the second one already at a call.
@@ -2279,19 +2430,14 @@ fn carried(locals: &[Local], argument: &crate::hir::Argument) -> Option<Vec<Expr
 
 /// Where the form a place in a graph's body takes of `value` is made
 /// (ERR-15, ERR-12), now that what `value` holds is known to be a
-/// connection or an ordinary value. ERR-15: "In composition a call that
-/// gives a connection, of a temporal function or one that is lifted
-/// (FN-6), takes its form as the connection's: ... of T, where a success
-/// publishes its value and a failure fails the call's node in that cycle
-/// ... A call that is evaluated where the graph is built and gives no
-/// connection (FN-6, FN-9) takes its form as value code does. A
-/// connection of `result<T, error>` that a binding holds, given where a
-/// connection of T or of `T?` is taken, takes that form as a call's
-/// does, in the node that reads it." ERR-12: "A connection of `T?` given
-/// where a connection of T is taken ... is read so too, the node that
-/// reads it failing in a cycle that publishes a null."
+/// connection or an ordinary value. ERR-15: "A call that is evaluated
+/// where the graph is built and gives no connection (FN-6, FN-9) takes its
+/// form as value code does." A connection of a result taken as a `T?` is
+/// made one in the node of the call that gives it, or, held by a binding,
+/// in the node that reads it. A connection has no T form: the marks of one
+/// are what [`connection_reads`] rejects, but where a child is
+/// selected through a nullable (TIME-9).
 fn formed_in_composition(program: &Program, locals: &[Local], value: &mut Expr) {
-    use crate::hir::Raise;
     let connection = |inner: &Expr| category(program, locals, inner) == ValueCategory::Connection;
     let of_call = |inner: &Expr| matches!(inner.kind, ExprKind::Call { .. });
     match &mut value.kind {

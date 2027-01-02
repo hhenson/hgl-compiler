@@ -2345,6 +2345,7 @@ impl<'a> Typer<'a> {
             self.inferred_from(slot.listed, value, takes),
         );
         let actual = without_later_parts(actual, unsettled, (node, declared), generics);
+        let pattern = self.success_pattern(pattern, value, &actual);
         let actual = self.inference_input(
             pattern,
             &actual,

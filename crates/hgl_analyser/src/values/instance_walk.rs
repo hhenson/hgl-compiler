@@ -1587,7 +1587,7 @@ impl InstanceWalk<'_> {
         if rechecks.graph
             && let Some(instance) = &instance
         {
-            let constants = lifting::instance_constants(program, &instance.body);
+            let constants = lifting::instance_constants(program, &instance.body, body_reports);
             for (reports, message) in [
                 (&constants, "this place in the generic body needs a value"),
                 (

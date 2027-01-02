@@ -1,5 +1,5 @@
 module demo.whole_success
-# eval-run: compiler, 9 tests: the node that makes a success of a connection (#4072)
+# eval-run: compiler, 13 tests: the node that makes a success of a connection (#4072, #2157)
 
 # ERR-15: "a success holds a whole T". While the T is not whole the result is
 # not valid, "and the conversion raises no failure" (hgl-compiler#4072).
@@ -107,4 +107,70 @@ test a_lost_field_clears_the_success {
             delta<Quote>(ask: 4.0),
         ],
     ) == [true, false, false, true]
+}
+
+# ERR-15: "A T made a success, by its place or by `ok(value)`": the place alone
+# makes the same success, and loses it as `ok` does.
+fn held_by_place(pulse: i64, quote: Quote) -> bool => held(pulse, quote)
+test the_place_makes_the_same_success {
+    assert eval held_by_place(
+        pulse: [1, 2, 3, 4],
+        quote: [
+            delta<Quote>(bid: 1.0),
+            delta<Quote>(ask: 2.0),
+            delta<Quote>(removed: {"ask",}),
+            delta<Quote>(ask: 4.0),
+        ],
+    ) == [false, true, false, true]
+}
+
+# ERR-15: "A null the operand holds is whole and gives a success that holds
+# null ... Loss of validity clears the result."
+fn offered(x: i64) -> i64? {
+    inject out
+    when {
+        if x < 0 { invalidate(out) }
+        else if x == 0 { return null }
+        else { return x }
+    }
+}
+fn implicit(p: i64?) -> result<i64?, error> => p
+fn explicit(p: i64?) -> result<i64?, error> => ok(p)
+
+# 1 for a success that holds null, 0 for no result and -1 for a failure.
+fn tag(r: result<i64?, error>) -> i64 {
+    when valid([]) {
+        if !valid(r) { return 0 }
+        if is_ok(r) {
+            let p = r.value
+            if p == null { return 1 }
+            return p
+        }
+        return -1
+    }
+}
+fn by_place(x: i64) -> i64 => tag(implicit(offered(x)))
+fn by_form(x: i64) -> i64 => tag(explicit(offered(x)))
+test a_null_is_a_success_and_a_withdrawal_is_none {
+    assert eval by_place([5, 0, -1, _, 7]) == [5, 1, 0, _, 7]
+    assert eval by_form([5, 0, -1, _, 7]) == [5, 1, 0, _, 7]
+}
+
+fn kept(r: result<i64, error>) -> result<i64, error> => r
+fn plain(x: i64) -> result<i64, error> => kept(x)
+test a_plain_connection_is_given_as_a_result {
+    assert eval plain([7, _, 7]) == [ok(7), _, ok(7)]
+}
+
+# GEN-7, ERR-15: the instance knows that what it selects gives a connection.
+operator pick<T>(items: T) -> i64
+impl const fn pick(items: list<i64>) -> i64 => 1
+impl fn pick(items: list<f64>) -> i64 { when { return 2 } }
+fn picked_of<T>(const items: list<T>) -> result<i64, error> requires pick(list<T>) -> i64 {
+    let picked = pick(items)
+    return picked
+}
+fn of_a_node() -> result<i64, error> => picked_of([1.5])
+test an_instance_makes_the_success {
+    assert eval of_a_node() == [ok(2)]
 }

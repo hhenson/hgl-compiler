@@ -482,18 +482,22 @@ fn nullable(x: i64?) -> i64? => apply(fn(v) => v, x)
     assert_eq!(call_generics(&checked, "nullable", "apply"), [["i64?"]]);
 }
 
-/// GEN-5, ERR-12: a candidate that is tried with the payload of its bare `T`
-/// argument, as its `requires` refuses the nullable, has the payload for T.
+/// GEN-5d, ERR-12: a connection is not read for a candidate's bare `T`. One
+/// whose `requires` refuses the nullable is no candidate.
 #[test]
-fn an_atomic_result_follows_the_form_its_argument_is_tried_in() {
+fn a_requirement_that_refuses_a_nullable_connection_drops_the_candidate() {
     let checked = module(
         "operator take<P, R>(x: P) -> R
 impl fn take<T>(x: T) -> atomic<T> requires T in {i64} { when { return x } }
 fn placed(x: i64?) -> i64? => take(x)
 ",
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
-    assert_eq!(call_generics(&checked, "placed", "take"), [["i64"]]);
+    let summary = checked.summary();
+    assert!(
+        matches!(&summary[..], [one] if one.starts_with("m.hgl:4:") && one.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2b, GEN-3, GEN-10: a later argument can say how an earlier tuple splits.

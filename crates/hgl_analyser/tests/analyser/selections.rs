@@ -183,15 +183,20 @@ impl const fn deliver(x: bool) -> result<i64, error> => ok(3)
 const fn double() -> i64 => one(maybe(1))
 const fn optional() -> i64? => deliver(true)
 const fn success() -> result<i64, error> => deliver(3)
+operator plain<T>(x: T) -> i64
+impl const fn plain(x: i64) -> i64 => x
+fn placed(x: i64) -> result<i64, error> => plain(x)
 "#,
         &[],
     );
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 5);
     let reads = [Read::ResultValue, Read::NullableValue];
     assert_eq!(first(&calls[0]).reads, reads);
     assert_eq!(selected(&calls[1]).result.reads, reads);
     assert_eq!(selected(&calls[2]).result.reads, [Read::ResultNullable]);
     assert_eq!(selected(&calls[3]).result.reads, [Read::Success]);
+    // ERR-15: the place makes the success, and the operator declares none.
+    assert_eq!(selected(&calls[4]).result.reads, [Read::Success]);
 }
 
 /// GEN-5, TYPE-6, TYPE-8, TYPE-14, TYPE-16, EXPR-5 and EXPR-9.
