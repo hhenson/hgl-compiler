@@ -52,7 +52,7 @@ const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
-const FORMAT: &[u8] = b"hgl packed object 4";
+const FORMAT: &[u8] = b"hgl packed object 5";
 /// The list in an entry, and its first line. A line `KEY DIGEST` follows for
 /// each object, in the order of the keys.
 const LIST: &str = "list";
@@ -465,9 +465,43 @@ fn optional_dependency(deps: &str) -> io::Result<bool> {
 fn optional_include(source: &[u8]) -> bool {
     let token = b"__has_include".as_slice();
     source.windows(token.len()).any(|part| part == token)
-        || source
-            .windows(2)
-            .any(|part| part == b"##" || (part[0] == b'\\' && matches!(part[1], b'\n' | b'\r')))
+        || source.windows(2).any(|part| part == b"##")
+        || source.windows(4).any(|part| part == b"%:%:")
+        || source.windows(3).any(|part| part == b"??=")
+        || line_splice(source)
+}
+
+/// Whether source bytes have a backslash, or its trigraph, before optional
+/// horizontal whitespace and a newline. GCC also accepts whitespace there.
+fn line_splice(source: &[u8]) -> bool {
+    let mut at = 0;
+    while at < source.len() {
+        let slash = if source[at] == b'\\' {
+            1
+        } else if source[at..].starts_with(b"??/") {
+            3
+        } else {
+            0
+        };
+        if slash == 0 {
+            at += 1;
+            continue;
+        }
+        at += slash;
+        while source
+            .get(at)
+            .is_some_and(|byte| [b' ', b'\t', 11, 12].contains(byte))
+        {
+            at += 1;
+        }
+        if source
+            .get(at)
+            .is_some_and(|byte| [b'\n', b'\r'].contains(byte))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The files that a dependency file names, or `None` where it escapes a
@@ -793,7 +827,11 @@ mod tests {
             br#"__has_\
 include("a.h")"#
         ));
+        assert!(optional_include(b"__has_\\ \ninclude(\"a.h\")"));
+        assert!(optional_include(b"__has_??/\ninclude(\"a.h\")"));
         assert!(optional_include(b"__has_ ## include"));
+        assert!(optional_include(b"__has_ %:%: include"));
+        assert!(optional_include(b"__has_ ??= include"));
         assert!(optional_include(b"#define JOIN(a, b) a ## b"));
         assert!(!optional_include(b"#include \"a.h\""));
     }

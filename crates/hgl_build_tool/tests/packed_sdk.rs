@@ -835,8 +835,24 @@ fn a_header_that_becomes_available_is_compiled_again() {
             "#if __has_\\\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
         ),
         (
+            "spaced-splice",
+            "#if __has_\\ \ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-splice",
+            "#if __has_??/\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
             "pasted",
             "#define HAS_INCLUDE __has_ ## include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "digraph-paste",
+            "#define HAS_INCLUDE __has_ %:%: include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-paste",
+            "#define HAS_INCLUDE __has_ ??= include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
         ),
     ] {
         let Some(steps) = Steps::new(case) else {
