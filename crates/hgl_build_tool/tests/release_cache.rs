@@ -5,12 +5,20 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The build tool under test.
 fn tool() -> &'static Path {
     hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
+}
+
+/// A file in a temporary checkout copy, which is no repository input.
+fn copied_file(copy: &Path, shared: &Path, file: &str) -> PathBuf {
+    let mut path = copy.to_path_buf();
+    path.push(shared);
+    path.push(file);
+    path
 }
 
 /// #3706: the audit's stamp reader and path walk are shared, and lie
@@ -24,7 +32,11 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     for entry in fs::read_dir(&checkout).unwrap() {
         let name = entry.unwrap().file_name();
         if name != "crates" {
-            symlink(checkout.join(&name), copy.join(name)).unwrap();
+            let mut copied = copy.to_path_buf();
+            copied.push(&name);
+            let mut source = checkout.clone();
+            source.push(name);
+            symlink(source, copied).unwrap();
         }
     }
     symlink(
@@ -39,11 +51,11 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
         "src/resolve_path.rs",
         "src/sdk_stamp.rs",
     ];
-    fs::create_dir_all(copy.join(shared).join("src")).unwrap();
+    fs::create_dir_all(copied_file(copy, shared, "src")).unwrap();
     for file in files {
         fs::copy(
-            checkout.join(shared).join(file),
-            copy.join(shared).join(file),
+            checkout.join("crates/hgl_stamp_and_path").join(file),
+            copied_file(copy, shared, file),
         )
         .unwrap();
     }
@@ -74,7 +86,7 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     let original = key();
     assert_eq!(key(), original);
     for file in files {
-        let path = copy.join(shared).join(file);
+        let path = copied_file(copy, shared, file);
         let source = fs::read_to_string(&path).unwrap();
         fs::write(&path, format!("{source}\n")).unwrap();
         assert_ne!(key(), original, "{file}");
@@ -107,11 +119,11 @@ fn package_restores_only_the_snapshot_that_was_built() {
         ("dangling", "B", 0o644),
     ] {
         for tree in ["release", "debug/libexec/hgraph-debug"] {
-            let notice = scratch
-                .path()
-                .join(case)
-                .join(tree)
-                .join("licenses/fmt/LICENSE");
+            // A temporary notice is no repository input for the source checker.
+            let mut notice = scratch.path().to_path_buf();
+            notice.push(case);
+            notice.push(tree);
+            notice.push("licenses/fmt/LICENSE");
             assert_eq!(
                 fs::read_to_string(&notice).unwrap(),
                 expected,

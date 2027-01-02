@@ -541,7 +541,31 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         const auto merged_sized = conflated<MaybeRows>(std::move(distinct_sized_writes));
         REQUIRE(merged_sized.size() == 1);
         CHECK(merged_sized.front().value->updated.size() == 2'000);
-        CHECK(conflated<MaybeRows>(std::move(resizes)).size() == 1);
+        // CSVC-11, TIME-7h, TYPE-16e: all 2,000 positive resizes merge into one Merging step
+        // (least size 1, final size 1 + 1999 % 3 = 2), whose take() emits two deltas:
+        // `before` (size_modified: 1) drops any pre-existing values at positions >= 1, and
+        // `after` (size_modified: 2) regrows position 1 as an invalid gap. A single
+        // `size_modified: 2` would keep an earlier value at position 1 (turning [10, 20, 30]
+        // into [10, 20] instead of [10, _], and leaving [_, 20] valid instead of invalid).
+        hglrt::channels::detail::Merging<D, MaybeRows> merged_resizes;
+        for (const D& offer : resizes) {
+            merged_resizes.merge(D{offer});
+        }
+        CHECK(merged_resizes.size() == 1);
+        const std::vector<D> expected_resizes{D{RowsD{.size_modified = 1}}, D{RowsD{.size_modified = 2}}};
+        CHECK(merged_resizes.take() == expected_resizes);
+        const std::vector<D> resize_cycle{D{RowsD{.size_modified = 1}}, D{RowsD{.size_modified = 2}},
+                                          D{RowsD{.size_modified = 3}}, D{RowsD{.size_modified = 1}},
+                                          D{RowsD{.size_modified = 2}}};
+        const D three{RowsD{.updated = {{0, 10}, {1, 20}, {2, 30}}, .size_modified = 3}};
+        const D second_only{RowsD{.updated = {{1, 20}}, .size_modified = 2}};
+        check_batch<MaybeRows>(three, resize_cycle, expected_resizes, "[10 _]");
+        check_batch<MaybeRows>(second_only, resize_cycle, expected_resizes, "_[_ _]");
+        check_batch<MaybeRows>(null, resize_cycle, expected_resizes, "null");
+        check_batch<MaybeRows>(zero, resize_cycle, expected_resizes, "_[_ _]");
+        // Ending at the minimum size reached (least == size == 1) needs only one delta.
+        resizes.emplace_back(RowsD{.size_modified = 1});
+        CHECK(conflated<MaybeRows>(std::move(resizes)) == std::vector<D>{D{RowsD{.size_modified = 1}}});
     }
     SUBCASE("a tuple holding a growing list") {
         using Tuple = hgraph::UnNamedTSB<Field<"_0", Rows>>;

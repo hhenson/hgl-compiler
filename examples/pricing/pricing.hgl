@@ -177,9 +177,9 @@ export fn opening_venue_bid(take: bool, venue: str, book: dict<str, Quote>) -> f
 # FN-16, END-10: switching `venue` leaves the saved bid following the opening venue's entry.
 test the_opening_venue_bid_stays_with_its_venue {
     assert eval opening_venue_bid(
-        take:  [true, _, _],
+        take: [true, _, _],
         venue: ["XNYS", "XLON", _],
-        book:  [
+        book: [
             {"XNYS": Quote(bid: 99.0, ask: 101.0), "XLON": Quote(bid: 98.0, ask: 102.0)},
             _,
             delta<dict<str, Quote>>(updated: {"XNYS": delta<Quote>(bid: 99.5)}),

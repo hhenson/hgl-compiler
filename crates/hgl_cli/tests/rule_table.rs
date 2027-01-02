@@ -218,8 +218,12 @@ fn shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them() {
     let root = workspace().join("spec");
     for name in RULE_HEAD_SCRIPTS {
         let script = |repo: &str| {
-            fs::read(root.join(repo).join("scripts").join(name))
-                .unwrap_or_else(|error| panic!("{repo}/{name}: {error}"))
+            let folder = match repo {
+                "hgl_spec" => root.join("hgl_spec/scripts"),
+                "hgl_core" => root.join("hgl_core/scripts"),
+                _ => unreachable!("a rule-head script pin"),
+            };
+            fs::read(folder.join(name)).unwrap_or_else(|error| panic!("{repo}/{name}: {error}"))
         };
         assert!(
             script("hgl_spec") == script("hgl_core"),

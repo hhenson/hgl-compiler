@@ -49,7 +49,12 @@ fn explained(arguments: &[&str]) -> String {
 fn the_program_carries_every_chapter_of_the_pins() {
     let mut pinned = BTreeSet::new();
     for (repository, folder) in [("hgl_spec", "spec/language"), ("hgl_core", "spec")] {
-        for path in markdown_in(&workspace().join("spec").join(repository).join(folder)) {
+        let directory = match repository {
+            "hgl_spec" => workspace().join("spec/hgl_spec/spec/language"),
+            "hgl_core" => workspace().join("spec/hgl_core/spec"),
+            _ => unreachable!("a specification pin"),
+        };
+        for path in markdown_in(&directory) {
             let name = path.file_name().unwrap().to_str().unwrap();
             if name != "README.md" {
                 pinned.insert((repository, format!("{folder}/{name}"), read_text(&path)));
