@@ -1212,8 +1212,8 @@ fn equal_positions(
         let ty = super::non_null(types?[side]);
         match (ty, index) {
             (Type::Tuple(parts), Some(index)) => parts.get(index),
-            (Type::List { element, .. }, None) => Some(element),
-            (Type::Dict { value, .. }, None) => Some(value),
+            (Type::List { element, .. }, None) => Some(&**element),
+            (Type::Dict { value, .. }, None) => Some(&**value),
             _ => None,
         }
         .filter(|ty| !ty.is_untold())

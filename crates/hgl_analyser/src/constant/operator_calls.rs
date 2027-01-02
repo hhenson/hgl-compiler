@@ -515,7 +515,9 @@ fn list_size_fits(body: &OwnerBody, inputs: &[Input], resolved: Option<&Type>, l
         return true;
     };
     match body.term(walk::own(body, size.value).term) {
-        Term::Literal(Literal::Int(expected)) => usize::try_from(*expected) == Ok(len),
+        Term::Atom(atom) => {
+            walk::integer(atom).is_none_or(|expected| usize::try_from(expected) == Ok(len))
+        }
         _ => true,
     }
 }
