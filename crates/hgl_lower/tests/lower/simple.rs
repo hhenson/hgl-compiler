@@ -84,3 +84,32 @@ fn a_cell_of_a_trace_is_simple() {
         [(Some(2), int(1))]
     );
 }
+
+/// GEN-8c, EXPR-16 (#2944): lowering's `Program::range_bound` evaluates a
+/// generic call bound with the same instance and default resolution as analysis,
+/// so a returning graph `for` loop with that bound expands cleanly.
+#[test]
+fn a_returning_loop_with_a_generic_call_bound_expands() {
+    let source = concat!(
+        "module m\n",
+        "const fn twice_any<T>(x: T) -> T requires T in {i64, f64} => x + x\n",
+        "fn pick(flag: bool, x: i64) -> i64 {\n",
+        "    for i in 0..<twice_any(2) {\n",
+        "        if flag { return x }\n",
+        "    }\n",
+        "    return x\n",
+        "}\n",
+    );
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let pick = declaration(&program.modules[module], "pick");
+    assert!(
+        lowered
+            .graphs
+            .body(BodyId::Declared((module, pick)))
+            .is_some_and(Result::is_ok)
+    );
+}
