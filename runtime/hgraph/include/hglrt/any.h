@@ -62,6 +62,16 @@ struct set_delta;
 template <class K, class V, class D>
 struct dict_delta;
 
+/// A key that goes by selected parts of its value (TYPE-25, key_parts.h).
+template <class T, class By>
+struct keyed;
+
+/// Whether `K` is a key with parts.
+template <class K>
+struct is_keyed : std::false_type {};
+template <class T, class By>
+struct is_keyed<keyed<T, By>> : std::true_type {};
+
 class any;
 
 namespace detail {
@@ -133,6 +143,9 @@ bool identical(const T& a, const T& b) {
         }
         return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
                               a.context->evaluation_time == b.context->evaluation_time);
+    } else if constexpr (is_keyed<T>::value) {
+        // TYPE-25.4: a key holds its value whole, and its `==` reads parts of it.
+        return identical(a.value, b.value);
     } else if constexpr (compares_parts<T>) {
         return same_parts(a, b, [](const auto& x, const auto& y) { return identical(x, y); });
     } else if constexpr (is_expected<T>::value) {
@@ -676,6 +689,8 @@ std::size_t identity_hash(const T& value) {
             seed = combined(seed, identity_hash(value.context->evaluation_time));
         }
         return seed;
+    } else if constexpr (is_keyed<T>::value) {
+        return identity_hash(value.value);
     } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
         return value.has_value() ? combined(1, identity_hash(*value)) : 0;
     } else if constexpr (is_expected<T>::value) {
@@ -751,6 +766,21 @@ template <class T>
              is_list<T>::value || is_fixed_list<T>::value || is_hgl_set<T>::value ||
              is_hgl_dict<T>::value || is_expected<T>::value)
 struct trait_base<text_tag, T> : std::true_type {};
+
+// TYPE-25, TST-4: a key with parts is written as the whole value it holds.
+// Its name and its text need those of that value.
+template <class T, class By>
+struct trait_base<text_tag, keyed<T, By>> : std::true_type {};
+template <class T, class By>
+struct trait_base<name_tag, keyed<T, By>> : std::true_type {};
+template <class T, class By>
+struct trait_children_spec<text_tag, keyed<T, By>> {
+    static constexpr std::span<const trait_node* const> value() { return trait_edge_holder<text_tag, T>::value; }
+};
+template <class T, class By>
+struct trait_children_spec<name_tag, keyed<T, By>> {
+    static constexpr std::span<const trait_node* const> value() { return trait_edge_holder<name_tag, T>::value; }
+};
 
 template <class T>
 struct can_text
@@ -1094,6 +1124,9 @@ template <class T>
 bool has_unstable_key(const T& value, std::string& field) {
     if constexpr (std::same_as<T, any>) {
         return value.holds_f64();
+    } else if constexpr (requires { value.unstable_(field); }) {
+        // TYPE-25.3: a key with parts is asked those alone.
+        return value.unstable_(field);
     } else if constexpr (is_tuple<T>::value) {
         return std::apply([&](const auto&... part) { return (has_unstable_key(part, field) || ...); }, value);
     } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {

@@ -260,7 +260,7 @@ impl<'a> Typer<'a> {
                 .project(ty, &map)
                 .inspect_err(|fault| self.pack_member_fault(at, fault))
                 .ok()?;
-            *ty = self.env.program.normalize_keys(projected);
+            *ty = self.normalize_keys_reporting(projected);
         }
         Some(taken)
     }

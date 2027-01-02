@@ -876,6 +876,34 @@ fn random_branches() {
     super::run_model(0, branches::random);
 }
 
+/// CTRL-6, CTRL-15. A default between labels must not shift the
+/// association between a label and its child plan.
+#[test]
+fn indexed_cases_keep_their_construction_order() {
+    for ordered in [false, true] {
+        let mut w = Wiring::new();
+        let key = w.replay((0..=256).map(|n| (n, n)).collect());
+        let values: Vec<_> = (0..=256).map(|n| w.replay(vec![(0, n)])).collect();
+        let wire = |cases: &mut hgl_engine::Cases<'_, i64, Wire<i64>>| {
+            for n in (0..256).rev() {
+                if n == 128 {
+                    cases.default(|b| b.outer(values[256]));
+                }
+                cases.case(n as i64, |b| b.outer(values[n]));
+            }
+        };
+        let selected = if ordered {
+            w.switch_in_order(SWITCH, key, wire)
+        } else {
+            w.switch(SWITCH, key, wire)
+        };
+        w.result(selected);
+        let mut seen = Vec::new();
+        drive::<i64>(w, |_| {}, |_, v| seen.push(*v.value().unwrap())).unwrap();
+        assert_eq!(seen, (0..=256).collect::<Vec<_>>());
+    }
+}
+
 /// CTRL-5, ERR-17. A nested branch of a later arm can do its own work.
 /// Only the continuation of the outer selection has already failed.
 #[test]
