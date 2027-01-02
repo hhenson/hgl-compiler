@@ -16,7 +16,7 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
-use crate::constant::{
+use crate::constant_values::{
     ConstantParts, ConstantSubstitution, Keyed, combined, contains_unknown, distinct,
     negated_or_not, skipping, worked_out,
 };
@@ -2221,7 +2221,7 @@ fn with_simplest_parts(
     let boxed = |operand: Cow<'_, ConstantValue>| Box::new(operand.into_owned());
     Ok(match value {
         ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
-            .map(|value| crate::constant::box_read(*required, value)),
+            .map(|value| crate::constant_values::box_read(*required, value)),
         ConstantValue::Compared(operand, tests) => {
             simplest_within(operand, rules, room)?.map(|operand| operand.compared_operand(*tests))
         }
@@ -2305,7 +2305,7 @@ fn with_simplest_parts(
             let new_ty = placed_type(ty, rules, room)?;
             let new_value = simplest_within(value, rules, room)?;
             (new_ty.is_some() || new_value.is_some()).then(|| {
-                crate::constant::box_value(
+                crate::constant_values::box_value(
                     new_ty.map(Box::new).unwrap_or_else(|| ty.clone()),
                     new_value.unwrap_or_else(|| (**value).clone()),
                     *lifted,
