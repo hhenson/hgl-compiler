@@ -748,7 +748,9 @@ mod tests {
 
     /// A path in a temporary test directory, which is no repository input.
     fn temporary_path(directory: &Path, relative: &str) -> PathBuf {
-        PathBuf::from(format!("{}/{}", directory.display(), relative))
+        let mut path = directory.to_path_buf();
+        path.push(relative);
+        path
     }
 
     // #4900: use the real roots and shared helper, including the driver's
@@ -1439,11 +1441,7 @@ mod tests {
     fn unrelated_libraries_and_same_named_tests_stay_out() -> Result<()> {
         let package = |name: &str| Package {
             name: name.into(),
-            manifest_path: match name {
-                "one" => Path::new("one/Cargo.toml").to_path_buf(),
-                "two" => Path::new("two/Cargo.toml").to_path_buf(),
-                _ => unreachable!("a synthetic library"),
-            },
+            manifest_path: Path::new(name).join("Cargo.toml"),
             dependencies: Vec::new(),
             targets: [("lib", name), ("test", "shared"), ("test", "other")]
                 .into_iter()

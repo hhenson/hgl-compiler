@@ -15,7 +15,10 @@ fn tool() -> &'static Path {
 
 /// A file in a temporary checkout copy, which is no repository input.
 fn copied_file(copy: &Path, shared: &Path, file: &str) -> PathBuf {
-    PathBuf::from(format!("{}/{}/{}", copy.display(), shared.display(), file))
+    let mut path = copy.to_path_buf();
+    path.push(shared);
+    path.push(file);
+    path
 }
 
 /// #3706: the audit's stamp reader and path walk are shared, and lie
@@ -25,19 +28,20 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     let scratch = tempfile::tempdir().unwrap();
     let copy = scratch.path();
     let checkout = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
-    fs::create_dir(PathBuf::from(format!("{}/crates", copy.display()))).unwrap();
+    fs::create_dir(copy.join("crates")).unwrap();
     for entry in fs::read_dir(&checkout).unwrap() {
         let name = entry.unwrap().file_name();
         if name != "crates" {
-            let copied = PathBuf::from(format!("{}/{}", copy.display(), name.to_string_lossy()));
-            let source =
-                PathBuf::from(format!("{}/{}", checkout.display(), name.to_string_lossy()));
+            let mut copied = copy.to_path_buf();
+            copied.push(&name);
+            let mut source = checkout.clone();
+            source.push(name);
             symlink(source, copied).unwrap();
         }
     }
     symlink(
         checkout.join("crates/hgl_build_tool"),
-        PathBuf::from(format!("{}/crates/hgl_build_tool", copy.display())),
+        copy.join("crates/hgl_build_tool"),
     )
     .unwrap();
     let shared = Path::new("crates/hgl_stamp_and_path");
@@ -50,12 +54,7 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     fs::create_dir_all(copied_file(copy, shared, "src")).unwrap();
     for file in files {
         fs::copy(
-            PathBuf::from(format!(
-                "{}/{}/{}",
-                checkout.display(),
-                shared.display(),
-                file
-            )),
+            checkout.join("crates/hgl_stamp_and_path").join(file),
             copied_file(copy, shared, file),
         )
         .unwrap();
@@ -121,12 +120,10 @@ fn package_restores_only_the_snapshot_that_was_built() {
     ] {
         for tree in ["release", "debug/libexec/hgraph-debug"] {
             // A temporary notice is no repository input for the source checker.
-            let notice = PathBuf::from(format!(
-                "{}/{}/{}/licenses/fmt/LICENSE",
-                scratch.path().display(),
-                case,
-                tree
-            ));
+            let mut notice = scratch.path().to_path_buf();
+            notice.push(case);
+            notice.push(tree);
+            notice.push("licenses/fmt/LICENSE");
             assert_eq!(
                 fs::read_to_string(&notice).unwrap(),
                 expected,
