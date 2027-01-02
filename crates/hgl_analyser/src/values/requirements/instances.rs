@@ -833,6 +833,16 @@ fn naming_instances<'c>(
     report
 }
 
+/// Whether `report` names an instance, as each report of one at the calls that
+/// make it does (GEN-7p).
+pub(in crate::values) fn names_an_instance(report: &Diagnostic) -> bool {
+    let notes = report.notes.iter();
+    let labels = report.related.iter().map(|label| &label.message);
+    notes
+        .chain(labels)
+        .any(|message| message.starts_with(MAKES_INSTANCE))
+}
+
 /// Whether `report` names each of `calls`, as [`naming_instances`] adds them.
 fn names_calls(report: &Diagnostic, calls: &[MakingCall]) -> bool {
     calls.iter().all(|call| {

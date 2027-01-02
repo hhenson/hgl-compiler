@@ -10,7 +10,9 @@ use crate::common;
 use common::{Checked, check, example_modules, marked};
 
 use hgl_analyser::hir::{Bind, ExprKind, Stmt};
-use hgl_analyser::{Argument, Constant, ConstantValue, Scalar, ServiceInstances, Type, analyse};
+use hgl_analyser::{
+    Argument, Constant, ConstantValue, Program, Scalar, ServiceInstances, Type, analyse,
+};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
@@ -239,108 +241,149 @@ run strategy()
     ]);
 }
 
+/// An application whose one `bind` leaves out the arguments of `adaptor`, a
+/// generic adaptor of the module `m`.
+fn binds_open(adaptor: &str) -> String {
+    format!(
+        "application live\nuse m as m\nfn strategy() -> i64 => 1\n\
+         bind m::{adaptor}\nrun strategy()\n"
+    )
+}
+
+/// The one `bind` of [`binds_open`] with `arguments`, where it is admitted.
+fn applied(program: &Program, arguments: &[Argument], sink: &mut Diagnostics) -> Option<Bind> {
+    let live = (program.modules.iter())
+        .position(|module| module.path == "live")
+        .expect("the application exists");
+    program.applied_bind(live, 0, arguments, sink)
+}
+
+/// The type `scalar` and the constant `number`, as generic arguments.
+fn type_and_number(scalar: Scalar, number: i64) -> [Argument; 2] {
+    let constant = Constant {
+        text: number.to_string(),
+        value: ConstantValue::Int(number),
+    };
+    [
+        Argument::Type(Type::Scalar(scalar)),
+        Argument::Constant(constant),
+    ]
+}
+
+/// The code of each report.
+fn codes(diagnostics: &Diagnostics) -> Vec<&str> {
+    (diagnostics.as_slice().iter())
+        .map(|report| report.code.as_str())
+        .collect()
+}
+
 /// SVC-35, SVC-42 and ERR-9: what an open `bind` does not admit is
 /// refused each time it is asked, into a sink that has the report too, and
 /// is told once.
 #[test]
 fn an_open_bind_refuses_the_same_arguments_each_time() {
-    let checked = marked(&[
-        (
-            "m.hgl",
-            r#"module m
+    let module = r#"module m
 export subscribe keyed<K>(symbol: K) -> i64
 fn quiet<R>(x: i64) -> R { when valid(x) { } }
 export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
-"#,
-        ),
-        (
-            "live.hgl",
-            r#"application live
-use m as m
-fn strategy() -> i64 => 1
-bind m::keying
-run strategy()
-"#,
-        ),
-    ]);
-    let program = &checked.program;
-    let live = (program.modules.iter())
-        .position(|module| module.path == "live")
-        .expect("the application exists");
-    let codes = |diagnostics: &Diagnostics| -> Vec<String> {
-        (diagnostics.as_slice().iter())
-            .map(|report| report.code.as_str().to_string())
-            .collect()
-    };
-
+"#;
+    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("keying"))]);
     let float = [Argument::Type(Type::Scalar(Scalar::F64))];
-    let mut diagnostics = Diagnostics::new();
+    let mut sink = Diagnostics::new();
     for ask in 1..=2 {
-        let applied = program.applied_bind(live, 0, &float, &mut diagnostics);
-        assert!(applied.is_none(), "ask {ask}");
-        assert_eq!(codes(&diagnostics), ["key.unstable"], "ask {ask}");
+        let bind = applied(&checked.program, &float, &mut sink);
+        assert!(bind.is_none(), "ask {ask}");
+        assert_eq!(codes(&sink), ["key.unstable"], "ask {ask}");
     }
 }
 
 /// SVC-35, GEN-7, SVC-13 and ERR-9: an adaptor whose body an instance rejects
 /// is not asked for its channel calls, each time it is checked, into a sink
-/// that has the report too. Without the check of its body they are told.
+/// that has the report too. Without the check of its body they are told. A
+/// call in an option's default is reported there, outside the `bind`.
 #[test]
 fn a_rejected_adaptor_instance_ends_its_check_each_time() {
-    let checked = marked(&[
-        (
-            "m.hgl",
-            r#"module m
-export feed numbers<T, const K: i64>() -> T
-channel wire(send: i64) -> i64
-fn quiet<R>(x: i64) -> R { when valid(x) { } }
-@suppress_warning("requires.unused")
-const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
-const fn mid<V>() -> i64 => need_add<V>()
-export adaptor bad<T, const K: i64> serves numbers<T, K> {
+    let in_body = r#"<T, const K: i64> serves numbers<T, K> {
     for i in 0..<K { let got = wire(i) }
     let checked = mid<T>()
     numbers = quiet(checked + K)
-}
-"#,
-        ),
-        (
-            "live.hgl",
-            r#"application live
-use m as m
-fn strategy() -> i64 => 1
-bind m::bad
-run strategy()
-"#,
-        ),
-    ]);
-    let program = &checked.program;
-    let live = (program.modules.iter())
-        .position(|module| module.path == "live")
-        .expect("the application exists");
-    let two = Constant {
-        text: "2".to_string(),
-        value: ConstantValue::Int(2),
-    };
-    let given = [
-        Argument::Type(Type::Scalar(Scalar::Bool)),
-        Argument::Constant(two),
-    ];
-    let mut sink = Diagnostics::new();
-    let bind = (program.applied_bind(live, 0, &given, &mut sink)).expect("the bind is admitted");
-    assert!(sink.is_empty(), "{sink:?}");
-    let codes = |diagnostics: &Diagnostics| -> Vec<String> {
-        (diagnostics.as_slice().iter())
-            .map(|report| report.code.as_str().to_string())
-            .collect()
-    };
-    for check in 1..=2 {
-        program.check_adaptor_instance(&bind, true, &mut sink);
-        assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
+}"#;
+    let in_default = r#"<T, const K: i64>{checked: i64 = mid<T>()} serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    numbers = quiet(K)
+}"#;
+    for (adaptor, at_bind) in [(in_body, true), (in_default, false)] {
+        let module = format!(
+            r#"module m
+export feed numbers<T, const K: i64>() -> T
+channel wire(send: i64) -> i64
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+@suppress_warning("requires.unused")
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+export adaptor bad{adaptor}
+"#
+        );
+        let checked = marked(&[("m.hgl", &module), ("live.hgl", &binds_open("bad"))]);
+        let program = &checked.program;
+        let mut sink = Diagnostics::new();
+        let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
+            .expect("the bind is admitted");
+        assert!(sink.is_empty(), "{sink:?}");
+        for check in 1..=2 {
+            program.check_adaptor_instance(&bind, true, &mut sink);
+            assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
+        }
+        let told = sink.as_slice()[0].primary;
+        assert_eq!(told.file == bind.call.at.file, at_bind, "{sink:?}");
+        let mut channels = Diagnostics::new();
+        program.check_adaptor_instance(&bind, false, &mut channels);
+        assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
     }
-    let mut channels = Diagnostics::new();
-    program.check_adaptor_instance(&bind, false, &mut channels);
-    assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
+}
+
+/// CTRL-6, GEN-7p, ERR-9: two instances of one open `bind` that repeat the
+/// same `switch` label are one report, which names both, however often each is
+/// checked.
+#[test]
+fn two_instances_of_one_bind_share_the_report_of_a_repeated_label() {
+    let module = r#"module m
+export feed numbers<T, const K: i64>() -> T
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+const fn placed<V, const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key: return 1
+        case 0: return 2
+        default: return 3
+    }
+}
+export adaptor labelled<T, const K: i64> serves numbers<T, K> {
+    let got = placed<T, K>(0)
+    numbers = quiet(got + K)
+}
+"#;
+    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("labelled"))]);
+    let program = &checked.program;
+    let mut sink = Diagnostics::new();
+    for (check, scalar, named) in [
+        (1, Scalar::I64, 1),
+        (2, Scalar::Str, 2),
+        (3, Scalar::I64, 2),
+        (4, Scalar::Str, 2),
+    ] {
+        let bind =
+            applied(program, &type_and_number(scalar, 0), &mut sink).expect("the bind is admitted");
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(
+            codes(&sink),
+            ["switch.duplicate_label"],
+            "check {check}: {sink:?}"
+        );
+        let instances = (sink.as_slice()[0].notes.iter())
+            .filter(|note| note.starts_with("this call makes the instance `"))
+            .count();
+        assert_eq!(instances, named, "check {check}: {sink:?}");
+    }
 }
 
 /// GEN-13a, GEN-7, ERR-9: an adaptor that its declaration rejects, with a
@@ -349,10 +392,7 @@ run strategy()
 /// them has the instance's.
 #[test]
 fn an_adaptor_its_declaration_rejects_is_not_read_for_a_bind() {
-    let files = [
-        (
-            "m.hgl",
-            r#"module m
+    let module = r#"module m
 export feed numbers<N, T>() -> T
 fn quiet<R>(x: i64) -> R { when valid(x) { } }
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
@@ -362,30 +402,18 @@ export adaptor bad<N, T> serves numbers<N, T> {
     let checked = mid<T>()
     numbers = quiet(checked)
 }
-"#,
-        ),
-        (
-            "live.hgl",
-            r#"application live
-use m as m
-fn strategy() -> i64 => 1
-bind m::bad
-run strategy()
-"#,
-        ),
-    ];
+"#;
+    let live = binds_open("bad");
+    let files = [("m.hgl", module), ("live.hgl", live.as_str())];
     let mut declared = Diagnostics::new();
     let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
     let program = analyse(&parsed, &mut declared);
-    let live = (program.modules.iter())
-        .position(|module| module.path == "live")
-        .expect("the application exists");
     let given = [Scalar::I64, Scalar::Bool].map(|scalar| Argument::Type(Type::Scalar(scalar)));
     let mut sink = Diagnostics::new();
-    let bind = (program.applied_bind(live, 0, &given, &mut sink)).expect("the bind is admitted");
+    let bind = applied(&program, &given, &mut sink).expect("the bind is admitted");
     let unmet = |diagnostics: &Diagnostics| {
-        (diagnostics.as_slice().iter())
-            .filter(|report| report.code.as_str() == "requires.unmet")
+        (codes(diagnostics).iter())
+            .filter(|code| **code == "requires.unmet")
             .count()
     };
     assert!(declared.has_errors());

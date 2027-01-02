@@ -33,8 +33,8 @@ use super::requirements::instances::{
     Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ToldPaths,
     answered_in, applied_in, applies_arguments, argument_fails, body_already_reported, computed,
     contains_location, emit_instance_report, emit_label_report, given_in, has_generic_value_label,
-    instance_key, made_arguments, made_inputs, make_call, name_other_routes, packs_pass_on,
-    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
+    instance_key, made_arguments, made_inputs, make_call, name_other_routes, names_an_instance,
+    packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
     rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
 };
 use super::requirements::{
@@ -167,17 +167,40 @@ pub(crate) fn bind_instance_rejected(
     call: &Expr,
     diagnostics: &mut Diagnostics,
 ) -> bool {
-    // The walk takes what is there at its start as what the declarations
-    // reject. So it is given all but what is told at this call, which is an
-    // earlier check's.
-    let here = |report: &Diagnostic| contains_location(call.at, report.primary);
-    let mut reports = Diagnostics::new();
-    reports.extend((diagnostics.as_slice().iter().filter(|report| !here(report))).cloned());
-    check_bind_instances(program, &[call], &mut reports);
-    let rejected =
-        (reports.as_slice().iter()).any(|report| here(report) || !diagnostics.contains(report));
-    diagnostics.absorb(reports);
-    rejected
+    let is_error = |report: &Diagnostic| report.severity == Severity::Error;
+    // It tells into the caller's sink, where a fault that two instances of
+    // one `bind` have is told once and names both (GEN-7p).
+    let before = diagnostics.len();
+    check_bind_instances(program, &[call], diagnostics);
+    let told = diagnostics.as_slice().get(before..).unwrap_or_default();
+    if told.iter().any(is_error) {
+        return true;
+    }
+    if !diagnostics.has_errors() {
+        return false;
+    }
+    // The sink has errors, and one of them can be what this walk found. A walk
+    // into a sink of its own says so, wherever the fault is told. Of the
+    // caller's reports it is given those that no walk of instances told.
+    let declared: Vec<Diagnostic> = (diagnostics.as_slice().iter())
+        .filter(|report| !names_an_instance(report))
+        .cloned()
+        .collect();
+    let mut given = Vec::new();
+    made_by(program, call, &mut given);
+    let source = independent_source_bodies(program);
+    let mut found = Diagnostics::new();
+    let keys = (false, None);
+    walk_instances(
+        program,
+        given,
+        &source,
+        keys,
+        0,
+        Some(&declared),
+        &mut found,
+    );
+    found.has_errors()
 }
 
 /// GEN-7p, ERR-9: a call rejected as a generic constant is absent from
@@ -331,6 +354,7 @@ pub(in crate::values) fn instances_hold(
         source,
         (whole_program, store_keys),
         read,
+        None,
         diagnostics,
     );
 }
@@ -368,17 +392,19 @@ pub(in crate::values) fn check_requests(
     let source = independent_source_bodies(program);
     let read = diagnostics.len();
     let keys = (false, Some(store_keys));
-    walk_instances(program, given, &source, keys, read, diagnostics);
+    walk_instances(program, given, &source, keys, read, None, diagnostics);
 }
 
 /// [`instances_hold`], from `given` and, with `whole_program`, from every call
-/// the program makes.
+/// the program makes. `declared` is what the declarations reject, where that is
+/// not what `diagnostics` has at the start.
 fn walk_instances(
     program: &Program,
     mut given: Vec<Made>,
     source: &IndependentSourceBodies,
     (whole_program, store_keys): (bool, StoreKeys<'_>),
     read: usize,
+    declared: Option<&[Diagnostic]>,
     diagnostics: &mut Diagnostics,
 ) {
     let declared_reports = diagnostics.len();
@@ -400,6 +426,7 @@ fn walk_instances(
             reference: false,
         },
         module_constants: crate::constant::Constants::default(),
+        declared,
         declared_reports,
         read,
     };
@@ -896,6 +923,8 @@ struct InstanceWalk<'a> {
     empty: Signature,
     /// The constants the instances' arguments read a part of (GEN-8c).
     module_constants: crate::constant::Constants,
+    /// What the declarations reject, where the walk's sink does not have it.
+    declared: Option<&'a [Diagnostic]>,
     /// How many reports there were before the walk.
     declared_reports: usize,
     /// How many of them reading the declarations made.
@@ -1201,7 +1230,8 @@ impl InstanceWalk<'_> {
         });
         let unit = &program.modules[made.callee.0];
         let rechecks = Rechecks::of(program, body_calls, &made, inner, selecting);
-        let declared_reports = &reports.diagnostics.as_slice()[..self.declared_reports];
+        let declared_reports = (self.declared)
+            .unwrap_or_else(|| &reports.diagnostics.as_slice()[..self.declared_reports]);
         if rechecks.declaration_rejects(program, &made, declared_reports) {
             return ControlFlow::Continue(());
         }

@@ -140,11 +140,7 @@ impl Emitter<'_> {
     /// compared, and not one that is copied.
     fn check_erased_equality(&mut self, ty: &Type, at: Location) -> bool {
         let view = View {
-            scope: if self.program.modules[self.module].application || self.test.is_some() {
-                self.candidate_scope
-            } else {
-                self.candidate_scope.or(self.equality.shared)
-            },
+            scope: self.candidate_scope,
             module: self.module,
             test: self.test,
             reached: None,
@@ -235,7 +231,6 @@ pub(crate) struct Boxes<'a> {
     program: &'a Program,
     instances: &'a hgl_lower::instances::Instances,
     lookup: hgl_analyser::EqualityLookup<'a>,
-    shared: Option<TestCandidateScope>,
     /// TYPE-3: abstract declarations, including those without known descendants.
     pub(super) parents: std::collections::HashSet<Owner>,
     applications: std::cell::OnceCell<Applications>,
@@ -249,7 +244,6 @@ impl<'a> Boxes<'a> {
             program,
             instances: &lowered.instances,
             lookup: hgl_analyser::EqualityLookup::new(program),
-            shared: TestCandidateScope::shared(program),
             parents: super::composites::abstract_structs(program),
             applications: Default::default(),
         }
