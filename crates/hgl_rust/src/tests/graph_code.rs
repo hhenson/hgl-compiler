@@ -184,7 +184,7 @@ fn entries(const n: i64) -> dict<str, i64> => {\"a\": n + 1}
 fn marks(const book: dict<str, Mark>) -> dict<str, Mark> => book
 fn quotes(const book: dict<str, Quote>) -> dict<str, Quote> => book
 fn rows(const n: i64) -> dict<str, list<i64, 2>> => {\"a\": [n, n + 1]}
-fn grows(const n: i64) -> list<i64> => [n, 1]
+fn grows(const n: i64) -> list<i64> => [n + 1, 1]
 fn whole(const n: i64) -> Quote => Quote(bid: n, sizes: [n, n + 1])
 fn together(const n: i64) -> atomic<Quote> => Quote(bid: n, sizes: [n, 2])
 ",
@@ -207,6 +207,7 @@ fn together(const n: i64) -> atomic<Quote> => Quote(bid: n, sizes: [n, 2])
         ),
         ("quotes", ")>>(value.into_vec())))])"),
         ("rows", ")>>(value.into_vec())))])"),
+        ("grows", "wiring.replay_list::<i64>(vec![(0, "),
         ("grows", "ListEdit::Whole(value))])"),
         ("whole", "let held = &value; let parts = "),
         ("together", "::hgl_engine::composite::engine::<"),

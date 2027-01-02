@@ -1151,22 +1151,13 @@ fn record_ended(
     let mut ended = ended.harness;
     ended.log = without_warning(ended.log)?;
     let report = Report::default();
+    if stopped || matches!(ended.state, Ok(Err(_))) {
+        let _ = ended.record_with(&report, stopped, out)?;
+        return Err("the run was stopped: tests interrupted".into());
+    }
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
         return record_stopped(ended, &written, names, out);
-    }
-    if matches!(ended.state, Ok(Err(_))) || stopped {
-        let ran = ended.state.is_ok();
-        let code = ended.record(&report, out)?;
-        // Where the program did not start, its record has one result, however many
-        // cases it was for, and does not tell of the stop.
-        if stopped {
-            return Err("the run was stopped: tests interrupted".into());
-        }
-        return Ok(runner::BatchResult {
-            ran,
-            ..vec![code].into()
-        });
     }
     let status = ended
         .state
@@ -1498,7 +1489,7 @@ mod tests {
     }
 
     /// #5959: a signal before the results of a batch are written. The run ends with that,
-    /// and not with a count of results.
+    /// and writes the stop to the transcript, rather than a count of results or a timeout.
     #[test]
     fn a_stopped_batch_says_that_the_run_was_stopped() -> HarnessResult<()> {
         let program = Program {
@@ -1507,12 +1498,13 @@ mod tests {
             label: "unittests src/lib.rs".into(),
             path: PathBuf::new(),
         };
-        for not_started in [false, true] {
-            let state = if not_started {
-                Err(io::Error::other("no such program"))
-            } else {
-                Ok(Ok(Some(ExitStatus::default())))
-            };
+        let states = [
+            Ok(Ok(Some(ExitStatus::default()))),
+            Ok(Ok(None)),
+            Ok(Err("packed tests interrupted".into())),
+            Err(io::Error::other("no such program")),
+        ];
+        for state in states {
             let harness = Harness {
                 program: &program,
                 path: PathBuf::new(),
@@ -1522,12 +1514,24 @@ mod tests {
                 state,
             };
             let results = NamedTempFile::new()?;
+            fs::write(results.path(), "failed early\n")?;
             let ended = Cases { harness, results };
             let names = ["early", "late"];
             let mut record = tempfile::tempfile()?;
             let result = record_ended(ended, &names, Group::Crate(0), true, &mut record);
             let error = result.err().ok_or("expected an error")?;
             assert!(error.to_string().contains("the run was stopped"), "{error}");
+            record.rewind()?;
+            let mut transcript = String::new();
+            record.read_to_string(&mut transcript)?;
+            assert!(
+                transcript.contains("unittests src/lib.rs interrupted by SIGTERM"),
+                "{transcript}"
+            );
+            assert!(
+                !transcript.contains("failed before the step limit"),
+                "{transcript}"
+            );
         }
         Ok(())
     }

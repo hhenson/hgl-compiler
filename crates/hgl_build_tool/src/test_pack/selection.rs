@@ -346,12 +346,32 @@ pub(super) fn known_modules(source: &Path, root: &Path) -> Modules {
     modules
 }
 
+/// Where an item file stands when [`collect_in`] walks its children.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    /// A module file: `owns_dir` says whether `mod name;` looks beside it.
+    Module(bool),
+    /// A literal `include!`: `mod` and `#[path]` keep the enclosing module's folders,
+    /// while a nested `include!` resolves beside the included file itself.
+    Included { dir: &'a Path, path_dir: &'a Path },
+}
+
 // Roots, mod.rs and files loaded by #[path] own their containing directory.
 // A conventional foo.rs instead looks for children under foo/.
 fn collect(
     source: &Path,
     file: &Path,
     owns_dir: bool,
+    module: Module,
+    modules: &mut Modules,
+) -> Result<()> {
+    collect_in(source, file, Scope::Module(owns_dir), module, modules)
+}
+
+fn collect_in(
+    source: &Path,
+    file: &Path,
+    scope: Scope<'_>,
     module: Module,
     modules: &mut Modules,
 ) -> Result<()> {
@@ -379,17 +399,24 @@ fn collect(
         return Ok(());
     }
     let parent = file.parent().ok_or("missing module parent")?;
-    let dir = if owns_dir {
-        parent.to_owned()
-    } else {
-        file.with_extension("")
+    let owned;
+    let (dir, path_dir) = match scope {
+        Scope::Module(owns_dir) => {
+            owned = if owns_dir {
+                parent.to_owned()
+            } else {
+                file.with_extension("")
+            };
+            (owned.as_path(), parent)
+        }
+        Scope::Included { dir, path_dir } => (dir, path_dir),
     };
     let syntax = syn::parse_file(&text)?;
     children(
         source,
         &syntax.items,
-        &dir,
-        (parent, parent),
+        dir,
+        (path_dir, parent),
         &module,
         modules,
     );
@@ -465,14 +492,20 @@ fn child(
     parent: &Module,
     modules: &mut Modules,
 ) -> Result<()> {
-    // The items of an included file stand in this module. A module that they declare has
-    // its file beside the included one, as from a root.
+    // The items of an included file stand in this module: `mod` and `#[path]` keep the
+    // enclosing module's folders, while a nested `include!` resolves beside the included file.
     if let syn::Item::Macro(item) = item
         && let Some(file) = included(&item.mac)
     {
         let mut module = parent.clone();
         module.test |= item.attrs.iter().any(|attr| cfg_test(&attr.meta));
-        return collect(source, &file_dir.join(file), true, module, modules);
+        return collect_in(
+            source,
+            &file_dir.join(file),
+            Scope::Included { dir, path_dir },
+            module,
+            modules,
+        );
     }
     if let syn::Item::Macro(item) = item
         && (item
@@ -658,12 +691,15 @@ mod tests {
         Ok(())
     }
 
-    /// #5959: what an included file declares is known as the compiler places it.
+    /// #5959: what an included file declares is known as the compiler places it:
+    /// `mod` and `#[path]` resolve in the enclosing module's folders, while a nested
+    /// `include!` resolves beside the included file itself.
     #[test]
     fn the_modules_of_an_included_file_are_followed() -> Result<()> {
         let root = tempfile::tempdir()?;
         let source = root.path().canonicalize()?;
         fs::create_dir_all(source.join("made/nested"))?;
+        fs::create_dir_all(source.join("outer/nested"))?;
         for (path, text) in [
             (
                 "root.rs",
@@ -674,9 +710,12 @@ mod tests {
                 "made/all.inc",
                 "pub mod one { pub fn f() {} }\nmod two;\ninclude!(\"more.inc\");",
             ),
-            ("made/two.rs", "pub fn f() {}"),
+            ("outer/two.rs", "pub fn f() {}"),
+            ("made/two.rs", "pub fn wrong() {}"),
             ("made/more.inc", "#[path = \"nested/three.rs\"]\nmod three;"),
-            ("made/nested/three.rs", "pub fn f() {}"),
+            ("outer/more.inc", "mod wrong;"),
+            ("outer/nested/three.rs", "pub fn f() {}"),
+            ("made/nested/three.rs", "pub fn wrong() {}"),
             ("made/checks.inc", "fn f() {}"),
         ] {
             fs::write(source.join(path), text)?;
@@ -693,8 +732,8 @@ mod tests {
             ("made/all.inc", "outer", false),
             ("made/checks.inc", "", true),
             ("made/more.inc", "outer", false),
-            ("made/nested/three.rs", "outer::three", false),
-            ("made/two.rs", "outer::two", false),
+            ("outer/nested/three.rs", "outer::three", false),
+            ("outer/two.rs", "outer::two", false),
             ("root.rs", "", false),
         ];
         assert_eq!(
@@ -704,9 +743,9 @@ mod tests {
         Ok(())
     }
 
-    /// The crates in `crates/`, with the targets that Cargo finds in each. The tester has
-    /// the sources but no Cargo.
-    fn crates(source: &Path) -> Result<Metadata> {
+    /// The workspace members in `Cargo.toml`, with the targets that Cargo finds in each.
+    /// The tester has the sources but no Cargo.
+    fn workspace_packages(source: &Path) -> Result<Metadata> {
         let files = |dir: PathBuf| -> Result<Vec<PathBuf>> {
             if !dir.is_dir() {
                 return Ok(Vec::new());
@@ -714,8 +753,18 @@ mod tests {
             let entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
             Ok(entries.into_iter().map(|entry| entry.path()).collect())
         };
+        let root: toml::Value = toml::from_str(&fs::read_to_string(source.join("Cargo.toml"))?)?;
+        let mut dirs = Vec::new();
+        for member in root["workspace"]["members"].as_array().unwrap() {
+            let member = member.as_str().unwrap();
+            if let Some(prefix) = member.strip_suffix("/*") {
+                dirs.extend(files(source.join(prefix))?);
+            } else {
+                dirs.push(source.join(member));
+            }
+        }
         let mut packages = Vec::new();
-        for dir in files(source.join("crates"))? {
+        for dir in dirs {
             let manifest_path = dir.join("Cargo.toml");
             if !manifest_path.is_file() {
                 continue;
@@ -723,13 +772,27 @@ mod tests {
             let manifest: toml::Value = toml::from_str(&fs::read_to_string(&manifest_path)?)?;
             let package = manifest["package"]["name"].as_str().unwrap();
             let mut roots = BTreeMap::new();
-            for (kind, name, path) in [
-                ("lib", package, "src/lib.rs"),
-                ("bin", package, "src/main.rs"),
+            let lib = manifest.get("lib");
+            let lib_path = lib
+                .and_then(|table| table.get("path"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or("src/lib.rs");
+            let lib_name = lib
+                .and_then(|table| table.get("name"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or(package);
+            let lib_test = lib
+                .and_then(|table| table.get("test"))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true);
+            roots.insert(dir.join(lib_path), ("lib", lib_name.to_owned(), lib_test));
+            roots.insert(dir.join("src/main.rs"), ("bin", package.to_owned(), true));
+            for (kind, place, default_test) in [
+                ("bin", "src/bin", true),
+                ("test", "tests", true),
+                ("bench", "benches", true),
+                ("example", "examples", false),
             ] {
-                roots.insert(dir.join(path), (kind, name.to_owned()));
-            }
-            for (kind, place) in [("bin", "src/bin"), ("test", "tests")] {
                 for path in files(dir.join(place))? {
                     let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
                     let root = if path.is_dir() {
@@ -738,24 +801,53 @@ mod tests {
                         path
                     };
                     if root.extension().is_some_and(|end| end == "rs") {
-                        roots.insert(root, (kind, name));
+                        roots.insert(root, (kind, name, default_test));
                     }
                 }
                 let listed = manifest.get(kind).and_then(toml::Value::as_array);
                 for target in listed.into_iter().flatten() {
                     let text = |key: &str| target.get(key).and_then(toml::Value::as_str);
-                    if let (Some(name), Some(path)) = (text("name"), text("path")) {
-                        roots.insert(dir.join(path), (kind, name.to_owned()));
-                    }
+                    let Some(name) = text("name") else {
+                        continue;
+                    };
+                    let root = if let Some(path) = text("path") {
+                        dir.join(path)
+                    } else {
+                        let flat = dir.join(place).join(format!("{name}.rs"));
+                        let nested = dir.join(place).join(name).join("main.rs");
+                        if flat.is_file() {
+                            flat
+                        } else if nested.is_file() {
+                            nested
+                        } else if kind == "bin" {
+                            dir.join("src/main.rs")
+                        } else {
+                            flat
+                        }
+                    };
+                    let harness = target
+                        .get("harness")
+                        .and_then(toml::Value::as_bool)
+                        .unwrap_or(true);
+                    let fallback = if kind == "bench" {
+                        harness
+                    } else {
+                        default_test
+                    };
+                    let test = target
+                        .get("test")
+                        .and_then(toml::Value::as_bool)
+                        .unwrap_or(fallback);
+                    roots.insert(root, (kind, name.to_owned(), test));
                 }
             }
             let targets = roots
                 .into_iter()
                 .filter(|(path, _)| path.is_file())
-                .map(|(src_path, (kind, name))| Target {
+                .map(|(src_path, (kind, name, test))| Target {
                     name,
                     kind: vec![kind.into()],
-                    test: true,
+                    test,
                     src_path,
                 })
                 .collect();
@@ -769,17 +861,19 @@ mod tests {
     }
 
     /// #5959: one program whose modules cannot be followed makes each Rust edit link the
-    /// whole workspace. So every root here can be, and an edit of the lexer links one.
+    /// whole workspace. So every tested root across all workspace members can be, and an
+    /// edit of the lexer links one.
     #[test]
     fn an_edit_of_the_lexer_links_its_own_tests_alone() -> Result<()> {
         let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
             .join("../..")
             .canonicalize()?;
-        let workspace = crates(&source)?;
+        let workspace = workspace_packages(&source)?;
         let roots = workspace
             .packages
             .iter()
-            .flat_map(|package| &package.targets);
+            .flat_map(|package| &package.targets)
+            .filter(|target| target.test);
         let unknown: Vec<_> = roots
             .clone()
             .filter_map(|target| {
@@ -787,8 +881,8 @@ mod tests {
             })
             .collect();
         assert!(unknown.is_empty(), "{unknown:#?}");
-        // Two of them include their generated graphs.
-        for name in ["printed_once", "listed_enums"] {
+        // Cover included generated graphs and runtime bench/example targets with `test = true`.
+        for name in ["printed_once", "listed_enums", "table", "pair", "trial"] {
             assert!(roots.clone().any(|target| target.name == name), "{name}");
         }
         let files = changed_sources(&source, "crates/hgl_lexer/src/lib.rs\0")?;

@@ -48,6 +48,11 @@ pub(crate) const READERS: &[Reader] = &[
     },
     Reader {
         program: DRIVER,
+        test: "tests::generated::captures::a_reference_made_in_a_part_is_written",
+        inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
+    },
+    Reader {
+        program: DRIVER,
         test: "tests::generated::captures::the_cheat_sheets_unmatched_switch_is_written",
         inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
     },

@@ -43,7 +43,7 @@ pub(crate) fn holds_or_report(
                         == hgl_diagnostics::Code::Catalogued(crate::codes::INSTANCE_LIMIT)
             }) {
                 diagnostics.emit(crate::error(Category::Type, crate::codes::INSTANCE_LIMIT, at,
-                    format!("checking stored generic types exceeds the compiler's {}-instance or type-size bound", crate::INSTANCES), "GEN-13"));
+                    "checking stored generic types exceeds the compiler's instance or type-size bound".to_string(), "GEN-13"));
             }
             false
         }
@@ -436,7 +436,7 @@ impl<U: Eq + std::hash::Hash> StorageVisits<U> {
         let state = selecting_state(read, &arguments, widths.as_deref(), keys);
         // Reuse the existing GEN-13 depth and written-size guard before
         // computing or following another state.
-        let key = crate::instance_set::bounded_instance_key(id, &state, &[], &[]);
+        let key = crate::instance_set::bounded_instance_key(&program.limits, id, &state, &[], &[]);
         let state = Type::Named {
             widths: widths.clone(),
             name,

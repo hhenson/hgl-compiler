@@ -309,6 +309,14 @@ pub(crate) fn warn_ties(
             {
                 continue;
             }
+            // UNIT-14: an application adds only its types to what the
+            // ordinary view has. Without one to try, the answer is the same.
+            if let (Some(view), None) = (scope, uses)
+                && !visible_named_declarations(program, search.operator, scope)
+                    .any(|(module, _, _)| module == view.module())
+            {
+                continue;
+            }
             // embedded_core_has_no_ties proves the GEN-6h answer for
             // unchanged views, including the named witness dependencies.
             if let Some(bundle) = embedded
