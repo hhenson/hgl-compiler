@@ -1073,6 +1073,22 @@ fn a_rejected_paired_request_is_not_recorded_each_time_it_is_read() {
     });
 }
 
+/// EXPR-9, GEN-8, ERR-9: a paired `instantiate` request whose dictionary
+/// constant repeats a key is rejected for both roles on every read and enters
+/// no instantiation check.
+#[test]
+fn a_rejected_paired_dictionary_request_is_not_recorded_each_time_it_is_read() {
+    let text = concat!(
+        "module m\n",
+        "const fn f<const D: dict<str, i64>>(x: i64) -> i64 => x\n",
+        "fn f<const D: dict<str, i64>>(x: i64) -> i64 => x\n",
+        "instantiate f<{\"a\": 1, \"a\": 2}>\n",
+    );
+    common::read_twice(text, "dict.duplicate_key", |module, read| {
+        assert!(module.instantiation_checks.is_empty(), "read {read}");
+    });
+}
+
 /// UNIT-10: Pack-view names used as values or types need ordinary bindings.
 #[test]
 fn unbound_pack_view_names_are_reported_outside_view_calls() {
