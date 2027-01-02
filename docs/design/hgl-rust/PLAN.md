@@ -181,8 +181,8 @@ key that a setting gives, `buffer_pool`, a switched `ref` input,
 and `scheduled()` in the first value of a cell.
 
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
-dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
-struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
+dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` and `debug_print`
+also take a struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
 `not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
 list, a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. A `debug_print` of a type with its own `convert` stands in the program's crate (#5308).
@@ -238,7 +238,8 @@ input whole, of a position of a fixed list, a field, a tuple position and an ent
 branch, a member of a `map` and a step of a `reduce`, and beside a timer. Reported with their place: a reference to a
 composite, to a collection or to a `str?`, a child of a `ref` parameter, a position of a list that grows, a
 designated input beside one that is switched, a `capture` that gives a connection to a `ref` parameter
-or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step.
+or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step, a part of an
+entry that a key selects in a graph, or an entry that a member of a `map` can lack (#5965).
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
