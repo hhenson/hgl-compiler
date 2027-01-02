@@ -1340,13 +1340,11 @@ impl FiniteDomains {
 
     /// GEN-3b.5: whether the bounds on one class have no type or constant in
     /// common, so that no combination is left. [`Self::memberships`] lists only
-    /// ordinary parameters and does not tell this of a pack member.
+    /// ordinary parameters and does not tell this of a pack member, or of the
+    /// type of a value (GEN-13b).
     pub(in crate::values) fn contradictory(&self) -> bool {
-        self.groups.iter().any(|domain| {
-            let of_values = |slot: &FiniteSlot| matches!(slot, FiniteSlot::ValueType(_));
-            domain.choices.as_ref().is_some_and(Vec::is_empty)
-                && !domain.slots.iter().all(of_values)
-        })
+        let mut choices = self.groups.iter().map(|domain| &domain.choices);
+        choices.any(|choices| choices.as_ref().is_some_and(Vec::is_empty))
     }
 
     /// GEN-10h, GEN-7d: a selected field has no generic read in the

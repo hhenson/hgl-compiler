@@ -1200,7 +1200,7 @@ pub(crate) fn struct_argument(
     program: &Program,
     constants: &Constants,
 ) -> Option<ConstantValue> {
-    give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
+    give_fields(value, slot, program, DEPTH, true, &mut |of, named, own| {
         read_named((of, named, own), program, constants)
     })
 }
@@ -1255,7 +1255,7 @@ pub(crate) fn read_struct_constants(program: &Program) -> HashSet<(usize, usize)
 /// gives a name its fields. It asks the finished program and reads no
 /// declaration's expression.
 pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Program) -> bool {
-    give_fields(value, slot, program, DEPTH, &mut |of, named, _| {
+    give_fields(value, slot, program, DEPTH, false, &mut |of, named, _| {
         (program.read_struct_constants.contains(&of)).then(|| named.clone())
     })
     .is_some()
@@ -1269,7 +1269,7 @@ pub(crate) fn known_struct_argument(
     program: &Program,
     known: &HashMap<(usize, usize), ConstantValue>,
 ) -> Option<ConstantValue> {
-    give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
+    give_fields(value, slot, program, DEPTH, true, &mut |of, named, own| {
         known
             .get(&of)
             .cloned()
@@ -1282,12 +1282,14 @@ pub(crate) fn known_struct_argument(
 type FieldsOf<'r> = dyn FnMut((usize, usize), &ConstantValue, &Type) -> Option<ConstantValue> + 'r;
 
 /// [`struct_argument`] with the fields that `read` has for a constant held by
-/// its name. It is asked only of one that its place takes.
+/// its name. It is asked only of one that its place takes. `read_bodies` is
+/// false when asking a finished program, which reads no declaration's body.
 fn give_fields(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     depth: usize,
+    read_bodies: bool,
     read: &mut FieldsOf<'_>,
 ) -> Option<ConstantValue> {
     let depth = depth.checked_sub(1)?;
@@ -1302,7 +1304,7 @@ fn give_fields(
         let mut changed = false;
         let mut given = Vec::with_capacity(parts.len());
         for (part, place) in parts.iter().zip(places) {
-            let fields = give_fields(part, place, program, depth, read);
+            let fields = give_fields(part, place, program, depth, read_bodies, read);
             changed |= fields.is_some();
             given.push(fields.unwrap_or_else(|| part.clone()));
         }
@@ -1319,7 +1321,7 @@ fn give_fields(
         ) => read(
             (*module, *declaration),
             value,
-            taken_struct(value, slot, program)?,
+            taken_struct(value, slot, program, read_bodies)?,
         ),
         // CTRL-10: an instance selects one of the two values.
         (ConstantValue::Choice(parts), _) => {
@@ -1432,7 +1434,12 @@ pub(crate) fn holds_struct(ty: &Type) -> bool {
 
 /// The type that the constant `value`, held by its name, is declared with,
 /// where it is or holds a struct that a place of the type `slot` takes.
-fn taken_struct<'p>(value: &ConstantValue, slot: &Type, program: &'p Program) -> Option<&'p Type> {
+fn taken_struct<'p>(
+    value: &ConstantValue,
+    slot: &Type,
+    program: &'p Program,
+    read_bodies: bool,
+) -> Option<&'p Type> {
     let ConstantValue::Named {
         module,
         declaration,
@@ -1471,7 +1478,11 @@ fn taken_struct<'p>(value: &ConstantValue, slot: &Type, program: &'p Program) ->
     // child. TYPE-10: a list can prove the size that its place asks for.
     let admitted = same_type(given, place) != Some(false)
         || inherits(given, place, program)
-        || super::sized_name(program, value, given, place);
+        || if read_bodies {
+            super::sized_name(program, value, given, place)
+        } else {
+            super::refines_list_size(given, place)
+        };
     admitted.then_some(own)
 }
 

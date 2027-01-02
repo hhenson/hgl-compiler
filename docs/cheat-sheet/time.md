@@ -13,7 +13,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
 | `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
 | `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
-| `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Works on hgraph and `hgl-rust`, of a type with no zone. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
+| `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Works on hgraph and `hgl-rust`, of a type with no zone, and of an ordinary date too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
 | `1h30m`, `500ms`, `0.0000000003125d` (= `27us`) | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
 | `end_of_month(day)` | `@2026-07-31`, the last date of the month | [TEN-10][ten] |
 | `end_of_month(@2026-09-06T00:30)` | `@2026-09-30T00:30`, keeping the civil time | [TEN-10][ten] |
@@ -30,6 +30,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn relay<T>(f: fn(T?) -> i64, x: T)`, `fn watch<T>(x: T, change: delta<T?>)` | A generic graph or node that takes a window: `relay(count_held, from_two(price))`, `watch(from_two(price), price)` | [FN-17][fn], [TYPE-14][types], [TYPE-16a][types] |
 | `xs: list<Recent, 2>?`, `eval recent_count(xs: null)` | A window field makes `?` mark omission. With no default, a bare `null` leaves the list invalid and `len(xs)` gives no ticks (`[]`) | [TYPE-14][types], [TYPE-10][types] |
 | `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
+| `xs: Own<atomic<list<i64>>>?`, `eval own_is_null(xs: [null])`<br>`xs: Given<atomic<list<i64>>>?`, `eval given_arrives(xs: null)` | With `struct Nth<const k: i64, ...Us> { value: Us[k] }` and `struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }`: `struct Own<T> { held: Led<0, T> }` holds the `atomic` that `Led` writes itself, so its null is a value, `[null]`. `struct Given<T> { held: Led<1, T> }` holds the `atomic` given as an argument, so `?` marks omission and takes a bare `null`. Each rejects the other form. Running either input on hgraph is **not yet** supported (`Own` [#5956][i5956], `Given` [#5988][i5988]) | [TYPE-14][types], [TYPE-12][types], [TST-5][tst] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
 | `fn sum_recent(price: f64) -> f64 => total(recent(price))`, `sum_a({"a": recent(price)})` | A value function takes the window as a list, even inside a dictionary. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
 | `operator sum_prices_in(prices: list<f64>) -> f64`, `impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)`, `sum_prices_in(recent(price))` | The value candidate receives the list once the window holds three prices. For `[1.0, 2.0, 3.0, 4.0]` it gives `[_, _, 6.0, 9.0]` | [GEN-5c][gen], [FN-12][fn] |
@@ -77,5 +78,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
+[i5956]: https://github.com/hhenson/hgl-compiler/issues/5956
+[i5988]: https://github.com/hhenson/hgl-compiler/issues/5988
 [s1]: https://github.com/hhenson/hgl_std/issues/1
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

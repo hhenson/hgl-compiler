@@ -9,19 +9,21 @@
 //! enum Side { buy = 4, sell = 7 }
 //! convert<i64>(side)     ([4, 7] as [i64; 2])[(side).index() as usize]
 //! convert<Side>(n)       Outcome::numbered(match n { 4_i64 => Some(..), .., _ => None })
+//! Side(n), Side(name)    the same match, where no member is `enum.no_member`
 //! ```
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{Argument, Detail, EnumMember, Program, Type};
-use hgl_lower::code::Call;
+use hgl_analyser::{Argument, Detail, EnumMember, Program, Scalar, Type};
+use hgl_lower::code::{Call, Value};
 
 use super::Writer;
 use super::repr::Repr;
-use crate::composites::OUTCOME;
+use crate::composites::{ERROR, OUTCOME};
 use crate::graphs::{CMP, STR, comparison_member, enum_member, single_type};
 use crate::names::type_name;
 use crate::program::place;
+use crate::reasons;
 
 /// The members of the enum `ty`, and where it is declared.
 fn members<'p>(program: &'p Program, ty: &Type) -> Option<(&'p [EnumMember], (usize, usize))> {
@@ -76,23 +78,34 @@ pub(crate) fn name_of(program: &Program, ty: &Type, member: &str) -> Option<Stri
     ))
 }
 
-/// OPS-7. The member of the enum `ty` that has the number `number`, a Rust expression, as
-/// an `Outcome`.
-pub(crate) fn member_of(program: &Program, ty: &Type, number: &str) -> Option<String> {
-    let (members, of) = members(program, ty)?;
+/// TYPE-7. The `match` of `of`, a Rust expression, that gives an `Option` of a member of the
+/// enum `ty`: the one that has the number `of`, or `by_name` the name. `None` where a number
+/// is not known, and for a type that is no enum.
+fn matched(program: &Program, ty: &Type, of: &str, by_name: bool) -> Option<String> {
+    let (members, declared) = members(program, ty)?;
     let held = single_type(ty)?;
     let mut arms = String::new();
     for (place, member) in members.iter().enumerate() {
         let made = if held == CMP {
             comparison_member(place)
         } else {
-            enum_member(program, of, place)
+            enum_member(program, declared, place)
         };
-        let _ = write!(arms, "{}_i64 => Some({made}), ", member.value?);
+        let _ = if by_name {
+            write!(arms, "{:?} => Some({made}), ", &*member.name)
+        } else {
+            write!(arms, "{}_i64 => Some({made}), ", member.value?)
+        };
     }
+    Some(format!("match {of} {{ {arms}_ => None::<{held}> }}"))
+}
+
+/// OPS-7. The member of the enum `ty` that has the number `number`, a Rust expression, as
+/// an `Outcome`.
+pub(crate) fn member_of(program: &Program, ty: &Type, number: &str) -> Option<String> {
+    let member = matched(program, ty, "temp3", false)?;
     Some(format!(
-        "{{ let temp3: i64 = {number}; \
-         {OUTCOME}::numbered(match temp3 {{ {arms}_ => None::<{held}> }}) }}"
+        "{{ let temp3: i64 = {number}; {OUTCOME}::numbered({member}) }}"
     ))
 }
 
@@ -123,6 +136,30 @@ impl Writer<'_> {
     pub(super) fn ruled_member(&self, ty: &Type, member: &str) -> Option<(String, String)> {
         let (path, members) = ruled(self.lowered.program, self.names.core, ty)?;
         Some((path, format!("[{members}][{}]", index(ty, member))))
+    }
+
+    /// TYPE-7. `value`, the member whose number or exact name `from` is. Any other number or
+    /// name fails, in hgraph's words.
+    pub(super) fn member_from(&mut self, from: &Value, value: &Value, depth: usize) -> String {
+        let (ty, of, said) = match &from.ty {
+            Type::Scalar(Scalar::I64) => ("i64", "temp3", "numbered {temp3}"),
+            Type::Scalar(Scalar::Str) => (STR, "temp3.as_str()", "named \\\"{}\\\""),
+            _ => ("", "", ""),
+        };
+        let by_name = ty == STR;
+        let member = matched(self.lowered.program, &value.ty, of, by_name);
+        let Some(member) = member.filter(|_| !ty.is_empty()) else {
+            let ty = value.ty.to_string();
+            return self.missing_for(value.at, &reasons::ENUM_FROM, Some(&ty));
+        };
+        let given = if by_name { ", temp3.as_str()" } else { "" };
+        let held = self.fitted(from, Some(&Repr::Scalar(ty)), depth);
+        let at = place(self.lowered, self.module, value.at);
+        format!(
+            "{{ let temp3: {ty} = {held}; ({member}).ok_or_else(|| \
+             {ERROR}::made({STR}::from(format!(\"no member of the enum is {said}\"{given})), \
+             Some({STR}::from(\"enum.no_member\"))).raised_at({at}))? }}"
+        )
     }
 
     /// OPS-4, TEN-8. The number of the member that `call` is given.
