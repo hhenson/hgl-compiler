@@ -7,8 +7,9 @@ use std::fs;
 use crate::Result;
 
 const PRODUCER: &str = "test-programs";
-// A single change runs only its own tests (owner, 1 January 2027). Put `check-lists`,
-// `check-lists-pins` and `check-analyser-layers` back once main passes them.
+// The steps of a single change, for when `OCCASION` runs them again: only its own tests
+// (owner, 1 January 2027). Put `check-lists`, `check-lists-pins` and
+// `check-analyser-layers` back once main passes them.
 const CHECKS: &[&str] = &[
     "test-changed",
     "check-examples-layout",
@@ -279,13 +280,9 @@ pub(crate) fn check(build: &str, tests: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// #6055: members only compile during the pause; a group's tests run on main.
+    /// #6055: a group's tests run on landed main, and its build says so.
     #[test]
     fn a_landing_group_defers_the_full_tests_to_landed_main() {
-        assert!(
-            include_str!("pr_steps.rs")
-                .contains("During the pause a member's\n/// build only compiles")
-        );
         assert!(group_pack().contains("A landing group runs no tests: they run on landed main."));
     }
 

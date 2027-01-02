@@ -284,6 +284,10 @@ test an_index_in_an_absent_entry {
     assert raises("value.index_out_of_range") {
         eval to_position(id: [_, "a"], i: [2], q: [whole, delta<Level>(removed: {"bid",})])
     }
+    # A quiet input does not hide the invalid position.
+    assert raises("value.index_out_of_range") {
+        eval to_position(id: [_, "a"], i: [2], q: [whole, _])
+    }
     assert raises("value.index_out_of_range") {
         eval to_position_held(id: [_, "a"], i: [-3], q: [whole, delta<Level>(removed: {"bid",})])
     }
