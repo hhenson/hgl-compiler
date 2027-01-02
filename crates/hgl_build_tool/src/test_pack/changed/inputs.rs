@@ -45,6 +45,11 @@ pub(crate) const READERS: &[Reader] = &[
         test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_written",
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
+    Reader {
+        program: DRIVER,
+        test: "tests::generated::captures::a_reference_made_in_a_part_is_written",
+        inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
+    },
 ];
 
 /// The readers of any path of this NUL-delimited diff.

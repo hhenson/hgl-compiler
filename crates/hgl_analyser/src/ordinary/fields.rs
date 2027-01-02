@@ -22,6 +22,7 @@ use super::offsets::{Even, Key, Selected, Side, Tie, tie};
 use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
 use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, structure};
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::substitution::{Specialization, substitute_within};
 use crate::types::{Argument, ConstantValue, NamedKind, Type};
@@ -561,6 +562,25 @@ impl Scope<'_> {
         };
         solved(whole, &lines).first().map(|area| area.front)
     }
+
+    /// The numbers of this struct's arguments for which `whole` falls in one
+    /// of `counts`.
+    fn fitted_runs(&self, whole: Span, counts: &Runs) -> Runs {
+        let mut fitted = Runs::default();
+        for run in counts.iter() {
+            if let Some(run) = self.fitting(&[(whole, run)]) {
+                fitted.add(run);
+            }
+        }
+        fitted
+    }
+
+    /// What a tie of an inner struct says in terms of this struct's arguments,
+    /// where the inner struct takes `whole`.
+    fn outer_tie(&self, whole: Span, inner: &Tie) -> Option<Tie> {
+        let bound = inner.bound.of(self.number(whole))?;
+        Some(Tie { bound, ..*inner })
+    }
 }
 
 /// One struct with its constants.
@@ -647,9 +667,10 @@ impl<'p> Fields<'p> {
     }
 
     /// The entry of the struct `id` with `given`, read where it is new.
-    /// `None` for constants too long to tell apart.
+    /// `None` for constants too long to tell apart. That is not reported, so it
+    /// is the default bound and no limit of the program (GEN-13).
     fn entry(&mut self, id: Id, given: Vec<Argument>) -> Option<usize> {
-        let key = bounded_instance_key(id, &given, &[], &[])?;
+        let key = bounded_instance_key(&Limits::DEFAULT, id, &given, &[], &[])?;
         if let Some(&at) = self.known.get(&key) {
             return Some(at);
         }
@@ -969,30 +990,17 @@ impl<'p> Fields<'p> {
             self.entries[entry].readers.push(scope.reader);
         }
         let shown = Rc::clone(&self.entries[entry].shown);
-        for run in shown.found.iter() {
-            if let Some(run) = scope.fitting(&[(whole, run)]) {
-                part.shown.found.add(run);
-            }
+        for run in scope.fitted_runs(whole, &shown.found).iter() {
+            part.shown.found.add(run);
         }
-        for run in shown.lost.iter() {
-            if let Some(run) = scope.fitting(&[(whole, run)]) {
-                part.shown.lost.add(run);
-            }
+        for run in scope.fitted_runs(whole, &shown.lost).iter() {
+            part.shown.lost.add(run);
         }
         for bound in &shown.bounds {
-            if let Some(even) = bound.tie.bound.of(scope.number(whole)) {
-                let mut counts = Runs::default();
-                for run in bound.counts.iter() {
-                    if let Some(run) = scope.fitting(&[(whole, run)]) {
-                        counts.add(run);
-                    }
-                }
+            if let Some(tie) = scope.outer_tie(whole, &bound.tie) {
                 part.shown.bound(&KeyBound {
-                    counts,
-                    tie: Tie {
-                        bound: even,
-                        ..bound.tie
-                    },
+                    counts: scope.fitted_runs(whole, &bound.counts),
+                    tie,
                 });
             }
         }
@@ -1072,24 +1080,10 @@ fn applied_selections(
             })
             .collect()
     };
-    let fitted = |counts: &Runs| {
-        let mut fitted = Runs::default();
-        for run in counts.iter() {
-            if let Some(run) = scope.fitting(&[(whole, run)]) {
-                fitted.add(run);
-            }
-        }
-        fitted
-    };
-    // What a tie of the inner struct says by this one's arguments.
-    let outer = |inner: &Tie| {
-        let bound = inner.bound.of(scope.number(whole))?;
-        Some(Tie { bound, ..*inner })
-    };
     let empty = Part::default();
     for selection in selections {
         let mut asked = Selection {
-            counts: fitted(&selection.counts),
+            counts: scope.fitted_runs(whole, &selection.counts),
             choices: Vec::new(),
         };
         for choice in &selection.choices {
@@ -1104,8 +1098,12 @@ fn applied_selections(
                 Some(reach) => members(reach),
                 None => vec![(ALL, &empty, scope.reach(), Vec::new())],
             };
-            let shared_ties: Vec<Tie> = choice.ties.iter().filter_map(outer).collect();
-            let counts = fitted(&choice.counts);
+            let shared_ties: Vec<Tie> = choice
+                .ties
+                .iter()
+                .filter_map(|inner| scope.outer_tie(whole, inner))
+                .collect();
+            let counts = scope.fitted_runs(whole, &choice.counts);
             for (run, member, own, own_ties) in counts
                 .iter()
                 .flat_map(|counts| members.iter().map(move |one| (counts, one)))

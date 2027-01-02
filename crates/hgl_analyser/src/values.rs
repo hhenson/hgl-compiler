@@ -62,7 +62,7 @@ pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_lab
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
-    instance_name, warn_unmatched,
+    instance_name, past_the_limit, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).

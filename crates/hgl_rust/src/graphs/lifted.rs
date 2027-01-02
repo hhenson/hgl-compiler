@@ -1,5 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
+use crate::collections::Keyed;
 use crate::composites::{OUTCOME, failure_type};
 use crate::nodes::{self, Cycle};
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -33,8 +34,9 @@ pub(super) struct Ports {
     keys: String,
     pub(super) shape: String,
     pub(super) arguments: Vec<String>,
-    /// How the output takes the result, where that is a collection.
-    publish: Option<&'static str>,
+    /// How the output takes the result, where that is a collection: the method, and what is
+    /// called on the result before.
+    publish: Option<(&'static str, &'static str)>,
 }
 
 impl Writer<'_> {
@@ -370,6 +372,10 @@ impl Writer<'_> {
                     return None;
                 }
                 ports.guards.push(format!("let Some(p{slot}) = {read}"));
+                if !in_place && let Some(keyed @ Keyed::List(_)) = Keyed::of(&admit.input) {
+                    let whole = collections::unset_fails(&keyed.whole(&format!("p{slot}")));
+                    let _ = writeln!(ports.bindings, "let p{slot} = {whole};");
+                }
                 ordered.push((slot, input, from, "()".to_owned(), Some(endpoint)));
                 continue;
             }
@@ -528,7 +534,8 @@ impl Writer<'_> {
             ..
         } = ports;
         let publish = match publish {
-            Some(method) => format!("out.{method}(({body}).into_vec(), Self::DESC.at)?;"),
+            Some((method, "")) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            Some((method, made)) => format!("out.{method}(({body}){made}, Self::DESC.at)?;"),
             None => format!("out.write({body});"),
         };
         let valid = if guards.is_empty() {
