@@ -460,7 +460,7 @@ impl const fn convert(value: Lot) -> str => "lot"
 const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn one(lot: Lot) { debug_print("{}", lot) }
-fn handler(lot: Lot) { when { debug_print("{}", lot) } }
+fn handler(lot: Lot) { when all_valid(lot) { debug_print("{}", lot) } }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#,
     );

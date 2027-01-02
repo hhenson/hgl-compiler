@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use proc_macro2::{Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
@@ -217,31 +217,21 @@ struct ChangedFile {
     hunks: Vec<Hunk>,
     /// Whether the change touches source of a crate beyond the file's tests.
     edits_source: bool,
-    /// The edited functions by the line that the name stands on.
-    edited_functions: OnceCell<BTreeMap<usize, Edited>>,
+    /// The names of the edited functions by the line that they stand on.
+    edited_functions: OnceCell<EditedNames>,
 }
 
-/// The edited functions whose names stand on one line.
-#[derive(Default)]
-struct Edited {
-    /// A macro's line can hold more names than that of its test.
-    names: BTreeSet<String>,
-    /// Whether the change writes a line of them, and not only deletes some.
-    written: bool,
-}
+/// A macro's line can hold more names than that of its test.
+type EditedNames = BTreeMap<usize, BTreeSet<String>>;
 
 impl ChangedFile {
+    /// Whether the change writes or deletes a line of the function whose name
+    /// stands on this line.
     fn edits_function(&self, path: &Path, line: usize) -> Result<bool> {
-        let edited = self.edited_functions(path)?.get(&line);
-        Ok(edited.is_some_and(|edited| edited.written))
-    }
-
-    /// The same, also where the change only deletes lines of the function.
-    fn edits_or_cuts_function(&self, path: &Path, line: usize) -> Result<bool> {
         Ok(self.edited_functions(path)?.contains_key(&line))
     }
 
-    fn edited_functions(&self, path: &Path) -> Result<&BTreeMap<usize, Edited>> {
+    fn edited_functions(&self, path: &Path) -> Result<&EditedNames> {
         if self.hunks.is_empty() {
             return Ok(self.edited_functions.get_or_init(BTreeMap::new));
         }
@@ -321,6 +311,25 @@ impl Hunk {
         } else {
             self.start <= last && first < self.start + self.count
         }
+    }
+
+    /// The tokens that it removed right before the line, if it did.
+    fn removed_before(&self, line: usize) -> Option<Vec<TokenTree>> {
+        let next = self.start + self.count.max(1);
+        (next == line).then(|| self.removed_tokens())
+    }
+
+    /// The tokens that it removed right after the line, if it did.
+    fn removed_after(&self, line: usize) -> Option<Vec<TokenTree>> {
+        let next = line + usize::from(self.count != 0);
+        (self.start == next).then(|| self.removed_tokens())
+    }
+
+    /// None for lines that are no whole tokens, as a part of a long literal.
+    fn removed_tokens(&self) -> Vec<TokenTree> {
+        let text = std::str::from_utf8(&self.removed).ok();
+        let tokens = text.and_then(|text| text.parse::<TokenStream>().ok());
+        tokens.map_or_else(Vec::new, |tokens| tokens.into_iter().collect())
     }
 }
 
@@ -402,7 +411,7 @@ pub(super) fn before(text: &[u8], hunks: &[Hunk]) -> Option<(Vec<u8>, BTreeMap<u
 // join its discovered tests to function bodies, including tests in nested modules.
 struct EditedFunctions<'a> {
     hunks: &'a [Hunk],
-    starts: &'a mut BTreeMap<usize, Edited>,
+    starts: &'a mut EditedNames,
 }
 
 impl<'ast> Visit<'ast> for EditedFunctions<'_> {
@@ -413,61 +422,126 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             .map_or(item.sig.fn_token.span, |attr| attr.pound_token.span);
         let start = start.start().line;
         let end = item.block.brace_token.span.close().end().line;
-        self.take(&item.sig.ident, start, end);
+        self.take(&item.sig.ident, start, end, None);
         visit::visit_item_fn(self, item);
     }
 
     // A macro's tokens are not parsed. Where it makes a test of a name that
     // it is given, libtest reports the name's place among these tokens.
     fn visit_macro(&mut self, item: &'ast syn::Macro) {
-        self.names(item.tokens.clone());
+        let close = item.delimiter.span().close().start().line;
+        self.names(item.tokens.clone(), close);
     }
 }
 
+/// A part of a macro's tokens that can make a test.
+#[derive(Default)]
+struct Row {
+    names: Vec<Ident>,
+    /// The line of its first token, if it has any, and that of its last.
+    first: Option<usize>,
+    last: usize,
+}
+
+/// Whether a token right after a body in braces starts another row.
+fn starts_row(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(name) => name != "else",
+        TokenTree::Punct(sign) => sign.as_char() == '#',
+        TokenTree::Group(_) | TokenTree::Literal(_) => false,
+    }
+}
+
+/// Whether the tokens end with an attribute, which is of what follows them.
+fn end_with_attribute(tokens: &[TokenTree]) -> bool {
+    matches!(tokens, [.., TokenTree::Punct(sign), TokenTree::Group(group)]
+        if sign.as_char() == '#' && group.delimiter() == Delimiter::Bracket)
+}
+
 impl EditedFunctions<'_> {
-    /// Take the name where the change edits a line from `first` to `last`.
-    fn take(&mut self, name: &Ident, first: usize, last: usize) {
-        let mut hunks = self.hunks.iter().filter(|hunk| hunk.changes(first, last));
-        let Some(hunk) = hunks.next() else {
-            return;
-        };
-        let written = hunk.count != 0 || hunks.any(|hunk| hunk.count != 0);
-        let edited = self.starts.entry(name.span().start().line).or_default();
-        edited.names.insert(name.to_string());
-        edited.written |= written;
+    /// Take the name where the change edits a line from `first` to `last`. What
+    /// it deletes right before them counts if that ends with an attribute. What it
+    /// deletes right after them counts if they end with a body in braces and it
+    /// starts no other row. `body_until` is then the line of what follows the body:
+    /// the next row or the closing delimiter. Where that is on the line `last`, the
+    /// deleted lines stood behind it, and so are no argument of this row.
+    fn take(&mut self, name: &Ident, first: usize, last: usize, body_until: Option<usize>) {
+        let edited = self.hunks.iter().any(|hunk| {
+            let attribute = || {
+                let removed = hunk.removed_before(first);
+                removed.is_some_and(|tokens| end_with_attribute(&tokens))
+            };
+            let argument = || {
+                let removed = hunk.removed_after(last).unwrap_or_default();
+                removed.first().is_some_and(|token| !starts_row(token))
+            };
+            hunk.changes(first, last)
+                || attribute()
+                || (body_until.is_some_and(|until| last < until) && argument())
+        });
+        if edited {
+            let edited = self.starts.entry(name.span().start().line).or_default();
+            edited.insert(name.to_string());
+        }
     }
 
-    /// Take the changed lines on which a name stands in a macro's tokens.
-    fn names(&mut self, tokens: TokenStream) {
+    /// Take the names in each changed row of a macro's tokens. Any name of a row
+    /// can be that of its test, and the lines after it the test's body. A row
+    /// ends at a `;`, or at a body in braces with a name or an attribute right
+    /// after it. A comma ends none, as it also stands between a name and its body.
+    /// A row that none of these ends goes on to the line `close` of the closing
+    /// delimiter, as its last argument can be deleted.
+    fn names(&mut self, tokens: TokenStream, close: usize) {
+        let mut row = Row::default();
+        let mut after_body = false;
         for token in tokens {
+            let span = token.span();
+            if after_body && starts_row(&token) {
+                self.take_row(std::mem::take(&mut row), Some(span.start().line));
+            }
+            row.first = row.first.or(Some(span.start().line));
+            row.last = span.end().line;
+            after_body = false;
             match token {
-                TokenTree::Group(group) => self.names(group.stream()),
-                TokenTree::Ident(name) => {
-                    let line = name.span().start().line;
-                    self.take(&name, line, line);
+                TokenTree::Group(group) => {
+                    after_body = group.delimiter() == Delimiter::Brace;
+                    self.names(group.stream(), group.span_close().start().line);
+                }
+                TokenTree::Ident(name) => row.names.push(name),
+                TokenTree::Punct(sign) if sign.as_char() == ';' => {
+                    self.take_row(std::mem::take(&mut row), None);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
+        }
+        if !after_body {
+            row.last = close;
+        }
+        self.take_row(row, after_body.then_some(close));
+    }
+
+    fn take_row(&mut self, row: Row, body_until: Option<usize>) {
+        for name in &row.names {
+            let first = row.first.unwrap_or(row.last);
+            self.take(name, first, row.last, body_until);
         }
     }
 }
 
 impl Case {
-    /// Whether a changed file holds the test, and then whether `edits` says
-    /// that the change edits it.
+    /// Whether a changed file holds the test, and then whether the change edits it.
     fn in_changed_file(
         &self,
         files: &ChangedFiles,
         source: &Path,
         krate: &Path,
-        edits: impl Fn(&ChangedFile, &Path, usize) -> Result<bool>,
     ) -> Result<Option<bool>> {
         let mut matched = None;
         for root in [source, krate] {
             if let Ok(path) = root.join(&self.source_path).canonicalize()
                 && let Some(file) = files.get(&path)
             {
-                if edits(file, &path, self.start_line)? {
+                if file.edits_function(&path, self.start_line)? {
                     return Ok(Some(true));
                 }
                 matched = Some(false);
@@ -485,16 +559,13 @@ fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
     files.iter().any(|(path, file)| {
         // A file that does not parse is no source of a compiled test.
         path.starts_with(krate)
-            && file.edited_functions(path).is_ok_and(|edited| {
-                edited
-                    .values()
-                    .any(|edited| edited.names.contains(function))
-            })
+            && file
+                .edited_functions(path)
+                .is_ok_and(|edited| edited.values().any(|names| names.contains(function)))
     })
 }
 
-/// The program's edited tests among its `ignored` ones. None of them runs, so
-/// one that only lost lines counts as edited too.
+/// The program's edited tests among its `ignored` ones. None of them runs.
 fn ignored_edits(
     tree: &Path,
     program: &Program,
@@ -524,8 +595,7 @@ fn ignored_edits(
     for &name in ignored {
         let test = || format!("{} {name}", program.id());
         if let Some(case) = places.get(name) {
-            let edited = ChangedFile::edits_or_cuts_function;
-            if case.in_changed_file(files, source, &krate, edited)? == Some(true) {
+            if case.in_changed_file(files, source, &krate)? == Some(true) {
                 edits.edited.push(test());
             }
         } else if edited_by_name(name, files, &krate_path) {
@@ -600,7 +670,7 @@ fn discover(
             continue;
         }
         let reads = unlisted.remove(case.name.as_str());
-        let edited = case.in_changed_file(files, source, &krate, ChangedFile::edits_function)?;
+        let edited = case.in_changed_file(files, source, &krate)?;
         let group = match (edited, wanted.near) {
             _ if reads => Group::Edited,
             (Some(true), _) => Group::Edited,
@@ -1636,6 +1706,142 @@ mod tests {
         Ok(())
     }
 
+    /// #5943: the name of a macro's test can stand lines above the changed one.
+    /// Each row ends before the next, and a deleted line counts as a written one.
+    #[test]
+    fn a_changed_body_in_a_macro_is_an_edited_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "ignored_case!(price, {\n    check(1);\n});\nignored_case!(other, 1);\n\
+             rows! {\n    fn first() {\n        check(1);\n    }\n    #[ignore]\n    \
+             fn second() {\n        check(2);\n    }\n    third: check(\n        3\n    );\n    \
+             fourth: if yes() {\n        1\n    } else {\n        2\n    };\n}\n\
+             ignored_case!(\n    fifth,\n    1,\n);\n\
+             rows! {\n    (sixth,\n        1,\n    );\n    fn seventh() {\n    }\n}\n",
+        )?;
+        let tests = [
+            (1, "price"),
+            (4, "other"),
+            (6, "first"),
+            (10, "second"),
+            (13, "third"),
+            (16, "fourth"),
+            (23, "fifth"),
+            (27, "sixth"),
+            (30, "seventh"),
+        ];
+        for (hunk, edited) in [
+            ("@@ -2 +2 @@\n", "price"),
+            ("@@ -2 +1,0 @@\n", "price"),
+            ("@@ -4 +4 @@\n", "other"),
+            ("@@ -7 +7 @@\n", "first"),
+            ("@@ -9 +9 @@\n", "second"),
+            ("@@ -11 +11 @@\n", "second"),
+            ("@@ -14 +14 @@\n", "third"),
+            ("@@ -19 +19 @@\n", "fourth"),
+            // The last argument, before the closing delimiter.
+            ("@@ -25 +24,0 @@\n", "fifth"),
+            ("@@ -29 +28,0 @@\n", "sixth"),
+            // Another row, after the last one that is left.
+            ("@@ -32 +31,0 @@\n", ""),
+        ] {
+            let file = ChangedFile {
+                hunks: hunks(hunk.as_bytes())?,
+                ..ChangedFile::default()
+            };
+            for (line, name) in tests {
+                let found = file.edits_function(&path, line)?;
+                assert_eq!(found, name == edited, "{name}: {hunk}");
+            }
+            let files = ChangedFiles::from([(path.clone(), file)]);
+            for (_, name) in tests {
+                let found = edited_by_name(name, &files, root.path());
+                assert_eq!(found, name == edited, "{name}: {hunk}");
+            }
+        }
+        Ok(())
+    }
+
+    /// #5943: text deleted at the edge of a test is of the test, or of another one.
+    #[test]
+    fn a_deletion_beside_a_test_is_an_edit_where_it_was_of_the_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "#[test]\nfn plain() {\n}\nignored_case!(price, {\n    check(1);\n}\n);\n\
+             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n}\n",
+        )?;
+        let tests = [(2, "plain"), (4, "price"), (9, "first"), (11, "second")];
+        for (hunk, edited) in [
+            // An attribute, a whole test and a comment before a function.
+            ("@@ -1 +0,0 @@\n-#[should_panic]\n", "plain"),
+            ("@@ -1,2 +0,0 @@\n-#[test]\n-fn gone() {}\n", ""),
+            ("@@ -1 +0,0 @@\n-// A note.\n", ""),
+            // What stood between a body and the closing delimiter.
+            ("@@ -7 +6,0 @@\n-    , 2\n", "price"),
+            ("@@ -7,2 +6,0 @@\n-    // Twice.\n-    , 2\n", "price"),
+            ("@@ -7 +6,0 @@\n-    // A note.\n", ""),
+            // The same between two rows, and the attribute of the later one.
+            ("@@ -11 +10,0 @@\n-    => 2\n", "first"),
+            ("@@ -11 +10,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -11 +10,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -13 +12,0 @@\n-    fn gone() {}\n", ""),
+        ] {
+            let file = ChangedFile {
+                hunks: hunks(hunk.as_bytes())?,
+                ..ChangedFile::default()
+            };
+            for (line, name) in tests {
+                let found = file.edits_function(&path, line)?;
+                assert_eq!(found, name == edited, "{name}: {hunk}");
+            }
+        }
+        // The deleted argument left an empty line.
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -7 +7 @@\n-    , 2\n+\n")?,
+            ..ChangedFile::default()
+        };
+        assert!(file.edits_function(&path, 4)?);
+        Ok(())
+    }
+
+    /// #5943: an argument ends at the closing delimiter of its macro, or at the next
+    /// row. What was deleted behind that is of no test before it.
+    #[test]
+    fn a_deletion_behind_a_closed_macro_is_no_edit_of_its_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "ignored_case!(price, {\n    check(1);\n});\n\
+             rows! {\n    fn first() {\n    } fn second() {\n    }}\n",
+        )?;
+        for hunk in [
+            "@@ -4 +3,0 @@\n-::some_crate::register!();\n",
+            "@@ -4 +4 @@\n-::some_crate::register!();\n+rows! {\n",
+            "@@ -8 +7,0 @@\n-::some_crate::register!();\n",
+        ] {
+            let file = ChangedFile {
+                hunks: hunks(hunk.as_bytes())?,
+                ..ChangedFile::default()
+            };
+            for line in [1, 5, 6] {
+                assert!(!file.edits_function(&path, line)?, "line {line}: {hunk}");
+            }
+        }
+        // `, 2` stood in the second row, behind the start of it.
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -7 +6,0 @@\n-    , 2\n")?,
+            ..ChangedFile::default()
+        };
+        assert!(!file.edits_function(&path, 5)?);
+        assert!(file.edits_function(&path, 6)?);
+        Ok(())
+    }
+
     /// The engine's tests are selected as those of `crates/` are (#5418).
     #[test]
     fn a_changed_test_of_the_engine_is_taken() -> Result<()> {
@@ -1819,8 +2025,8 @@ mod tests {
         .as_bytes();
         let files = changed_files(edited, &source, |path| {
             Ok(if path.ends_with("fixture.rs") {
-                // The body of selected, a deletion-only hunk, and a helper outside all tests.
-                b"@@ -9 +9 @@\n@@ -22 +22,0 @@\n@@ -25 +25,2 @@\n".to_vec()
+                // The body of selected, a line deleted between two items, and a helper.
+                b"@@ -9 +9 @@\n@@ -25 +24,0 @@\n@@ -25 +25,2 @@\n".to_vec()
             } else {
                 b"@@ -0,0 +1,6 @@\n".to_vec()
             })
@@ -1976,7 +2182,7 @@ mod tests {
                 + 1;
             let edit = format!("@@ -{line} +{line} @@\n");
             let cut = format!("@@ -{} +{line},0 @@\n", line + 1);
-            for (hunk, writes) in [(edit, true), (cut, false)] {
+            for hunk in [edit, cut] {
                 let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
                 pack_cases_for_diff(&tree, &source, &pack, &written(path.as_bytes()), &files, 0)?;
                 let Plan::Compared {
@@ -1988,7 +2194,7 @@ mod tests {
                     panic!("expected a compared plan");
                 };
                 let planned = cases.iter().any(|case| case.group == Group::Edited);
-                assert_eq!(planned, name == "selected" && writes, "{hunk}");
+                assert_eq!(planned, name == "selected", "{hunk}");
                 assert_eq!(ignored_edits, listed, "{hunk}");
                 let program = &pack.programs[0];
                 let edits = super::ignored_edits(&tree, program, &source, &files, &names, || true)?;
