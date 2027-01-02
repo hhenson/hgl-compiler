@@ -754,14 +754,14 @@ mod tests {
             .join("../..")
             .canonicalize()?;
         let package = |name: &str, paths: &[&str]| {
-            let dir = source.join("crates").join(name);
+            let dir = match name {
+                "hgl_analyser" => source.join("crates/hgl_analyser"),
+                "hgl_driver" => source.join("crates/hgl_driver"),
+                _ => unreachable!("a shared-module test package"),
+            };
             Package {
                 name: name.into(),
-                manifest_path: match name {
-                    "hgl_analyser" => source.join("crates/hgl_analyser/Cargo.toml"),
-                    "hgl_driver" => source.join("crates/hgl_driver/Cargo.toml"),
-                    _ => unreachable!("a shared-module test package"),
-                },
+                manifest_path: dir.join("Cargo.toml"),
                 dependencies: Vec::new(),
                 targets: paths
                     .iter()
