@@ -14,6 +14,7 @@
 //! The host itself (`map`) then knows dictionaries only, and a result is one output in
 //! the member's own frame, which an entry of the `map`'s result is read from.
 
+use std::any::TypeId;
 use std::marker::PhantomData;
 
 use super::parts::Nth;
@@ -70,8 +71,16 @@ impl Wiring {
     }
 
     /// A connection of any type that never ticks: what a member gives whose function has
-    /// no result (MAP-10), or a graph that failed as it was wired (ERR-17).
+    /// no result (MAP-10), a graph that failed as it was wired (ERR-17), or an input that
+    /// is left out (UNIT-8). A graph has one of each type, so that equal calls which leave
+    /// out the same input are one (FN-3).
     pub fn silent<T: Stored + Default>(&mut self) -> Wire<T> {
+        self.shared(TypeId::of::<Silent<T>>(), (), Self::silent_input)
+    }
+
+    /// The same for an input of an `eval` whose trace gives it nothing (TST-5). Each is a
+    /// connection of its own, as any two inputs are.
+    pub fn silent_input<T: Stored + Default>(&mut self) -> Wire<T> {
         self.node::<Silent<T>>((), ())
     }
 

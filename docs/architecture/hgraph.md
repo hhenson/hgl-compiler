@@ -1359,10 +1359,16 @@ every step with a limit above 20 minutes needs, so a wrong list fails the run
 before a long program starts. An author does it before a change joins a train:
 
 ```sh
+cargo test -p hgl_source_checks
 cargo run -p hgl_build_tool -- check-lists
 ```
 
-It first fails where a submodule under `spec/` is not checked out at its pin.
+The first needs no crate of the compiler and ends in seconds. It holds the checks
+that only read source files, and the builder runs it as the step `source-checks`.
+The steps that compile the compiler wait for it.
+The rest of this section is about the second.
+
+`check-lists` first fails where a submodule under `spec/` is not checked out at its pin.
 It also compares `crates/hgl_analyser/layers.toml` with the one where the
 change left `origin/main`: its totals may only fall. It refuses a change below
 the `[release]` paths of `tests.toml` outside a

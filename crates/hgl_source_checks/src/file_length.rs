@@ -1,13 +1,17 @@
-//! Bound Rust file length in the workspace (#1248, #1658).
+//! Bound Rust file length in the workspace (#1248, #1658). The command
+//! `check-file-length` of `hgl_build_tool` takes other roots and limits.
 
 use std::path::Path;
 use walkdir::WalkDir;
 
+/// A result with any error.
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 /// Line limits for source and for files below a `tests` directory.
-pub(crate) const LIMITS: [usize; 2] = [5700, 5025];
+pub const LIMITS: [usize; 2] = [5700, 5025];
 
 /// Report every oversized file and return the longest of each kind.
-pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]> {
+pub fn check(root: &Path, limits: [usize; 2]) -> Result<[usize; 2]> {
     let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let root = root.canonicalize()?;
     if !root.is_dir() {
@@ -46,11 +50,8 @@ pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]
 }
 
 #[test]
-fn workspace_crates_fit_within_limit() -> crate::Result<()> {
-    let longest = check(
-        &hgl_test_paths::path!("CARGO_MANIFEST_DIR").join(".."),
-        LIMITS,
-    )?;
+fn workspace_crates_fit_within_limit() -> Result<()> {
+    let longest = check(&crate::workspace("crates"), LIMITS)?;
     for (lines, limit) in longest.into_iter().zip(LIMITS) {
         assert!(lines <= limit, "{lines} lines exceeds limit {limit}");
     }

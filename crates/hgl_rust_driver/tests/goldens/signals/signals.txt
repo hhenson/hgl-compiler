@@ -111,3 +111,29 @@ cell 0 28
 cell 1 29
 ended
 passed
+test demo.signals::a_part_lost_is_a_tick
+eval 139
+cell 0 1
+cell 1 2
+ended
+eval 140
+cell 0 1
+cell 1 2
+ended
+passed
+test demo.signals::operands_bind_in_order
+eval 176
+cell 0 false
+ended
+eval 177
+cell 0 3
+ended
+eval 178
+cell 0 -1
+ended
+passed
+test demo.signals::two_equal_calls
+eval 192
+cell 0 7
+ended
+passed
