@@ -241,13 +241,18 @@ esac
 unset CARGO RUSTC
 export RUSTUP_TOOLCHAIN="$pin" RUSTUP_HOME="$build/miri/rustup"
 export MIRI_SYSROOT="$build/miri/sysroot-$pin" CARGO_TARGET_DIR="$build/miri/target"
-RUSTUP_AUTO_INSTALL=0 rustup run "$pin" cargo miri --version 2>/dev/null ||
+sysroot=$(RUSTUP_AUTO_INSTALL=0 rustup run "$pin" rustc --print sysroot 2>/dev/null || true)
+if [ -z "$sysroot" ] || [ ! -x "$sysroot/bin/cargo-miri" ]; then
   rustup toolchain install "$pin" --profile minimal -c miri,rust-src --no-self-update
-rustup run "$pin" cargo miri setup
+  sysroot=$(rustup run "$pin" rustc --print sysroot)
+fi
+export PATH="$sysroot/bin:$PATH"
+cargo miri --version
+cargo miri setup
 for borrows in "" -Zmiri-tree-borrows; do
   echo "Miri, $pin: ${borrows:-stacked borrows}"
   MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check $borrows" \
-    rustup run "$pin" cargo miri test -p hgl_engine --locked
+    cargo miri test -p hgl_engine --locked
 done
 '''
 platforms = ["linux"]
