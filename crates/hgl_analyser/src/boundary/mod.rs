@@ -118,7 +118,6 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("hgl_program/src/resolve.rs", 6),
     ("src/constant.rs", 4),
     ("src/constant/parts.rs", 1),
-    ("src/constant_terms.rs", 2),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),
     ("src/phases.rs", 2),
