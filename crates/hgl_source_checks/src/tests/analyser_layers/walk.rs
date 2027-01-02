@@ -61,6 +61,7 @@ const STD_METHODS: &[&str] = &[
     "last",
     "keys",
     "values",
+    "into_keys",
     "entry",
     "clear",
     "retain",

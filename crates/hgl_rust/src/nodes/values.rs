@@ -348,7 +348,7 @@ impl<'a> Writer<'a> {
         }
         if let Ok(Target::Operation(id)) = call.target
             && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
-            && natives::is_structural(id, ty)
+            && natives::is_structural(program, id, ty)
         {
             return self.structural(call, ty, depth);
         }
@@ -393,15 +393,17 @@ impl<'a> Writer<'a> {
             return self.invoke(call, (module, declaration), depth);
         }
         let native = match call.target {
-            Ok(Target::Operation(id)) => match natives::resolve(id, signature, &call.generics) {
-                Ok((_, native)) => native,
-                Err(option) => {
-                    let suffix =
-                        option.map_or_else(String::new, |option| format!(" with {option}"));
-                    let operation = format!("`{name}`{suffix}");
-                    return self.missing_for(at, &reasons::OPERATION, Some(&operation));
+            Ok(Target::Operation(id)) => {
+                match natives::resolve(program, id, signature, &call.generics) {
+                    Ok((_, native)) => native,
+                    Err(option) => {
+                        let suffix =
+                            option.map_or_else(String::new, |option| format!(" with {option}"));
+                        let operation = format!("`{name}`{suffix}");
+                        return self.missing_for(at, &reasons::OPERATION, Some(&operation));
+                    }
                 }
-            },
+            }
             _ => &natives::BOOL_EQUAL,
         };
         // ERR-15. A failure that is the value of the call stays in the result.
@@ -465,7 +467,17 @@ impl<'a> Writer<'a> {
             {
                 return self.missing_for(read.at, &reasons::RAISING_DEFAULT, None);
             }
-            nested.piece.text = nested.fitted(value, Some(repr), depth);
+            let ordinary = matches!(repr, Repr::Composite)
+                .then(|| nested.repr(&value.ty))
+                .flatten();
+            nested.piece.text = if let Some(ordinary) = ordinary {
+                // TYPE-10. A default is ordinary value code. Convert its fixed list after
+                // the call or other expression gives its ordinary form.
+                let written = nested.fitted(value, Some(&ordinary), depth);
+                self.default_to_engine(&value.ty, written)
+            } else {
+                nested.fitted(value, Some(repr), depth)
+            };
             self.piece.expression(nested.finish())
         } else {
             self.fitted(value, Some(repr), depth)
@@ -868,8 +880,8 @@ impl<'a> Writer<'a> {
                     return read;
                 }
                 let view = self.view(local);
-                let owns =
-                    crate::graphs::text_payload(&binding.ty) || failure_type(&binding.ty).is_some();
+                let owns = crate::graphs::text_payload(self.lowered.program, &binding.ty)
+                    || failure_type(self.lowered.program, &binding.ty).is_some();
                 let how = if owns { "cloned" } else { "copied" };
                 self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
