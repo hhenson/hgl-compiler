@@ -1,27 +1,27 @@
 module returning_readers
 
-# ERR-12, END-4 (#3733): watch must see the loss of the original input.
-fn feed(flag: bool) -> i64? {
+# ERR-15, END-4 (#3733): watch must see the loss of the original input.
+fn feed(flag: bool) -> result<i64, error> {
     inject out
     when {
-        if flag { return 7 }
+        if flag { return ok(7) }
         else { invalidate(out) }
     }
 }
-fn watch(x: i64, pulse: bool) -> bool {
+fn watch(pulse: bool, x: i64?) -> bool {
     when valid(pulse) { return valid(x) }
 }
 
 fn plain(flag: bool, gate: bool) -> bool {
     let item = feed(flag)
-    let seen = watch(item, flag)
+    let seen = watch(flag, item)
     if gate { return seen }
     return false
 }
 fn probe(flag: bool, gate: bool) -> bool {
     for i in 0..<1 {
         let item = feed(flag)
-        let seen = watch(item, flag)
+        let seen = watch(flag, item)
         if gate { return seen }
     }
     return false
@@ -34,7 +34,7 @@ fn arms(flag: bool, gate: bool, pass: i64) -> bool {
             switch gate {
                 case true:
                     let item = feed(flag)
-                    return watch(item, flag)
+                    return watch(flag, item)
             }
         }
     }
@@ -46,7 +46,7 @@ fn mapped(flags: list<bool>, gate: bool) -> list<bool> =>
     map(fn(flag: bool) -> bool {
         for i in 0..<1 {
             let item = feed(flag)
-            if gate { return watch(item, flag) }
+            if gate { return watch(flag, item) }
         }
         return false
     }, flags)
@@ -54,7 +54,7 @@ fn folded(flags: list<bool>, gate: bool) -> bool =>
     reduce(fn(acc: bool, flag: bool) -> bool {
         for i in 0..<1 {
             let item = feed(flag)
-            if gate { return watch(item, flag) }
+            if gate { return watch(flag, item) }
         }
         return acc
     }, flags, false)

@@ -9,6 +9,7 @@ mod atomic_constants;
 mod atomic_null_tests;
 mod capabilities;
 mod children;
+mod connection_types;
 mod deltas;
 mod endpoint_hooks;
 mod endpoints;

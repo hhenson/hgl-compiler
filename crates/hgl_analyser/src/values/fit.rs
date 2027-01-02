@@ -376,7 +376,7 @@ impl<'a> Typer<'a> {
         let expected = ordinary.as_deref().unwrap_or(expected);
         // ERR-12, ERR-15: try the type as written before its singleton bound.
         let bound = (!self.admits(expected, &value.ty)
-            && self.taken(expected, &value.ty).is_none())
+            && self.taken_of(expected, &value).is_none())
         .then(|| self.destination_bound(expected))
         .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
@@ -443,26 +443,17 @@ impl<'a> Typer<'a> {
         // EXPR-5: "Two are the exception, read by the place and not
         // converted: a `result<T, error>`, a call's or a binding's, takes
         // its form from the place (ERR-15) ... and a `T?` where a T is
-        // expected is read (ERR-12)."
-        if let Some(taken) = self.taken(expected, &value.ty) {
-            // ERR-15: a connection of `result<T?, error>` gives a `T?` "a
-            // success's value, a null included; null for a failure", where an
-            // ordinary value of that type raises the failure.
-            let taken = match (taken, &value.ty) {
-                (
-                    Taken::Value,
-                    Type::Result {
-                        value: success,
-                        error,
-                    },
-                ) if matches!(**success, Type::Nullable(_))
-                    && **error == Type::Error
-                    && self.composes(&value) =>
-                {
-                    Taken::Nullable
-                }
-                _ => taken,
-            };
+        // expected is read (ERR-12)." "A connection is not read by its
+        // place, which takes it as ERR-15's table says or rejects."
+        let taken = self.taken_of(expected, &value);
+        if self.waits_for_connection(expected, &value) {
+            // GEN-7: each instance fits it again, and knows which it is.
+            self.results.defer_type_fit();
+            if taken.is_none() {
+                return value;
+            }
+        }
+        if let Some(taken) = taken {
             return self.take_with(value, taken, context);
         }
         // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
@@ -477,7 +468,12 @@ impl<'a> Typer<'a> {
         }
         let mut value = as_tuple_delta(value, expected);
         self.mark_fitted_widening(&mut value, expected);
-        if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
+        if let Some(mut report) = self.conformance_fault(&value.ty, expected, value.at, what) {
+            // ERR-12, ERR-15: an ordinary value would be read here.
+            if self.composes(&value) && self.taken(expected, &value.ty).is_some() {
+                report.rule = Some("ERR-15");
+                report = report.with_note(super::lifting::WHOLE_TO_A_NODE);
+            }
             self.report_conversion_failure(report, [&value.ty, written_place]);
         }
         value

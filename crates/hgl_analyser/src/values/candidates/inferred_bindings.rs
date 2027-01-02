@@ -547,6 +547,7 @@ pub(super) fn candidate_bindings(
                 counted_input(&parameter.ty, given, actual)
             };
             let input = counted.as_ref().unwrap_or(actual);
+            let pattern = typer.success_pattern(pattern, &given.value, input);
             infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {

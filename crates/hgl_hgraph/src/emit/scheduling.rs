@@ -236,9 +236,8 @@ pub(super) fn woken(
         // input has ticked in it". The library's scheduler, made above,
         // keeps that a wake was due.
         Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
-        // Branch entry (CTRL-2), a designation follower (FN-16) or a
-        // failure watch (ERR-12, ERR-15) can evaluate the node without
-        // a wake.
+        // Branch entry (CTRL-2) or a designation follower (FN-16) can
+        // evaluate the node without a wake.
         Timer::Alarm => format!("{timer_name}.was_due()"),
     };
     let timer_woke = if timer.yields_to_input() {

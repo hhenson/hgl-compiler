@@ -942,18 +942,18 @@ test t { assert eval price(id: [\"a\"]) == [_, ok(1.0)] }
     assert_eq!(failures(&[("m.hgl", text)]), [""; 0]);
 }
 
-/// ERR-12, ERR-15, GEN-40: a default block may be a node. What is read of an
-/// ask, or of the key that it is given, stays a step of its own: the member
-/// takes the key and gives its result whole, whichever implementation it has.
+/// ERR-15, GEN-40: a default block may be a node. What is taken of an ask stays
+/// a step of its own: the member gives its result whole, whichever
+/// implementation it has.
 #[test]
 fn a_read_beside_an_ask_is_a_step_of_its_own() {
     let text = r#"module m
 mesh price(id: str) -> result<f64, error> { when { return ok(1.0) } }
-fn raised(id: str) -> f64 => price(id)
-fn keyed(id: str?) -> result<f64, error> => price(id)
+fn known(id: str) -> f64? => price(id)
+fn kept(id: str) -> result<f64, error> => price(id)
 "#;
     lowered(text, |lowered| {
-        for (name, order) in [("raised", ["ask", "read"]), ("keyed", ["read", "ask"])] {
+        for (name, order) in [("known", vec!["ask", "read"]), ("kept", vec!["ask"])] {
             let body = BodyId::Declared(id(lowered.program, name));
             let body = lowered.graphs.body(body).expect("a graph");
             let body = &body.as_ref().expect("lowered").graph.body;
@@ -1014,9 +1014,10 @@ export mesh other(id: str) -> result<f64, error> => price(id)
             "application app
 use prices::{{price, other}}
 feed missing() -> f64
-feed seen() -> f64
+feed seen() -> result<f64, error>
 adaptor asks serves seen {{ seen = other(\"a\") }}
-fn entry() -> f64 => {entry}
+fn beside(p: result<f64, error>, m: f64) -> result<f64, error> {{ when {{ return p }} }}
+fn entry() -> result<f64, error> => {entry}
 bind asks
 eval entry()
 "
@@ -1024,7 +1025,7 @@ eval entry()
         failures(&[("prices.hgl", items), ("app.hgl", app.as_str())])
     };
     assert_eq!(told("price(\"a\")"), [""; 0]);
-    let refused = told("price(\"a\") + missing()");
+    let refused = told("beside(price(\"a\"), missing())");
     assert!(
         refused
             .iter()

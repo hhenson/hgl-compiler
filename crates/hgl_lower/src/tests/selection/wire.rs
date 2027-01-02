@@ -295,25 +295,21 @@ const LIFTING: &str = r#"module m
 const fn scaled(a: i64, b: i64 = 2, c: i64 = 3) -> i64 => a * b + c
 fn lifted(n: i64, k: i64) -> i64 => scaled(b: k, a: n + 1)
 fn nested(n: i64, k: i64) -> i64 => capture(scaled, n + 1, k).value
-fn twice(n: i64, k: i64) -> i64 => n + k
-fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+fn twice(k: i64, n: i64?) -> i64 => k
+fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
 fn configured(n: i64, const k: i64) -> i64 {
     let remainder = 10 % k
     return n + remainder
 }
 fn guarded(n: i64, const k: i64) -> i64 => capture(configured, n, k).value
-fn direct(n: i64?) -> i64 => n
-fn consumer(n: i64) -> i64 { when { return n } }
-fn consume(n: i64?) -> i64 => consumer(n)
-fn tagged(const tag: f64, x: i64?) -> i64? => x
-fn wrap<const k: f64>(x: i64?) -> i64 => consumer(tagged(k, x))
-fn finite(x: i64?) -> i64 => wrap<1.0>(x)
-fn nan(x: i64?) -> i64 => wrap<0.0 / 0.0>(x)
-fn require(n: i64?) -> i64 => scaled(n)
+fn direct(n: result<i64, error>) -> i64? => n
+fn made(n: i64) -> result<i64, error> => n
+const fn or_zero(a: i64?) -> i64 => if a == null { 0 } else { a }
+fn require(n: result<i64, error>) -> i64 => or_zero(n)
 const fn attempt(n: i64) -> result<i64, error> => ok(n)
-fn produce(n: i64) -> i64 => attempt(n)
+fn produce(n: i64) -> i64? => attempt(n)
 fn node(n: i64) -> result<i64, error> { when { return attempt(n) } }
-fn publish(n: i64) -> i64 => node(n)
+fn publish(n: i64) -> i64? => node(n)
 fn member(e: error) -> str => e.context.phase
 "#;
 
@@ -377,7 +373,6 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
             read.kind,
             wire::ReadKind::NullRead(hgl_analyser::hir::Raise::Reader)
         );
-        assert_eq!(wire::watches_failure(reads), Some(reads.as_slice()));
     }
 }
 
@@ -546,41 +541,33 @@ fn a_node_callback_reads_the_promised_result_after_tagging() {
     let source = "module m
 operator parse_entry<T>(x: T) -> result<i64, error>
 impl fn parse_entry(x: i64) -> i64 { when { return -x } }
-fn required_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64 => decode(x)
 fn optional_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64? => decode(x)
-fn plain(x: i64) -> i64 => required_value(x, parse_entry)
 fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
     let program = program(&[("m.hgl", source)]);
-    for name in ["plain", "nullable"] {
-        let at = At::new(&program, name, 0);
-        let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
-        let site = crate::selection::Site {
-            locals: &instance.body.locals,
-            statements: &instance.body.statements,
-            result: instance.signature.result.as_ref(),
-            ..at.site(false, true)
-        };
-        let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
-        let reads: Vec<_> = run
-            .steps
-            .iter()
-            .filter_map(|step| match step {
-                Step::Wire(Wire {
-                    what: Wired::Read { reads, .. },
-                    ..
-                }) => Some(reads[0].kind),
-                _ => None,
-            })
-            .collect();
-        let [ReadKind::Tagged, read] = reads.as_slice() else {
-            panic!("{name}: expected a success tag followed by a read, got {reads:?}")
-        };
-        if name == "plain" {
-            assert!(matches!(read, ReadKind::Raised(_)));
-        } else {
-            assert_eq!(*read, ReadKind::OrNull);
-        }
-    }
+    let at = At::new(&program, "nullable", 0);
+    let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
+    let site = crate::selection::Site {
+        locals: &instance.body.locals,
+        statements: &instance.body.statements,
+        result: instance.signature.result.as_ref(),
+        ..at.site(false, true)
+    };
+    let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
+    let reads: Vec<_> = run
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Wire(Wire {
+                what: Wired::Read { reads, .. },
+                ..
+            }) => Some(reads[0].kind),
+            _ => None,
+        })
+        .collect();
+    let [ReadKind::Tagged, read] = reads.as_slice() else {
+        panic!("expected a success tag followed by a read, got {reads:?}")
+    };
+    assert_eq!(*read, ReadKind::OrNull);
 }
 
 /// FN-3, ERR-15: a lifted call taken as a nullable evaluates the whole result,
@@ -623,41 +610,32 @@ fn nullable(n: i64) -> i64? => attempt(n)
 }
 
 /// FN-3, ERR-15: a node given a saved result as its nullable is the node
-/// itself, after a read of its own, as where the call gives the nullable. A
-/// read that can fail stays at the consumer, also beside such a one.
+/// itself, after a read of its own, as where the call gives the nullable.
 #[test]
 fn a_saved_result_taken_as_a_nullable_is_read_before_its_consumer() {
     use crate::wire::ReadKind;
     let source = "module m
 fn tell(p: i64?) -> i64 { when { return 1 } }
-fn both(n: i64, p: i64?) -> i64 { when { return n } }
 fn nullable(r: result<i64, error>) -> i64 => tell(r)
-fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(n, r)
 ";
     let program = program(&[("m.hgl", source)]);
-    for (name, variant) in [("nullable", false), ("mixed", true)] {
-        let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Read { reads, .. },
-                ..
-            }),
-            Step::Wire(Wire {
-                what: Wired::Call { call },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name}: a read, then its consumer")
-        };
-        assert!(
-            matches!(reads.as_slice(), [read] if read.kind == ReadKind::OrNull),
-            "{name}"
-        );
-        assert_eq!(call.variant.is_some(), variant, "{name}");
-        assert_eq!(call.inputs[0].reads.is_empty(), !variant, "{name}");
-        assert!(call.inputs.last().unwrap().reads.is_empty(), "{name}");
-    }
+    let run = steps(&program, "nullable");
+    let [
+        Step::Wire(Wire {
+            what: Wired::Read { reads, .. },
+            ..
+        }),
+        Step::Wire(Wire {
+            what: Wired::Call { call },
+            ..
+        }),
+    ] = run.as_slice()
+    else {
+        panic!("a read, then its consumer")
+    };
+    assert!(matches!(reads.as_slice(), [read] if read.kind == ReadKind::OrNull));
+    assert!(call.variant.is_none());
+    assert!(call.inputs[0].reads.is_empty());
 }
 
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
@@ -666,22 +644,24 @@ fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(n, r)
 fn contextual_reads_are_placed_once() {
     use crate::wire::ReadKind;
     let program = program(&[("m.hgl", LIFTING)]);
-    for name in ["consume", "require"] {
-        let run = steps(&program, name);
-        let [Step::Wire(wire)] = run.as_slice() else {
-            panic!("{name} needs just a consumer")
-        };
-        let call = match &wire.what {
-            Wired::Call { call } if name == "consume" => {
-                assert!(call.variant.is_some());
-                call.as_ref()
-            }
-            Wired::Lifted { lifted } if name == "require" => &lifted.call,
-            _ => panic!("consumer"),
-        };
-        assert!(wire::watches_failure(&call.inputs[0].reads).is_some());
-        assert!(call.publishes.is_empty());
-    }
+    let run = steps(&program, "require");
+    let [
+        Step::Wire(Wire {
+            what: Wired::Lifted { lifted },
+            ..
+        }),
+    ] = run.as_slice()
+    else {
+        panic!("just a consumer")
+    };
+    assert!(matches!(
+        lifted.call.inputs[0].reads.as_slice(),
+        [wire::Read {
+            kind: ReadKind::OrNull,
+            ..
+        }]
+    ));
+    assert!(lifted.call.publishes.is_empty());
     for name in ["produce", "publish"] {
         let run = steps(&program, name);
         let [Step::Wire(wire)] = run.as_slice() else {
@@ -695,7 +675,7 @@ fn contextual_reads_are_placed_once() {
         assert!(matches!(
             call.publishes.as_slice(),
             [wire::Read {
-                kind: ReadKind::Raised(_),
+                kind: ReadKind::OrNull,
                 ..
             }]
         ));
@@ -713,7 +693,7 @@ fn contextual_reads_are_placed_once() {
         [
             Step::Wire(Wire {
                 what: Wired::Read {
-                    of: Ok(Operand::Input { index: 0 }),
+                    of: Ok(Operand::Input { index: 1 }),
                     ..
                 },
                 ..
@@ -724,7 +704,7 @@ fn contextual_reads_are_placed_once() {
             })
         ]
     ));
-    for (name, count) in [("direct", 1), ("member", 3)] {
+    for (name, count) in [("direct", 1), ("made", 1), ("member", 3)] {
         let run = steps(&program, name);
         let [
             Step::Wire(Wire {
@@ -737,85 +717,8 @@ fn contextual_reads_are_placed_once() {
         };
         assert_eq!(reads.len(), count);
     }
-    specialized_contextual_reads(&program);
 }
 
-/// ERR-12, GEN-13, UNIT-13: each specialization retains the watch at
-/// the consumer, including a NaN nested in the connection's producer.
-fn specialized_contextual_reads(program: &hgl_analyser::Program) {
-    use hgl_analyser::hir::{ExprKind, Raise, Value};
-
-    let at = At::new(program, "consume", 0);
-    let [(finite_at, finite), (nan_at, nan)] =
-        [("finite", false), ("nan", true)].map(|(name, nan)| {
-            let root = returned(crate::tests::body(program, "m", name));
-            let ExprKind::Call {
-                callee, arguments, ..
-            } = &root.kind
-            else {
-                panic!("{name} calls wrap");
-            };
-            let instance = at.instances.find_call(program, callee, arguments).unwrap();
-            let value = returned(&instance.body);
-            let mut tags = Vec::new();
-            value.walk(&mut |part| {
-                if let ExprKind::Literal(Value::Float(tag)) = part.kind {
-                    tags.push(tag);
-                }
-            });
-            let [tag] = tags.as_slice() else {
-                panic!("{name}: one substituted tag");
-            };
-            if nan {
-                assert!(tag.is_nan());
-            } else {
-                assert_eq!(*tag, 1.0);
-            }
-            let site = crate::selection::Site {
-                locals: &instance.body.locals,
-                statements: &instance.body.statements,
-                result: instance.signature.result.as_ref(),
-                ..at.site(false, true)
-            };
-            let run = crate::tests::value(&site, value).unwrap();
-            assert_eq!(run.steps.len(), 2, "{name}: just tagged and consumer");
-            let [
-                Step::Wire(Wire {
-                    what: Wired::Call { call: tagged },
-                    gives: Some(Output::Value { name: temp, .. }),
-                    ..
-                }),
-                Step::Wire(Wire {
-                    what: Wired::Call { call: consumer },
-                    ..
-                }),
-            ] = run.steps.as_slice()
-            else {
-                panic!("{name}: tagged followed directly by consumer");
-            };
-            let (module, declaration) = tagged.callee.declaration().unwrap();
-            assert_eq!(
-                program.modules[module].declarations[declaration].name,
-                "tagged"
-            );
-            let variant = consumer.variant.expect("collected consumer variant");
-            let [input] = consumer.inputs.as_slice() else {
-                panic!("{name}: one consumer input");
-            };
-            assert!(matches!(input.from, Ok(Operand::Temp { name }) if name == *temp));
-            let [read] = input.reads.as_slice() else {
-                panic!("{name}: one consumer read");
-            };
-            assert_eq!(read.kind, wire::ReadKind::NullRead(Raise::Reader));
-            assert_eq!(
-                wire::watches_failure(&input.reads),
-                Some(input.reads.as_slice())
-            );
-            ((read.at, read.input_at), variant)
-        });
-    assert_eq!(finite_at, nan_at);
-    assert_ne!(finite, nan);
-}
 mod mapping;
 
 mod comprehension;
@@ -1340,9 +1243,9 @@ fn inside(x: i64?) -> bool => x != null && ({
 }
 
 /// EXPR-3, ERR-12, CTRL-10: a let can bind a block or a conditional. Its
-/// reads are guarded when every connection it can come from is tested.
+/// reads are guarded where a tested connection is one of its sources.
 #[test]
-fn a_let_is_guarded_when_all_its_sources_are_tested() {
+fn a_let_of_a_tested_connection_is_guarded() {
     let program = program(&[(
         "m.hgl",
         r#"module m
@@ -1376,19 +1279,11 @@ fn absent(c: bool, a: Quote?) -> bool => a != null && ({
 })
 "#,
     )]);
-    for (name, guarded) in [
-        ("block", true),
-        ("inner_let", true),
-        ("projected", true),
-        ("both", true),
-        ("one", false),
-        ("absent", false),
-    ] {
+    for name in ["block", "inner_let", "projected", "both", "one", "absent"] {
         let at = At::new(&program, name, 0);
         let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
-        assert_eq!(
+        assert!(
             matches!(run.steps.last(), Some(Step::Selection(_))),
-            guarded,
             "{name}"
         );
     }
@@ -1412,35 +1307,6 @@ fn change(c: i64, x: i64?) -> bool {
     let at = At::new(&program, "change", 1);
     let error = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap_err();
     assert_eq!(error.reason, &crate::reasons::GUARDED_ASSIGNMENT);
-}
-
-/// ERR-12, EXPR-6: even without an intervening assignment, testing a
-/// var supplies no proof. The lifted operator keeps the contextual read.
-#[test]
-fn a_var_is_not_a_presence_guard() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-fn above(a: i64?) -> bool {
-    var x: i64? = a
-    return x != null && x > 3
-}
-"#,
-    )]);
-    let at = At::new(&program, "above", 1);
-    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
-    assert!(
-        !run.steps
-            .iter()
-            .any(|step| matches!(step, Step::Selection(_)))
-    );
-    assert!(matches!(
-        run.steps.last(),
-        Some(Step::Wire(Wire {
-            what: Wired::Lifted { .. },
-            ..
-        }))
-    ));
 }
 
 /// EXPR-6, ERR-12, FN-15. A by-value argument leaves the entire
