@@ -13,6 +13,11 @@ fn tool() -> &'static Path {
     hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
 }
 
+/// A file in a temporary checkout copy, which is no repository input.
+fn copied_file(copy: &Path, shared: &Path, file: &str) -> PathBuf {
+    PathBuf::from(format!("{}/{}", copy.join(shared).display(), file))
+}
+
 /// #3706: the audit's stamp reader and path walk are shared, and lie
 /// outside the build tool's own sources. Every other input is the checkout's.
 #[test]
@@ -43,7 +48,7 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     for file in files {
         fs::copy(
             checkout.join(shared).join(file),
-            copy.join(shared).join(file),
+            copied_file(copy, shared, file),
         )
         .unwrap();
     }
@@ -74,7 +79,7 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     let original = key();
     assert_eq!(key(), original);
     for file in files {
-        let path = copy.join(shared).join(file);
+        let path = copied_file(copy, shared, file);
         let source = fs::read_to_string(&path).unwrap();
         fs::write(&path, format!("{source}\n")).unwrap();
         assert_ne!(key(), original, "{file}");
