@@ -45,7 +45,7 @@ use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::{TestRun, copy_directory, test_list, test_paths, test_run, workspace};
+use super::common::{TestRun, copy_directory, test_paths, test_run, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -1045,7 +1045,10 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = HglTest::of(test_run(scratch, ".", &["--target=hgraph".to_owned()]));
+    let ran = HglTest::of(
+        test_run(scratch, &["."], &["--target=hgraph".to_owned()]),
+        scratch,
+    );
     let mut problems = ran.problems(checked);
     let passed =
         |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
@@ -1059,7 +1062,8 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
 /// `scratch`, and gives each that did not end as [`unexpected_results`] says.
 /// A rejection case that a declaration owns has no name to select it by, and
 /// each one in the files of `cases` runs (TST-14). The commands of the document
-/// are not run.
+/// are not run. An example with a manifest runs as its project, so that its
+/// natives have their providers (LIB-12, LIB-15).
 pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
     let is = |row: &CaseResult, case: &WrittenCase| {
@@ -1075,23 +1079,18 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     if named.is_empty() {
         arguments.push("--rejections-only".to_owned());
     } else {
-        // The name of a documentation example counts those of its whole module
-        // (SDOC-9), so the command itself says what each case is called.
-        let listed = HglTest::of(test_list(scratch, ".", &files, true));
-        let names: BTreeSet<_> = listed
-            .rows
-            .iter()
-            .filter(|row| named.iter().any(|case| is(row, case)))
-            .map(|row| format!("--test={}", identity(row)))
-            .collect();
+        let names = names_of(&named, scratch);
         // Without a name, a run would select every test of the files.
         if names.is_empty() {
-            return listed.explain(checked, vec!["the sources list no such test".to_owned()]);
+            let name = checked.name();
+            return vec![format!("{name}: the sources list no such test")];
         }
-        arguments.extend(names);
+        arguments.extend(names.iter().map(|name| format!("--test={name}")));
     }
     arguments.push("--target=hgraph".to_owned());
-    let ran = HglTest::of(test_run(scratch, ".", &arguments));
+    let project = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
+    let roots: &[&str] = if project { &[] } else { &["."] };
+    let ran = HglTest::of(test_run(scratch, roots, &arguments), scratch);
     let mut problems = ran.problems(checked);
     for case in cases {
         if !ran.rows.iter().any(|row| is(row, case)) {
@@ -1100,6 +1099,31 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         }
     }
     ran.explain(checked, problems)
+}
+
+/// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
+/// That of a documentation example counts those of its whole module (SDOC-9), so
+/// every source is parsed. No rejection case is checked for it (#5992).
+fn names_of(cases: &[&WrittenCase], copy: &Path) -> BTreeSet<String> {
+    let roots = [SourcePath::given(copy.to_owned())];
+    let parsed = parse_program_as_written(&roots, Default::default(), true)
+        .expect("the copied sources are read");
+    hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
+        .into_iter()
+        .filter(|(kind, site)| {
+            let Ok(file) = Path::new(&site.place.file).strip_prefix(copy) else {
+                return false;
+            };
+            let place = Place {
+                file: file.display().to_string(),
+                ..site.place.clone()
+            };
+            cases
+                .iter()
+                .any(|case| case.kind == *kind && case.place == place)
+        })
+        .map(|(_, site)| format!("{}::{}", site.module, site.name))
+        .collect()
 }
 
 /// What one `hgl test` of a copy of a document's sources gave, to be judged by
@@ -1114,14 +1138,18 @@ struct HglTest {
 }
 
 impl HglTest {
-    /// What `run` gave, a [`test_run`] of `.` in the copy.
-    fn of(run: TestRun) -> HglTest {
+    /// What `run` gave, a [`test_run`] in `copy` of `.` or of the project there.
+    fn of(run: TestRun, copy: &Path) -> HglTest {
         let TestRun { output, results } = run;
         let mut rows = results.unwrap_or_default();
+        let project = copy.canonicalize().expect("the copy is there");
         for row in &mut rows {
-            // `.` is the root that the command was given.
             let file = &mut row.site.place.file;
-            if let Ok(inside) = Path::new(&*file).strip_prefix(".") {
+            let path = Path::new(&*file);
+            if let Ok(inside) = path
+                .strip_prefix(".")
+                .or_else(|_| path.strip_prefix(&project))
+            {
                 *file = inside.display().to_string();
             }
         }

@@ -591,3 +591,62 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     let problems = run_cases(&checked, &copy, &cases);
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
+
+/// LIB-12, #5992: an example with a manifest runs as its project. The target
+/// then refuses this native for where it is declared, and not for want of a
+/// manifest. It does so before a build, so that the test needs no SDK.
+#[test]
+fn an_example_with_a_manifest_runs_as_its_project() {
+    let root = scratch("project-example");
+    write(
+        &root,
+        "hgl.toml",
+        "source = [\"src\"]\ntests = [\"cases\"]\n",
+    );
+    write(&root, "src/plain.hgl", "module demo.plain\n");
+    let file = "cases/more.hgl";
+    write(
+        &root,
+        file,
+        "module demo.more\nnative const fn one() -> i64\ntest its_own { assert one() == 1 }\n",
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("project-example-run"),
+        &cases,
+    );
+    rejects(&problems, "`demo.more::its_own`: it is to pass");
+    rejects(&problems, "declared under the manifest's `tests`");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+}
+
+/// TST-14, #5992: to find the name of a test checks no rejection case.
+#[test]
+fn a_tests_name_is_found_without_a_check() {
+    let root = scratch("names-alone");
+    let file = "lots.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module m\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => true\n",
+            "test beside { assert true }\n",
+        ),
+    );
+    let mut cases = written(&root.join(file), file);
+    cases.retain(|case| case.kind == CaseKind::Executable);
+    assert_eq!(cases.len(), 1);
+    // No test is there, so that what the search for the name printed is shown.
+    cases[0].place.line += 1;
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("names-alone-run"),
+        &cases,
+    );
+    rejects(&problems, "the sources list no such test");
+    assert!(!problems[0].contains("rejection"), "{problems:?}");
+}

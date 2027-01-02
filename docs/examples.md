@@ -134,10 +134,11 @@ where it runs no test, as with no target it runs none. A rejection case
   case of a declaration, an import or a file in the same sources runs with
   them, as no name leaves one out (TST-14). Where only such cases changed, the
   tests with an expected error in those sources run too. No other test or
-  command of the document runs. Changes of a page, a comment beside a test or
-  a helper select none. They run after the changed SDK fixtures, in the ten
-  minutes that both share. A document that does not fit fails the step and is
-  named.
+  command of the document runs. An example with an `hgl.toml` runs as that
+  project, so that its natives have their providers (LIB-12, LIB-15). Changes
+  of a page, a comment beside a test or a helper select none. They run
+  after the changed SDK fixtures, in the ten minutes that both share. A
+  document that does not fit fails the step and is named.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run

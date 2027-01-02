@@ -81,13 +81,16 @@ pub struct TestRun {
     pub results: Result<Vec<CaseResult>, String>,
 }
 
-/// Runs `hgl test` on `root` with `arguments`, in `directory`. The results
-/// name each file as `root` does.
-pub fn test_run(directory: &Path, root: &str, arguments: &[String]) -> TestRun {
+/// Runs `hgl test` on `roots` with `arguments`, in `directory`. The results
+/// name each file as its root does. With no root it runs the project there
+/// (LIB-12), and they name each file by its whole path, links resolved.
+pub fn test_run(directory: &Path, roots: &[&str], arguments: &[String]) -> TestRun {
     let scratch = tempfile::tempdir().expect("a directory for the results");
     let report = scratch.path().join("results.json");
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", root, "--results-json"])
+        .arg("test")
+        .args(roots)
+        .arg("--results-json")
         .arg(&report)
         .args(arguments)
         .current_dir(directory)
@@ -112,7 +115,7 @@ pub fn test_list(directory: &Path, root: &str, files: &[String], integration: bo
     if integration {
         arguments.push("--integration".to_owned());
     }
-    test_run(directory, root, &arguments)
+    test_run(directory, &[root], &arguments)
 }
 
 /// The options that select the cases in `files` (TST-14).

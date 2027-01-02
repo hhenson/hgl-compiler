@@ -42,8 +42,8 @@ pub struct WrittenCase {
     /// Where a run's results place it.
     pub place: Place,
     /// The lines that are the case's own, counted from 1: those of a test, of
-    /// an example's fence, or of a rejection's owner with the annotations
-    /// before it. A whole file is one case's where its header is annotated
+    /// an example's fence, or of a rejection's owner with all its annotations,
+    /// before it or after it at the end of the file (TST-12). A whole file is one case's where its header is annotated
     /// (TST-18).
     pub lines: RangeInclusive<usize>,
 }
@@ -103,19 +103,28 @@ fn named_cases(
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
     let mut omitted = HashMap::<_, HashSet<_>>::new();
+    let line_of = |expectation: &Expectation| {
+        let at = expectation.at;
+        sources.file(at.file).line_number(at.span.start)
+    };
+    // The annotations are in source order, so an owner's last one stays here.
+    let last_annotated: HashMap<usize, usize> = parsed
+        .owned
+        .iter()
+        .map(|(index, expectation)| (*index, line_of(expectation)))
+        .collect();
     for (index, expectation) in &parsed.owned {
         let owner = &parsed.candidates[*index];
         // The annotations are in source order, so an owner's first comes first.
         if omitted.entry(owner.file).or_default().insert(owner.span) {
-            let source = sources.file(owner.file);
-            let annotated = source.line_number(expectation.at.span.start);
             let site = parsed.site(sources, *index);
             let case = WrittenCase {
                 kind: CaseKind::Rejection,
                 selection: parsed.selection(*index),
                 place: site.place.clone(),
                 // An owner's lines are counted from 0.
-                lines: annotated.min(owner.lines.start() + 1)..=owner.lines.end() + 1,
+                lines: line_of(expectation).min(owner.lines.start() + 1)
+                    ..=last_annotated[index].max(owner.lines.end() + 1),
             };
             cases.push((case, site));
         }
