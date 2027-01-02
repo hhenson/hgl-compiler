@@ -16,7 +16,7 @@ const fn labelled(x: bool) -> i64 {
 enum Pool { north, south }
 impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
 
-# GEN-3, OPS-2: a `requires` compares each element by its own equality too.
+# GEN-3, OPS-2, OPS-14: a `requires` compares collections as `==` does in a body.
 const fn pooled<const P: Pool>() -> bool requires [P] == [Pool.north] => true
 
 test a_requirement_compares_elements {
@@ -32,6 +32,9 @@ test scoped_constant_comparison {
     const fn own<const N: i64>() -> Truth<(N < 3)> => Truth<(N < 3)>(value: 4)
     assert !flag<(1 < 2)>()
     assert flag<(1 == 1)>()
+    # OPS-14: an ordered list uses its element's order; a dictionary uses value `==`.
+    assert !flag<([1] == [1])>()
+    assert flag<({"k": 1} == {"k": 1})>()
     # TST-26: the module writes this one, and the test's candidate does not count.
     assert small<2>()
     # CTRL-6, TST-1: the module's switch label keeps true under `.greater`.
@@ -40,7 +43,7 @@ test scoped_constant_comparison {
     let test_written: Truth<false> = own<2>()
     let module_written: Truth<true> = held<2>()
     assert test_written.value == module_written.value
-    # OPS-2: each position has its own equality.
+    # OPS-2: without an order, each position uses its own equality.
     assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
     assert flag<([("a", null)] == [("b", null)])>()
 }
