@@ -128,7 +128,7 @@ impl Writer<'_> {
             Text::Quoted => self.field(value, &Type::Scalar(Scalar::Str), "?", None, at),
             Text::Member(ty, names) => {
                 // OPS-3. Core's outcome of a comparison has a Rust enum of its own.
-                let index = if scalar_type(ty) == Some(CMP) {
+                let index = if scalar_type(self.lowered.program, ty) == Some(CMP) {
                     format!("{} as usize", value.value())
                 } else {
                     format!("{place}.index() as usize")

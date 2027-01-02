@@ -122,10 +122,10 @@ hgraph: partial
 - Writes core's `end_of_month` for dates, UTC instants and civil datetimes
   in value code. Lifted calls still need coverage.
 
-hgl-rust: unscheduled
+hgl-rust: done
 
-- Core's `end_of_month` reads the day of a `date`, a property that value code does not write
-  yet (IDX-8, #5306).
+- Writes core's `end_of_month` for dates, UTC instants and civil datetimes in value code,
+  and a lifted call for a date. The core conformance cases pass.
 
 ## TEN-11
 
@@ -135,8 +135,18 @@ hgraph: partial
 - Core also supplies the weekday in a `zoned_datetime`'s own zone.
   Lifted calls for that type still need coverage.
 
+hgl-rust: partial
+
+- Writes `day_of_week` for a `date`, a `datetime` and a `civil_datetime`, including a program's
+  candidate for its own type, and lifts the call for a date. Those core conformance cases pass.
+- Left: a `zoned_datetime`, and lifted calls for the other types.
+
 ## TEN-12
 
 hgraph: done
 
 - Writes core's enum `DayOfWeek`, numbered from 1, with its conversion to `i64`.
+
+hgl-rust: done
+
+- Writes `DayOfWeek` numbered from 1 and its conversion to `i64`; the core conformance case passes.

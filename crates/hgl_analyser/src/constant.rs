@@ -78,14 +78,15 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 pub(crate) use crate::constant_values::{
-    ConstantLiterals, ConstantSubstitution, Keyed, Written, box_value, braces_lost, combined,
-    contains_unknown, enum_type, fails_when_given, given_type, has_deferred_type_query,
-    negated_or_not, non_null, position, skipping, type_has_deferred_query, worked_out,
+    ConstantLiterals, ConstantSubstitution, Fault, Keyed, LEFT_OUT, Written, box_value,
+    braces_lost, combined, contains_unknown, enum_type, fails_when_given, given_type,
+    has_deferred_type_query, negated_or_not, non_null, position, skipping, type_has_deferred_query,
+    worked_out,
 };
 use crate::constant_values::{
-    awaits_left, box_read, distinct, fails, held_operand, known_after_substitution, member_of,
-    needs_evaluation, one_type, ordered, ordinary_type, typed_operand, with_type,
-    worked_out_or_left_out,
+    awaits_left, box_read, dict_entry_shapes, dict_shape_entries, distinct, fails, held_operand,
+    known_after_substitution, member_of, needs_evaluation, one_type, ordered, ordinary_type,
+    typed_operand, with_type, worked_out_or_left_out,
 };
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::near_names::among_members;
@@ -127,7 +128,6 @@ use given::repeats_in;
 pub(crate) use given::{
     default_failure, fails_beside_repeats, given_to, unreported_repeats, unvalued_when_given,
 };
-pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
@@ -135,7 +135,7 @@ pub(crate) use parts::{
     OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
 };
 pub(crate) use refusals::{
-    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
+    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places,
 };
 pub(crate) use written_out::sequence_element;
 use written_out::{braced, constructed_member, names_fields, sequence, tuple};
@@ -431,39 +431,35 @@ impl Constants {
 
 // ---- What a reading gives ----
 
-/// Why a constant has no value for its place.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Fault {
-    /// It is no compile-time constant (GEN-8: "Any other rejects"): it
-    /// reads a local, a parameter, a field, or calls a function.
-    NotConstant,
-    /// It is a value of another type than its place expects (EXPR-5):
-    /// this one, or `null` where the type has no `?` (TYPE-14).
-    Mismatch(Option<Box<Type>>),
-    /// It names a member its enum does not have (TYPE-7): what it names,
-    /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    /// And the name alone, where it is one.
-    NoMember(String, Option<String>),
-    /// It is `.member` where no enum is expected (TYPE-7: "With no enum
-    /// type expected, `.member` rejects").
-    NoEnum,
-    /// NUM-12: an integer division has a floating-only zero policy.
-    /// The location is the operator symbol (GEN-5).
-    IntegerZeroPolicy(Location),
-    /// A member of a written set, or a key of a written dictionary, is
-    /// the same constant as one before it (EXPR-9).
-    Duplicate {
-        kind: Keyed,
-        first: Location,
-        again: Location,
-    },
-    /// Something in it has been reported already: a name nothing binds,
-    /// a literal the lexer rejected, a constant in a cycle (ERR-9).
-    Reported,
-    /// It is a module's constant whose evaluation fails ([`fails`]),
-    /// which is reported where it is declared (`constant.failure`) and
-    /// says nothing more where it is read (ERR-9).
-    Failed,
+/// Why the constant written at `used` of `owner`, which is not
+/// [`worked_out`], is no compile-time constant, for a report.
+pub(crate) fn unknown_reason(
+    program: &Program,
+    used: (OwnerId, Use),
+    constants: &Constants,
+) -> &'static str {
+    if constants.reads_left_out(program, used) {
+        LEFT_OUT
+    } else {
+        "this compiler does not work out its value"
+    }
+}
+
+impl Refused {
+    /// Why the constant read at `used`, which is not [`worked_out`], is
+    /// refused. `failed` says whether evaluating it fails.
+    pub(crate) fn unvalued(
+        program: &Program,
+        used: (OwnerId, Use),
+        failed: bool,
+        constants: &Constants,
+    ) -> Self {
+        if failed {
+            Refused::Fails
+        } else {
+            Refused::NoConstant(unknown_reason(program, used, constants))
+        }
+    }
 }
 
 /// A constant as it was read, before it is held to its place's type.
@@ -723,25 +719,6 @@ impl Fault {
             Fault::Duplicate { kind, first, again } => return Some(kind.report(*first, *again)),
             Fault::NotConstant | Fault::Reported | Fault::Failed => return None,
         })
-    }
-}
-
-impl Keyed {
-    /// The report of a repeated member or key at `again`, the first one
-    /// written at `first` (EXPR-9).
-    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
-        let (code, message) = match self {
-            Self::Member => (
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
-            Self::Key => (
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-        };
-        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
-            .with_related(first, "first written here")
     }
 }
 
@@ -2822,24 +2799,12 @@ fn constant_expression(
     // A call of a value function is held as the constant it is: the
     // same as itself, and not known beside any other.
     let named = |ty: Option<Type>, evaluated: Option<bool>| {
-        // CTRL-10, LEX-12: do not rescan skipped arms after evaluation.
-        let offset_left_out = evaluated.unwrap_or_else(|| {
-            expression.is_some_and(|expression| {
-                scope.constants.reads_left_out(program, (owner, expression))
-            })
-        });
-        let key = (module, declaration);
-        scope.constants.left_out.borrow().keep(key, offset_left_out);
-        Typed::of(
-            ConstantValue::Named {
-                module,
-                declaration,
-                offset_left_out,
-                shape: None,
-                nullable: matches!(ty, Some(Type::Nullable(_))),
-                alias: None,
-            },
+        named_constant(
+            scope,
+            (module, declaration),
+            (owner, expression),
             ty,
+            evaluated,
         )
     };
     let inner = Scope {
@@ -2956,6 +2921,41 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// UNIT-13, CTRL-10, LEX-12: builds a named reference to a module constant and
+/// records whether its expression leaves out a zoned datetime offset.
+fn named_constant(
+    scope: &Scope,
+    (module, declaration): (usize, usize),
+    (owner, expression): (OwnerId, Option<Use>),
+    ty: Option<Type>,
+    evaluated: Option<bool>,
+) -> Typed {
+    // CTRL-10, LEX-12: do not rescan skipped arms after evaluation.
+    let offset_left_out = evaluated.unwrap_or_else(|| {
+        expression.is_some_and(|expression| {
+            scope
+                .constants
+                .reads_left_out(scope.program, (owner, expression))
+        })
+    });
+    scope
+        .constants
+        .left_out
+        .borrow()
+        .keep((module, declaration), offset_left_out);
+    Typed::of(
+        ConstantValue::Named {
+            module,
+            declaration,
+            offset_left_out,
+            shape: None,
+            nullable: matches!(ty, Some(Type::Nullable(_))),
+            alias: None,
+        },
+        ty,
+    )
 }
 
 /// TYPE-3, TYPE-5: whether a constant of the type `ty` holds a struct whose
@@ -3904,41 +3904,6 @@ pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
             ConstantValue::Tuple(vec![ConstantValue::Int(0), ConstantValue::List(entries)])
         }
         _ => ConstantValue::Bool(false),
-    }
-}
-
-/// The entry list of a literal dictionary's [`literal_shape`], or `None` when
-/// `shape` is not a literal dictionary.
-pub(super) fn dict_shape_entries(shape: Option<&ConstantValue>) -> Option<&[ConstantValue]> {
-    match shape {
-        Some(ConstantValue::Tuple(parts)) => match parts.as_slice() {
-            [ConstantValue::Int(0), ConstantValue::List(entries)] => Some(entries.as_slice()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The key and value shapes stored in a literal dictionary's [`literal_shape`]
-/// for the entry at `at` with key `key`.
-pub(super) fn dict_entry_shapes<'a>(
-    entries: &'a [ConstantValue],
-    at: usize,
-    key: &ConstantValue,
-) -> (Option<&'a ConstantValue>, Option<&'a ConstantValue>) {
-    let entry = entries
-        .iter()
-        .find(|entry| {
-            matches!(
-                entry,
-                ConstantValue::Tuple(triple)
-                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
-            )
-        })
-        .or_else(|| entries.get(at));
-    match entry {
-        Some(ConstantValue::Tuple(triple)) => (triple.get(1), triple.get(2)),
-        _ => (None, None),
     }
 }
 

@@ -61,6 +61,7 @@ const STD_METHODS: &[&str] = &[
     "last",
     "keys",
     "values",
+    "into_keys",
     "entry",
     "clear",
     "retain",
@@ -410,7 +411,16 @@ impl<'c, 'a> Walker<'c, 'a> {
     }
 
     /// Records the macro path `segs` in the macro namespace and returns what it names.
+    /// An unqualified name shadowed by a block-local `macro_rules!` resolves locally.
     fn record_macro_path(&mut self, segs: &[String]) -> Res {
+        if segs.len() == 1
+            && self
+                .macro_scopes
+                .iter()
+                .any(|scope| scope.contains(&segs[0]))
+        {
+            return Res::None;
+        }
         let (res, used) =
             self.cx
                 .resolve_macro_from(self.module, self.self_ty, &self.overlays, segs, 0);
@@ -1536,13 +1546,7 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
             .last()
             .map(|s| s.ident.to_string())
             .unwrap_or_default();
-        let shadowed = m.path.segments.len() == 1
-            && self.macro_scopes.iter().any(|scope| scope.contains(&name));
-        let def = if shadowed {
-            Res::None
-        } else {
-            self.record_macro_path(&segments(&m.path))
-        };
+        let def = self.record_macro_path(&segments(&m.path));
         if matches!(
             name.as_str(),
             "matches" | "assert_matches" | "debug_assert_matches"

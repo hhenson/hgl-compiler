@@ -10,7 +10,7 @@ use hgl_source::SourceMap;
 
 use super::{Native, Policy, later, numbers, temporal, tenors, text};
 use crate::program::FAILED;
-use crate::tests::{analysed, golden, module, written};
+use crate::tests::{analysed, crate_text, golden, module, written};
 
 /// Normalize whitespace and comments without changing literals or token
 /// boundaries. Keep constraints because two declarations can share a signature.
@@ -242,6 +242,39 @@ test times {
         ] {
             assert!(text.contains(bound), "no `{bound}` in\n{text}");
         }
+    }
+}
+
+/// TEN-10, TEN-11, TEN-12: core's month ends and weekdays are written in value code and, for
+/// a date, as lifted calls. `DayOfWeek` is numbered from 1.
+#[test]
+fn month_ends_and_weekdays_are_written() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+const fn date_end(day: date) -> date => end_of_month(day)
+const fn utc_end(day: datetime) -> datetime => end_of_month(day)
+const fn civil_end(day: civil_datetime) -> civil_datetime => end_of_month(day)
+const fn date_day(day: date) -> DayOfWeek => day_of_week(day)
+const fn utc_day(day: datetime) -> DayOfWeek => day_of_week(day)
+const fn civil_day(day: civil_datetime) -> DayOfWeek => day_of_week(day)
+const fn first() -> DayOfWeek => DayOfWeek.monday
+const fn numbered(n: i64) -> DayOfWeek => DayOfWeek(n)
+const fn number(day: DayOfWeek) -> i64 => convert<i64>(day)
+fn ends(day: date) -> date => end_of_month(day)
+fn days(day: date) -> DayOfWeek => day_of_week(day)
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text = crate_text(&output, "m");
+    for part in [
+        "Member::new(0, \"DayOfWeek.monday\")",
+        "1_i64 => Some(",
+        "7_i64 => Some(",
+        "name: \"end_of_month\"",
+        "name: \"day_of_week\"",
+    ] {
+        assert!(text.contains(part), "no `{part}` in\n{text}");
     }
 }
 

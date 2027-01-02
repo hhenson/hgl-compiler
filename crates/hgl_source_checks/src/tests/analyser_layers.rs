@@ -669,6 +669,26 @@ fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
         ),
     ]);
     assert_eq!(use_count(&nested_macro, "low", "high"), 1);
+    // A block-local `macro_rules!` shadows an imported macro in both direct calls and
+    // nested fallback token scans, while a qualified path still reaches the higher layer.
+    let local_macro_shadow = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "use crate::high::helper;\n\
+             macro_rules! outer { ($($t:tt)*) => { $($t)* }; }\n\
+             pub fn up() {\n\
+                 macro_rules! helper { () => { () }; }\n\
+                 helper!();\n\
+                 outer!(a => helper!());\n\
+             }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&local_macro_shadow, "low", "high"), 0);
 }
 
 /// The generic arguments of a call among a macro's tokens are uses of their own.

@@ -105,7 +105,10 @@ impl Writer<'_> {
         call: &Call,
         at: Location,
     ) -> Option<String> {
-        let (_, result) = (scalar_type(&fold.member)?, scalar_type(&fold.accumulator)?);
+        let (_, result) = (
+            scalar_type(self.lowered.program, &fold.member)?,
+            scalar_type(self.lowered.program, &fold.accumulator)?,
+        );
         if self.uncarried(&fold.child, &fold.captures).is_some() {
             return None;
         }
@@ -169,8 +172,12 @@ impl Writer<'_> {
     /// The Rust type of a member of `fold`, or what of it is not written.
     fn written_reduction(&self, fold: &Reduction) -> Result<&'static str, String> {
         let ty = &fold.list.binding.ty;
-        let value = match (ty, Keyed::of(ty)) {
-            (_, Some(Keyed::Dict(_, value))) if scalar_type(&fold.member) == Some(value) => value,
+        let value = match (ty, Keyed::of(self.lowered.program, ty)) {
+            (_, Some(Keyed::Dict(_, value)))
+                if scalar_type(self.lowered.program, &fold.member) == Some(value) =>
+            {
+                value
+            }
             (Type::Set(_), _) => return Err("a `reduce` over a set".into()),
             (Type::List { .. }, _) => return Err("a `reduce` over a list that grows".into()),
             _ => return Err(format!("a `reduce` over a connection of `{ty}`")),
@@ -181,7 +188,7 @@ impl Writer<'_> {
                 Type::Nullable(payload) => payload,
                 ty => ty,
             };
-            if scalar_type(payload) != Some(value) {
+            if scalar_type(self.lowered.program, payload) != Some(value) {
                 return Err(format!("a `reduce` whose `zero` is a `{ty}`"));
             }
         }
@@ -201,7 +208,7 @@ impl Writer<'_> {
         let found = slots.find(|(slot, binding)| {
             let configured = child.captures.configured.contains(&(slot + 2));
             let window = || Window::of(self.lowered.program, &binding.ty).is_some();
-            scalar_type(&binding.ty).is_none() && (configured || !window())
+            scalar_type(self.lowered.program, &binding.ty).is_none() && (configured || !window())
         });
         found.map(|(_, binding)| binding)
     }
@@ -258,7 +265,7 @@ impl Writer<'_> {
         for (slot, (name, binding)) in names.iter().zip(captures).enumerate() {
             if child.captures.configured.contains(&(slot + 2)) {
                 // A text is no `Copy`, and the function can take it more than once.
-                let text = scalar_type(&binding.ty) == Some(STR);
+                let text = scalar_type(self.lowered.program, &binding.ty) == Some(STR);
                 inputs.push(if text {
                     format!("{name}.clone()")
                 } else {
@@ -282,7 +289,7 @@ impl Writer<'_> {
         let Wired::Lifted { lifted, .. } = &call.what else {
             return None;
         };
-        if !producers.is_empty() || !takes_both_sides(lifted, ty) {
+        if !producers.is_empty() || !takes_both_sides(self.lowered.program, lifted, ty) {
             return None;
         }
         let id = lifted.call.callee.declaration()?;
@@ -299,13 +306,13 @@ impl Writer<'_> {
             let [left, right] = signature.parameters.as_slice() else {
                 return None;
             };
-            let scalar = |ty: &Type| scalar_type(ty);
+            let scalar = |ty: &Type| scalar_type(program, ty);
             let result = signature.result.as_ref().and_then(scalar);
             if [scalar(&left.ty), scalar(&right.ty), result] != [Some(ty); 3] {
                 return None;
             }
             let generics = lifted.call.callee.generics();
-            let (_, native) = natives::resolve(operation, signature, generics).ok()?;
+            let (_, native) = natives::resolve(program, operation, signature, generics).ok()?;
             self.piece.rules |= native.uses_rules();
             self.piece.fails |= native.fails;
             let mut value = native.rust.to_owned();
@@ -329,7 +336,7 @@ impl Writer<'_> {
         let suffix = instance.map(|instance| instance.suffix.as_str());
         let function = self.lowered.functions.get(id, suffix)?;
         let parameters = function.locals.iter().take(function.parameters);
-        let same = |of: &Type| scalar_type(of) == Some(ty);
+        let same = |of: &Type| scalar_type(program, of) == Some(ty);
         if function.parameters != 2
             || !parameters.map(|local| &local.ty).all(same)
             || !function.result.as_ref().is_some_and(same)
@@ -372,7 +379,7 @@ impl Writer<'_> {
 }
 
 /// Whether `lifted` takes the two sides as they are, each a `ty`, and nothing else.
-fn takes_both_sides(lifted: &Lifted, ty: &str) -> bool {
+fn takes_both_sides(program: &hgl_analyser::Program, lifted: &Lifted, ty: &str) -> bool {
     let inputs = &lifted.call.inputs;
     inputs.len() == 2
         && lifted.call.publishes.is_empty()
@@ -384,7 +391,7 @@ fn takes_both_sides(lifted: &Lifted, ty: &str) -> bool {
                 .and_then(Option::as_ref);
             side && input.reads.is_empty()
                 && admits.is_some_and(|admits| {
-                    scalar_type(&admits.input) == Some(ty)
+                    scalar_type(program, &admits.input) == Some(ty)
                         && !admits.holds_back
                         && admits.fallback.is_none()
                         && admits.entries.is_none()

@@ -32,7 +32,7 @@ impl Writer<'_> {
 
     /// The collection of which the input or the result `local` is the nullable.
     pub(super) fn null_keyed(&self, local: LocalId) -> Option<Keyed> {
-        let keyed = || nullable_keyed(&self.bindings[local].ty);
+        let keyed = || nullable_keyed(self.lowered.program, &self.bindings[local].ty);
         self.endpoint(local).then(keyed).flatten()
     }
 
@@ -44,7 +44,7 @@ impl Writer<'_> {
 
     /// The same of what the node gives.
     pub(super) fn gives_null_keyed(&self) -> Option<Keyed> {
-        nullable_keyed(&self.node?.output.as_ref()?.ty)
+        nullable_keyed(self.lowered.program, &self.node?.output.as_ref()?.ty)
     }
 
     /// The same of what the node gives.

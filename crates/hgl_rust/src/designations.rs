@@ -564,7 +564,10 @@ impl Pass<'_> {
                         let entry = Carried { chosen: true, ..of };
                         // END-10. The engine names an entry that is a scalar. What has parts
                         // it copies, part by part (`Wiring::select_parts`).
-                        if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) {
+                        if matches!(
+                            Keyed::of(self.lowered.program, parent),
+                            Some(Keyed::Dict(..))
+                        ) {
                             entry
                         } else {
                             entry.without(Lost::Chosen)
