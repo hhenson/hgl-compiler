@@ -132,8 +132,16 @@ struct hglrt::fields<t::d_::Box<T_>> {
     static constexpr auto members = std::tuple{&t::d_::Box<T_>::value, &t::d_::Box<T_>::count};
 };
 template <class T_>
+struct hglrt::type_named<t::Box<T_>> {
+    using type_arguments = std::tuple<T_>;
+    static std::string name() { return applied_struct_name<T_>("test::Box"); }
+    static constexpr std::array<std::string_view, 2> fields{"value", "count"};
+    static constexpr bool delta = false;
+};
+template <class T_>
 struct hglrt::type_named<t::d_::Box<T_>> {
-    static constexpr std::string_view name = "delta<test::Box>";
+    using type_arguments = std::tuple<T_>;
+    static std::string name() { return "delta<" + applied_struct_name<T_>("test::Box") + ">"; }
     static constexpr std::array<std::string_view, 2> fields{"value", "count"};
     static constexpr bool delta = true;
 };

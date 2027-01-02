@@ -390,6 +390,7 @@ impl Family for Nullables {
         // A null cell is the null it publishes, whatever the type the
         // trace gives its cells: the analyser records it as whole.
         let delta = publication.is_delta();
+        let at = value.at;
         let value = emitter.expression(scope, value);
         // A collection's, struct's or non-empty tuple's delta is no optional of its
         // payload, so its cell is a `Cell<S?>` of the delta, or of the whole
@@ -402,7 +403,7 @@ impl Family for Nullables {
             let testing = names::testing("");
             let testing = testing.trim_end_matches("::");
             let held = format!("::std::optional<{written}>");
-            let types = emitter.held_and_delta(ty, held.clone(), value.at)?;
+            let types = emitter.held_and_delta(ty, held.clone(), at)?;
             return Some(if delta {
                 format!("{testing}::Cell<{types}>{{{value}}}")
             } else {
