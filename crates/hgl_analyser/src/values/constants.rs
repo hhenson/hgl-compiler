@@ -90,7 +90,7 @@ fn given_value_type(
 /// `file`, is read in: `given` stands for the declaration's `generics` and for
 /// the keys that quantifiers bind. A key has the type of its value (GEN-10b,
 /// GEN-17). The scope borrows a closure, so it is lent and not returned.
-fn with_operand_scope<R>(
+pub(in crate::values) fn with_operand_scope<R>(
     file: hgl_source::FileId,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
@@ -127,32 +127,17 @@ pub(super) fn related_operands(
     })
 }
 
-/// Which literal tuple check [`requirement_tuple_index`] runs on a `requires`
-/// expression (EXPR-7).
-pub(super) enum TupleCheck<'k> {
-    /// Check every literal tuple read written inside the condition.
-    Condition,
-    /// Check a single literal tuple read, binding quantifier keys from the
-    /// lookup as each selected element is followed.
-    Read(&'k dyn Fn(Location) -> Option<&'k [Argument]>),
-}
-
-/// EXPR-7: a known index in a `requires` expression `at` that is outside the
+/// EXPR-7: a known index in a `requires` condition `at` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters and of any keys that `check` supplies.
+/// parameters.
 pub(super) fn requirement_tuple_index(
     at: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
-    check: TupleCheck<'_>,
 ) -> Option<crate::constant::OutsideTuple> {
     with_operand_scope(at.at().file, generics, given, constants, |scope| {
-        let used = (at.owner, at.used);
-        match check {
-            TupleCheck::Condition => crate::constant::outside_literal_tuple(used, scope),
-            TupleCheck::Read(keys) => crate::constant::outside_literal_read(used, scope, keys),
-        }
+        crate::constant::outside_literal_tuple((at.owner, at.used), scope)
     })
 }
 
