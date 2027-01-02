@@ -105,7 +105,7 @@ pub(crate) use comparisons::{
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
-use comparisons::{has_comparison_operand, selected_in, told_in};
+use comparisons::{has_comparison_operand, selected_in, settle_in_scope, told_in};
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
     skipped_in_argument, waits_for_declarations,
@@ -1491,7 +1491,11 @@ pub(crate) fn sized_name(
 /// than the size expected is no value of it, at any depth. A constant
 /// of `list<list<i64>>` holding `[[1, 2]]` is no `list<list<i64, 3>>`,
 /// though its type says no size.
-fn sizes_hold(value: &ConstantValue, expected: &Type, program: &Program) -> Result<(), Fault> {
+pub(super) fn sizes_hold(
+    value: &ConstantValue,
+    expected: &Type,
+    program: &Program,
+) -> Result<(), Fault> {
     check_sizes(value, expected, program, &mut HashSet::new())
 }
 
@@ -1559,7 +1563,7 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 }
 
 // TYPE-3: an existing aggregate cannot convert its elements in place.
-fn fits_part(ty: &Type, expected: &Type) -> bool {
+pub(super) fn fits_part(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits_part(left, right),
@@ -2769,8 +2773,11 @@ fn constant_expression(
         read.value = parts::with_octets(read.value, octets);
         return Ok(read);
     }
-    // Its own expression is read from its top.
-    let read = placed_value(expression, ty.as_ref(), &inner);
+    // Its own expression is read from its top. UNIT-13, TST-1: settle any
+    // comparisons in this constant's declaring view before caching so no test
+    // can re-select them later.
+    let read =
+        placed_value(expression, ty.as_ref(), &inner).map(|read| settle_in_scope(read, &inner));
     let needs_offset = read.as_ref().is_ok_and(|read| read.needs_offset);
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
@@ -3676,8 +3683,8 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
     let types = compares.then(|| operand_types(operator, &left, &right, scope));
     if let Some([of_left, of_right]) = types.flatten() {
         let tests = tests_of(scope.program, at.owner);
-        left.value = with_type(of_left, left.value, tests);
-        right.value = with_type(of_right, right.value, tests);
+        left.value = with_operand_type(of_left, &left, tests);
+        right.value = with_operand_type(of_right, &right, tests);
     } else if waits {
         let tests = tests_of(scope.program, at.owner);
         left.value = left.value.compared_operand(tests);
@@ -3732,7 +3739,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
     let types = (given_type(program, left)?, given_type(program, right)?);
     let declared = may_compare(
         program,
-        false,
+        BinaryOperator::Compare,
         [&types.0, &types.1],
         Some(scope.constants.left_out.borrow().candidates()),
     );
@@ -3782,6 +3789,14 @@ fn operand_types(
     };
     let known = |read: &Typed| read.ty.clone().filter(told);
     let open = |read: &Typed| (read.ty.clone()).filter(of_parameter);
+    let partial = |read: &Typed| {
+        open_type(read).filter(|ty| {
+            matches!(
+                non_null(ty),
+                Type::List { .. } | Type::Tuple(_) | Type::Dict { .. }
+            )
+        })
+    };
     // EXPR-9: `[]` has the type of what is beside it.
     let types = match (known(left), known(right)) {
         (Some(left), Some(right)) => [left, right],
@@ -3790,6 +3805,13 @@ fn operand_types(
         (None, None) => match (open(left), open(right)) {
             (Some(left), Some(right)) => [left, right],
             (Some(ty), None) | (None, Some(ty)) => [ty.clone(), ty],
+            // OPS-2, TST-1, GEN-7: keep known position types and the declaring
+            // test module even where a sibling `null` or `[]` leaves another
+            // position open.
+            (None, None) if equality => match (partial(left), partial(right)) {
+                (Some(left), Some(right)) => [left, right],
+                _ => return None,
+            },
             (None, None) => return None,
         },
     };
@@ -3799,12 +3821,235 @@ fn operand_types(
         .into_iter()
         .any(|read| crate::type_facts::symbolic(&read.value));
     let candidates = (!symbolic).then(|| view.candidates());
-    let declared = |ty: &Type| may_compare(scope.program, equality, [ty, ty], candidates);
+    let declared = |ty: &Type| may_compare(scope.program, operator, [ty, ty], candidates);
     let held = (types.iter()).any(|ty| match of_parameter(ty) {
         true => declared(ty),
         false => compared_by_type(scope.program, ty, true, &declared),
     });
     held.then_some(types)
+}
+
+/// EXPR-5, TYPE-14: record per-node literal fitting eligibility alongside an
+/// open collection's type without altering the type used for positional
+/// dispatch:
+/// - `Bool(true)`: open integer expression (`Open::Integer`, may widen to `f64`).
+/// - `Bool(false)`: already-typed / non-literal value (strict `fits_part`).
+/// - `List(parts)`: literal list (including empty `[]`; may lift elements to
+///   `T?`, each with its shape).
+/// - `Tuple(parts)`: literal tuple (each position with its shape).
+/// - `Tuple([Int(0), List(entries)])`: literal dictionary (including empty
+///   `{:}`; each entry as `Tuple([key, key_shape, value_shape])`, may lift
+///   entries to `T?`).
+pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
+    if read.open == Open::Integer {
+        return ConstantValue::Bool(true);
+    }
+    match &read.value {
+        ConstantValue::List(values)
+            if !read.parts.is_empty()
+                || (values.is_empty()
+                    && matches!(
+                        read.ty.as_ref().map(non_null),
+                        Some(Type::List { element, size: None }) if element.is_untold()
+                    )) =>
+        {
+            ConstantValue::List(read.parts.iter().map(literal_shape).collect())
+        }
+        ConstantValue::Tuple(_) if !read.parts.is_empty() => {
+            ConstantValue::Tuple(read.parts.iter().map(literal_shape).collect())
+        }
+        ConstantValue::Dict(values, _)
+            if !read.parts.is_empty()
+                || (values.is_empty()
+                    && matches!(
+                        read.ty.as_ref().map(non_null),
+                        Some(Type::Dict { key, value })
+                            if key.is_untold() && value.is_untold()
+                    )) =>
+        {
+            let entries = read
+                .value
+                .entries()
+                .map(|(key, _)| {
+                    let entry = read.parts.iter().rfind(|part| {
+                        part.parts
+                            .first()
+                            .is_some_and(|k| k.value.same(key) == Some(true))
+                    });
+                    let key_shape = entry
+                        .and_then(|entry| entry.parts.first())
+                        .map_or(ConstantValue::Bool(false), literal_shape);
+                    let value_shape = entry
+                        .and_then(|entry| entry.parts.get(1))
+                        .map_or(ConstantValue::Bool(false), literal_shape);
+                    ConstantValue::Tuple(vec![key.clone(), key_shape, value_shape])
+                })
+                .collect();
+            ConstantValue::Tuple(vec![ConstantValue::Int(0), ConstantValue::List(entries)])
+        }
+        _ => ConstantValue::Bool(false),
+    }
+}
+
+/// The entry list of a literal dictionary's [`literal_shape`], or `None` when
+/// `shape` is not a literal dictionary.
+pub(super) fn dict_shape_entries(shape: Option<&ConstantValue>) -> Option<&[ConstantValue]> {
+    match shape {
+        Some(ConstantValue::Tuple(parts)) => match parts.as_slice() {
+            [ConstantValue::Int(0), ConstantValue::List(entries)] => Some(entries.as_slice()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The key and value shapes stored in a literal dictionary's [`literal_shape`]
+/// for the entry at `at` with key `key`.
+pub(super) fn dict_entry_shapes<'a>(
+    entries: &'a [ConstantValue],
+    at: usize,
+    key: &ConstantValue,
+) -> (Option<&'a ConstantValue>, Option<&'a ConstantValue>) {
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry,
+                ConstantValue::Tuple(triple)
+                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
+            )
+        })
+        .or_else(|| entries.get(at));
+    match entry {
+        Some(ConstantValue::Tuple(triple)) => (triple.get(1), triple.get(2)),
+        _ => (None, None),
+    }
+}
+
+/// OPS-2: the type of `read` as far as its parts tell it, recovering known
+/// element or position types from `read.parts` when a sibling `null` or `[]`
+/// left an enclosing collection partly untold. A bare `null` is kept as
+/// `Unknown?` so merging it with a non-nullable sibling does not drop `?`.
+fn open_type(read: &Typed) -> Option<Type> {
+    let Some(ty) = read.ty.as_ref() else {
+        return matches!(read.value, ConstantValue::Null)
+            .then(|| Type::Nullable(Box::new(Type::Unknown)));
+    };
+    if !ty.any_part(&Type::is_untold, &|_| false) || read.parts.is_empty() {
+        return Some(ty.clone());
+    }
+    let rewrap = |inner: Type| match ty {
+        Type::Nullable(_) => Type::Nullable(Box::new(inner)),
+        _ => inner,
+    };
+    match non_null(ty) {
+        Type::Tuple(elements) if elements.len() == read.parts.len() => {
+            let parts = elements
+                .iter()
+                .zip(&read.parts)
+                .map(|(ty, part)| {
+                    if !ty.any_part(&Type::is_untold, &|_| false) {
+                        ty.clone()
+                    } else {
+                        open_type(part).unwrap_or_else(|| ty.clone())
+                    }
+                })
+                .collect();
+            Some(rewrap(Type::Tuple(parts)))
+        }
+        Type::List { size, .. } => {
+            let element = read
+                .parts
+                .iter()
+                .map(|part| open_type(part).unwrap_or(Type::Unknown))
+                .reduce(|acc, next| common_open_type(&acc, &next))?;
+            Some(rewrap(Type::List {
+                element: Box::new(element),
+                size: size.clone(),
+            }))
+        }
+        Type::Dict { .. } => {
+            let side = |at: usize| {
+                read.parts
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .parts
+                            .get(at)
+                            .and_then(open_type)
+                            .unwrap_or(Type::Unknown)
+                    })
+                    .reduce(|acc, next| common_open_type(&acc, &next))
+            };
+            Some(rewrap(Type::Dict {
+                key: Box::new(side(0)?),
+                value: Box::new(side(1)?),
+            }))
+        }
+        _ => Some(ty.clone()),
+    }
+}
+
+/// EXPR-9, OPS-2, TYPE-14: the type positions where `left` and `right` agree,
+/// keeping a known sibling type where the other is untold (such as an empty
+/// `[]`), preserving `?` when either side is nullable (including `Unknown?`
+/// from a bare `null`), and leaving incompatible positions as
+/// [`Type::Unknown`].
+fn common_open_type(left: &Type, right: &Type) -> Type {
+    if left == right {
+        return left.clone();
+    }
+    if left.is_untold() {
+        return right.clone();
+    }
+    if right.is_untold() {
+        return left.clone();
+    }
+    match (left, right) {
+        (Type::Nullable(left), Type::Nullable(right)) => {
+            Type::Nullable(Box::new(common_open_type(left, right)))
+        }
+        (Type::Nullable(inner), other) | (other, Type::Nullable(inner)) => {
+            Type::Nullable(Box::new(common_open_type(inner, other)))
+        }
+        (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => Type::Tuple(
+            left.iter()
+                .zip(right)
+                .map(|(left, right)| common_open_type(left, right))
+                .collect(),
+        ),
+        (
+            Type::List {
+                element: left,
+                size: left_size,
+            },
+            Type::List {
+                element: right,
+                size: right_size,
+            },
+        ) => Type::List {
+            element: Box::new(common_open_type(left, right)),
+            size: if left_size == right_size {
+                left_size.clone()
+            } else {
+                None
+            },
+        },
+        (
+            Type::Dict {
+                key: left_key,
+                value: left_value,
+            },
+            Type::Dict {
+                key: right_key,
+                value: right_value,
+            },
+        ) => Type::Dict {
+            key: Box::new(common_open_type(left_key, right_key)),
+            value: Box::new(common_open_type(left_value, right_value)),
+        },
+        _ => Type::Unknown,
+    }
 }
 
 /// Whether `ty` is a type parameter itself, or its `T?`.
@@ -3825,7 +4070,7 @@ fn whole_operand(operand: ConstantValue) -> ConstantValue {
         Type::Named { kind, .. } => *kind != NamedKind::Struct,
         _ => false,
     };
-    if let Some((ty, value, tests)) = held_operand(&operand)
+    if let Some((ty, value, tests, _)) = held_operand(&operand)
         && whole(non_null(ty))
     {
         return value.clone().compared_operand(tests);
@@ -3864,6 +4109,15 @@ fn compared_by_type(
     }
 }
 
+/// [`with_type`] for a read operand, attaching its [`literal_shape`] when `ty`
+/// has an untold part.
+pub(super) fn with_operand_type(ty: Type, read: &Typed, tests: Option<usize>) -> ConstantValue {
+    let shape = ty
+        .any_part(&Type::is_untold, &|_| false)
+        .then(|| literal_shape(read));
+    with_type(ty, read.value.clone(), tests, shape)
+}
+
 /// An operand of a held comparison with its declared type: `[type, (value,)]`.
 /// No list of a program is one: its elements are of one type, and none has both
 /// a `Type` and a tuple as its values. A `null` beside a `Type` is a
@@ -3872,15 +4126,27 @@ fn compared_by_type(
 /// TST-1: where a test of the module at `tests` wrote it, that is beside the
 /// value, `[type, (value, module)]`: an instance settles a type far from the
 /// declaration that wrote it ([`settled_in_type`]).
-fn with_type(ty: Type, value: ConstantValue, tests: Option<usize>) -> ConstantValue {
-    let module = tests.and_then(|module| i64::try_from(module).ok());
+/// EXPR-5, TYPE-14: for an open collection, an optional third tuple entry holds
+/// its [`literal_shape`] (`[type, (value, module_or_null, shape)]`).
+fn with_type(
+    ty: Type,
+    value: ConstantValue,
+    tests: Option<usize>,
+    shape: Option<ConstantValue>,
+) -> ConstantValue {
+    let mut held = vec![value];
+    if tests.is_some() || shape.is_some() {
+        held.push(match tests.and_then(|module| i64::try_from(module).ok()) {
+            Some(module) => ConstantValue::Int(module),
+            None => ConstantValue::Null,
+        });
+        if let Some(shape) = shape {
+            held.push(shape);
+        }
+    }
     ConstantValue::List(vec![
         ConstantValue::Type(Box::new(ty)),
-        ConstantValue::Tuple(
-            std::iter::once(value)
-                .chain(module.map(ConstantValue::Int))
-                .collect(),
-        ),
+        ConstantValue::Tuple(held),
     ])
 }
 
@@ -3908,12 +4174,14 @@ fn written_by_module(program: &Program, owner: OwnerId) -> bool {
 
 /// The declared type and the value of an operand that [`with_type`] made.
 fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
-    held_operand(operand).map(|(ty, value, _)| (ty, value))
+    held_operand(operand).map(|(ty, value, _, _)| (ty, value))
 }
 
-/// The declared type and the value of an operand that [`with_type`] made, and
-/// the module whose test wrote it.
-fn held_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue, Option<usize>)> {
+/// The declared type, value, declaring test module, and optional literal shape
+/// of an operand that [`with_type`] made.
+fn held_operand(
+    operand: &ConstantValue,
+) -> Option<(&Type, &ConstantValue, Option<usize>, Option<&ConstantValue>)> {
     let ConstantValue::List(parts) = operand else {
         return None;
     };
@@ -3921,8 +4189,14 @@ fn held_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue, Optio
         return None;
     };
     match held.as_slice() {
-        [value] => Some((ty, value, None)),
-        [value, ConstantValue::Int(module)] => Some((ty, value, usize::try_from(*module).ok())),
+        [value] => Some((ty, value, None, None)),
+        [value, ConstantValue::Int(module)] => {
+            Some((ty, value, usize::try_from(*module).ok(), None))
+        }
+        [value, ConstantValue::Int(module), shape] => {
+            Some((ty, value, usize::try_from(*module).ok(), Some(shape)))
+        }
+        [value, ConstantValue::Null, shape] => Some((ty, value, None, Some(shape))),
         _ => None,
     }
 }
