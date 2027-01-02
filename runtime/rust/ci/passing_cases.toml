@@ -1,7 +1,8 @@
 # Add each new core pass in the change that earns it.
-# The Ready of a change that can reach these cases compares this list with a run of them all
-# (`pr-rust-cases` in recipe.toml), and so does main (`hgl-rust-cargo`). A case that fails or
-# no longer passes is a fault of the change. For a new pass the step prints the line to add.
+# `pr-rust-cases` in recipe.toml (paused on `workflow-dispatch` during the 2 January 2027 pause,
+# `pull-request` afterwards) and `hgl-rust-cargo` on main compare this list with a run of them
+# all. A case that fails or no longer passes is a fault of the change. For a new pass the step
+# prints the line to add.
 # The list is in byte order.
 passing = [
     "cold.counter::exported_operator_accepts_candidates_across_modules",

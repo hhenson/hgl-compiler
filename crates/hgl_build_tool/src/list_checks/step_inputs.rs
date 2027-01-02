@@ -556,7 +556,10 @@ fn the_steps_of_a_rust_target_change_match_main() {
         (compare, &["crates/hgl_lower", "crates/hgl_hgraph"]),
     ] {
         let name = step["name"].as_str().unwrap();
-        assert_eq!(step["on"], Value::Array(vec!["pull-request".into()]));
+        assert_eq!(
+            step["on"],
+            Value::Array(vec![crate::pr_steps::OCCASION.into()])
+        );
         let run = step["run"].as_str().unwrap();
         assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
         let files = folders.iter().flat_map(|folder| tree.files(folder));
@@ -616,6 +619,10 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
         (&["runtime/rust/src/lib.rs", maps], ""),
         (&["crates/hgl_rust_driver/src/tests/generated.rs"], ""),
         (
+            &["crates/hgl_rust_driver/src/tests/generated/inventory.rs"],
+            "",
+        ),
+        (
             &["crates/hgl_rust_driver/src/tests/generated/new/part.rs"],
             "",
         ),
@@ -672,6 +679,9 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
         let Some(name) = name.filter(|name| !name.contains('/')) else {
             continue;
         };
+        if rust_cases(&tree, &[&file]).is_empty() {
+            continue;
+        }
         modules += 1;
         for reader in readers.iter().filter(|reader| **reader != file) {
             let text = tree.text(reader);

@@ -21,12 +21,13 @@ every() {
 reached() {
   while IFS= read -r file; do
     case $file in
-      "$generated"/*/*) echo "all $file"; break ;;
+      "$generated"/inventory.rs | "$generated"/*/*) echo "all $file"; break ;;
       "$generated"/*.rs) name=${file##*/}; echo "tests::generated::${name%.rs}::" ;;
       crates/hgl_rust_driver/src/tests/packs.rs | runtime/rust/ci/passing_cases.toml) echo "tests::packs::" ;;
       docs/cheat-sheet/*.hgl) echo "all $file"; break ;;
       docs/* | AGENTS.md | scripts/* | crates/hgl_build_tool/src/*) ;;
-      crates/hgl_rust/src/tests/* | crates/hgl_rust/tests/* | crates/hgl_lower/src/tests/*) ;;
+      crates/hgl_rust/src/tests/* | crates/hgl_rust/tests/*) ;;
+      crates/hgl_lower/src/tests/* | crates/hgl_lower/tests/*) ;;
       runtime/rust/benches/* | runtime/rust/ci/unsupported_cases.toml) ;;
       runtime/rust/tests/counts/* | runtime/rust/tests/graph/*) ;;
       runtime/rust/tests/counts.rs | runtime/rust/tests/stored.rs) ;;

@@ -378,10 +378,12 @@ needs = ["step:test-programs", "step:kept-engine", "tool:cargo", "tool:tar"]
 # The crates and the runtime are named by what they have, not as `runtime/rust/**`: a path that
 # no filter knows starts every step on main too, and a new build script or engine test has to
 # stay one. The engine tests that `inert` names reach no case, so they do not start this step.
+# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
+# `pull-request`.
 [[step]]
 name = "pr-rust-cases"
 compile = "check"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
     "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
@@ -391,6 +393,7 @@ paths = [
     "crates/hgl_rust_driver/**",
     "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
     "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+    "crates/hgl_lower/tests/**",
     # Generated fixture paths from hgl-rust-cargo by hgl_build_tool generate-pr-steps.
     "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
@@ -460,12 +463,14 @@ needs = ["tool:cargo", "tool:git"]
 # Information for the author and the reviewer, never a failure (#5510): the script exits 0
 # whatever it finds, and stops itself after 20 minutes. It builds `hgl` of the base and of the
 # change. A branch from before #5510 has no such script: remove the `if` for it once none is open.
+# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
+# `pull-request`.
 [[step]]
 name = "pr-compare-emit"
 compile = "check"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
-    "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+    "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**", "crates/hgl_lower/tests/**",
     "crates/hgl_hgraph/Cargo.toml", "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/ci/**",
     "crates/hgl_hgraph/src/**", "crates/hgl_hgraph/tests/**",
     "scripts/compare-emit.sh", "scripts/compare-emit-with-base.sh",
