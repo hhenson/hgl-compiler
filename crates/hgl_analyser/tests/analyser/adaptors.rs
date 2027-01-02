@@ -57,8 +57,8 @@ fn the_chapters_changes_to_desk_reject() {
     let desk = desk();
     let added = format!(
         "{desk}{}",
-        r#"fn hurried(value: i64, wait: duration) -> i64 => doubled{timeout: wait}(value).outcome #! phase/connection.as_constant FN-3
-fn stalled(value: i64) -> i64 => doubled{timeout: 0s}(value).outcome #! local:type/service.timeout SVC-7
+        r#"fn hurried(value: i64, wait: duration) -> result<i64, error> => doubled{timeout: wait}(value).outcome #! phase/connection.as_constant FN-3
+fn stalled(value: i64) -> result<i64, error> => doubled{timeout: 0s}(value).outcome #! local:type/service.timeout SVC-7
 export subscribe priced(key: f64) -> f64 #! type/key.unstable SVC-42
 export request quick(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-7
 export request other{timeout: duration = 1s}(value: i64) -> i64 #! local:type/interface.form SVC-2
@@ -148,7 +148,7 @@ fn an_adaptors_body_is_composition() {
     let wanted = scaled.keys
     var n = 1
     n += 1
-    limit = doubled(n).outcome
+    limit = ok_value(doubled(n).outcome)
     scaled = tenfold(wanted)
 }
 adaptor valued serves limit { return 1 } #! local:phase/adaptor.body SVC-10; local:type/adaptor.output SVC-10

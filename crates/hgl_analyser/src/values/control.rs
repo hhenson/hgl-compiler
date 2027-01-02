@@ -1795,9 +1795,13 @@ impl<'a> Typer<'a> {
         [(lower, Operand::Lower), (upper, Operand::Upper)]
             .into_iter()
             .all(|(bound, slot)| {
-                node.operand(slot)
-                    .is_some_and(|written| self.names_constants(written.view()))
-                    && self.bound_value(node, slot, bound).is_some()
+                let Some(written) = node.operand(slot) else {
+                    return false;
+                };
+                self.names_constants(written.view())
+                    && (self.bound_value(node, slot, bound).is_some()
+                        || (self.answered_by_core(bound)
+                            && self.constant_range_bound(written.view())))
             })
     }
 

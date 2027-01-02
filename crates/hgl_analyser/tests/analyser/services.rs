@@ -344,7 +344,8 @@ fn a_delta_of_a_generic_parameter_is_tested_in_each_instantiation() {
         r#"subscribe changed<T>(key: delta<T>) -> i64
 subscribe arrived<T>(key: delta<atomic<T>>) -> i64
 request sent<T>{timeout: duration = 1s}(value: delta<T>) -> response<delta<T>, i64>
-fn scalar(k: i64) -> i64 => changed<i64>(k) + arrived<i64>(k) + sent<i64>(k).outcome
+fn scalar(k: i64) -> i64 => changed<i64>(k) + arrived<i64>(k)
+fn sent_scalar(k: i64) -> result<i64, error> => sent<i64>(k).outcome
 fn listed(k: delta<list<i64>>) -> i64 => changed<list<i64>>(k)
 fn unstable(k: f64) -> i64 => changed<f64>(k) #! type/key.unstable SVC-42
 fn paired(k: delta<tuple<i64, i64>>) -> i64 => changed<tuple<i64, i64>>(k)
@@ -467,18 +468,18 @@ fn a_service_is_called_as_a_temporal_function() {
         r#"fn shared() -> i64 => limit()
 fn keyed(s: str) -> f64 => quotes(s)
 fn constant() -> f64 => quotes(symbol: "ABC")
-fn outcome(o: atomic<Pair>) -> i64 => place(o).outcome
+fn outcome(o: atomic<Pair>) -> result<i64, error> => place(o).outcome
 fn request_of(o: atomic<Pair>) -> atomic<Pair> => place(o).request
 fn whole(v: i64) -> response<i64, i64> => doubled(v)
 fn generic(s: str) -> f64 => latest<f64>(s)
 fn resolved(s: str) -> f64 => latest(s)
 fn placed(s: str) -> f64 => latest<f64>{path: "b"}(s)
 fn at_constant(s: str) -> f64 => quotes{path: VENUE}(s)
-fn hurried(v: i64) -> i64 => doubled{timeout: 2s, path: "x"}(v).outcome
+fn hurried(v: i64) -> result<i64, error> => doubled{timeout: 2s, path: "x"}(v).outcome
 fn sized() -> list<i64, 3> => pick<3>()
-fn fixed(v: i64, const wait: duration) -> i64 => doubled{timeout: wait}(v).outcome
+fn fixed(v: i64, const wait: duration) -> result<i64, error> => doubled{timeout: wait}(v).outcome
 fn chosen(c: bool, s: str) -> f64 => if c { quotes(s) } else { 0.0 }
-fn nested() -> i64 => doubled(doubled(limit()).outcome).outcome
+fn nested() -> result<i64, error> => doubled(ok_value(doubled(limit()).outcome)).outcome
 "#,
     );
 }
@@ -535,12 +536,13 @@ fn joined(s: str) -> f64 => quotes{path: VENUE + ".x"}(s)
 #[test]
 fn a_calls_timeout_is_fixed_and_above_zero() {
     clients(
-        r#"fn connection(v: i64, wait: duration) -> i64 => doubled{timeout: wait}(v).outcome #! phase/connection.as_constant FN-3
-fn zero(v: i64) -> i64 => doubled{timeout: 0s}(v).outcome #! local:type/service.timeout SVC-7
-fn less(v: i64) -> i64 => doubled{timeout: -1s}(v).outcome #! local:type/service.timeout SVC-7
-fn constant(v: i64) -> i64 => doubled{timeout: SLOW}(v).outcome #! local:type/service.timeout SVC-7
-fn generic<const W: duration>(v: i64) -> i64 => doubled{timeout: W}(v).outcome
-fn instances(v: i64) -> i64 => generic<1s>(v) + generic<0s>(v) #! local:type/service.timeout SVC-7
+        r#"fn connection(v: i64, wait: duration) -> result<i64, error> => doubled{timeout: wait}(v).outcome #! phase/connection.as_constant FN-3
+fn zero(v: i64) -> result<i64, error> => doubled{timeout: 0s}(v).outcome #! local:type/service.timeout SVC-7
+fn less(v: i64) -> result<i64, error> => doubled{timeout: -1s}(v).outcome #! local:type/service.timeout SVC-7
+fn constant(v: i64) -> result<i64, error> => doubled{timeout: SLOW}(v).outcome #! local:type/service.timeout SVC-7
+fn generic<const W: duration>(v: i64) -> result<i64, error> => doubled{timeout: W}(v).outcome
+fn instance(v: i64) -> result<i64, error> => generic<1s>(v)
+fn instances(v: i64) -> result<i64, error> => generic<0s>(v) #! local:type/service.timeout SVC-7
 "#,
     );
 }
@@ -555,15 +557,16 @@ fn an_omitted_timeout_is_judged_with_the_generic_arguments() {
 request less<const W: duration>{timeout: duration = W - 1s}(x: i64) -> response<i64, i64>
 request hurried{timeout: duration = 0s}(x: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
 request ever<T>{timeout: duration = 0s}(x: T) -> response<T, i64> #! local:type/service.timeout SVC-7
-fn long(x: i64) -> i64 => held<1s>(x).outcome + less<2s>(x).outcome
-fn short(x: i64) -> i64 => held<0s>(x).outcome #! local:type/service.timeout SVC-7
-fn shorter(x: i64) -> i64 => less<1s>(x).outcome #! local:type/service.timeout SVC-7
-fn given(x: i64) -> i64 => held<0s>{timeout: 1s}(x).outcome
-fn declared(x: i64) -> i64 => ever<i64>(x).outcome
-fn wrap<const W: duration>(x: i64) -> i64 => held<W>(x).outcome
-fn outer<const W: duration>(x: i64) -> i64 => wrap<W>(x)
-fn good(x: i64) -> i64 => outer<1s>(x)
-fn bad(x: i64) -> i64 => outer<0s>(x) #! local:type/service.timeout SVC-7
+fn long_held(x: i64) -> result<i64, error> => held<1s>(x).outcome
+fn long_less(x: i64) -> result<i64, error> => less<2s>(x).outcome
+fn short(x: i64) -> result<i64, error> => held<0s>(x).outcome #! local:type/service.timeout SVC-7
+fn shorter(x: i64) -> result<i64, error> => less<1s>(x).outcome #! local:type/service.timeout SVC-7
+fn given(x: i64) -> result<i64, error> => held<0s>{timeout: 1s}(x).outcome
+fn declared(x: i64) -> result<i64, error> => ever<i64>(x).outcome
+fn wrap<const W: duration>(x: i64) -> result<i64, error> => held<W>(x).outcome
+fn outer<const W: duration>(x: i64) -> result<i64, error> => wrap<W>(x)
+fn good(x: i64) -> result<i64, error> => outer<1s>(x)
+fn bad(x: i64) -> result<i64, error> => outer<0s>(x) #! local:type/service.timeout SVC-7
 fn mapped(xs: list<i64>) -> list<response<i64, i64>> => map(held<1s>, xs)
 fn hasty(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>, xs) #! local:type/service.timeout SVC-7
 fn patient(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>{timeout: 1s}, xs)
@@ -581,15 +584,16 @@ fn an_omitted_timeout_is_worked_out() {
 request half<const W: duration>{timeout: duration = W / 2}(x: i64) -> response<i64, i64>
 request count<const W: duration>{timeout: duration = 1s * (W // 1s)}(x: i64) -> response<i64, i64>
 request nothing{timeout: duration = 2s % 1s}(x: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
-fn below(x: i64) -> i64 => rest<500ms>(x).outcome + rest<-1ms>(x).outcome
-fn whole(x: i64) -> i64 => rest<1s>(x).outcome #! local:type/service.timeout SVC-7
-fn halved(x: i64) -> i64 => half<3us>(x).outcome
-fn to_even(x: i64) -> i64 => half<1us>(x).outcome #! local:type/service.timeout SVC-7
-fn once(x: i64) -> i64 => count<1500ms>(x).outcome
-fn none(x: i64) -> i64 => count<999ms>(x).outcome #! local:type/service.timeout SVC-7
-fn wrap<const W: duration>(x: i64) -> i64 => rest<W>(x).outcome
-fn good(x: i64) -> i64 => wrap<1500ms>(x)
-fn bad(x: i64) -> i64 => wrap<2s>(x) #! local:type/service.timeout SVC-7
+fn below_positive(x: i64) -> result<i64, error> => rest<500ms>(x).outcome
+fn below_negative(x: i64) -> result<i64, error> => rest<-1ms>(x).outcome
+fn whole(x: i64) -> result<i64, error> => rest<1s>(x).outcome #! local:type/service.timeout SVC-7
+fn halved(x: i64) -> result<i64, error> => half<3us>(x).outcome
+fn to_even(x: i64) -> result<i64, error> => half<1us>(x).outcome #! local:type/service.timeout SVC-7
+fn once(x: i64) -> result<i64, error> => count<1500ms>(x).outcome
+fn none(x: i64) -> result<i64, error> => count<999ms>(x).outcome #! local:type/service.timeout SVC-7
+fn wrap<const W: duration>(x: i64) -> result<i64, error> => rest<W>(x).outcome
+fn good(x: i64) -> result<i64, error> => wrap<1500ms>(x)
+fn bad(x: i64) -> result<i64, error> => wrap<2s>(x) #! local:type/service.timeout SVC-7
 "#,
     );
 }
@@ -656,12 +660,12 @@ fn request_callback_rejects_a_temporal_timeout_in_an_instance() {
 impl fn delay_of(seed: i64) -> duration {
     when { return 2s }
 }
-fn send_once(f: fn(i64) -> response<i64, i64>, v: i64) -> i64 => f(v).outcome
-fn timed<T>(const seed: T, v: i64) -> i64 requires delay_of(T) -> duration {
+fn send_once(f: fn(i64) -> response<i64, i64>, v: i64) -> result<i64, error> => f(v).outcome
+fn timed<T>(const seed: T, v: i64) -> result<i64, error> requires delay_of(T) -> duration {
     let wait = delay_of(seed)
     return send_once(doubled{timeout: wait}, v)
 }
-export fn live(v: i64) -> i64 => timed(1, v) #! phase/connection.as_constant SVC-7
+export fn live(v: i64) -> result<i64, error> => timed(1, v) #! phase/connection.as_constant SVC-7
 "#,
     );
 }
@@ -675,11 +679,11 @@ fn a_service_is_given_where_a_function_is_taken() {
         r#"fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
 fn by_name(f: fn(symbol: str) -> f64, s: str) -> f64 => f(symbol: s)
 fn source(f: fn() -> i64) -> i64 => f()
-fn sending(f: fn(atomic<Pair>) -> response<atomic<Pair>, i64>, o: atomic<Pair>) -> i64 => f(o).outcome
+fn sending(f: fn(atomic<Pair>) -> response<atomic<Pair>, i64>, o: atomic<Pair>) -> result<i64, error> => f(o).outcome
 fn given_a(s: str) -> f64 => once(quotes, s)
 fn given_b(s: str) -> f64 => by_name(quotes, s)
 fn given_c() -> i64 => source(limit)
-fn given_d(o: atomic<Pair>) -> i64 => sending(place, o)
+fn given_d(o: atomic<Pair>) -> result<i64, error> => sending(place, o)
 fn given_e(ss: list<str>) -> list<f64> => map(quotes, ss)
 fn given_f(ss: list<str>) -> list<f64> => map(quotes{path: "venue.b"}, ss)
 fn given_g(s: str) -> f64 => once(latest<f64>{path: VENUE}, s)
@@ -760,8 +764,8 @@ request two{timeout: duration = 1s}(x: atomic<list<i64, 2>>) -> response<atomic<
 fn a_timeout_scaled_by_a_fraction_is_judged() {
     clients(
         r#"request r<const W: duration>{timeout: duration = W * 0.5}(x: i64) -> response<i64, i64>
-fn zero(x: i64) -> i64 => r<0s>(x).outcome #! local:type/service.timeout SVC-7
-fn two(x: i64) -> i64 => r<2s>(x).outcome
+fn zero(x: i64) -> result<i64, error> => r<0s>(x).outcome #! local:type/service.timeout SVC-7
+fn two(x: i64) -> result<i64, error> => r<2s>(x).outcome
 "#,
     );
 }

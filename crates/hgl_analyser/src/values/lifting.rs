@@ -878,8 +878,13 @@ fn has_entry_children(ty: &Type) -> bool {
 
 /// Whether a type is already reported as wrong at `at`.
 fn type_told(reports: &Diagnostics, at: Location) -> bool {
-    (reports.as_slice().iter())
-        .any(|report| report.primary == at && report.category == Category::Type)
+    (reports.as_slice().iter()).any(|report| {
+        (report.primary == at && matches!(report.category, Category::Type | Category::Phase))
+            || (report.code == hgl_diagnostics::Code::Catalogued(codes::BINDING_IMMUTABLE)
+                && report.primary.file == at.file
+                && report.primary.span.start <= at.span.start
+                && report.primary.span.end >= at.span.end)
+    })
 }
 
 /// Whether the first report tells the second one already at a call.

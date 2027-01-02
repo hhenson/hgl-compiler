@@ -179,7 +179,7 @@ fn a_connection_is_no_constant() {
         "    let first = pair[count]\n",
         "    let next = pair[count + 1]\n",
         "    let past = pair[2]\n",
-        // ERR-12: the payload a nullable connection gives is still one.
+        // ERR-12, ERR-15: a nullable connection is not read as a tuple index.
         "    let read = pair[maybe_position(count)]\n",
         "    return fixed\n",
         "}\n",
@@ -194,7 +194,7 @@ fn a_connection_is_no_constant() {
             "m.hgl:10:22 phase/connection.as_constant FN-3",
             "m.hgl:11:21 phase/connection.as_constant FN-3",
             "m.hgl:12:21 type/tuple.index EXPR-7",
-            "m.hgl:13:21 phase/connection.as_constant FN-3",
+            "m.hgl:13:21 type/type.mismatch ERR-15",
         ]
     );
 }
@@ -226,8 +226,8 @@ fn an_if_in_a_graph_is_composed_or_selected() {
         "    let gated = if open { price }\n",
         "    let some = if wide { 1.0 }\n",
         "    let lone = if wide { price }\n",
-        // CTRL-13 and ERR-12: a nullable condition is read as bool.
-        // A condition of another type and mismatched branches reject.
+        // CTRL-13 and ERR-12: a connection of `bool?` rejects, as do a
+        // condition of another type and mismatched branches.
         "    let bad1 = if count { price } else { price }\n",
         "    let from_nullable = if maybe { price } else { price }\n",
         "    let bad3 = if open { price } else { \"text\" }\n",
@@ -238,6 +238,7 @@ fn an_if_in_a_graph_is_composed_or_selected() {
         checked.summary(),
         [
             "m.hgl:11:19 type/type.mismatch CTRL-13",
+            "m.hgl:12:28 type/type.mismatch CTRL-13",
             "m.hgl:13:39 type/type.mismatch CTRL-13",
         ]
     );
@@ -472,6 +473,7 @@ fn projected_writes_check_nullable_indices_and_reject_result_payloads() {
             "m.hgl:8:19 type/binding.category CTRL-14",
             "m.hgl:10:5 name/binding.immutable GEN-20g",
             "m.hgl:11:5 name/binding.immutable GEN-20g",
+            "m.hgl:11:5 type/type.mismatch ERR-15",
         ],
         "{}",
         checked.report
