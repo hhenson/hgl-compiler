@@ -18,15 +18,19 @@ mod reference;
 #[allow(dead_code)]
 #[path = "common/rules.rs"]
 mod rules;
+#[allow(dead_code)]
+#[path = "../src/explain/table.rs"]
+mod table;
 
 use std::collections::BTreeSet;
 
-use common::{argument, hgl, scratch, text, workspace, write};
+use common::{PROGRESS, argument, hgl, hgl_with, scratch, text, workspace, write};
 use hgl_diagnostics::catalogue;
 use markdown::{markdown_in, read_text};
-use reference::{Found, Kind, Reference, plain, rows_in};
+use reference::{Found, Reference, plain, rows_in};
 use rules::{rule_head, rule_parts, rules_defined};
 use serde_json::Value;
+use table::Kind;
 
 /// Runs `hgl explain` and gives its standard output.
 fn explained(arguments: &[&str]) -> String {
@@ -325,6 +329,11 @@ fn an_unknown_name_is_an_error_that_names_the_nearest() {
     for (name, near) in [
         ("type.mismach", Some("type.mismatch")),
         ("name/type.mismatch", Some("type/type.mismatch")),
+        // The limit holds for a wrong category too, and so does the order.
+        ("xxxxxxxxxxxxxxxxxxxx/type.mismatch", None),
+        ("x/key.unstable", Some("key.unstable")),
+        // This code is in the source table alone, always with a category.
+        ("x/type.mismatch", Some("type.mismatch")),
         ("expr-5", Some("EXPR-5")),
         ("nothing-like-this", None),
     ] {
@@ -381,7 +390,8 @@ fn json_is_one_versioned_record() {
     assert!(several["rule"].is_null());
 }
 
-/// The line is the last of a failed check, once for all its reports.
+/// The line is the last of a failed check, once for all its reports, where
+/// the command knows the code of one.
 #[test]
 fn a_failed_check_names_the_command_once() {
     const LINE: &str = "`hgl explain CODE` shows the rule";
@@ -402,7 +412,15 @@ fn a_failed_check_names_the_command_once() {
     assert_eq!(said.matches(LINE).count(), 1, "{said}");
     assert_eq!(said.lines().last(), Some(LINE), "{said}");
 
-    // A code of the compiler's own fails a check as well.
+    // The summary of the progress goes before it.
+    let shown = hgl_with(&["check", &wrong], &[(PROGRESS, "plain")]);
+    let said = text(&shown.stderr);
+    let last: Vec<_> = said.lines().rev().take(2).collect();
+    assert_eq!(last[0], LINE, "{said}");
+    assert!(last[1].starts_with("hgl: done: "), "{said}");
+    assert_eq!(said.matches("hgl: done").count(), 1, "{said}");
+
+    // The command knows no code of the compiler's own.
     let print = write(
         &root,
         "print.hgl",
@@ -413,9 +431,11 @@ fn a_failed_check_names_the_command_once() {
     let said = text(&denied.stderr);
     assert_eq!(said.matches("error[").count(), 1, "{said}");
     assert!(said.contains("denied.debug_print"), "{said}");
-    assert_eq!(said.lines().last(), Some(LINE), "{said}");
+    assert!(!said.contains(LINE), "{said}");
+    let unknown = hgl(&["explain", "denied.debug_print"]);
+    assert_eq!(unknown.status.code(), Some(2));
 
-    // CORE-11: a list with a call fails the check without a report.
+    // CORE-11: a list with a call fails the check without a code.
     let open = write(
         &root,
         "open.hgl",
@@ -425,7 +445,7 @@ fn a_failed_check_names_the_command_once() {
     );
     let listed = hgl(&["check", "--open-calls", &open]);
     assert_eq!(listed.status.code(), Some(1));
-    assert_eq!(text(&listed.stderr), format!("{LINE}\n"));
+    assert_eq!(text(&listed.stderr), "");
     assert!(text(&listed.stdout).contains("\"finding\""));
 
     let json = hgl(&["check", "--json", &wrong]);

@@ -113,10 +113,17 @@ pub(crate) fn names_source(path: &Path) -> bool {
 
 /// Adds each source under `directory` by name, also behind a link, as the
 /// runner's own walk does. `linked` has the links being followed, by target.
+/// `check` is given each link that leads somewhere, before it is followed, and
+/// its error ends the walk.
 ///
 /// `WalkDir` can follow links itself. To find a loop it then opens each
 /// directory, which macOS can refuse although the directory may be listed.
-fn add_sources(directory: &Path, linked: &mut Vec<PathBuf>, found: &mut Sources) -> Result<()> {
+fn add_sources(
+    directory: &Path,
+    linked: &mut Vec<PathBuf>,
+    found: &mut Sources,
+    check: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
     found.trees.push(directory.to_path_buf());
     for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
         let entry = entry?;
@@ -134,13 +141,14 @@ fn add_sources(directory: &Path, linked: &mut Vec<PathBuf>, found: &mut Sources)
                 }
                 Err(error) => return Err(format!("{}: {error}", path.display()).into()),
             };
+            check(&path)?;
             if kind.is_dir() {
                 let target = path.canonicalize()?;
                 if linked.contains(&target) {
                     return Err(format!("{}: its link is a loop", path.display()).into());
                 }
                 linked.push(target);
-                add_sources(&path, linked, found)?;
+                add_sources(&path, linked, found, check)?;
                 linked.pop();
             }
         }
@@ -153,19 +161,32 @@ fn add_sources(directory: &Path, linked: &mut Vec<PathBuf>, found: &mut Sources)
 
 /// The sources under `directory`, as [`add_sources`] finds them.
 pub(crate) fn sources(directory: &Path) -> Result<Sources> {
+    checked_sources(directory, |_| Ok(()))
+}
+
+/// [`sources`], where `check` can refuse a link below `directory`, also one
+/// behind another link. It is not asked of a link to nothing.
+pub(crate) fn checked_sources(
+    directory: &Path,
+    mut check: impl FnMut(&Path) -> Result<()>,
+) -> Result<Sources> {
     let mut found = Sources::default();
-    add_sources(directory, &mut Vec::new(), &mut found)?;
+    add_sources(directory, &mut Vec::new(), &mut found, &mut check)?;
     Ok(found)
+}
+
+/// TST-14, TST-15: what [`problems_in`] finds for the sources under `directory`.
+pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
+    // UNIT-1, #2685: a file missed by the runner's directory walk must
+    // still contribute its cases to the gate.
+    problems_in(&sources(directory)?.files, cases)
 }
 
 /// TST-14, TST-15: account for every selected source location exactly once, and
 /// for the name that the source gives the case there. A result under another
 /// name, such as an earlier one, is none of the case that is written.
-pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
-    // UNIT-1, #2685: a file missed by the runner's directory walk must
-    // still contribute its cases to the gate.
-    let files = sources(directory)?.files;
-    let parsed = parse_program_as_written(&files, Default::default(), true)
+pub(crate) fn problems_in(files: &[SourcePath], cases: &[CaseResult]) -> Result<Vec<String>> {
+    let parsed = parse_program_as_written(files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashMap<(CaseKind, Place), CaseSite> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
