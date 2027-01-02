@@ -79,6 +79,24 @@ impl TestCandidateScope {
         })
     }
 
+    /// TST-1, TST-26: the view in which a default or a const expression that
+    /// `declared` of `module` writes is worked out for a reader in the view
+    /// `scope`. What a module writes has its own, "also where a call that a
+    /// test makes leaves the argument out"; what a test writes has the tests'.
+    pub fn of_writer(
+        program: &Program,
+        scope: Option<Self>,
+        module: &Module,
+        declared: &Declaration,
+    ) -> Option<Self> {
+        match scope {
+            Some(view) if view.is_tests() && !declared.test_only => {
+                Self::of(program, module, false)
+            }
+            scope => scope,
+        }
+    }
+
     /// GEN-6h: the views in which the search for ties meets the types of the
     /// program's applications, leaving out the first only where the ordinary
     /// view already has its types (`Self::of` gives it no view of its own). A
@@ -128,6 +146,12 @@ impl TestCandidateScope {
     /// True for the view of a module's testing run (TST-1).
     pub fn is_tests(self) -> bool {
         self.view == View::Tests
+    }
+
+    /// True where this view is a module's testing run and that module's tests
+    /// declare operator candidates (TST-1).
+    pub fn has_test_candidates(self, program: &Program) -> bool {
+        self.is_tests() && declares_test_candidates(&program.modules[self.module])
     }
 
     /// Whether the view `scope` has each type that `ty` names, at any depth: a

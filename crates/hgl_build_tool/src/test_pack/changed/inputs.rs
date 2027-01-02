@@ -54,6 +54,11 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
     },
     Reader {
+        program: DRIVER,
+        test: "tests::packs::the_passing_cases_are_written",
+        inputs: &["runtime/rust/ci/passing_cases.toml"],
+    },
+    Reader {
         program: TARGET,
         test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
         inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],
@@ -116,12 +121,14 @@ mod tests {
         let printed_once = "the_program_that_prints_once";
         let listed_enums = "the_program_with_two_enums_of_one_name";
         let continuation_limit = "a_test_is_not_run_past_a_limit_of_the_command";
+        let passing = "the_passing_cases_are_written";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
                 b"crates/hgl_rust_driver/tests/goldens/windows.hgl\0",
                 &[records],
             ),
+            (b"runtime/rust/ci/passing_cases.toml\0", &[passing]),
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/scalar.hgl\0",
                 &[records, scalar],

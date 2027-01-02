@@ -2,7 +2,7 @@
 //! emissions and refusals (TYPE-1, TYPE-8, TYPE-14, TYPE-16; #1296).
 
 use hgl_diagnostics::{Diagnostics, Severity};
-use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
+use hgl_hgraph::transpile_for;
 
 use super::{emit_with, module, read_bundled_program};
 
@@ -791,12 +791,7 @@ fn boxing_does_not_record_structural_equality_in_the_analysed_program() {
         "m.hgl",
         "module m\nstruct Plain { item: i64 }\nconst fn box_plain(x: Plain) -> any => x\n",
     )]);
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let equalities = program.equalities.borrow().clone();
     transpile_for(
         &lowered,
@@ -821,12 +816,7 @@ fn refused_past_null_errors(text: &str) -> Vec<String> {
         );
     }
     let mut reported = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut reported,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut reported);
     transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,

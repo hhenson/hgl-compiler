@@ -534,7 +534,9 @@ fn a_bare_type_can_take_its_defaults() {
          struct Bounded<...Ts{0:2}> { entry: i64 }\n\
          const fn fifth(x: Boudned) -> i64 => x.entry\n\
          struct Required<...Ts{1:*}> { entry: i64 }\n\
-         const fn sixth(x: Reqiured) -> i64 => x.entry\n",
+         const fn sixth(x: Reqiured) -> i64 => x.entry\n\
+         struct TwoPacks<...As, ...Bs> { entry: i64 }\n\
+         const fn seventh(x: TwoPaks) -> i64 => x.entry\n",
         &[
             (
                 "Portfoloi",
@@ -551,6 +553,7 @@ fn a_bare_type_can_take_its_defaults() {
                 Some("`Bounded` is declared in this module, at line 10"),
             ),
             ("Reqiured", None),
+            ("TwoPaks", None),
         ],
     );
 }

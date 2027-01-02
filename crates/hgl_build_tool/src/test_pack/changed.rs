@@ -816,24 +816,30 @@ pub(super) fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
 
 /// The change of one file, without context.
 fn patch(base: &str, path: &Path) -> Result<Vec<u8>> {
-    let patch = crate::output(
-        Command::new("git")
-            .args([
-                "--literal-pathspecs",
-                "diff",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--unified=0",
-                "--inter-hunk-context=0",
-                base,
-                "HEAD",
-                "--",
-            ])
-            .arg(path),
-    )?;
-    Ok(patch.stdout)
+    Ok(crate::output(&mut patch_command(base, path))?.stdout)
+}
+
+/// The command that prints [`patch`]. With `--text`, Git shows the lines of a file
+/// that it takes for binary, as for a NUL byte, and not only that it differs.
+fn patch_command(base: &str, path: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "--literal-pathspecs",
+            "diff",
+            "--text",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            base,
+            "HEAD",
+            "--",
+        ])
+        .arg(path);
+    command
 }
 
 /// Whether the change touches more of this source file than its tests. The
@@ -1382,11 +1388,35 @@ mod fixture;
 mod fixture_panic;
 #[cfg(test)]
 mod fixture_second;
+#[cfg(test)]
+#[path = "../../tests/support/repository.rs"]
+mod repository;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// #5992: Git takes a file with a NUL byte for a binary one.
+    #[test]
+    fn a_patch_shows_the_lines_of_a_file_with_a_nul_byte() -> Result<()> {
+        let root = repository::repository()?;
+        let root = root.path();
+        let old = b"module m\n# \0\ntest smoke { assert true }\n";
+        let new = b"module m\n# A comment.\ntest smoke { assert false }\n";
+        for text in [&old[..], new] {
+            fs::write(root.join("m.hgl"), text)?;
+            repository::git(root, &["add", "m.hgl"]);
+            repository::git(root, &["commit", "-q", "-m", "change"]);
+        }
+        let mut command = patch_command("HEAD^", Path::new("m.hgl"));
+        let patch = crate::output(command.current_dir(root))?.stdout;
+        let hunks = hunks(&patch)?;
+        assert!(!hunks.is_empty());
+        let (before, _) = before(new, &hunks).expect("it fits");
+        assert_eq!(before, old);
+        Ok(())
+    }
 
     /// A change, a deletion and an addition: each kept line has its old number.
     #[test]
