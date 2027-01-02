@@ -1614,8 +1614,8 @@ marks `output_flush` too, a process for each stream that `write` flushes
 
 On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
 the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
-adds or edits, and `runtime-changed-test` (`macos-runtime-changed-test`) runs
-their cases. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
+adds or edits. `runtime-changed-test` (`macos-runtime-changed-test`) runs their
+cases, during the temporary pause only on a manual start. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
 test program has. Without a base to compare with, or where the change only
 removes such files, every test is built and run. A landing group builds and runs
 none. A change to the library or to a test header alone is first built and
