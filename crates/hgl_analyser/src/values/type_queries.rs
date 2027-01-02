@@ -35,6 +35,16 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 pub(super) type CapturedLocalType =
     for<'read, 'env> fn(&'read Typer<'env>, LocalId) -> Cow<'read, Type>;
 
+/// The enclosing reader reports a comparison-induced repeated set member or
+/// dictionary key in a deferred generic argument (EXPR-9, GEN-8).
+pub(super) type ReportRepeatedArgument = for<'typer, 'env, 'node, 'text, 'place> fn(
+    &'typer mut Typer<'env>,
+    super::Written<'node>,
+    &'text str,
+    &'place str,
+    Location,
+) -> bool;
+
 /// True where `node` holds a `type(...)` query (TYPE-18).
 pub(super) fn holds_type_query(node: &SourceUse) -> bool {
     let mut queries = Vec::new();
@@ -1827,7 +1837,7 @@ impl<'a> Typer<'a> {
         written: Option<super::Written<'_>>,
         expected: Option<&Type>,
         place: Option<&str>,
-        local_type: CapturedLocalType,
+        (local_type, report_repeat): (CapturedLocalType, ReportRepeatedArgument),
     ) -> ConstantValue {
         let Some(node) = self.constant_queries(expr_at, written, local_type) else {
             return ConstantValue::Unknown;
@@ -1845,7 +1855,8 @@ impl<'a> Typer<'a> {
                 let why = self.not_constant(&read, node, expected);
                 if matches!(why, Some(Refused::Fails))
                     && let Some(place) = place
-                    && self.report_repeated_argument(
+                    && report_repeat(
+                        self,
                         node,
                         &super::operands::constant_text(&node.retain()),
                         place,
