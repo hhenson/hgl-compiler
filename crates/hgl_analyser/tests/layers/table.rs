@@ -104,6 +104,8 @@ impl Table {
                 "families" => strings(value, key).map(|v| table.families = v),
                 "doors" => doors(value).map(|v| table.doors = v),
                 "counts" => numbers(value, key).map(|v| table.counts = v),
+                // `check-lists` holds these rows to the files (#5554).
+                "constant_reader" => numbers(value, key).map(drop),
                 "layers" => numbers(value, key).and_then(|layers| {
                     for (unit, n) in layers {
                         match u32::try_from(n) {

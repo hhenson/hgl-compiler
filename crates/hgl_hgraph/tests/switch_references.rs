@@ -11,7 +11,7 @@
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{Kept, ParsedFile, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
+use hgl_hgraph::transpile_for;
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
@@ -47,12 +47,7 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
         "program rejected:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     check(&lowered);
     let output = transpile_for(
         &lowered,

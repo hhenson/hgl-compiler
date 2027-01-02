@@ -20,7 +20,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericParameter, NamedKind, Pack, Signature,
     StructWidths, Type,
 };
-use crate::values::constants::requirement_tuple_index;
+use crate::values::constants::{TupleCheck, requirement_tuple_index};
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -317,14 +317,18 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 ///
 /// Each read is tried with the keys that it names alone: another quantifier
 /// around it changes its index in no pass, and matters only where it has none.
-/// Whether it has one is asked only of a read that some key puts outside.
+/// Following each selected element step by step binds only the keys named in
+/// that step's index, so keys inside unselected elements do not multiply.
+/// Whether it has a pass is asked only of a read that some key puts outside.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
     constants: (&Program, &Constants),
 ) -> Option<OutsideIndex> {
-    if let Some(found) = requirement_tuple_index(condition, generics, given, constants) {
+    if let Some(found) =
+        requirement_tuple_index(condition, generics, given, constants, TupleCheck::Condition)
+    {
         return Some(OutsideIndex::Visited(found));
     }
     let program = constants.0;
@@ -342,14 +346,20 @@ pub(super) fn outside_tuple_index(
     }
     let around = enclosing(reads.iter().map(|(read, _)| read));
     let quantifiers = Quantifiers::of(program, condition, &around, (generics, given, packs));
+    let lookup = |at| quantifiers.keys_of(at);
     let outside: Vec<_> = reads
         .iter()
         .filter_map(|(read, names)| {
-            let keys = quantifiers.keys_among(names);
-            if keys.is_empty() {
+            if !quantifiers.has_keys(names) {
                 return None;
             }
-            let found = outside_with_keys(read, generics, (given, &keys), constants)?;
+            let found = requirement_tuple_index(
+                read,
+                generics,
+                given,
+                constants,
+                TupleCheck::Read(&lookup),
+            )?;
             Some((read, found))
         })
         .collect();
@@ -406,9 +416,6 @@ fn enclosing<'r>(reads: impl Iterator<Item = &'r SourceUse>) -> HashSet<OriginId
     }
     found
 }
-
-/// A quantifier's key, by where it is declared, and the values it takes.
-type KeyValues<'a> = (Location, &'a [Argument]);
 
 /// A declaration's generic parameters, and the argument and the types of each
 /// pack that a call or an application gives for them.
@@ -544,16 +551,18 @@ impl Quantifiers {
         }
     }
 
-    /// The keys among `names`, each with its values. A type that a quantifier
-    /// binds is no key.
-    fn keys_among(&self, names: &[Location]) -> Vec<KeyValues<'_>> {
-        names
-            .iter()
-            .filter_map(|at| match self.domains.get(at)? {
-                Domain::Keys(values) if !values.is_empty() => Some((*at, values.as_slice())),
-                _ => None,
-            })
-            .collect()
+    /// The non-empty key domain declared at `at`, if any. A type that a
+    /// quantifier binds is no key.
+    fn keys_of(&self, at: Location) -> Option<&[Argument]> {
+        match self.domains.get(&at)? {
+            Domain::Keys(values) if !values.is_empty() => Some(values.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// True where at least one of `names` has a non-empty key domain.
+    fn has_keys(&self, names: &[Location]) -> bool {
+        names.iter().any(|at| self.keys_of(*at).is_some())
     }
 }
 
@@ -709,24 +718,6 @@ fn known_keys(pack: &TypePackArgument) -> Vec<Argument> {
             }))
         })
         .collect()
-}
-
-/// The first index of `read` that is outside its tuple with some choice of a
-/// value for each of `keys`.
-fn outside_with_keys(
-    read: &SourceUse,
-    generics: &[GenericParameter],
-    (given, keys): (&[(Location, &Argument)], &[KeyValues<'_>]),
-    constants: (&Program, &Constants),
-) -> Option<OutsideTuple> {
-    let Some(((at, values), rest)) = keys.split_first() else {
-        return requirement_tuple_index(read, generics, given, constants);
-    };
-    values.iter().find_map(|value| {
-        let mut nested = given.to_vec();
-        nested.push((*at, value));
-        outside_with_keys(read, generics, (&nested, rest), constants)
-    })
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack

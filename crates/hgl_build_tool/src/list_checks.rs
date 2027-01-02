@@ -140,12 +140,13 @@ const STATIC: &[Check] = &[
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
-            "list_checks::step_inputs::the_changed_tests_start_for_each_program_they_read",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
+            "list_checks::the_constant_reader_only_shrinks",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
@@ -156,6 +157,8 @@ const STATIC: &[Check] = &[
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
             "test_pack::order::every_listed_program_has_its_source",
+            "test_pack::selection::tests::a_program_of_unit_tests_names_its_modules_as_the_source_does",
+            "test_pack::selection::tests::every_program_of_unit_tests_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -344,11 +347,6 @@ const STATIC: &[Check] = &[
             "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
             "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
-    },
-    Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
     },
     Check {
         krate: "hgl_analyser",
@@ -606,6 +604,73 @@ fn static_tests_are_those_of_the_one_program() {
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
     assert!(static_tests("rust-lib-hgl_engine").len() > 1);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
+}
+
+/// The files of the analyser's reader of constants from source, by path under `source`,
+/// with their lines: `constant.rs` and what is below `constant/` but for its tests. A
+/// file or directory that is gone has no entry.
+#[cfg(test)]
+fn constant_reader(source: &Path) -> Result<BTreeMap<String, u64>> {
+    let mut files = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(source) {
+        let path = entry?.into_path();
+        let file = path.strip_prefix(source)?;
+        let reader = file == Path::new("constant.rs")
+            || file.starts_with("constant") && !file.starts_with("constant/tests");
+        if reader && file.extension().is_some_and(|extension| extension == "rs") {
+            let lines = std::fs::read_to_string(&path)?.lines().count();
+            // A path's parts are joined by `/` on every host.
+            let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+            files.insert(parts.join("/"), u64::try_from(lines)?);
+        }
+    }
+    Ok(files)
+}
+
+/// Each row of `[constant_reader]` in [`LAYER_TABLE`] is exactly what its file holds. The
+/// evaluator of typed code replaces that reader, so `analyser_layers` lets a row only fall
+/// or go against the base's table (#5554).
+#[test]
+fn the_constant_reader_only_shrinks() -> Result<()> {
+    let analyser = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser");
+    let table = std::fs::read_to_string(analyser.join("layers.toml"))?;
+    let rows = analyser_layers::Summary::parse(&table)?
+        .constant_reader
+        .ok_or("layers.toml has no section `constant_reader`")?;
+    assert_eq!(
+        constant_reader(&analyser.join("src"))?,
+        rows,
+        "the lines of the constant reader (left) differ from [constant_reader] in \
+         crates/hgl_analyser/layers.toml (right): lower a row to what its file holds, remove \
+         the row of a deleted file, and put code that would raise one elsewhere (#5554)"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_file_of_the_constant_reader_has_no_entry() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let source = source.path();
+    std::fs::create_dir_all(source.join("constant/tests"))?;
+    for (file, text) in [
+        ("constant.rs", "a\nb\n"),
+        ("constant_values.rs", "a\n"),
+        ("constant/parts.rs", "a\n"),
+        ("constant/tests/mod.rs", "a\n"),
+    ] {
+        std::fs::write(source.join(file), text)?;
+    }
+    let entry = |file: &str, lines| (file.to_owned(), lines);
+    let both = BTreeMap::from([entry("constant.rs", 2), entry("constant/parts.rs", 1)]);
+    assert_eq!(constant_reader(source)?, both);
+    std::fs::remove_dir_all(source.join("constant"))?;
+    assert_eq!(
+        constant_reader(source)?,
+        BTreeMap::from([entry("constant.rs", 2)])
+    );
+    std::fs::remove_file(source.join("constant.rs"))?;
+    assert_eq!(constant_reader(source)?, BTreeMap::new());
+    Ok(())
 }
 
 #[test]

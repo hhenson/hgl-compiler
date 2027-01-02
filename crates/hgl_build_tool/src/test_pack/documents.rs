@@ -54,8 +54,11 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
     let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
     let (_, text) = sources.files.first().ok_or("no source was read")?;
     let mut cases = written(&parsed);
-    // Where the patch does not fit the file, each case is taken.
-    if let Some((before, kept)) = changed::before(text, hunks) {
+    // Where the patch does not fit the file, or shows no change of its lines as
+    // that of a binary file does, each case is taken.
+    if !hunks.is_empty()
+        && let Some((before, kept)) = changed::before(text, hunks)
+    {
         // The bytes, as the parser says what is not UTF-8 (LEX-16).
         let old = ProgramSources {
             files: vec![(shown.to_owned(), before.clone())],
@@ -354,6 +357,63 @@ test beside { assert true }
             let patch = removal(line, annotation);
             assert_eq!(lines_on(source, &patch)?, [owner], "{patch}");
         }
+        Ok(())
+    }
+
+    /// TST-12: an annotation after the last token of an item that the end of the
+    /// file cut short is part of its case, together with its target line and
+    /// any trailing lines to EOF; a non-cut-short final rejection stays
+    /// distinct from a case appended after it.
+    #[test]
+    fn an_edited_annotation_at_the_end_of_the_file_is_packed() -> Result<()> {
+        let annotation = "    # expect-error(parse, \"syntax.expected_token\")";
+        let source = format!(
+            "module m\ntest survives {{ assert true }}\nfn open() {{\n{annotation}\n{annotation}\n"
+        );
+        for line in 3..=5 {
+            let patch = edit(&source, line);
+            assert_eq!(lines_on(&source, &patch)?, [3], "{patch}");
+        }
+        assert_eq!(lines_on(&source, removal(6, annotation))?, [3]);
+        assert_eq!(lines_on(&source, edit(&source, 2))?, [2]);
+
+        // Appending a comment or blank line after a cut-short final item moves
+        // its EOF error past the annotation's target line, so the case changes.
+        for tail in ["# trailing", ""] {
+            let extended = format!(
+                "module m\ntest survives {{ assert true }}\nfn open() {{\n{annotation}\n{tail}\n"
+            );
+            let patch = format!("@@ -4,0 +5 @@\n+{tail}\n");
+            assert_eq!(lines_on(&extended, &patch)?, [3], "{tail:?}");
+        }
+
+        // Closing or editing a trailing unclosed comment under a cut-short item
+        // changes the case even though the annotations themselves are unchanged.
+        let unclosed_comment = format!(
+            "module m\ntest survives {{ assert true }}\nfn open() {{\n\
+             {annotation}\n    # expect-error(parse, \"comment.unclosed\")\n    /* closed */\n"
+        );
+        let closed = "@@ -6 +6 @@\n-    /* never closed\n+    /* closed */\n";
+        assert_eq!(lines_on(&unclosed_comment, closed)?, [3]);
+
+        // Appending a new case after a non-cut-short final rejection packs only
+        // the new case, not the unchanged rejection above it.
+        let appended = "\
+module m
+# expect-error(type, \"type.mismatch\")
+const fn wrong() -> i64 => true
+test added { assert true }
+";
+        let added = "@@ -3,0 +4 @@\n+test added { assert true }\n";
+        assert_eq!(lines_on(appended, added)?, [4]);
+        Ok(())
+    }
+
+    /// #5992: a patch with no hunks does not say what changed.
+    #[test]
+    fn a_binary_patch_packs_every_case() -> Result<()> {
+        let patch = "Binary files a/m.hgl and b/m.hgl differ\n";
+        assert_eq!(lines_on(SOURCE, patch)?, [3, 6, 11]);
         Ok(())
     }
 

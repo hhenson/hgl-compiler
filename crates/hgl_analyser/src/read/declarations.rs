@@ -481,9 +481,12 @@ impl Reader<'_> {
         // gives the real one back, to be restored after.
         let reported = std::mem::replace(self.diagnostics, Diagnostics::new());
         let recorded = self.written.len();
+        let blocks = self.set_blocks.len();
         self.value_parameter_types(&forms);
         *self.diagnostics = reported;
         self.written.truncate(recorded);
+        // Their reports have the numbers of the sink set aside.
+        self.set_blocks.truncate(blocks);
         self.read.clear();
         self.value_parameter_types(&forms);
     }

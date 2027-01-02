@@ -10,7 +10,7 @@ pub(crate) use evaluation::{
     Counter, INPUT_BUDGET, INPUT_DEPTH, Limits, Outcome, Reader, ValueCalls,
 };
 
-use crate::constant::ConstantLiterals;
+use crate::constant_values::ConstantLiterals;
 use easy_ext::ext;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -916,7 +916,7 @@ impl<'a> Reader<'a> {
     /// collection. Make implicit boxes explicit so a key keeps the type of
     /// every payload, including an empty collection inside another value.
     fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), Outcome> {
-        use crate::constant::non_null;
+        use crate::constant_values::non_null;
 
         let at = value.at;
         let unread = || Outcome::Unsupported(at);
@@ -1426,7 +1426,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let ty = if optional {
-            crate::constant::non_null(&read.ty)
+            crate::constant_values::non_null(&read.ty)
         } else {
             &read.ty
         };
@@ -1434,7 +1434,7 @@ impl<'a> Reader<'a> {
             let ExprKind::Literal(value) = &read.kind else {
                 return Err(unread());
             };
-            return crate::constant::given_type(self.program, &value.clone().into())
+            return crate::constant_values::given_type(self.program, &value.clone().into())
                 .map(Some)
                 .ok_or_else(unread);
         }
@@ -1453,9 +1453,9 @@ impl<'a> Reader<'a> {
             return Err(unread());
         }
         let calculated = if value.ty == Type::Scalar(Scalar::Str)
-            && matches!(value.kind.binary(), Some((BinaryOperator::Add, _, _)))
+            && let Some((BinaryOperator::Add, left, right)) = value.kind.binary()
         {
-            ConstantValue::Str(self.concatenation(value, depth, generics)?)
+            ConstantValue::Str(self.concatenation([left, right], depth, generics)?)
         } else if self.frame.is_some()
             && let Some((
                 operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
@@ -1483,7 +1483,7 @@ impl<'a> Reader<'a> {
             self.scalar_chain(binary, value.at, depth, generics)?
         } else if let Some((operator, operand)) = value.kind.unary() {
             let operand = self.scalar(operand, depth, generics)?;
-            let value = crate::constant::negated_or_not(operator, &operand);
+            let value = crate::constant_values::negated_or_not(operator, &operand);
             // NUM-2, OPS-10: the least of a type has no negation in it.
             if matches!(value, ConstantValue::Unevaluated)
                 && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
@@ -1538,9 +1538,9 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let right = self.scalar(operand, depth, generics)?;
-            let value = crate::constant::combined(op, &result, &right);
+            let value = crate::constant_values::combined(op, &result, &right);
             if matches!(value, ConstantValue::Unevaluated) {
-                return Err(if crate::constant::fails(op, &result, &right) {
+                return Err(if crate::constant_values::fails(op, &result, &right) {
                     Outcome::Failed(at)
                 } else {
                     Outcome::Unsupported(at)
@@ -1551,15 +1551,17 @@ impl<'a> Reader<'a> {
         Ok(result)
     }
 
-    /// The components of one joined pattern share the same depth budget.
+    /// The components of one joined pattern share the same depth budget. The
+    /// read of the outermost addition, of `operands`, has spent its step, so
+    /// only each addition inside it spends one here (UNIT-13).
     fn concatenation(
         &mut self,
-        value: &Expr,
+        [left, right]: [&Expr; 2],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<String, Outcome> {
         let mut text = String::new();
-        let mut pending = vec![value];
+        let mut pending = vec![right, left];
         while let Some(piece) = pending.pop() {
             if piece.ty == Type::Scalar(Scalar::Str)
                 && builtin_operation(self.program, piece)
@@ -1632,7 +1634,7 @@ fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
             },
         ) if (module, declaration) == (other_module, other_declaration) => member == other_member,
         (ExprKind::Literal(left), ExprKind::Literal(right)) => {
-            return Some(crate::constant::combined(
+            return Some(crate::constant_values::combined(
                 BinaryOperator::Equal,
                 &left.clone().into(),
                 &right.clone().into(),
@@ -2171,7 +2173,7 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
         } => {
             // TYPE-1, GEN-2: descendants of one abstract key type can
             // instantiate the same declaration with different arguments.
-            let ty = crate::constant::non_null(&value.ty);
+            let ty = crate::constant_values::non_null(&value.ty);
             if !matches!(ty, Type::Named { module: m, declaration: d, .. }
                 if m == module && d == declaration)
             {
@@ -2314,6 +2316,42 @@ mod tests {
                 panic!("{steps} steps are too few");
             };
             assert_eq!((counter, written(at).as_str()), (Counter::Steps, place));
+        }
+    }
+
+    /// UNIT-13: each addition of a joined text spends one step, the outermost
+    /// too, and each text it joins another.
+    #[test]
+    fn a_joined_text_spends_one_step_for_each_expression() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                "module m\nconst TWO: str = \"a\" + \"b\"\nconst THREE: str = \"a\" + \"b\" + \"c\"\n",
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        for (name, joined, needed, last) in
+            [("TWO", "ab", 3, "\"b\""), ("THREE", "abc", 5, "\"c\"")]
+        {
+            let value = &unit.constants[unit.scope[name][0]].as_ref().unwrap().value;
+            let read = |steps| {
+                let limits = Limits {
+                    steps,
+                    ..Limits::default()
+                };
+                Reader::with_limits(&program, limits).read(value, INPUT_DEPTH, &[])
+            };
+            let kind = read(needed).map(|read| read.kind);
+            assert_eq!(kind, Ok(ExprKind::Literal(Value::Str(joined.to_owned()))));
+            let Err(Outcome::Limit { counter, at, .. }) = read(needed - 1) else {
+                panic!("{name} takes {needed} steps");
+            };
+            let written = sources.file(file).slice(at.span);
+            assert_eq!((counter, written), (Counter::Steps, last));
         }
     }
 

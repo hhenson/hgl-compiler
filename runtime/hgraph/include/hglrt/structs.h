@@ -27,6 +27,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/given.h>
+#include <hglrt/key_parts.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
 #include <hglrt/traces.h>
@@ -56,6 +57,12 @@
 #include <variant>
 #include <vector>
 
+namespace hglrt::keyed_detail {
+/// The key that hgraph stores becomes an equal one (keyed.h, TYPE-25.5).
+template <class K, class Held>
+bool take_key(const Held& held, const K& wanted);
+} // namespace hglrt::keyed_detail
+
 // TYPE-3, TYPE-9: map the ordinary HGL class at the C++ boundary just as
 // nullables.h maps an optional. The endpoint and nested fields contain
 // HGraph's polymorphic bundle. Only an ordinary HGL read needs the C++
@@ -70,6 +77,15 @@ struct hgraph::native_value_detail::container<A> {
     static auto& readers() {
         static std::unordered_map<const ValueTypeMetaData*, Reader> constructors;
         return constructors;
+    }
+
+    /// `take_key` of a key of the type `A`, for each struct with such keys in it
+    /// that `A` can be: given the struct as hgraph stores it and the value.
+    using Taker = bool (*)(const ValueView&, const A&);
+
+    static auto& takers() {
+        static std::unordered_map<const ValueTypeMetaData*, Taker> known;
+        return known;
     }
 
     // The canonical exact binding has only the declared fields. An owning
@@ -186,6 +202,14 @@ inline const bool bundle_reader = [] {
     using Mapping = hgraph::native_value_detail::container<A>;
     Mapping::readers().emplace(hgraph::scalar_descriptor<S>::value_meta(),
                                +[](const hgraph::ValueView& leaf) -> A { return leaf.checked_as<S>(); });
+    if constexpr (holds_key_parts<S>) {
+        Mapping::takers().emplace(
+            hgraph::scalar_descriptor<S>::value_meta(), +[](const hgraph::ValueView& leaf, const A& wanted) {
+                using Interface = std::remove_cvref_t<decltype(*wanted.held_)>;
+                const auto* of = dynamic_cast<const held_as<Interface, S>*>(wanted.held_.get());
+                return of != nullptr && keyed_detail::take_key<S>(leaf, of->held_);
+            });
+    }
     return true;
 }();
 
@@ -2038,8 +2062,7 @@ class StructWriter {
   public:
     D operator()(const Cell<T, D>& cell) {
         if (cell.index() == 0) {
-            changed(std::get<0>(cell));
-            return std::get<0>(cell);
+            return changed(std::get<0>(cell));
         }
         return whole(std::get<1>(cell).value);
     }
@@ -2078,9 +2101,11 @@ class StructWriter {
         return change;
     }
 
-    /// Keeps what publishing `change` here leaves held.
-    void changed([[maybe_unused]] const D& change) {
+    /// Keeps what publishing `change` here leaves held, and gives it as
+    /// published (`changed_part`).
+    D changed(const D& change) {
         given_ = true;
+        D made = change;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -2093,16 +2118,19 @@ class StructWriter {
                         if constexpr (whole_property<I>) {
                             std::get<I>(parts_).given = true;
                         } else {
-                            std::get<I>(parts_).changed(*property);
+                            made.*std::get<I>(hglrt::detail::members_of<D>) =
+                                std::get<I>(parts_).changed(*property);
                         }
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<count>{});
+        return made;
     }
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.
     [[nodiscard]] bool valid() const { return count == 0 ? given_ : any_valid(parts_); }
+    [[nodiscard]] bool holds() const { return count == 0 ? given_ : any_holds(parts_); }
 
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
@@ -2152,8 +2180,7 @@ class AbstractStructWriter {
   public:
     D operator()(const Cell<T, D>& cell) {
         if (cell.index() == 0) {
-            changed(std::get<0>(cell));
-            return std::get<0>(cell);
+            return changed(std::get<0>(cell));
         }
         return whole(std::get<1>(cell).value);
     }
@@ -2180,8 +2207,9 @@ class AbstractStructWriter {
         return change;
     }
 
-    void changed([[maybe_unused]] const D& change) {
+    D changed(const D& change) {
         given_ = true;
+        D made = change;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -2194,16 +2222,19 @@ class AbstractStructWriter {
                         if constexpr (whole_property<I>) {
                             std::get<I>(parts_).given = true;
                         } else {
-                            std::get<I>(parts_).changed(*property);
+                            made.*std::get<I>(hglrt::detail::members_of<D>) =
+                                std::get<I>(parts_).changed(*property);
                         }
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<count>{});
+        return made;
     }
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.
     [[nodiscard]] bool valid() const { return count == 0 ? given_ : any_valid(parts_); }
+    [[nodiscard]] bool holds() const { return count == 0 ? given_ : any_holds(parts_); }
 
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};

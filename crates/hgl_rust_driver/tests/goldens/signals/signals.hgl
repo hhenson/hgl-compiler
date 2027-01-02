@@ -133,3 +133,62 @@ fn twice(trade: date) -> i64 {
 test equal_reads_feed_one_sink {
     assert eval twice([@2024-02-28, @2024-02-29]) == [28, 29]
 }
+
+# END-3, END-4: the loss of a part is a tick while the whole stays valid.
+test a_part_lost_is_a_tick {
+    assert eval of_quote([Quote(bid: 1, ask: 2), delta<Quote>(removed: {"ask",})]) == [1, 2]
+    assert eval of_pair([(1, false), delta<tuple<i64, bool>>(removed: {1,})]) == [1, 2]
+}
+
+# EXPR-2, CTRL-14: an operand is read before the one after it rebinds its `var`.
+fn right_rebinds(const gate: bool, first: i64?, other: i64?) -> bool {
+    var current = first
+    return current == (if gate {
+        current = other
+        other
+    } else {
+        first
+    })
+}
+fn sum_rebinds(const gate: bool, first: i64, other: i64) -> i64 {
+    var current = first
+    return current + (if gate {
+        current = other
+        other
+    } else {
+        first
+    })
+}
+fn less(a: i64, b: i64) -> i64 {
+    when { return a - b }
+}
+fn call_rebinds(const gate: bool, first: i64, other: i64) -> i64 {
+    var current = first
+    return less(current, if gate {
+        current = other
+        other
+    } else {
+        first
+    })
+}
+
+test operands_bind_in_order {
+    assert eval right_rebinds(gate: true, first: [1], other: [2]) == [false]
+    assert eval sum_rebinds(gate: true, first: [1], other: [2]) == [3]
+    assert eval call_rebinds(gate: true, first: [1], other: [2]) == [-1]
+}
+
+# FN-3, UNIT-8: an input left out is one connection, so the two calls are one sink.
+fn told_once(x: i64, tick: signal?, y: i64?) {
+    when modified(x) && valid([]) { write(format("x={} tick={}\n", x, modified(tick))) }
+}
+fn told_twice(x: i64) -> i64 {
+    told_once(x)
+    told_once(x)
+    return x
+}
+
+test two_equal_calls {
+    assert eval told_twice([7]) == [7]
+}
+# eval-run: compiler, 12 tests: signals, null questions and reads of a connection, by one record for both targets

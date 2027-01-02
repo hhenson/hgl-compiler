@@ -21,25 +21,6 @@ test a_comprehension_reads_a_temporal_case_binding {
     assert eval selected([[2, 4], [6, 8]], [true, false], route: [0, 0]) == [[3, 5], [6, 8]]
 }
 
-# TYPE-25.4: two bonds of one key retain the first rate.
-struct Bond {
-    id: str
-    rate: f64
-}
-
-const fn held_rate(held: set<Bond with key {type, .id}>) -> f64 {
-    for bond in held { return bond.rate }
-    return 0.0
-}
-
-test the_first_rate_stays {
-    let low = Bond(id: "A", rate: 1.0)
-    let high = Bond(id: "A", rate: 2.0)
-    assert low != high
-    let held: set<Bond with key {type, .id}> = {low, high}
-    assert held_rate(held) == 1.0
-}
-
 # TYPE-1: hgraph has no hash of a result, so none of a key that holds one.
 struct Outcome {
     id: i64
@@ -52,4 +33,17 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
+}
+
+# TYPE-14, GEN-10d, GEN-17: `Split` declares two packs; `Ps[0]` exposes the
+# given atomic, so `?` marks omission. hgraph has no form of a second struct
+# pack.
+struct Split<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+fn split_arrives(xs: Split<0, i64, atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_second_pack_gives_an_atomic {
+    assert eval split_arrives(xs: null) == []
 }

@@ -214,6 +214,66 @@ fi
     Ok((root, program))
 }
 
+/// #6055: a case-less source needs the bounded import check. Another source's
+/// selected case still runs, and each run's payload is checked independently.
+#[test]
+fn a_case_less_sheet_source_checks_imports_without_losing_selected_cases() -> Result<()> {
+    let old = "1111111111111111111111111111111111111111";
+    let new = "2222222222222222222222222222222222222222";
+    let market = "docs/cheat-sheet/market.hgl";
+    let market_source = "module sheet.market\nexport fn replay() -> i64 => 1\n";
+    let market_raw = format!(":100644 100644 {old} {new} M\0{market}\0");
+    let values = "docs/cheat-sheet/values.hgl";
+    let values_source = "module m\ntest ok { assert true }\n";
+    let both = format!("{market_raw}:100644 100644 {old} {new} M\0{values}\0");
+    for (name, raw, files) in [
+        ("alone", market_raw, vec![(market, market_source)]),
+        (
+            "beside",
+            both,
+            vec![(market, market_source), (values, values_source)],
+        ),
+    ] {
+        let (root, program) = packed_raw(raw.as_bytes(), &files, |path| {
+            Ok(if path.ends_with("values.hgl") {
+                b"@@ -2 +2 @@\n-test ok { assert 1 == 1 }\n+test ok { assert true }\n".to_vec()
+            } else {
+                b"@@ -2 +2 @@\n-export fn old() -> i64 => 1\n+export fn replay() -> i64 => 1\n"
+                    .to_vec()
+            })
+        })?;
+        let tree = root.path();
+        let chosen = selected(tree, false)?;
+        assert!(chosen.whole.is_empty(), "{name}");
+        assert!(chosen.check_sheet, "{name}");
+        let selected = usize::from(name == "beside");
+        assert_eq!(
+            chosen.cases.get(Path::new(SHEET)).map_or(0, Vec::len),
+            selected,
+            "{name}"
+        );
+        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+        assert_eq!(code, 0, "{name}");
+        let log = fs::read_to_string(tree.join("ran"))?;
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), selected + 1, "{name}: {log}");
+        if selected == 1 {
+            let payload = lines[0]
+                .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
+                .expect("targeted case runs first");
+            let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
+            assert_eq!(ran_cases.len(), 1, "{name}");
+            assert_eq!(ran_cases[0].place.file, "values.hgl", "{name}");
+        }
+        let payload = lines[selected]
+            .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
+            .expect("bounded import check");
+        let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
+        assert!(ran_cases.is_empty(), "{name}");
+    }
+    Ok(())
+}
+
 /// #5379: deleting a cheat-sheet source or moving it out of the sheet runs a
 /// bounded check of the surviving sheet (an empty `HGL_DOCUMENT_CASES` list,
 /// which checks all surviving sources and rejections without compiling C++),
@@ -292,7 +352,8 @@ fn a_whole_cheat_sheet_run_still_runs_edited_integration_tests() -> Result<()> {
     let new = "2222222222222222222222222222222222222222";
     let raw = format!(
         ":100644 100644 {old} {new} M\0docs/cheat-sheet/hgl.toml\0\
-         :100644 100644 {old} {new} M\0docs/cheat-sheet/live.hgl\0"
+         :100644 100644 {old} {new} M\0docs/cheat-sheet/live.hgl\0\
+         :100644 100644 {old} {new} M\0docs/cheat-sheet/market.hgl\0"
     );
     let source = "\
 module m
@@ -302,6 +363,10 @@ integration_test live { assert true }
     let files = [
         ("docs/cheat-sheet/hgl.toml", "source = [\".\"]\n"),
         ("docs/cheat-sheet/live.hgl", source),
+        (
+            "docs/cheat-sheet/market.hgl",
+            "module sheet.market\nexport fn replay() -> i64 => 1\n",
+        ),
     ];
     let both_patch = "\
 @@ -2 +2 @@
@@ -319,8 +384,12 @@ integration_test live { assert true }
         })
     })?;
     let tree = root.path();
+    // The case-less market edit asks for an import check, but hgl.toml already
+    // selects a whole run. It must not add a second whole run.
     for landing in [false, true] {
         let chosen = selected(tree, landing)?;
+        assert!(chosen.check_sheet);
+        assert_eq!(chosen.whole.len(), 1);
         let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
         assert_eq!(code, 0, "landing={landing}");
         let log = fs::read_to_string(tree.join("ran"))?;
@@ -352,6 +421,7 @@ integration_test live { assert true }
     })?;
     let tree = root.path();
     let chosen = selected(tree, false)?;
+    assert!(chosen.check_sheet);
     let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
     assert_eq!(code, 0);
     assert_eq!(

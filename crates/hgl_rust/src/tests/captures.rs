@@ -1,11 +1,16 @@
 //! `capture`, and what is made of an `error` and a `result`, as text (`graphs::captures`,
 //! `nodes::outcomes`). The driver's `generated::captures` compiles and runs programs of it.
 
-use crate::tests::module;
+use crate::tests::{module, refusals};
 
 /// Nodes, and `source` after them.
 fn written(source: &str) -> (String, Vec<String>) {
-    module(&format!(
+    module(&with_nodes(source))
+}
+
+/// The module of the nodes and `source`.
+fn with_nodes(source: &str) -> String {
+    format!(
         "module m
 struct Quote {{ bid: i64 }}
 fn counted(x: i64) -> i64 {{ when valid(x) {{ return 12 // x }} }}
@@ -13,7 +18,7 @@ fn above(x: i64, const low: i64) -> i64 {{ when valid(x) {{ return 12 // (x - lo
 fn quoted(x: i64) -> Quote {{ when valid(x) {{ return Quote(bid: x) }} }}
 fn check(x: i64) {{ when valid(x) {{ let quotient = 12 // x }} }}
 {source}"
-    ))
+    )
 }
 
 /// Each of `parts` is in `text`.
@@ -173,7 +178,8 @@ const fn message_first(x: i64) -> error => error(message: word(x), code: word(x 
 }
 
 /// ERR-5: a default that can raise is refused where its function or the caller gives a
-/// `result`, in value code and in a lifted call. Elsewhere it fails what evaluates it.
+/// `result`, in value code and in a lifted call, both by the name in the catalogue.
+/// Elsewhere it fails what evaluates it.
 #[test]
 fn a_default_that_can_raise_is_refused_beside_a_result() {
     const WHAT: &str = "a default that can raise a failure, where a function that gives a \
@@ -198,8 +204,10 @@ const fn tagged(x: i64, y: i64 = checked(low())) -> result<i64, error> => ok(x +
         ("const fn called(x: i64) -> bool => is_err(tagged(x))\n", 13),
         ("fn called(x: i64) -> result<i64, error> => tagged(x)\n", 13),
     ] {
-        let (_, said) = written(&format!("{functions}{caller}"));
-        assert_eq!(said, [format!("{line}: {WHAT}")], "{caller}");
+        let source = with_nodes(&format!("{functions}{caller}"));
+        let said = refusals(&source);
+        let refused = (Some("RAISING_DEFAULT"), format!("{line}: {WHAT}"));
+        assert_eq!(said, [refused], "{caller}");
     }
     let caller = "const fn called(x: i64) -> i64 => plain(x)\n";
     let (text, said) = written(&format!("{functions}{caller}"));

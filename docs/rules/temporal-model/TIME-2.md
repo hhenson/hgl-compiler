@@ -34,6 +34,6 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map depends on every argument, also one that no node of a
-  member reads: it counts for rank and keeps its producer (item 3, FN-3,
-  #3796, #4736). Feedback is left.
+- A dictionary map or capture counts every argument for rank and keeps its
+  producer even after dropping an unread port (item 3, FN-3, #3796, #4736,
+  #4825). Feedback is left.

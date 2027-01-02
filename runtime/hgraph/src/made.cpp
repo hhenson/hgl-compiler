@@ -304,7 +304,15 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
         }
     }
     if (key.valid() && (part.valid() || input.contains(key))) {
-        give(key, part, !previous.valid() || !(key == previous));
+        const bool switched = !previous.valid() || !(key == previous);
+        if (input.contains(key)) {
+            // TYPE-25.4: an entry written under another value of its key keeps
+            // the one that the original holds.
+            const hgraph::Value held{book.data_view().as_dict().key_at_slot(input.find_slot(key))};
+            give(held.view(), part, switched);
+        } else {
+            give(key, part, switched);
+        }
     }
     if (!some) {
         if (entries.empty() && book.valid()) {

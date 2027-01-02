@@ -83,6 +83,7 @@
 // Layers 1 to 4, a crate of their own. Its modules keep their paths here.
 pub use hgl_program::body::input::*;
 pub use hgl_program::program::{DispatchTable, DispatchTarget};
+pub use hgl_program::type_facts::held_value;
 pub use hgl_program::{
     Argument, BUFFER_POOL, Binding, CHANNEL_RESET, CORE_FILES, CallArguments, ConstInput,
     ConstInputFault, Constant, ConstantValue, Decision, Declaration, DeclarationKind,
@@ -111,7 +112,9 @@ mod channel_sites;
 mod channels;
 mod const_inputs;
 mod constant;
+mod constant_scalars;
 mod constant_terms;
+mod constant_values;
 pub mod core_base;
 mod cycles;
 mod declared;

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::input::KEPT;
 use super::{Diagnostics, fs, parse_files, render, walk};
-use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
+use hgl_hgraph::{File, runtime, transpile_for};
 
 const EXTRA: (&str, &str) = ("extra.hgl", "module unrelated\n");
 
@@ -26,12 +26,7 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
         "{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     transpile_for(&lowered, &runtime::provides, Some(&name), &mut diagnostics).files
 }

@@ -16,9 +16,9 @@ const CHECKS: &[&str] = &[
     "run-changed-fixtures",
     "macos-run-changed-fixtures",
 ];
-/// The lander names each merge of a landing group like this. The members' own builds ran only
-/// their own tests, so the group's build and tests stop here; the rest run on landed main
-/// (owner, 2 January 2027).
+/// The lander names each merge of a landing group like this. During the pause a member's
+/// build only compiles, and the group's tests run on landed main, so its build and tests
+/// stop here (owner, 2 January 2027).
 pub(crate) const GROUP: &str = "git log -1 --format=%s | grep -q '^Batch: merge #'";
 /// When the generated steps run. Single changes only compile too until the open changes are in
 /// (owner, 2 January 2027); `pull-request` here brings their own tests back.
@@ -279,12 +279,12 @@ pub(crate) fn check(build: &str, tests: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// #6055: a group's members ran only their own tests; the rest run on main.
+    /// #6055: members only compile during the pause; a group's tests run on main.
     #[test]
     fn a_landing_group_defers_the_full_tests_to_landed_main() {
         assert!(
             include_str!("pr_steps.rs")
-                .contains("The members' own builds ran only\n/// their own tests")
+                .contains("During the pause a member's\n/// build only compiles")
         );
         assert!(group_pack().contains("A landing group runs no tests: they run on landed main."));
     }

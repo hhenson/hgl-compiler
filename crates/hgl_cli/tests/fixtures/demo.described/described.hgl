@@ -56,11 +56,11 @@ test a_field_and_its_default {
 }
 
 test every_part {
-    assert outline<Fill>() == "Fill{at: datetime, side: Side(buy 0, sell 5) =, legs: list<Leg>[Leg{price: f64, size: i64 =}], pair: list<Leg, 2>[2 of Leg{price: f64, size: i64 =}], note: str?[str], fee: f64, marks: dict<str, tuple<i64, date>>[str: tuple<i64, date>[i64, date]]}"
+    assert outline<Fill>() == "Fill{at: datetime, side: Side(buy 0, sell 5) =, legs: list<Leg>[Leg{price: f64, size: i64 =}], pair: list<Leg, 2>[2 of Leg{price: f64, size: i64 =}], note: str?[str] =, fee: f64, marks: dict<str, tuple<i64, date>>[str: tuple<i64, date>[i64, date]]}"
 }
 
 test a_struct_that_holds_itself {
-    assert outline<Node>() == "Node{value: i64, next: Node?[Node]}"
+    assert outline<Node>() == "Node{value: i64, next: Node?[Node] =}"
 }
 
 test no_field {

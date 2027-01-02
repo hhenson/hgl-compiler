@@ -529,12 +529,16 @@ fn check_ordinary_inputs(
     }
 }
 
-/// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// Read declarations up to the point where GEN-6 can judge a call. Gives the
+/// refused blocks whose hint waits for the typed bodies (EXPR-9).
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<read::SetBlock> {
     let selected = program.body_tree.clone();
     let store = &selected;
     let indexed = read::index(program, diagnostics);
-    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
+    let read::Left {
+        ordinary_inputs,
+        set_blocks,
+    } = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -543,7 +547,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     // after initial members are in place and before later checks use them.
     let resolved = values::resolve_declared_type_queries(program, diagnostics);
     // UNIT-13: a struct constant named in a type is its fields, as at a call.
-    if read::normalize_struct_arguments(program) || resolved {
+    if read::normalize_struct_arguments(program, diagnostics) || resolved {
         declared::refresh_members(program);
     }
     // OPS-2, UNIT-13: each type whose argument compares two struct constants,
@@ -566,6 +570,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     // GEN-3: once the types and constants in the clauses are settled.
     let requires = signatures::read_requires(program);
     program.keep_requires(requires);
+    set_blocks
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -585,7 +590,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics);
+    let mut set_blocks = prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }
@@ -601,8 +606,15 @@ fn analyse_store(
     }
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
+    values::defer_pack_branch_reports(&mut program, &mut set_blocks, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
+    // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
+    for (site, told, message) in values::hint_set_blocks(&program, &set_blocks, diagnostics) {
+        program.amend_pack_branch_report(site, &told, |mut report| {
+            report.message = message;
+            report
+        });
+    }
     let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
@@ -631,6 +643,11 @@ fn analyse_store(
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
+    // UNIT-13: what a target is told of a struct constant still held by its
+    // name. Only a struct that takes one can hold it.
+    if program.struct_constants.is_some() {
+        program.read_struct_constants = crate::constant::read_struct_constants(&program);
+    }
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -897,4 +914,41 @@ fn core_ties_follow_witnesses_and_requirements() {
     assert_eq!(choices, 1);
     assert!(searched.iter().any(|name| name == "pick"));
     assert!(searched.iter().any(|name| name == "narrow"));
+}
+
+/// FN-4, GEN-8, TYPE-9: probing a paired `instantiate` request restores
+/// `ordinary_inputs`, so committing the chosen role queues `Quote` once.
+#[test]
+fn paired_instantiate_queues_ordinary_input_once() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), b"module core\n".to_vec()),
+            (
+                "m.hgl".into(),
+                concat!(
+                    "module m\n",
+                    "struct Quote { price: i64 }\n",
+                    "const fn both_types<T>(x: T) -> T => x\n",
+                    "fn both_types<T>(x: T) -> T => x\n",
+                    "instantiate both_types<atomic<Quote>>\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let store = body::build(&files);
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) =
+        resolve_store(&store, &[&[], &[]], &[false, false], None, &mut diagnostics);
+    let indexed = read::index(&mut program, &mut diagnostics);
+    let left = read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
+    assert_eq!(left.ordinary_inputs.len(), 1);
 }

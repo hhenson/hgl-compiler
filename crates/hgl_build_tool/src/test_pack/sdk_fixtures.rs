@@ -98,8 +98,9 @@ impl Document {
 
     /// Whether a change of `path` runs all of the document. The whole cheat sheet
     /// does not fit in a Ready run's limit on Linux, so its `.hgl` sources never
-    /// run it whole: surviving ones run the cases that the packer chose, and a
-    /// removed one runs a bounded check of the surviving sheet via an empty case list.
+    /// run it whole: surviving ones run the cases that the packer chose, and one
+    /// with no selected case, including a removed one, adds a bounded check of the
+    /// surviving sheet via an empty case list.
     fn runs_whole_for(&self, path: &str) -> bool {
         let by_cases = self.is_cheat_sheet() && path.ends_with(".hgl");
         !by_cases && self.reads(path)
@@ -513,15 +514,19 @@ fn document_cases(
         .filter(|(path, ..)| !cases.contains_key(*path));
     // An empty case list runs `hgl test . --rejections-only --target=hgraph`
     // over the surviving cheat sheet, catching broken imports without compiling
-    // the whole sheet (which exceeds the Linux Ready budget).
-    let fallback = (*check_sheet && !cases.get(Path::new(CHEAT_SHEET)).is_some_and(Vec::is_empty))
-        .then(|| {
-            (
-                Path::new(CHEAT_SHEET),
-                document(Path::new(CHEAT_SHEET)),
-                Some(&[][..]),
-            )
-        });
+    // the whole sheet (which exceeds the Linux Ready budget). A whole run already
+    // checks those imports, so it needs no bounded run as well.
+    let whole_sheet = whole.iter().any(|row| row.is_cheat_sheet());
+    let fallback = (*check_sheet
+        && !whole_sheet
+        && !cases.get(Path::new(CHEAT_SHEET)).is_some_and(Vec::is_empty))
+    .then(|| {
+        (
+            Path::new(CHEAT_SHEET),
+            document(Path::new(CHEAT_SHEET)),
+            Some(&[][..]),
+        )
+    });
     let mut runs = VecDeque::new();
     let integration = CaseSelection::Named { integration: true };
     for (path, row, chosen) in changed.chain(others).chain(fallback) {
@@ -1200,35 +1205,6 @@ esac
         }
         assert_eq!(selected(tree, false)?, all(&fixtures[..2]));
         assert_eq!(selected(tree, true)?, all(&fixtures[1..2]));
-        Ok(())
-    }
-
-    /// #6055: editing an export in a source with no cases can break an import
-    /// elsewhere in the sheet. The bounded surviving-sheet check runs beside any
-    /// cases chosen from other changed sources.
-    #[test]
-    fn a_case_less_sheet_source_checks_imports_in_the_surviving_sheet() -> Result<()> {
-        let (root, program) = pack(&[("calls/one.hgl", PASSES)])?;
-        let tree = root.path();
-        let other = Documents::from([(
-            PathBuf::from(CHEAT_SHEET),
-            vec![written("other.hgl", 2, false)],
-        )]);
-        for (documents, runs) in [(Documents::new(), 1), (other, 2)] {
-            compared(tree, &["docs/cheat-sheet/market.hgl"], &documents)?;
-            let chosen = selected(tree, false)?;
-            assert!(chosen.check_sheet);
-            let out = &mut Vec::new();
-            assert_eq!(run_fixtures(tree, &program, &chosen, LIMITS[0], out)?, 0);
-            assert_eq!(
-                fs::read_to_string(tree.join("ran"))?,
-                "documents::the_cheat_sheet_runs_as_shown\n".repeat(runs)
-            );
-            let given: Vec<WrittenCase> =
-                serde_json::from_slice(&fs::read(tree.join("cases.json"))?)?;
-            assert!(given.is_empty());
-            fs::remove_file(tree.join("ran"))?;
-        }
         Ok(())
     }
 
