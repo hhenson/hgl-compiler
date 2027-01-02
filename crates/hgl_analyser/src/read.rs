@@ -63,6 +63,7 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
+pub(crate) use applications::flat_struct_arity;
 pub(crate) use scan::{
     call_entries, entry_location, generic_entries, generic_location, written_type_range,
 };
