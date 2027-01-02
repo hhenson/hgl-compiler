@@ -850,7 +850,13 @@ impl Wiring {
         if active == 0 && !self.depth.given {
             self.depth.base.set(here);
         }
-        let used = self.depth.base.get().abs_diff(here);
+        // Miri allocates each local variable at an independent address rather than
+        // on a contiguous stack, so only the call-depth bound applies there.
+        let used = if cfg!(miri) {
+            0
+        } else {
+            self.depth.base.get().abs_diff(here)
+        };
         if active >= GRAPH_DEPTH_LIMIT || used >= self.settings.host_stack_bytes / 2 {
             self.fail(crate::Fault::new("graph.depth_limit", at));
             return None;
@@ -1261,6 +1267,9 @@ fn a_child_shares_the_graph_call_bound() {
 
 /// FN-3, RUN-4. Graph calls may use half of the stack of the settings and no more, in a
 /// child too. The place of the first call is moved, as if so many bytes lay between.
+// Miri gives each local variable an independent address rather than a contiguous stack, so
+// byte distance between frames is not meaningful there.
+#[cfg(not(miri))]
 #[test]
 fn half_the_host_stack_bounds_graph_calls() {
     let at = crate::Place {
@@ -1290,6 +1299,9 @@ fn half_the_host_stack_bounds_graph_calls() {
 
 /// FN-3, RUN-4. Where the host gives a mark, what it used from there to the first
 /// graph counts, in a child too. Without one, only the calls themselves do.
+// Miri gives each local variable an independent address rather than a contiguous stack, so
+// byte distance between frames is not meaningful there.
+#[cfg(not(miri))]
 #[test]
 fn the_stack_in_use_before_the_first_graph_counts() {
     #[inline(never)]
@@ -1333,6 +1345,9 @@ fn the_stack_in_use_before_the_first_graph_counts() {
 /// FN-3, RUN-4. Wiring that is told no stack may use 1 MiB, half of that of a thread as
 /// Rust makes it. Where each call takes 256 KiB, one inside three others is wired, and
 /// calls without end fail before the stack ends.
+// Miri gives each local variable an independent address rather than a contiguous stack, so
+// byte distance between frames is not meaningful there.
+#[cfg(not(miri))]
 #[test]
 fn large_frames_may_use_half_of_a_default_stack() {
     fn nest(wiring: &mut Wiring, calls: usize) {

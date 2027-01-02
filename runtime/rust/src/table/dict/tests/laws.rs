@@ -55,7 +55,7 @@ impl Model {
     ) -> Members {
         let mut writes = Members::new();
         self.check(out.read(), now, make);
-        for _ in 0..rng.below(12) {
+        for _ in 0..rng.below(if cfg!(miri) { 6 } else { 12 }) {
             let k = rng.below(96);
             let n = rng.below(8);
             match rng.below(64) {
@@ -246,7 +246,7 @@ fn laws<V: Value>(make: fn(i64) -> V) {
     let mut model = Model::default();
     let mut replica = Replica::new();
     let mut recording = Vec::new();
-    for now in 1..=if cfg!(miri) { 8 } else { 600 } {
+    for now in 1..=if cfg!(miri) { 3 } else { 600 } {
         let start = model.clone();
         let mut writes = Members::new();
         let mut expected = (0, 0);

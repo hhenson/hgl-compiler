@@ -253,7 +253,7 @@ cargo miri setup
 cargo miri test -p hgl_engine --locked --no-run
 
 workers=${CARGO_BUILD_JOBS:-1}
-if [ "$workers" -gt 5 ]; then workers=5; fi
+if [ "$workers" -gt 7 ]; then workers=7; fi
 if [ "$workers" -lt 1 ]; then workers=1; fi
 
 work="$build/miri/work"
@@ -352,8 +352,8 @@ done
 platforms = ["linux"]
 cargo_group = "engine-miri"
 parallel_safe = true
-memory_per_job_mib = 1024
-job_budget_mib = 5120
+memory_per_job_mib = 768
+job_budget_mib = 5376
 memcap_gb = 8
 time = "30m"
 parser = "lines"

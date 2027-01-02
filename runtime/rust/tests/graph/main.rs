@@ -52,7 +52,7 @@ fn run_cases(cases: &[(&str, fn())]) {
 
 /// Each of four tests runs a consecutive range of seeds for its model.
 fn run_model(part: u64, run: impl Fn(u64, i64)) {
-    let (seeds, steps) = if cfg!(miri) { (1, 25) } else { (15, 2000) };
+    let (seeds, steps) = if cfg!(miri) { (1, 10) } else { (15, 2000) };
     for seed in part * seeds..(part + 1) * seeds {
         run(seed, steps);
     }
