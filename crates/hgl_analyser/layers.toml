@@ -308,6 +308,7 @@ results_writers = 1
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16
+"typed_constants" = 16
 "layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16

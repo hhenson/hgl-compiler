@@ -1343,6 +1343,19 @@ pub(super) fn applied_defaults<'a>(
     Cow::Owned(settled)
 }
 
+/// Like [`applied_defaults`], reporting directly into the caller's
+/// `diagnostics` sink so repeat evaluations preserve the caller's diagnostic
+/// context (GEN-2d, TYPE-18).
+pub(super) fn applied_defaults_into<'a>(
+    program: &Program,
+    (read, name): (Option<&StructType>, &str),
+    arguments: &'a [Argument],
+    diagnostics: &mut Diagnostics,
+    pass: &mut QueryPass,
+) -> Cow<'a, [Argument]> {
+    applied_defaults(program, (read, name), arguments, Some(diagnostics), pass)
+}
+
 /// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a
 /// struct named bare ([`Program::bare_default`]), with its comparisons worked
 /// out by the candidates that the struct's declaration sees. `None` where none

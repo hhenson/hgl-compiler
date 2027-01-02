@@ -37,7 +37,8 @@ use crate::known_constants::{
     known_store_key_in,
 };
 use crate::{
-    Argument as GenericArgument, Binding, Detail, Phase, Program, Role, Scalar, Signature, Type,
+    Argument as GenericArgument, Binding, ConstantValue, Detail, Phase, Program, Role, Scalar,
+    Signature, Type,
 };
 
 type Slot = (Declaration, usize);
@@ -86,9 +87,21 @@ impl Program {
     /// EXPR-16: resolve a range bound from its checked expression and known
     /// immutable locals using the same bounded constant reader as analysis.
     pub fn range_bound(&self, bound: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<i64> {
-        match immediate_value(self, bound, &[], locals).ok()?.kind {
+        let count = |value: &Expr| match value.kind {
             ExprKind::Literal(Value::Int(value)) => Some(value),
             _ => None,
+        };
+        match immediate_value(self, bound, &[], locals) {
+            Ok(value) => count(&value),
+            // GEN-8c: analysis ran the call of constants that sized the loop.
+            Err(_) => match self
+                .comparisons
+                .evaluate
+                .and_then(|evaluate| evaluate(self, bound))
+            {
+                Some(ConstantValue::Int(value)) => Some(value),
+                _ => None,
+            },
         }
     }
 

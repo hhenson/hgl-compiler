@@ -41,15 +41,13 @@ impl<'a> Typer<'a> {
         };
         // GEN-2d: a struct named bare in a body reads its defaults in their
         // owner's scope, just as a field or a signature does.
-        let mut reports = Diagnostics::new();
-        let arguments = crate::values::type_queries::applied_defaults(
+        let arguments = crate::values::type_queries::applied_defaults_into(
             self.env.program,
             (read, name),
             arguments,
-            Some(&mut reports),
+            self.results.diagnostics,
             &mut QueryPass::default(),
         );
-        self.results.absorb_diagnostics(reports);
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
         for argument in arguments.iter() {
             let next = match argument {

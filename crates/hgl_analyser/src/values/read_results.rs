@@ -414,12 +414,6 @@ impl<'a> Results<'a> {
         self.diagnostics.remove(index)
     }
 
-    /// Takes over the reports and deferred warnings collected by a check
-    /// that ran into its own [`Diagnostics`] sink.
-    pub(super) fn absorb_diagnostics(&mut self, reports: Diagnostics) {
-        self.diagnostics.absorb(reports);
-    }
-
     /// [`Diagnostics::name_callee`] for the reports of this read.
     pub(super) fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
         self.diagnostics.name_callee(from, call, callee);

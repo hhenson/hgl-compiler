@@ -91,6 +91,7 @@ use crate::constant_values::{
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
+use crate::type_facts::contains_part;
 pub(crate) use crate::type_facts::{instant, type_has_instance_query};
 use crate::types::{
     Argument, ConstantValue, Detail, EntryOrigin, EnumOf, GenericKind, MemberOf, NamedKind, Scalar,
@@ -2163,7 +2164,8 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         // What it names is known, or is in a cycle with it.
         #[cfg(test)]
         EVALUATED.with_borrow_mut(|all| all.push((top, constants.left_out.borrow().view())));
-        let read = computed::by_name(scope, || constant_expression(scope, top));
+        let read = typed_value(scope, top)
+            .unwrap_or_else(|| computed::by_name(scope, || constant_expression(scope, top)));
         worked.known.borrow_mut().insert(top, read);
         constants
             .following
@@ -2178,6 +2180,282 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         .get(&key)
         .cloned()
         .unwrap_or(Err(Fault::Reported))
+}
+
+/// UNIT-13: the constant `key` with the value that its typed expression came
+/// to, where the pipeline has asked for that ([`open_constants`]).
+fn typed_value(scope: &Scope, key: (usize, usize)) -> Option<Result<Typed, Fault>> {
+    let value = scope.program.constant_values.get(&key)?;
+    let owner = scope.program.modules[key.0].declarations[key.1].owner?;
+    let body = body_of(scope.program, owner)?;
+    let ty = declared_constant_type(key, (owner, body), scope);
+    Some(Ok(Typed::of(value.clone(), ty)))
+}
+
+/// UNIT-13: the module constants that this reader gives no value, as it does
+/// not follow what computes them: a loop, a generic function, a native one.
+/// Their typed expressions can still tell it
+/// ([`Program::constant_values`]). One that leaves an offset to the run is
+/// none of them (LEX-12), nor is one held by its name for what its type
+/// holds ([`held_by_value`]).
+pub(crate) fn open_constants(program: &Program) -> Vec<(usize, usize)> {
+    let constants = Constants::default();
+    let mut open = Vec::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declared) in module.declarations.iter().enumerate() {
+            if !matches!(module.details.get(position), Some(Detail::Constant(ty)) if held_by_value(ty))
+            {
+                continue;
+            }
+            constants.see(crate::TestCandidateScope::of(
+                program,
+                module,
+                declared.test_only,
+            ));
+            let scope = Scope {
+                program,
+                file: module.files[declared.file].file,
+                parameter: &|_| None,
+                arguments: &[],
+                type_packs: &[],
+                present: &[],
+                constants: &constants,
+            };
+            let id = (index, position);
+            let unvalued = module_constant(&scope, id).is_ok_and(|read| {
+                !read.needs_offset
+                    && !has_offset_left_out(&read.value)
+                    && (matches!(
+                        &read.value,
+                        ConstantValue::Named {
+                            module,
+                            declaration,
+                            ..
+                        } if (*module, *declaration) == id
+                    ) || has_unevaluated(&read.value))
+            });
+            if unvalued {
+                open.push(id);
+            }
+        }
+    }
+    open
+}
+
+/// LEX-12: whether any part of `value` leaves out a `zoned_datetime` offset.
+fn has_offset_left_out(value: &ConstantValue) -> bool {
+    contains_part(value, &|_| false, &|part| {
+        matches!(
+            part,
+            ConstantValue::Named {
+                offset_left_out: true,
+                ..
+            }
+        ) || matches!(part, ConstantValue::Temporal(parts) if parts.leaves_out_offset())
+    })
+}
+
+/// Whether any part of `value` is [`ConstantValue::Unevaluated`].
+fn has_unevaluated(value: &ConstantValue) -> bool {
+    contains_part(value, &|_| false, &|part| {
+        matches!(part, ConstantValue::Unevaluated)
+    })
+}
+
+/// UNIT-13: what to say beside two types that differ where one of `types` holds
+/// a constant by its name for want of its value: the two may be one type.
+/// Excludes constants whose offset comes from the run's provider (LEX-12) and
+/// mismatches that differ structurally regardless of the constant's value.
+pub(crate) fn unvalued_note(program: &Program, types: [&Type; 2]) -> Option<String> {
+    let name = differ_in_unvalued(program, types[0], types[1]).ok()??;
+    Some(format!(
+        "this compiler does not work out the value of `{name}`, which is held by its name"
+    ))
+}
+
+/// Structural comparison of `actual` against `expected`: `Err(())` when they
+/// cannot match regardless of any unvalued constant, `Ok(Some(name))` when they
+/// match structurally and differ at a constant position holding an unvalued
+/// `held_by_value` constant `name`, and `Ok(None)` otherwise.
+fn differ_in_unvalued(
+    program: &Program,
+    actual: &Type,
+    expected: &Type,
+) -> Result<Option<String>, ()> {
+    if actual == expected {
+        return Ok(None);
+    }
+    if let Type::Nullable(inner) = expected
+        && !matches!(actual, Type::Nullable(_))
+    {
+        return differ_in_unvalued(program, actual, inner);
+    }
+    let combine = |a: Result<Option<String>, ()>, b: Result<Option<String>, ()>| Ok(a?.or(b?));
+    match (actual, expected) {
+        (Type::Nullable(a), Type::Nullable(b))
+        | (Type::Set(a), Type::Set(b))
+        | (Type::Endpoint(a), Type::Endpoint(b))
+        | (Type::Atomic(a), Type::Atomic(b))
+        | (Type::Delta(a), Type::Delta(b))
+        | (Type::StripNull(a), Type::StripNull(b)) => differ_in_unvalued(program, a, b),
+        (Type::Keyed(a, ka), Type::Keyed(b, kb)) if ka == kb => differ_in_unvalued(program, a, b),
+        (Type::Trace { cell: a, style: sa }, Type::Trace { cell: b, style: sb }) if sa == sb => {
+            differ_in_unvalued(program, a, b)
+        }
+        (Type::Dict { key: ka, value: va }, Type::Dict { key: kb, value: vb }) => combine(
+            differ_in_unvalued(program, ka, kb),
+            differ_in_unvalued(program, va, vb),
+        ),
+        (
+            Type::Result {
+                value: va,
+                error: ea,
+            },
+            Type::Result {
+                value: vb,
+                error: eb,
+            },
+        ) => combine(
+            differ_in_unvalued(program, va, vb),
+            differ_in_unvalued(program, ea, eb),
+        ),
+        (
+            Type::List {
+                element: a,
+                size: sa,
+            },
+            Type::List {
+                element: b,
+                size: sb,
+            },
+        ) => {
+            let elem = differ_in_unvalued(program, a, b)?;
+            let size = match (sa, sb) {
+                (Some(a), Some(b)) => differ_constant(program, &a.value, &b.value)?,
+                (None, None) | (Some(_), None) => None,
+                (None, Some(_)) => return Err(()),
+            };
+            Ok(elem.or(size))
+        }
+        (
+            Type::RollingWindow {
+                value: a,
+                maximum: ma,
+                minimum: na,
+            },
+            Type::RollingWindow {
+                value: b,
+                maximum: mb,
+                minimum: nb,
+            },
+        ) => {
+            let val = differ_in_unvalued(program, a, b)?;
+            let max = differ_constant(program, &ma.value, &mb.value)?;
+            let min = differ_constant(
+                program,
+                &na.as_ref().unwrap_or(ma).value,
+                &nb.as_ref().unwrap_or(mb).value,
+            )?;
+            Ok(val.or(max).or(min))
+        }
+        (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
+            a.iter().zip(b).try_fold(None, |found, (a, b)| {
+                combine(Ok(found), differ_in_unvalued(program, a, b))
+            })
+        }
+        (
+            Type::Named {
+                module: ma,
+                declaration: da,
+                arguments: aa,
+                ..
+            },
+            Type::Named {
+                module: mb,
+                declaration: db,
+                arguments: ab,
+                ..
+            },
+        ) if ma == mb && da == db && aa.len() == ab.len() => {
+            aa.iter().zip(ab).try_fold(None, |found, (a, b)| {
+                let next = match (a, b) {
+                    (Argument::Type(a), Argument::Type(b)) => differ_in_unvalued(program, a, b),
+                    (Argument::Constant(a), Argument::Constant(b)) => {
+                        differ_constant(program, &a.value, &b.value)
+                    }
+                    (Argument::NoResult, Argument::NoResult) => Ok(None),
+                    _ => Err(()),
+                };
+                combine(Ok(found), next)
+            })
+        }
+        (
+            Type::PackMember {
+                pack: pa,
+                key: ka,
+                by_position: ba,
+                ..
+            },
+            Type::PackMember {
+                pack: pb,
+                key: kb,
+                by_position: bb,
+                ..
+            },
+        ) if pa == pb && ba == bb => differ_constant(program, &ka.value, &kb.value),
+        _ => Err(()),
+    }
+}
+
+/// Compare two constant arguments for [`differ_in_unvalued`].
+fn differ_constant(
+    program: &Program,
+    a: &ConstantValue,
+    b: &ConstantValue,
+) -> Result<Option<String>, ()> {
+    match a.same(b) {
+        Some(true) => Ok(None),
+        Some(false) => Err(()),
+        None => Ok(unvalued_in_constant(program, a).or_else(|| unvalued_in_constant(program, b))),
+    }
+}
+
+/// The name of an unvalued `held_by_value` module constant inside `value`,
+/// excluding constants whose offset is left to the run (LEX-12).
+fn unvalued_in_constant(program: &Program, value: &ConstantValue) -> Option<String> {
+    let found = RefCell::new(None);
+    contains_part(value, &|_| false, &|part| {
+        let ConstantValue::Named {
+            module,
+            declaration,
+            offset_left_out: false,
+            ..
+        } = part
+        else {
+            return false;
+        };
+        let unit = &program.modules[*module];
+        let by_value = matches!(unit.details.get(*declaration), Some(Detail::Constant(ty)) if held_by_value(ty));
+        if by_value {
+            found.replace(Some(unit.declarations[*declaration].name.clone()));
+        }
+        by_value
+    });
+    found.into_inner()
+}
+
+/// Whether a constant of the type `ty` is held by its value. A struct, a box
+/// and a `bytes` are held by the name of the constant that has one.
+fn held_by_value(ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Bytes | Scalar::Any),
+        Type::Named { kind, .. } => matches!(kind, NamedKind::Enum),
+        Type::Nullable(of) | Type::Set(of) => held_by_value(of),
+        Type::List { element, .. } => held_by_value(element),
+        Type::Tuple(elements) => elements.iter().all(held_by_value),
+        Type::Dict { key, value } => held_by_value(key) && held_by_value(value),
+        _ => false,
+    }
 }
 
 /// True where evaluating the constant `key` fails ([`fails`]): UNIT-13,
