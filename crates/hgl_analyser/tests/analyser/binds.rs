@@ -241,21 +241,37 @@ run strategy()
     ]);
 }
 
-/// An application whose one `bind` leaves out the arguments of `adaptor`, a
-/// generic adaptor of the module `m`.
-fn binds_open(adaptor: &str) -> String {
+/// An application named `name` whose one `bind` leaves out the arguments of
+/// `adaptor`, a generic adaptor of the module `m`.
+fn app_binds_open(name: &str, adaptor: &str) -> String {
     format!(
-        "application live\nuse m as m\nfn strategy() -> i64 => 1\n\
+        "application {name}\nuse m as m\nfn strategy() -> i64 => 1\n\
          bind m::{adaptor}\nrun strategy()\n"
     )
 }
 
+/// An application whose one `bind` leaves out the arguments of `adaptor`, a
+/// generic adaptor of the module `m`.
+fn binds_open(adaptor: &str) -> String {
+    app_binds_open("live", adaptor)
+}
+
+/// The one `bind` of `application` with `arguments`, where it is admitted.
+fn applied_in(
+    program: &Program,
+    application: &str,
+    arguments: &[Argument],
+    sink: &mut Diagnostics,
+) -> Option<Bind> {
+    let index = (program.modules.iter())
+        .position(|module| module.path == application)
+        .expect("the application exists");
+    program.applied_bind(index, 0, arguments, sink)
+}
+
 /// The one `bind` of [`binds_open`] with `arguments`, where it is admitted.
 fn applied(program: &Program, arguments: &[Argument], sink: &mut Diagnostics) -> Option<Bind> {
-    let live = (program.modules.iter())
-        .position(|module| module.path == "live")
-        .expect("the application exists");
-    program.applied_bind(live, 0, arguments, sink)
+    applied_in(program, "live", arguments, sink)
 }
 
 /// The type `scalar` and the constant `number`, as generic arguments.
@@ -297,13 +313,10 @@ export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
     }
 }
 
-/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: an adaptor whose body an instance
-/// rejects is not asked for its channel calls, each time it is checked, into a
-/// sink that has the report too — whether the report points at the `bind` or
-/// elsewhere (TYPE-18). Without the check of its body they are told.
-#[test]
-fn a_rejected_adaptor_instance_ends_its_check_each_time() {
-    let module = r#"module m
+/// Adaptors whose body instances reject on-site (`bad`, `requires.unmet`) and
+/// off-site (`reserved`, `name.reserved` at `unused<Type>`), each also carrying
+/// a repeated channel call (`channel.call`, SVC-13).
+const REJECTED_ADAPTORS: &str = r#"module m
 export feed numbers<T, const K: i64>() -> T
 channel wire(send: i64) -> i64
 fn quiet<R>(x: i64) -> R { when valid(x) { } }
@@ -322,11 +335,21 @@ export adaptor reserved<T, const K: i64> serves numbers<T, K> {
     numbers = quiet(checked + K)
 }
 "#;
+
+/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: an adaptor whose body an instance
+/// rejects is not asked for its channel calls, each time it is checked, into a
+/// sink that has the report too — whether the report points at the `bind` or
+/// elsewhere (TYPE-18). Without the check of its body they are told.
+#[test]
+fn a_rejected_adaptor_instance_ends_its_check_each_time() {
     for (adaptor, expected, at_bind) in [
         ("bad", "requires.unmet", true),
         ("reserved", "name.reserved", false),
     ] {
-        let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open(adaptor))]);
+        let checked = marked(&[
+            ("m.hgl", REJECTED_ADAPTORS),
+            ("live.hgl", &binds_open(adaptor)),
+        ]);
         let program = &checked.program;
         let mut sink = Diagnostics::new();
         let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
@@ -352,6 +375,51 @@ export adaptor reserved<T, const K: i64> serves numbers<T, K> {
             ["channel.call"],
             "{adaptor}: {channels:?}"
         );
+    }
+}
+
+/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: two distinct `bind`s to an
+/// adaptor whose instance rejects at a generic parameter outside the `bind`
+/// both end their check in one sink, in either order, without treating the
+/// first `bind`'s report as a declaration error of the callee.
+#[test]
+fn two_binds_to_an_off_site_rejected_adaptor_both_end_in_one_sink() {
+    let first = app_binds_open("first", "reserved");
+    let second = app_binds_open("second", "reserved");
+    let checked = marked(&[
+        ("m.hgl", REJECTED_ADAPTORS),
+        ("first.hgl", &first),
+        ("second.hgl", &second),
+    ]);
+    let program = &checked.program;
+    let args = type_and_number(Scalar::Bool, 2);
+    for order in [["first", "second"], ["second", "first"]] {
+        let mut sink = Diagnostics::new();
+        let binds: Vec<_> = order
+            .into_iter()
+            .map(|app| applied_in(program, app, &args, &mut sink).expect("the bind is admitted"))
+            .collect();
+        assert!(sink.is_empty(), "{order:?}: {sink:?}");
+        for round in 1..=2 {
+            for (step, bind) in binds.iter().enumerate() {
+                program.check_adaptor_instance(bind, true, &mut sink);
+                let expected = if round == 1 && step == 0 {
+                    vec!["name.reserved"]
+                } else {
+                    vec!["name.reserved", "name.reserved"]
+                };
+                assert_eq!(
+                    codes(&sink),
+                    expected,
+                    "{order:?}, round {round}, step {step}: {sink:?}"
+                );
+            }
+        }
+        for (app, bind) in order.into_iter().zip(&binds) {
+            let mut channels = Diagnostics::new();
+            program.check_adaptor_instance(bind, false, &mut channels);
+            assert_eq!(codes(&channels), ["channel.call"], "{app}: {channels:?}");
+        }
     }
 }
 

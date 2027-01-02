@@ -7,13 +7,14 @@ use std::cell::Cell;
 use std::fmt::{Display, Write as _};
 use std::rc::Rc;
 
-use hgl_analyser::hir::{LocalId, Stmt};
+use hgl_analyser::hir::{Expr, LocalId, Stmt};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::code::{MOST_DEFAULTS, Propagation};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
+use hgl_lower::runs::Compared;
 
 use crate::composites::{self, Shape, port_type};
 use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
@@ -47,8 +48,8 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
-    test_code,
+    Code, boolean_equality, comparing, constant, expression, fitted, function, in_graph,
+    statements_in_graph, test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
 use references::FOLLOWS;
@@ -478,9 +479,18 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
-/// Writes a statement of a test that stands inside an ordinary one, an `eval` or an
-/// `assert` in a loop say, at a depth.
-type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
+/// What is a test's own inside its ordinary code (TST-3).
+#[derive(Clone, Copy)]
+pub(crate) enum Inside<'a> {
+    /// A statement, an `eval` or an `assert` in a loop say.
+    Statement(&'a Stmt),
+    /// TST-4. A comparison of two traces that is a value, as it is written and as lowering
+    /// has it. Its Rust is an expression.
+    Compared(&'a Expr, &'a Compared),
+}
+
+/// Writes what is a test's own, at a depth.
+type Nested<'a> = dyn FnMut(Inside<'_>, usize) -> String + 'a;
 
 /// EXPR-18. The part that a compound assignment updates (`changes`).
 struct Updated {

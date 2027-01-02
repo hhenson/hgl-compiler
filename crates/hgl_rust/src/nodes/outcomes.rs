@@ -17,11 +17,12 @@ use hgl_analyser::hir::ErrorPart;
 use hgl_diagnostics::Location;
 use hgl_lower::code::{ResultOp, Taken, Value};
 
-use super::Writer;
 use super::repr::Repr;
+use super::{Inside, Writer};
 use crate::composites::{ERROR, OUTCOME};
 use crate::graphs::STR;
 use crate::program::place;
+use crate::reasons;
 
 /// ERR-4. The method of the engine that reads `part`.
 pub(crate) fn part_method(part: ErrorPart) -> &'static str {
@@ -102,6 +103,11 @@ impl Writer<'_> {
                 }
                 format!("{}.publications()", self.locals[*local])
             }
+            // TST-4. The writer of the test has the runs that it compares.
+            ResultOp::Compared(of) => match (self.nested.as_mut(), value.expression()) {
+                (Some(nested), Some(source)) => (**nested)(Inside::Compared(source, of), depth),
+                _ => self.missing_for(value.at, &reasons::TYPED_VALUE, None),
+            },
             // END-3, END-9, ERR-14. Only the plain form propagates a
             // missing change. A result place keeps it for the caller.
             ResultOp::Arrival(local) | ResultOp::Departure(local) => {

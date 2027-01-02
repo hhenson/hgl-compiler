@@ -275,7 +275,8 @@ const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 /// (#1553, #1644). Their producers still populate them and roll back trials.
 /// Any field read or struct pattern (#1615) can give a reference to a table.
 /// The check therefore allows only the operations used to publish and roll
-/// back records (`len` and `truncate` on `written` and `calls` only).
+/// back records (`len` and `truncate` on `written` and `calls` only). An
+/// `insert` is one only where its result is dropped ([`discarded_inserts`]).
 /// A local named `written` can also be a walk of the written origins.
 const FORBIDDEN_TABLES: &[&str] = &[
     "bindings",
@@ -379,6 +380,7 @@ const STACK: &[&str] = &[
 struct Token {
     text: String,
     line: usize,
+    column: usize,
 }
 
 impl Token {
@@ -409,7 +411,7 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
     fn flatten(stream: TokenStream, found: &mut Vec<Token>) {
         let mut trees = stream.into_iter().peekable();
         while let Some(tree) = trees.next() {
-            let line = tree.span().start().line;
+            let proc_macro2::LineColumn { line, column } = tree.span().start();
             match tree {
                 TokenTree::Group(group) => {
                     let (open, close) = match group.delimiter() {
@@ -418,21 +420,23 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
                         Delimiter::Bracket => ("[", "]"),
                         Delimiter::None => ("", ""),
                     };
-                    let push = |found: &mut Vec<Token>, text: &str, line| {
+                    let push = |found: &mut Vec<Token>, text: &str, at: proc_macro2::LineColumn| {
                         if !text.is_empty() {
                             found.push(Token {
                                 text: text.to_owned(),
-                                line,
+                                line: at.line,
+                                column: at.column,
                             });
                         }
                     };
-                    push(found, open, line);
+                    push(found, open, group.span_open().start());
                     flatten(group.stream(), found);
-                    push(found, close, group.span_close().start().line);
+                    push(found, close, group.span_close().start());
                 }
                 TokenTree::Ident(ident) => found.push(Token {
                     text: ident.to_string(),
                     line,
+                    column,
                 }),
                 TokenTree::Punct(punct) => {
                     let joined = |next: &Option<&TokenTree>, c| matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == c);
@@ -446,11 +450,13 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
                             found.push(Token {
                                 text: "::".to_owned(),
                                 line,
+                                column,
                             });
                         }
                         c => found.push(Token {
                             text: c.to_string(),
                             line,
+                            column,
                         }),
                     }
                 }
@@ -754,6 +760,8 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         })
     };
     let mut found = Vec::new();
+    // Read once, and only for a file that inserts into a table.
+    let mut discarded = None;
     for (index, token) in stream.iter().enumerate() {
         let word = name(index);
         let previous = index.checked_sub(1).map_or("", name);
@@ -831,6 +839,9 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let direct = match name(index + 1) {
             "(" => false, // A method such as `module.decided(owner, used)`.
             "=" if !matches!(name(index + 2), "=" | ">") => false,
+            "." if field && name(index + 2) == "insert" => !discarded
+                .get_or_insert_with(|| discarded_inserts(text))
+                .contains(&(token.line, token.column)),
             "." if name(index + 3) == "("
                 && (matches!(name(index + 2), "push" | "insert")
                     || matches!(word, "written" | "calls")
@@ -857,6 +868,44 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     found.sort();
     found.dedup();
     found
+}
+
+/// The line and column of each field of `text` whose `insert` is a whole statement,
+/// `self.bindings.insert(key, value);`. What it returns, the entry it replaces, is then
+/// dropped. Anywhere else the call reads the table. `syn` says what a statement is: the
+/// `}` before `[at]` ends one in `{ stop(); } [at]`, and none in `let p = { ps }[at]`.
+/// A macro's arguments are tokens to `syn`, so an `insert` there counts as a read.
+fn discarded_inserts(text: &str) -> Vec<(usize, usize)> {
+    use syn::ext::IdentExt;
+    use syn::visit::{self, Visit};
+
+    struct Inserts(Vec<(usize, usize)>);
+
+    impl<'ast> Visit<'ast> for Inserts {
+        fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+            if let syn::Stmt::Expr(syn::Expr::MethodCall(call), Some(_)) = statement
+                && call.method.unraw() == "insert"
+                && let syn::Expr::Field(field) = &*call.receiver
+                && let syn::Member::Named(name) = &field.member
+            {
+                let at = name.span().start();
+                self.0.push((at.line, at.column));
+            }
+            visit::visit_stmt(self, statement);
+        }
+    }
+
+    let mut inserts = Inserts(Vec::new());
+    // A snippet of a unit test can be bare statements. Read without a wrapper, they
+    // keep their columns.
+    if let Ok(file) = syn::parse_file(text) {
+        inserts.visit_file(&file);
+    } else if let Ok(statements) = syn::parse::Parser::parse_str(syn::Block::parse_within, text) {
+        for statement in &statements {
+            inserts.visit_stmt(statement);
+        }
+    }
+    inserts.0
 }
 
 /// The exact-span lookups of #1645 in `stream`: any use of a retired name,
@@ -1846,9 +1895,37 @@ mod tests {
                 "let Program { TABLE: keys, .. } = self;",
                 "let Program { TABLE: _, .. } = self; let keys = &self.TABLE;",
                 "let Module { TABLE: _, .. } = module;",
+                // An `insert` gives the entry it replaces (#5733).
+                "let old = p.TABLE.insert((0, 0), Vec::new());",
+                "return p.TABLE.insert((0, 0), Vec::new());",
+                "drop(p.TABLE.insert((0, 0), Vec::new()));",
+                "p.TABLE.insert((0, 0), Vec::new()).unwrap();",
+                "{ p.TABLE.insert((0, 0), Vec::new()) }",
+                "let old = (p).TABLE.insert((0, 0), Vec::new());",
+                "return (p).TABLE.insert((0, 0), Vec::new());",
+                "drop((p).TABLE.insert((0, 0), Vec::new()));",
+                // A `}` before the receiver's group or index ends no statement here.
+                "let old = { programs }[at].TABLE.insert((0, 0), Vec::new());",
+                "let old = { part }(p).TABLE.insert((0, 0), Vec::new());",
+                "let old = if on { a } else { b }[at].TABLE.insert((0, 0), Vec::new());",
+                "let old = p.TABLE.r#insert((0, 0), Vec::new());",
             ] {
                 let text = read.replace("TABLE", table);
                 assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
+            }
+            for write in [
+                "let k = (0, 0); p.TABLE.insert(k, made(k));",
+                "(p).TABLE.insert((0, 0), Vec::new());",
+                "let k = (0, 0); (*p).TABLE.insert(k, made(k));",
+                "if on { stop(); } ((p).inner).TABLE.insert((0, 0), Vec::new());",
+                "p.part(0)[at].TABLE.insert((0, 0), Vec::new());",
+                "if on { stop(); } [p][0].TABLE.insert((0, 0), Vec::new());",
+                "let k = (0, 0);\n    p\n        .TABLE\n        .insert(k, made(k));",
+                "p.TABLE.r#insert((0, 0), Vec::new());",
+                "p.r#TABLE.r#insert((0, 0), Vec::new());",
+            ] {
+                let write = write.replace("TABLE", table);
+                assert!(reported_in(apart, &write).is_empty(), "{write}");
             }
         }
     }
