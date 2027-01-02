@@ -128,27 +128,35 @@ impl<'c> Lower<'c> {
         self.outer(link, now)
     }
 
-    /// What the input published on a particular walk at this time.
-    pub(crate) fn publication<'a, T: Stored>(
-        &'a self,
-        link: Link<T>,
-        mut report: Report<'a>,
-    ) -> News {
+    /// Walks to the report of the frame that owns `link`, stopping at the member's own
+    /// report for a split port.
+    fn report_for<'a, T: Stored>(&'a self, link: Link<T>, mut report: Report<'a>) -> Report<'a> {
         // Follow the same path as the input. A split port belongs to the
         // member. A whole input was written in the frame above it.
         let mut frame = *self;
-        for level in 1..=link.levels() {
-            if level == link.levels()
-                && let Some(split) = link.split()
-            {
-                return report.split(split);
-            }
+        let steps = if link.split().is_some() {
+            link.levels().saturating_sub(1)
+        } else {
+            link.levels()
+        };
+        for _ in 0..steps {
             let up = frame.up.expect("a port has an enclosing frame");
             report = up
                 .parent
                 .and_then(|p| p.report)
                 .expect("the walk has a report");
             frame = up.host;
+        }
+        report
+    }
+
+    /// What the input published on a particular walk at this time.
+    pub(crate) fn publication<'a, T: Stored>(&'a self, link: Link<T>, report: Report<'a>) -> News {
+        let report = self.report_for(link, report);
+        if let Some(split) = link.split()
+            && link.levels() > 0
+        {
+            return report.split(split);
         }
         report.output(link)
     }
@@ -165,32 +173,40 @@ impl<'c> Lower<'c> {
         up.splits[split]?.edited(slot)
     }
 
-    /// MAP-8, TIME-10. Whether a split entry is present, arrived (or was first seen) in this
-    /// cycle, or left in this cycle, independent of whether the entry holds a value.
-    pub(crate) fn split_presence<T: Stored>(&self, link: Link<T>, now: Time) -> (bool, bool, bool) {
-        let Some(split) = link.split() else {
-            unreachable!("only a split port has split presence");
-        };
+    /// Walks `link.levels()` enclosing frames, returning the owning host's [`Up`], the
+    /// reader's own start time, and whether an enclosing frame at `now` kept `link` unseen
+    /// on a later walk of its start cycle (CTRL-2, END-4).
+    fn resolve_outer<T: Stored>(&self, link: Link<T>, now: Time) -> (&'c Up<'c>, Time, bool) {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
-        // A nested branch or map starts on its own cycle (CTRL-2). A value loss unseen
-        // at entry stays unseen on a later walk of the same cycle.
+        // CTRL-2, END-4. Keep the reader's start, but a loss unseen by
+        // an enclosing graph is unseen by its members too. Each graph
+        // names the same source relative to its own frame.
         let reader_started = up.started;
-        let mut saw_unseen = false;
+        let mut unseen = false;
         let mut source = Source::of(link);
         loop {
             if reader_started == -now
                 && up.started.abs() == now
                 && up.parent.is_some_and(|p| p.unseen.contains(&Some(source)))
             {
-                saw_unseen = true;
+                unseen = true;
             }
             if source.levels == 1 {
-                break;
+                return (up, reader_started, unseen);
             }
             source.levels -= 1;
             up = up.host.up.expect(NO_HOST);
         }
+    }
+
+    /// MAP-8, TIME-10. Whether a split entry is present, arrived (or was first seen) in this
+    /// cycle, or left in this cycle, independent of whether the entry holds a value.
+    pub(crate) fn split_presence<T: Stored>(&self, link: Link<T>, now: Time) -> (bool, bool, bool) {
+        let Some(split) = link.split() else {
+            unreachable!("only a split port has split presence");
+        };
+        let (up, reader_started, saw_unseen) = self.resolve_outer(link, now);
         let split = usize::from(split);
         let slot = up.slots[split];
         let present =
@@ -206,53 +222,22 @@ impl<'c> Lower<'c> {
     }
 
     /// MAP-8, TIME-10. Whether a split entry arrived or left on this walk of the cycle.
-    pub(crate) fn split_named<'a, T: Stored>(
-        &'a self,
-        link: Link<T>,
-        mut report: Report<'a>,
-    ) -> bool {
+    pub(crate) fn split_named<'a, T: Stored>(&'a self, link: Link<T>, report: Report<'a>) -> bool {
         let Some(split) = link.split() else {
             return false;
         };
-        let mut frame = *self;
-        for level in 1..=link.levels() {
-            if level == link.levels() {
-                return report.split_name(split);
-            }
-            let up = frame.up.expect("a port has an enclosing frame");
-            report = up
-                .parent
-                .and_then(|p| p.report)
-                .expect("the walk has a report");
-            frame = up.host;
+        if link.levels() == 0 {
+            return false;
         }
-        false
+        self.report_for(link, report).split_name(split)
     }
 
     /// The view of an input outside the reader's graph.
     // Not in line: most readers have no such input, and their code stays short.
     #[inline(never)]
     fn outer<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
-        const NO_HOST: &str = "there is no host so many levels up";
-        let mut up = self.up.expect(NO_HOST);
-        // CTRL-2, END-4. Keep the reader's start, but a loss unseen by
-        // an enclosing graph is unseen by its members too. Each graph
-        // names the same source relative to its own frame.
-        let mut started = up.started;
-        let mut source = Source::of(link);
-        loop {
-            if started == -now
-                && up.started.abs() == now
-                && up.parent.is_some_and(|p| p.unseen.contains(&Some(source)))
-            {
-                started = now;
-            }
-            if source.levels == 1 {
-                break;
-            }
-            source.levels -= 1;
-            up = up.host.up.expect(NO_HOST);
-        }
+        let (up, reader_started, unseen) = self.resolve_outer(link, now);
+        let started = if unseen { now } else { reader_started };
         let Some(split) = link.split() else {
             return In::outside(up.host.output(link), now, started);
         };

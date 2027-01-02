@@ -420,6 +420,8 @@ fn designations(ref data: i64) -> i64 {
 fn both(ref left: i64, right: i64) -> i64 { when modified(left) { return 1 } }
 fn other(left: i64, ref right: i64) -> i64 { when modified(right) { return 1 } }
 fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn wrap_offers(on: bool, price: i64) -> i64 => offers(on, price)
+fn count_and_offer(ref data: i64, price: i64) -> ref i64 { when modified(data) { return price } }
 fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
 fn by_keys(ks: set<i64>, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(designations, items)
 fn own(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
@@ -428,9 +430,11 @@ fn outer(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .o
 fn first(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(both, a, b)
 fn second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(other, a, b)
 fn followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(offers, a, b)
+fn counted_not_sampled(ks: set<i64>, items: dict<i64, i64>, fixed: i64) -> dict<i64, i64> => map{keys: ks}(fn(x: i64) => count_and_offer(x, fixed), items)
 fn composite_missing(ks: set<i64>, quotes: dict<i64, Quote>) -> dict<i64, i64> => map{keys: ks}(fn(q: Quote) => designations(q.bid), quotes)
 fn sampled_missing(ks: set<i64>, take: bool, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(fn(x: i64) => saved(take, x), items)
 fn sampled_followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(fn(on: bool, price: i64) => saved(on, offers(on, price)), a, b)
+fn sampled_wrapped(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(fn(on: bool, price: i64) => saved(on, wrap_offers(on, price)), a, b)
 ",
     );
     let missing = "a `ref` input that is given an entry that a member of a `map` can lack";
@@ -438,9 +442,10 @@ fn sampled_followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => 
     assert_eq!(
         said,
         [
-            format!("24: {missing}"),
-            format!("25: {sampled}"),
-            format!("26: {sampled}"),
+            format!("27: {missing}"),
+            format!("28: {sampled}"),
+            format!("29: {sampled}"),
+            format!("30: {sampled}"),
         ]
     );
 }
@@ -480,8 +485,36 @@ fn list_sibling(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {
     let xs: list<i64, 2> = [price, if on { a } else { b }]
     return follow(saved(take, xs[0]))
 }
+fn map_bids(take: bool, xs: list<Quote, 2>) -> list<i64, 2> => map(fn(q: Quote) => follow(saved(take, q.bid)), xs)
+fn map_bids_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 2> =>
+    map_bids(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)])
+fn map_bids_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 2> =>
+    map_bids(take, [Quote(bid: price, ask: if on { a } else { b }), Quote(bid: price, ask: price)])
+fn map_pairs_bad_second(take: bool, on: bool, xs: list<i64, 2>, a: i64, b: i64) -> i64 {
+    let pairs: list<tuple<i64, i64>, 2> = map(fn(x: i64) => (x, if on { a } else { b }), xs)
+    return follow(saved(take, pairs[0][1]))
+}
+fn map_pairs_good_first(take: bool, on: bool, xs: list<i64, 2>, a: i64, b: i64) -> i64 {
+    let pairs: list<tuple<i64, i64>, 2> = map(fn(x: i64) => (x, if on { a } else { b }), xs)
+    return follow(saved(take, pairs[0][0]))
+}
+fn loop_bids(take: bool, xs: list<Quote, 2>) -> i64 {
+    var last = follow(saved(take, xs[0].bid))
+    for q in xs { last = follow(saved(take, q.bid)) }
+    return last
+}
+fn loop_bids_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    loop_bids(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)])
+fn nonliteral_bid(take: bool, xs: list<Quote, 2>, const i: i64) -> i64 => follow(saved(take, xs[i + 0].bid))
+fn nonliteral_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_bid(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)], 1)
+fn nonliteral_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_bid(take, [Quote(bid: price, ask: if on { a } else { b }), Quote(bid: price, ask: price)], 0)
 ",
     );
     let selected = "a `ref` input that is given what an `if` or a `switch` gives";
-    assert_eq!(said, [20, 21].map(|line| format!("{line}: {selected}")));
+    assert_eq!(
+        said,
+        [20, 21, 32, 37, 49, 52].map(|line| format!("{line}: {selected}"))
+    );
 }

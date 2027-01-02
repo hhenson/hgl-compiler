@@ -731,6 +731,10 @@ impl Wiring {
                 .refs
                 .names
                 .insert(port.node.index, name.node.index);
+            self.graph
+                .refs
+                .split_values
+                .insert(name.node.index, port.node.index);
         }
     }
 

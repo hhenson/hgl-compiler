@@ -140,6 +140,9 @@ pub(super) struct References {
     /// Ports that stand for a `map` member's split entry, or its designation in a child graph
     /// (MAP-8, TIME-10).
     pub(super) splits: HashSet<u32>,
+    /// For a child graph's `Through::Name` split port, the sibling `Through::Whole` value port
+    /// so a `Resolver` following it receives active value ticks alongside presence wakes.
+    pub(super) split_values: ByNode<u32>,
     /// The resolver of each result that is followed.
     pub(super) follows: ByNode<u32>,
     /// The dictionaries around that are read by key, rising. The place in this
@@ -188,16 +191,18 @@ impl References {
 impl Edges<'_> {
     /// Adds what a `ref` parameter is given.
     pub(crate) fn add_named<T: Stored>(&mut self, wire: Wire<T>) {
-        let node = wire.node.of(self.wiring);
+        let value = wire.node.of(self.wiring);
         // In a graph inside another, the designation comes by a port of its own.
-        let node = self.graph.refs.names.get(&node).copied().unwrap_or(node);
+        let node = self.graph.refs.names.get(&value).copied().unwrap_or(value);
         if let Some(leads) = self.graph.refs.leads.get(&node) {
             self.candidates.extend(leads);
             self.add_marked(node, Edge::NAMES);
         } else if self.graph.refs.splits.contains(&node) {
             // MAP-8, TIME-10. A split entry has a reference only while its dictionary
             // holds the member's key, and wakes this input on entry arrival or loss.
-            self.candidates.push(Some(Candidate::whole::<T>(node)));
+            // Use the value port as the candidate so a `Resolver` receives active value
+            // updates from an enclosing map alongside the name port's presence wakes.
+            self.candidates.push(Some(Candidate::whole::<T>(value)));
             self.add_marked(node, Edge::NAMES);
         } else {
             // An ordinary connection. The reference to it is there from the
@@ -236,7 +241,8 @@ impl Sources<'_> {
                 indices,
             }
         } else if refs.splits.contains(&node) {
-            let at = refs.number(self.node, &Some(Candidate::whole::<T>(node)));
+            let value = refs.split_values.get(&node).copied().unwrap_or(node);
+            let at = refs.number(self.node, &Some(Candidate::whole::<T>(value)));
             NamedLink::Split {
                 at,
                 link: self.link(node),

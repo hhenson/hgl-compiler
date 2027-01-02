@@ -119,6 +119,27 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
 }
 
+/// TYPE-3, FN-16: counting structural slots for designation analysis memoizes shared struct
+/// declarations so a wide shared DAG with a `ref` node does not blow up (#6050).
+#[test]
+fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
+    let mut source = "struct S0 { x: i64 }\n".to_string();
+    for level in 1..=8 {
+        let below = level - 1;
+        let _ = writeln!(source, "struct S{level} {{");
+        for field in 0..16 {
+            let _ = writeln!(source, "    f{field}: S{below}");
+        }
+        source.push_str("}\n");
+    }
+    source.push_str(
+        "fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }\n\
+         fn read(s: S8) -> bool => noticed(s.f0.f0.f0.f0.f0.f0.f0.f0.x)\n",
+    );
+    let (_, said) = written(&source);
+    assert_eq!(said, [""; 0]);
+}
+
 /// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
 /// declaration, though it can hold each field: an abstract one, and one whose fields have
 /// too many parts together. `S8` has 1,023 parts, and the limit is 1,024.

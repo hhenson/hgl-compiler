@@ -404,7 +404,7 @@ mod select_parts_refs {
     use crate::common::composites::{Quote, Split};
     use crate::common::members::Act::{Remove, Set};
     use crate::common::members::{MAP, desc};
-    use crate::common::refs::{CountWakes, Pick, Sample, keyed, row, shows};
+    use crate::common::refs::{CountWakes, Follows, Pick, Sample, keyed, row, shows};
     use hgl_engine::composite::{Both, InPlace, Moved};
     use hgl_engine::{Cx, Fault, Join, NodeDesc, Out, Piece, stored};
 
@@ -475,10 +475,8 @@ mod select_parts_refs {
 
     #[test]
     fn switching_between_parts_of_a_selected_entry() {
-        // Step 0: key 1 -> (1, 3), flag 0 picks bid -> 1.
-        // Step 1: flag 1 picks ask -> 3.
-        // Step 2: key switches to 2 -> (99, 101), Pick's ask candidate follows entry 2 -> 101.
-        shows("1 3 101", |wiring| {
+        // FN-16c. `Pick` writes only when `flag` ticks, so cycle 2 keeps key 1's sampled ask.
+        shows("1 3 _", |wiring| {
             let d = keyed(wiring, &[&[Set(1, 2), Set(2, 100)], &[], &[]]);
             let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
                 inner.node::<Split>((), (x,))
@@ -488,6 +486,18 @@ mod select_parts_refs {
             let parts = wiring.select_parts(book, key);
             let picked = wiring.node::<Pick>((), (flag, parts.first, parts.rest.first));
             wiring.follow(picked)
+        });
+        // `Follows` re-names on a candidate designation change, so cycle 2 moves to key 2's ask.
+        shows("1 3 101", |wiring| {
+            let d = keyed(wiring, &[&[Set(1, 2), Set(2, 100)], &[], &[]]);
+            let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+                inner.node::<Split>((), (x,))
+            });
+            let key = row(wiring, "1 _ 2");
+            let flag = row(wiring, "0 1 _");
+            let parts = wiring.select_parts(book, key);
+            let followed = wiring.node::<Follows>((), (flag, parts.first, parts.rest.first));
+            wiring.follow(followed)
         });
     }
 
@@ -680,6 +690,43 @@ mod split_refs {
         assert_eq!(
             run_map(graph),
             ["{1: -}", "{1: 11}", "{1: 11}", "{1: 20}", "{1: 31}"]
+        );
+
+        // FN-16, MAP-8. A branch or nested map following an outer split as an ordinary input
+        // must still wake its Resolver on value updates (10 -> 15) when inner flags stay quiet.
+        let mut graph = Wiring::new();
+        let on = graph.replay(vec![(0, true)]);
+        let keys = keyed(&mut graph, &[&[Set(1, 1)], &[], &[], &[], &[]]);
+        let items = keyed(
+            &mut graph,
+            &[
+                &[],
+                &[Set(1, 10)],
+                &[Set(1, 15)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+            ],
+        );
+        let trigger = keyed(&mut graph, &[&[Set(1, 1)], &[], &[], &[], &[]]);
+        let made = graph.map(MAP, Join::Left, (keys, items), |inner, (_, data)| {
+            let on = inner.outer(on);
+            let trigger = inner.outer(trigger);
+            inner.if_then(IF, on, |branch| {
+                let data = branch.outer(data);
+                let trigger = branch.outer(trigger);
+                let nested = branch.map(MAP, Join::Inner, (trigger,), |leaf, (flag,)| {
+                    let price = leaf.outer(data);
+                    let offered = leaf.node::<FollowPrice>((), (flag, price, price));
+                    leaf.follow(offered)
+                });
+                let one = branch.replay(vec![(0, 1_i64)]);
+                branch.select(nested, one)
+            })
+        });
+        graph.result(made);
+        assert_eq!(
+            run_map(graph),
+            ["{1: -}", "{1: 10}", "{1: 15}", "{1: -}", "{1: 30}"]
         );
     }
 

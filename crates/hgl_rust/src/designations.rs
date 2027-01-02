@@ -136,6 +136,9 @@ fn extend_path(path: &[usize], index: usize) -> FieldPath {
 struct Info {
     /// The parameters of the graph (and paths within them) that this can be.
     parameters: BTreeSet<ParamPath>,
+    /// The parameter paths whose `missing` status can flow into this `ref` result when a
+    /// wrapper graph returns a node that designates or samples them (END-10, MAP-8).
+    missing_from: BTreeSet<ParamPath>,
     /// Whether it can be the `ref` result of a node.
     made: bool,
     /// Whether it can be an entry of a dictionary, which leads elsewhere as the key changes.
@@ -154,6 +157,7 @@ struct Info {
 impl Info {
     fn join(&mut self, other: &Self) {
         self.parameters.extend(other.parameters.iter().cloned());
+        self.missing_from.extend(other.missing_from.iter().cloned());
         self.made |= other.made;
         self.chosen |= other.chosen;
         self.missing |= other.missing;
@@ -184,7 +188,12 @@ impl Info {
 
     /// The same behind `boundary`. A connection that is no reference has none to lose.
     fn behind(mut self, boundary: Lost) -> Self {
-        if self.made || self.chosen || self.missing || !self.parameters.is_empty() {
+        if self.made
+            || self.chosen
+            || self.missing
+            || !self.parameters.is_empty()
+            || !self.missing_from.is_empty()
+        {
             self = self.without(boundary);
             self.copied |= boundary != Lost::Captured;
         }
@@ -352,11 +361,26 @@ impl Carried {
         })
     }
 
+    /// Joins every element position `0..count` of a fixed list, keeping each element's own
+    /// field/position tree intact (TYPE-5, MAP-7, CTRL-15).
+    fn any_position(&self, count: usize) -> Self {
+        const LIMIT: usize = 64;
+        if count > LIMIT {
+            return self.flatten_carried();
+        }
+        let mut combined = Self::default();
+        for pos in 0..count {
+            combined.join(&self.project(pos));
+        }
+        combined
+    }
+
     /// Substitutes callee parameter paths in `self` with the caller's `given` arguments.
     fn substitute(&self, given: &[Carried], depth: usize) -> Self {
         let mut base = Self {
             whole: Info {
                 parameters: BTreeSet::new(),
+                missing_from: BTreeSet::new(),
                 ..self.whole.clone()
             },
             parts: BTreeMap::new(),
@@ -364,6 +388,14 @@ impl Carried {
         for (param, path) in &self.whole.parameters {
             if let Some(arg) = given.get(*param) {
                 base.join(&arg.project_path(path).capped(depth));
+            }
+        }
+        for (param, path) in &self.whole.missing_from {
+            if let Some(arg) = given.get(*param) {
+                let flat = arg.project_path(path).flatten();
+                base.whole.missing |= flat.missing;
+                base.whole.missing_from.extend(flat.parameters);
+                base.whole.missing_from.extend(flat.missing_from);
             }
         }
         for (&index, part) in &self.parts {
@@ -407,12 +439,16 @@ impl Summary {
     }
 
     /// How often the summary of a graph with so many input and output slots can grow: by each
-    /// input path in each of the four sets, by each node of the result (its input paths, marks
-    /// and lost reasons), and by a refusal.
+    /// input path in each of the four sets, by each node of the result (its input paths,
+    /// followed missing paths, marks and lost reasons), and by a refusal.
     fn growths(input_slots: usize, output_slots: usize) -> usize {
         const SETS: usize = 4;
         const MARKS: usize = 5;
-        let result = output_slots.saturating_mul(input_slots.saturating_add(MARKS + Lost::COUNT));
+        let result = output_slots.saturating_mul(
+            input_slots
+                .saturating_mul(2)
+                .saturating_add(MARKS + Lost::COUNT),
+        );
         SETS.saturating_mul(input_slots)
             .saturating_add(result)
             .saturating_add(1)
@@ -437,11 +473,17 @@ impl Designations {
         let mut summaries: HashMap<BodyId, Summary> = HashMap::new();
         // What is known only grows, so each round but the last adds to some summary.
         let max_struct = max_concrete_struct_slots(lowered.program);
+        let mut slot_memo = HashMap::new();
         let mut most: usize = 1;
         for (id, graph) in lowered.graphs.bodies() {
             let Ok(graph) = graph else { continue };
-            let (inputs, output) =
-                graph_slots(lowered, id, graph.graph.captures.inputs.len(), max_struct);
+            let (inputs, output) = graph_slots(
+                lowered,
+                id,
+                graph.graph.captures.inputs.len(),
+                max_struct,
+                &mut slot_memo,
+            );
             most = most.saturating_add(Summary::growths(inputs, output));
         }
         let mut rounds = 0;
@@ -481,6 +523,8 @@ impl Designations {
 /// parameters that can receive a wider subtype.
 fn max_concrete_struct_slots(program: &Program) -> usize {
     let mut best = 16;
+    let mut seen = HashSet::new();
+    let mut memo = HashMap::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for (declaration, detail) in unit.details.iter().enumerate() {
             if let Detail::Struct(s) = detail {
@@ -494,7 +538,7 @@ fn max_concrete_struct_slots(program: &Program) -> usize {
                         kind: NamedKind::Struct,
                     };
                     if !abstract_type(program, &ty) {
-                        best = best.max(type_slots(program, &ty, 1, 0, &mut HashSet::new()));
+                        best = best.max(type_slots(program, &ty, 1, 0, &mut seen, &mut memo));
                     }
                 } else {
                     best = best.max(s.members.len().saturating_add(1));
@@ -506,28 +550,39 @@ fn max_concrete_struct_slots(program: &Program) -> usize {
 }
 
 /// Counts how many tracked tree slots a value of `ty` can have within [`MAX_DEPTH`].
+/// Memoized by `(type, depth)` and short-circuited at `CAP` so wide shared struct graphs stay
+/// linear in declarations rather than exponential in paths.
 fn type_slots(
     program: &Program,
     ty: &Type,
     max_struct: usize,
     depth: usize,
     seen: &mut HashSet<String>,
+    memo: &mut HashMap<(String, usize), usize>,
 ) -> usize {
     const CAP: usize = 4096;
     if depth >= MAX_DEPTH {
         return 1;
     }
     match ty {
-        Type::Nullable(inner) => type_slots(program, inner, max_struct, depth, seen),
-        Type::Tuple(positions) => positions.iter().fold(1_usize, |acc, part| {
-            acc.saturating_add(type_slots(program, part, max_struct, depth + 1, seen))
-                .min(CAP)
-        }),
+        Type::Nullable(inner) => type_slots(program, inner, max_struct, depth, seen, memo),
+        Type::Tuple(positions) => {
+            let mut total = 1_usize;
+            for part in positions {
+                total = total
+                    .saturating_add(type_slots(program, part, max_struct, depth + 1, seen, memo))
+                    .min(CAP);
+                if total == CAP {
+                    break;
+                }
+            }
+            total
+        }
         Type::List { element, size } => {
             if let Some(ConstantValue::Int(len)) = fixed_list_size(size.as_ref()).map(|c| &c.value)
                 && let Ok(len) = usize::try_from(*len)
             {
-                let each = type_slots(program, element, max_struct, depth + 1, seen);
+                let each = type_slots(program, element, max_struct, depth + 1, seen, memo);
                 1_usize.saturating_add(len.saturating_mul(each)).min(CAP)
             } else {
                 1
@@ -540,17 +595,33 @@ fn type_slots(
             if abstract_type(program, ty) {
                 return max_struct;
             }
-            let key = ty.to_string();
-            if !seen.insert(key.clone()) {
+            let key = (ty.to_string(), depth);
+            if let Some(&cached) = memo.get(&key) {
+                return cached;
+            }
+            if !seen.insert(key.0.clone()) {
                 return 1;
             }
-            let total = fields_of(program, ty).map_or(1, |fields| {
-                fields.iter().fold(1_usize, |acc, (_, field_ty)| {
-                    acc.saturating_add(type_slots(program, field_ty, max_struct, depth + 1, seen))
-                        .min(CAP)
-                })
-            });
-            seen.remove(&key);
+            let mut total = 1_usize;
+            if let Some(fields) = fields_of(program, ty) {
+                for (_, field_ty) in fields {
+                    total = total
+                        .saturating_add(type_slots(
+                            program,
+                            &field_ty,
+                            max_struct,
+                            depth + 1,
+                            seen,
+                            memo,
+                        ))
+                        .min(CAP);
+                    if total == CAP {
+                        break;
+                    }
+                }
+            }
+            seen.remove(&key.0);
+            memo.insert(key, total);
             total
         }
         Type::Scalar(Scalar::Any) | Type::Parameter { .. } => max_struct,
@@ -565,6 +636,7 @@ fn graph_slots(
     id: BodyId,
     fallback_inputs: usize,
     max_struct: usize,
+    memo: &mut HashMap<(String, usize), usize>,
 ) -> (usize, usize) {
     let signature: Option<&Signature> = match id {
         BodyId::Declared((module, declaration)) => {
@@ -585,11 +657,11 @@ fn graph_slots(
     let inputs: usize = signature
         .parameters
         .iter()
-        .map(|param| type_slots(lowered.program, &param.ty, max_struct, 0, &mut seen))
+        .map(|param| type_slots(lowered.program, &param.ty, max_struct, 0, &mut seen, memo))
         .fold(0_usize, usize::saturating_add)
         .max(fallback_inputs);
     let output = signature.result.as_ref().map_or(1, |ty| {
-        type_slots(lowered.program, ty, max_struct, 0, &mut seen)
+        type_slots(lowered.program, ty, max_struct, 0, &mut seen, memo)
     });
     (inputs, output)
 }
@@ -675,6 +747,7 @@ impl Pass<'_> {
     fn sample(&mut self, given: &Carried, at: Location) {
         let flat = given.flatten();
         self.found.sampled.extend(flat.parameters);
+        self.found.sampled.extend(flat.missing_from);
         if flat.missing {
             self.refuse((at, SAMPLED_MISSING));
         }
@@ -788,8 +861,20 @@ impl Pass<'_> {
     /// CTRL-15. The passes of a loop, which are in the graph itself.
     fn each(&mut self, each: &Each, inputs: &[Carried], temps: &mut Temps, frame: &mut Frame) {
         match &each.over {
-            Over::Positions { list, .. } | Over::Children { list, .. } => {
-                let items = taken(list, inputs, temps, frame).flatten_carried();
+            Over::Positions { list, count } => {
+                let source = taken(list, inputs, temps, frame);
+                let items = usize::try_from(*count)
+                    .ok()
+                    .map_or_else(|| source.flatten_carried(), |n| source.any_position(n));
+                for &name in &each.names {
+                    frame.locals.entry(name).or_default().join(&items);
+                }
+            }
+            Over::Children { list, count } => {
+                let source = taken(list, inputs, temps, frame);
+                let items = usize::try_from(*count)
+                    .ok()
+                    .map_or_else(|| source.flatten_carried(), |n| source.any_position(n));
                 for &name in &each.names {
                     frame.locals.entry(name).or_default().join(&items);
                 }
@@ -803,7 +888,18 @@ impl Pass<'_> {
         let last = self.statements(&each.pass, &[], frame);
         if let Some(entry) = &each.entry {
             let made = operand(&entry.from, &[], &last, frame);
-            give(Some(&entry.gives), &made, temps, frame);
+            let result = match entry.count.and_then(|n| usize::try_from(n).ok()) {
+                Some(count) if count <= 64 => {
+                    let mut list = Carried::default();
+                    for pos in 0..count {
+                        list.parts.insert(pos, made.clone().capped(1));
+                    }
+                    list
+                }
+                Some(_) => made.flatten_carried(),
+                None => made.flatten_carried().behind(Lost::Copied),
+            };
+            give(Some(&entry.gives), &result, temps, frame);
         }
     }
 
@@ -852,18 +948,44 @@ impl Pass<'_> {
         temps: &Temps,
         frame: &Frame,
     ) -> Carried {
-        let given = map.inputs.iter().map(|input| match &input.source {
-            FixedSource::Key => Carried::default(),
-            FixedSource::Split(from) => {
-                argument(call, *from, inputs, temps, frame).flatten_carried()
-            }
-            FixedSource::Whole(from) | FixedSource::Configured(from) => {
-                argument(call, *from, inputs, temps, frame)
-            }
-            FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
-        });
-        let given: Vec<_> = given.collect();
-        self.child(&map.child, &given)
+        const LIMIT: usize = 64;
+        if map.count > LIMIT {
+            let given: Vec<_> = map
+                .inputs
+                .iter()
+                .map(|input| match &input.source {
+                    FixedSource::Key => Carried::default(),
+                    FixedSource::Split(from) => {
+                        argument(call, *from, inputs, temps, frame).flatten_carried()
+                    }
+                    FixedSource::Whole(from) | FixedSource::Configured(from) => {
+                        argument(call, *from, inputs, temps, frame)
+                    }
+                    FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
+                })
+                .collect();
+            return self.child(&map.child, &given).flatten_carried();
+        }
+        let mut made = Carried::default();
+        for pos in 0..map.count {
+            let given: Vec<_> = map
+                .inputs
+                .iter()
+                .map(|input| match &input.source {
+                    FixedSource::Key => Carried::default(),
+                    FixedSource::Split(from) => {
+                        argument(call, *from, inputs, temps, frame).project(pos)
+                    }
+                    FixedSource::Whole(from) | FixedSource::Configured(from) => {
+                        argument(call, *from, inputs, temps, frame)
+                    }
+                    FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
+                })
+                .collect();
+            let elem = self.child(&map.child, &given);
+            made.parts.insert(pos, elem.capped(1));
+        }
+        made
     }
 
     fn wired(
@@ -945,14 +1067,18 @@ impl Pass<'_> {
                     Selector::Payload { .. } => of,
                     Selector::Member { index, .. } => of.project(*index),
                     Selector::At { index, .. } => {
-                        if let Some(Simple::Int(pos)) = index.simple()
-                            && let Type::List { size, .. } = parent
+                        if let Type::List { size, .. } = parent
                             && let Some(ConstantValue::Int(len)) =
                                 fixed_list_size(size.as_ref()).map(|c| &c.value)
                             && let Ok(len) = usize::try_from(*len)
-                            && let Some(slot) = resolve_index(len, pos)
                         {
-                            of.project(slot)
+                            if let Some(Simple::Int(pos)) = index.simple()
+                                && let Some(slot) = resolve_index(len, pos)
+                            {
+                                of.project(slot)
+                            } else {
+                                of.any_position(len)
+                            }
                         } else {
                             of.flatten_carried()
                         }
@@ -1067,6 +1193,7 @@ impl Pass<'_> {
         if let Some(node) = nodes.first() {
             let returns_ref = node.output.as_ref().is_some_and(|output| output.reference);
             let mut returns_missing = false;
+            let mut returns_missing_from = BTreeSet::new();
             for input in &node.inputs {
                 let Some(given) = given.get(input.local) else {
                     continue;
@@ -1074,23 +1201,33 @@ impl Pass<'_> {
                 if input.reference {
                     self.name(given, at);
                     self.refer(given, at);
-                    if returns_ref {
-                        self.sample(given, at);
-                    }
                 }
                 for made in node.designates.iter().filter(|m| m.local == input.local) {
                     let target = match &made.path {
+                        FollowPath::Sample => {
+                            self.sample(given, at);
+                            given.clone()
+                        }
                         FollowPath::Field(members) => given.project_path(members),
-                        FollowPath::Sample => continue,
                         _ => given.clone(),
                     };
-                    self.name(&target, at);
-                    returns_missing |= target.flatten().missing;
+                    if !matches!(made.path, FollowPath::Sample) {
+                        self.name(&target, at);
+                    }
+                    let flat = target.flatten();
+                    returns_missing |= flat.missing;
+                    returns_missing_from.extend(flat.parameters);
+                    returns_missing_from.extend(flat.missing_from);
                 }
             }
             return Carried::from_info(Info {
                 made: returns_ref,
                 missing: returns_ref && returns_missing,
+                missing_from: if returns_ref {
+                    returns_missing_from
+                } else {
+                    BTreeSet::new()
+                },
                 ..Info::default()
             });
         }
