@@ -481,6 +481,17 @@ impl<'a> Typer<'a> {
                 if matches!(constant.value, ConstantValue::Unknown))
                 && !program.is_field_name_argument(node.owner, node.used)
         });
+        // ERR-9: a written value that was refused where it stands is not read
+        // again for its place.
+        values.retain(|(index, node)| {
+            !(faulty
+                && sources
+                    .iter()
+                    .flatten()
+                    .any(|source| source.at() == node.at())
+                && matches!(&found[*index], Some(Argument::Constant(constant))
+                    if matches!(constant.value, ConstantValue::Unknown)))
+        });
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
@@ -1048,6 +1059,7 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        self.report_type_struct_repeats(&ty);
         let (requirements, defer_pack_members) = self.function_requirements(
             call,
             &arguments,

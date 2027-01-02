@@ -1305,8 +1305,7 @@ fn a_return_in_a_node_of_a_test_is_warned_of() {
     ));
 }
 
-/// CTRL-6, UNIT-14: one warning, though the program is read once for each of
-/// its applications and once for its modules alone.
+/// CTRL-6, UNIT-14: one warning, however many applications the program has.
 #[test]
 fn a_return_is_warned_of_once_for_all_applications() {
     let module = format!(
@@ -1320,7 +1319,6 @@ fn a_return_is_warned_of_once_for_all_applications() {
     );
     let application = "application p\n\
          use z::{o}\n\
-         impl const fn o(x: i64) -> i64 => x * 10\n\
          fn g() -> i64 => 1\n\
          eval g()\n";
     let other = application.replace("application p", "application q");
@@ -1438,7 +1436,7 @@ fn a_return_in_a_documentation_example_is_warned_of() {
     };
     let warned = |text: &str, omit: &[hgl_source::Span]| {
         // Core as every program has it: its files have IDs of their own.
-        let core = hgl_driver::source::CoreBase::shared().expect("core parses");
+        let core = hgl_inputs::source::CoreBase::shared().expect("core parses");
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
         let mut file = common::clean_file("m.hgl", text).expect("the file parses");
         file.omit = omit.to_vec();

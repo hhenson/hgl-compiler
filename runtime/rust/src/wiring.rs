@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::slice;
 
 use crate::branch::{BranchResult, BranchWires};
-use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
+use crate::collections::{Collection, EntriesRecord, Held, ListRecord, NullRecord, RecordOf};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
 use crate::config::{Settings, StackStart};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
@@ -193,6 +193,10 @@ pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
     /// Captures which can stop hearing their inputs permanently.
     terminal: Vec<u32>,
+    /// ERR-8.5, FN-16. The nodes whose readers observe what a reference leads to: a
+    /// selection, what follows a `ref` result, a branch, and a port or a capture that
+    /// gives one on. Any other node gives an ordinary connection. Rising.
+    by_reference: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
     /// The nodes that are parts of outputs. They have readers and nothing else.
@@ -208,6 +212,18 @@ impl Graph {
         } else {
             0
         }
+    }
+
+    /// Notes that the readers of `node` observe what a reference leads to.
+    fn mark_reference(&mut self, node: u32) {
+        if let Err(at) = self.by_reference.binary_search(&node) {
+            self.by_reference.insert(at, node);
+        }
+    }
+
+    /// Whether the readers of `node` observe what a reference leads to.
+    fn is_reference(&self, node: u32) -> bool {
+        self.by_reference.binary_search(&node).is_ok()
     }
 
     /// The node whose output holds what `node` gives: another one where that is a
@@ -361,12 +377,8 @@ impl Kinds {
         let mut found: Option<L> = None;
         let kind = &self.all[node.kind as usize];
         if let Some(part) = node.part {
-            let mut nth = 0;
-            kind.parts(node.of_kind, &mut |_, link| {
-                nth += 1;
-                if nth == part.get() {
-                    found = link.downcast_ref::<L>().copied();
-                }
+            kind.parts(node.of_kind, part.get() - 1, &mut |_, link| {
+                found = link.downcast_ref::<L>().copied();
             });
         } else {
             kind.link(node.of_kind, &mut found);
@@ -529,9 +541,9 @@ impl<H: PendingHost> Kind for Hosts<H> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         self.0[node as usize].placed().link(into);
     }
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].placed().at {
-            H::Output::parts(at.link(), show);
+            H::Output::parts(at.link(), Some(nth), show);
         }
     }
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
@@ -548,7 +560,7 @@ trait Kind: Any {
     /// Sets the output link, or both resolution links for a followed producer.
     fn link(&self, node: u32, into: &mut dyn Any);
     /// Shows the parts of the output, if it has any: see [`Stored::parts`].
-    fn parts(&self, _: u32, _: &mut dyn FnMut(u32, &dyn Any)) {}
+    fn parts(&self, _: u32, _: u32, _: &mut dyn FnMut(u32, &dyn Any)) {}
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
 
@@ -598,9 +610,9 @@ impl<P: Piece> Kind for KindOf<P> {
         }
     }
 
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].at {
-            <P::Out as Stored>::parts(at.link(), show);
+            <P::Out as Stored>::parts(at.link(), Some(nth), show);
         }
     }
 
@@ -1047,6 +1059,15 @@ impl Wiring {
         }
     }
 
+    /// The same for a nullable set, dictionary or list, where `R` is the record of its V.
+    pub fn record_nullable<R: RecordOf>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<R::Of>() {
+            let held = HeldOrNull::<R>(held, PhantomData);
+            let recorded = self.node::<RecordResult<R::Of, HeldOrNull<R>>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// The same for an `atomic` composite (TYPE-9), with the names `D` of its parts.
     pub fn record_atomic<V: Stored + Clone + Default, D: Described>(&mut self) {
         if let Some(input) = self.observed::<V>() {
@@ -1136,6 +1157,21 @@ impl<V: Stored + Clone> Observes<Dict<i64, V>> for HeldList {
         now: crate::Time,
     ) -> Option<Self::Record> {
         ListRecord::observe(input, self.0.at(now))
+    }
+}
+
+/// [`Held`], for a nullable whose V has the record `R`.
+struct HeldOrNull<R>(Held, PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] HeldOrNull<R> { Self(held, of) }
+}
+
+impl<R: RecordOf> Observes<R::Of> for HeldOrNull<R> {
+    type Record = NullRecord<R>;
+
+    fn observe(&self, input: crate::In<'_, R::Of>, now: crate::Time) -> Option<Self::Record> {
+        NullRecord::observe(input, self.0.at(now))
     }
 }
 

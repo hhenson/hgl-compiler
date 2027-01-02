@@ -4,7 +4,7 @@
 //! FixedMap --[Writer]--> { let member0: &[Wire<i64>; 2] = xs;
 //!                          let member1 = factor;
 //!                          wiring.each_position::<_, 2>(|wiring, position| {
-//!                              if wiring.failure().is_some() { return wiring.replay::<i64>(vec![]); }
+//!                              if wiring.failure().is_some() { return wiring.silent::<i64>(); }
 //!                              let member0 = member0[position];
 //!                              crate::scaled(wiring, member0, member1)
 //!                          }) }

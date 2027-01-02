@@ -140,8 +140,8 @@ impl Program {
             deferred_uses: _,
             requirement_uses: _,
             query_sources: _,
+            bare_defaults: _,
             cold_pool_reads: _,
-            private_operator_uses: _,
             declared_tests: _,
             deferred_keys: _,
             judged_branches: _,
@@ -157,7 +157,6 @@ impl Program {
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
-            application_views: _,
             // `StoreInputScope` does.
             store_input_contexts: _,
             // Made once and kept: the same whichever reading asks first.
@@ -174,6 +173,8 @@ impl Program {
             dispatch_tables: _,
             has_dependent_type_queries: _,
             struct_constants: _,
+            constant_values: _,
+            read_struct_constants: _,
             deferred_type_fits: _,
             callback_phase_bodies: _,
             graph_sources: _,

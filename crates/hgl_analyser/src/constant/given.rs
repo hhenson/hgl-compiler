@@ -11,11 +11,9 @@
 use hgl_diagnostics::Location;
 
 use super::{
-    CompareConstants, ConstantParts, ConstantSubstitution, Constants, Keyed, NoDefault, Repeated,
-    Unvalued, combined, constructed, fails, negated_or_not, parts, skipping, unsettled_comparison,
-    worked_out,
+    CompareConstants, ConstantSubstitution, Constants, Keyed, NoDefault, Repeated, Unvalued,
+    fails_when_given, parts, skipping, unsettled_comparison, worked_out,
 };
-use crate::hir::UnaryOperator;
 use crate::program::Program;
 use crate::types::{Argument, ConstantValue, EntryOrigin};
 
@@ -69,7 +67,30 @@ pub(crate) fn fails_beside_repeats(
     fails_when_given(&read, &|_| None)
 }
 
-/// Makes each set or dictionary in `value` whose repeat is `reported` an
+/// ERR-9, EXPR-9: each repeated member or key that evaluating `value` comes
+/// to, in its order, but for those for which `reported` is true.
+pub(crate) fn unreported_repeats(
+    value: &ConstantValue,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+    reported: &dyn Fn(&Repeated) -> bool,
+) -> Vec<Repeated> {
+    let mut rest = value.clone();
+    let mut found: Vec<Repeated> = Vec::new();
+    loop {
+        forget_repeats(&mut rest, known, select, &|repeated| {
+            found.contains(repeated) || reported(repeated)
+        });
+        let mut more = repeats_when_given(&rest, &|_| None, known, select);
+        more.retain(|repeated| !found.contains(repeated) && !reported(repeated));
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
+}
+
+/// Makes each set or dictionary in `value` whose repeats are all `reported` an
 /// unknown value, which fails nothing that reads it. The innermost go first:
 /// a collection that holds one can then repeat a member of its own.
 fn forget_repeats(
@@ -82,8 +103,8 @@ fn forget_repeats(
     match value {
         ConstantValue::Set(parts, _) | ConstantValue::Dict(parts, _) => {
             parts.iter_mut().for_each(within);
-            let repeated = repeated_when_given(value, &|_| None, known, select);
-            if repeated.is_some_and(|repeated| reported(&repeated)) {
+            let repeats = repeats_when_given(value, &|_| None, known, select);
+            if !repeats.is_empty() && repeats.iter().all(reported) {
                 *value = ConstantValue::Unknown;
             }
         }
@@ -98,7 +119,7 @@ fn forget_repeats(
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Constructed { from: operand, .. } => within(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right, _)
@@ -151,7 +172,7 @@ pub(crate) fn default_failure(
         .or_else(|| fails_when_given(default, given).then_some(NoDefault::Fails))
 }
 
-/// The member or key that a set or a dictionary in `value` repeats, with
+/// The first member or key that a set or a dictionary in `value` repeats, with
 /// what `given` gives each generic value parameter in it (EXPR-9, GEN-7l).
 fn repeated_when_given(
     value: &ConstantValue,
@@ -159,7 +180,30 @@ fn repeated_when_given(
     known: (&Program, &Constants),
     select: Option<CompareConstants>,
 ) -> Option<Repeated> {
-    let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
+    repeats_when_given(value, given, known, select)
+        .first()
+        .copied()
+}
+
+/// Each member or key that the first set or dictionary in `value` to repeat
+/// one repeats, in the order of the source ([`repeated_when_given`]).
+fn repeats_when_given(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+) -> Vec<Repeated> {
+    first_repeats(value, given, known, select).unwrap_or_default()
+}
+
+/// [`repeats_when_given`], and `None` where nothing is repeated.
+fn first_repeats(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+    select: Option<CompareConstants>,
+) -> Option<Vec<Repeated>> {
+    let within = |value: &ConstantValue| first_repeats(value, given, known, select);
     let read = |value: &ConstantValue| {
         parts::read_out(&value.substituted(given), known.0, known.1, select)
     };
@@ -176,7 +220,7 @@ fn repeated_when_given(
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Constructed { from: operand, .. } => return within(operand),
         // EXPR-6: what `&&` or `||` skips is not evaluated.
         ConstantValue::Binary(operator, left, right) => {
@@ -197,123 +241,41 @@ fn repeated_when_given(
         }
         _ => return None,
     };
-    if let Some(repeated) = parts.iter().find_map(within) {
-        return Some(repeated);
+    if let Some(repeats) = parts.iter().find_map(within) {
+        return Some(repeats);
     }
     // One that fails has no member or key to repeat.
     let read: Vec<ConstantValue> = parts.iter().map(read).collect();
     if read.iter().any(|part| fails_when_given(part, &|_| None)) {
         return None;
     }
-    let placed = read.iter().map(|part| part.substituted(&|_| None));
-    // The parts stand in one order however they are written: the first that
-    // repeats another is told in the order of the source.
-    let mut placed: Vec<_> = places.iter().copied().zip(placed).collect();
-    placed.sort_by_key(|(origin, _)| origin.at.span.start);
-    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed.into_iter().unzip();
-    let (first, again) = kind.repeated(&placed, &origins)?;
-    let places = (origins.get(first)?.at, origins.get(again)?.at);
-    Some(Repeated { kind, places })
+    let placed: Vec<ConstantValue> = read
+        .iter()
+        .map(|part| part.substituted(&|_| None))
+        .collect();
+    let repeats = repeats_in(kind, &placed, places);
+    (!repeats.is_empty()).then_some(repeats)
 }
 
-/// True where working `value` out with what `given` gives each generic
-/// value parameter in it fails when it is evaluated ([`fails`]), and not
-/// because this reader does not work it out: `M * 4611686018427387904`
-/// with `M` 4 is an `i64` out of range (NUM-2: "An unrepresentable i64
-/// result produces an HGL error"), and `10 // M` with `M` 0 a division
-/// of two `i64` by zero under the default `.fail` (NUM-12).
-pub(crate) fn fails_when_given(
-    value: &ConstantValue,
-    given: &dyn Fn(Location) -> Option<ConstantValue>,
-) -> bool {
-    match value {
-        ConstantValue::Binary(operator, left, right) => {
-            if fails_when_given(left, given) {
-                return true;
-            }
-            // EXPR-6: an operand `&&` or `||` skips is not evaluated, and
-            // whether it is, is not known before the left one is.
-            if let Some(skips) = skipping(*operator)
-                && !matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
-            {
-                return false;
-            }
-            if fails_when_given(right, given) {
-                return true;
-            }
-            let (left, right) = (left.substituted(given), right.substituted(given));
-            matches!(
-                combined(*operator, &left, &right),
-                ConstantValue::Unevaluated
-            ) && fails(*operator, &left, &right)
-        }
-        ConstantValue::Unary(operator, operand) => {
-            if fails_when_given(operand, given) {
-                return true;
-            }
-            // OPS-10, TEN-2: the negation of the least `i64`, and of
-            // the least duration or tenor count, is none.
-            let operand = operand.substituted(given);
-            *operator == UnaryOperator::Negate
-                && matches!(
-                    negated_or_not(*operator, &operand),
-                    ConstantValue::Unevaluated
-                )
-                && matches!(
-                    operand,
-                    ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
-                )
-        }
-        // CTRL-10: the value the guard does not take is not evaluated, and
-        // which that is, is not known before the guard is.
-        ConstantValue::Choice(parts) => {
-            let [guard, then, otherwise] = &**parts;
-            fails_when_given(guard, given)
-                || match guard.substituted(given) {
-                    ConstantValue::Bool(true) => fails_when_given(then, given),
-                    ConstantValue::Bool(false) => fails_when_given(otherwise, given),
-                    _ => false,
-                }
-        }
-        ConstantValue::BoxRead(required, from) => {
-            fails_when_given(from, given)
-                || *required && matches!(from.substituted(given), ConstantValue::Null)
-        }
-        ConstantValue::Boxed(_, from, _)
-        | ConstantValue::Field(from, _, _)
-        | ConstantValue::Compared(from) => fails_when_given(from, given),
-        // EXPR-7: an index outside a list "fails where it is evaluated".
-        ConstantValue::Entry(of, key, _) => {
-            fails_when_given(of, given)
-                || fails_when_given(key, given)
-                || matches!(
-                    of.substituted(given).entry(&key.substituted(given)),
-                    parts::Selected::Outside
-                )
-        }
-        // TYPE-7, ERR-12: the constructor fails on a missing member or null.
-        ConstantValue::Constructed { from, members, .. } => {
-            fails_when_given(from, given)
-                || matches!(constructed(members, &from.substituted(given)), Some(None))
-        }
-        ConstantValue::Struct(_, fields) => fields
-            .iter()
-            .any(|(_, value)| fails_when_given(value, given)),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().any(|value| fails_when_given(value, given))
-        }
-        // EXPR-9: so do braces in which two members or keys are then the same.
-        ConstantValue::Set(values, origins) | ConstantValue::Dict(values, origins) => {
-            let kind = match value {
-                ConstantValue::Set(..) => Keyed::Member,
-                _ => Keyed::Key,
-            };
-            let placed = || values.iter().map(|value| value.substituted(given));
-            values.iter().any(|value| fails_when_given(value, given))
-                || kind
-                    .repeated(&placed().collect::<Vec<_>>(), origins)
-                    .is_some()
-        }
-        _ => false,
-    }
+/// EXPR-9: each member or key in `parts` that repeats an earlier written entry,
+/// ordered by where the entries appear in the source.
+pub(super) fn repeats_in(
+    kind: Keyed,
+    parts: &[ConstantValue],
+    places: &[EntryOrigin],
+) -> Vec<Repeated> {
+    // The parts stand in one order however they are written: those that
+    // repeat another are told in the order of the source.
+    let mut placed: Vec<_> = places.iter().copied().zip(parts).collect();
+    placed.sort_by_key(|(origin, _)| origin.at.span.start);
+    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed
+        .into_iter()
+        .map(|(origin, part)| (origin, part.clone()))
+        .unzip();
+    (kind.repeats(&placed, &origins))
+        .filter_map(|(first, again)| {
+            let places = (origins.get(first)?.at, origins.get(again)?.at);
+            Some(Repeated { kind, places })
+        })
+        .collect()
 }

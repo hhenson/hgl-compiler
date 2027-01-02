@@ -662,6 +662,89 @@ fn a_shared_member_finds_the_entries_of_a_map_in_linear_work() {
     }
 }
 
+// MESH-5. Each entry of a map asks a member of its own, and one of these ticks in a
+// turn. Only the first of these turns goes through the map's blocks.
+#[test]
+fn members_that_tick_one_at_a_time_find_their_entries_at_once() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (80, 4) } else { (4_000, 40) };
+    let step = n / turns;
+    let mut host = Graphs::new(move |_, key: &i64| match *key {
+        0 => 0,
+        key if key % step == 0 => (key / step) as usize,
+        _ => turns as usize + 1,
+    });
+    host.wire(
+        |w, key| {
+            let all = (1..=n).map(|k| (k, Some(k))).collect();
+            let entries = play(w, vec![(0, all)]);
+            let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+            w.node::<Size>((), (key, legs))
+        },
+        error,
+    );
+    for turn in 1..=turns {
+        host.wire(|w, _| w.replay(vec![(0, 1_i64), (turn, 2)]), error);
+    }
+    host.wire(|_, key| key, error);
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    trial::counts();
+    for turn in 1..=turns {
+        assert_eq!(host.cycle(1 + turn).unwrap().completed, 2);
+        let probes = trial::counts().probes;
+        let most = if turn == 1 { n as usize / 64 + 16 } else { 1 };
+        assert!((1..=most).contains(&probes), "{probes} in turn {turn}");
+    }
+    host.end().unwrap();
+}
+
+// MESH-5. A `map` in a `map` starts in each turn, and the one of two turns before ends.
+// All their entries ask one member, which ticks each time. What the host knows of the
+// blocks of a `map` goes with that `map`.
+#[test]
+fn maps_that_come_and_go_leave_no_blocks_listed() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (12, 12) } else { (200, 60) };
+    let before = trial::listed();
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, key| {
+            let edits = |turn: i64| {
+                let mut edits = vec![(turn, Some(turn))];
+                edits.extend((turn > 1).then_some((turn - 2, None)));
+                (turn, edits)
+            };
+            let outer = play(w, (0..=turns).map(edits).collect());
+            let maps = w.map(MAP, Join::Inner, (outer,), |inner, (k,)| {
+                let all = (1..=n).map(|k| (k, Some(1))).collect();
+                let entries = play(inner, vec![(0, all)]);
+                let legs = inner.map(MAP, Join::Inner, (entries,), |leg, (k,)| ask(leg, k));
+                inner.node::<Size>((), (k, legs))
+            });
+            w.node::<Size>((), (key, maps))
+        },
+        error,
+    );
+    host.wire(
+        |w, _| w.replay((0..=turns).map(|turn| (turn, turn)).collect()),
+        error,
+    );
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    let mut listed = Vec::new();
+    for turn in 1..=turns {
+        assert!(host.cycle(1 + turn).unwrap().edge_visits >= n as usize);
+        listed.push(trial::listed() - before);
+    }
+    let (first, later) = listed.split_at(6);
+    assert!(first[0] > 0);
+    assert!(later.iter().max() <= first.iter().max(), "{listed:?}");
+    host.end().unwrap();
+    drop(host);
+    assert_eq!(trial::listed(), before);
+}
+
 // MESH-5. One ticking leg, then remove it and tick the leg that
 // swapped into its position. The other edges stay in their lists.
 #[test]
@@ -834,8 +917,9 @@ fn moves_from(
     host.wire(member, error);
     host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
     host.cycle(1).unwrap();
-    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    let work = host.cycle(2).unwrap();
     assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&(5 - old)))));
+    assert_eq!(work.retained, 1);
     let (stamp, value) = host.read::<i64>(id(), &1).unwrap();
     assert_eq!((stamp, value.copied()), left);
     assert_eq!(host.cycle(3).unwrap().retained, 0);
@@ -858,6 +942,32 @@ fn moving_from_a_resolver_uses_the_old_entry() {
             w.select(d, key)
         },
         (2, Some(30)),
+    );
+}
+
+// CTRL-13, RED-2. The result of a `reduce` by a graph: that of its one member, and
+// that of a step.
+#[test]
+fn moving_from_a_reduction_by_a_graph_uses_its_old_result() {
+    use crate::common::keys::play;
+
+    let reduce = |w: &mut Wiring, script| {
+        let items = play::<i64>(w, script);
+        w.reduce_graph(MAP, items, None, |w, left, right| {
+            w.node::<Pair>((), (left, right))
+        })
+    };
+    let one = |time, value| (time, vec![(1, Some(value))]);
+    moves_from(
+        3,
+        |w, _| reduce(w, vec![one(0, 3), one(1, 30), one(2, 31)]),
+        (2, Some(30)),
+    );
+    let two = (0, vec![(1, Some(3)), (2, Some(4))]);
+    moves_from(
+        304,
+        |w, _| reduce(w, vec![two, one(1, 5), one(2, 6)]),
+        (2, Some(504)),
     );
 }
 
@@ -941,14 +1051,16 @@ fn moving_from_a_part_of_a_capture_uses_the_old_part() {
 }
 
 // CTRL-13, ERR-8.5. The same as the captured part has ended, and the host goes on
-// with what its result observed outside.
+// with the reference that it was given.
 #[test]
 fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
     moves_from(
         3,
         |w, _| {
             let zero = w.replay(vec![(0, 0_i64)]);
+            let on = w.replay(vec![(0, true)]);
             let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let y = w.if_then(MAP, on, |b| b.outer(y));
             let c = w.capture_with_restart(MAP, false, |part| {
                 let zero = part.outer(zero);
                 [part.node::<Div>((), (zero,)), part.outer(y)]

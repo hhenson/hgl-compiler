@@ -13,7 +13,7 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
+use hgl_inputs::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits};
@@ -52,6 +52,23 @@ pub fn with_core(
     let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics);
     parsed.extend(supplied_core(sources, diagnostics));
     parsed
+}
+
+/// Parses `text`, which starts `module m`, once and analyses it twice into one
+/// sink (ERR-9). After each reading the report with `code` is the only one,
+/// and `check` is given module `m` and the number of the reading.
+pub fn read_twice(text: &str, code: &str, mut check: impl FnMut(&hgl_analyser::Module, usize)) {
+    let mut diagnostics = Diagnostics::new();
+    let parsed = with_core(&mut SourceMap::new(), text, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for read in 1..=2 {
+        let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+        let codes: Vec<&str> = (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "read {read}: {text}");
+        check(program.module("m").expect("the module exists"), read);
+    }
 }
 
 /// [`with_core`] for a program of several files, each a name and its text,
@@ -111,7 +128,7 @@ fn inputs(
 /// UNIT-11: only the compiler's own inputs qualify, never a caller's
 /// replacement, even one with exactly the same display names.
 fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {
-    if let Some(base) = hgl_driver::source::CoreBase::shared() {
+    if let Some(base) = hgl_inputs::source::CoreBase::shared() {
         let mut files = base.attach(sources);
         // The test helper has always supplied core without driver omissions.
         for file in &mut files {

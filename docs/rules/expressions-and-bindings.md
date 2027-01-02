@@ -57,6 +57,8 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+  So do a comparison, a lifted call and a tuple, a list or a struct that is put together
+  (CTRL-14, `graphs::rebinds`, #5868). Tested in `an_operand_is_read_before_the_next_rebinds_it`.
 - A graph call works out each ordinary argument in the order written, and reads a `var` in
   its turn where another argument is worked out. One that is written before a connection is
   worked out before what wires that: lowering says how many producers come before it
@@ -204,7 +206,7 @@ analyser: partial
 
 - A direct value call on constants can select a tuple position or expose an out-of-range fixed list index (GEN-8c, GEN-33, #4867). A nested argument that needs a zone lookup keeps the index dynamic (LEX-12). A failed call in a required tuple index or slice part gives `constant.failure` (ERR-9).
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
-- In a `requires`, an index outside a tuple written in place is `tuple.index` also where another operand settles the condition, and where a struct's field applies the constrained struct with its own parameter: each such index is reported at the outer application (GEN-3, GEN-7p). One that names no parameter is reported once, where it is written, and rejects each application and call: no field or body is checked with those arguments (ERR-9, #5814). The key of a positional pack entry reads an entry of a literal in an equality (GEN-10b, GEN-17). Each key that `each` or `any` binds is held to the tuple, also where an earlier key settles the quantifier. A read is tried with the keys it names alone. Where telling whether quantifiers over `field_types` reach such an index takes more instances of one struct than GEN-13 allows one declaration, or one past its argument bounds, the call is `generic.instance_limit`. Instances of different structs do not count together (#5777). Tests in `unstated_laws` (#5578).
+- In a `requires`, an index outside a tuple written in place is `tuple.index` also where another operand settles the condition, and where a struct's field applies the constrained struct with its own parameter: each such index is reported at the outer application (GEN-3, GEN-7p). A construction whose fields give such an index reports it before a parameter that it leaves unresolved, as a call does (ERR-9, #5981). One that names no parameter is reported once, where it is written, and rejects each application and call: no field or body is checked with those arguments (ERR-9, #5814). An `instantiate` request of a function that writes every generic argument reports the same as a call, and one of an operator reports an index outside a tuple in the operator's `requires` once (GEN-8a.3, #5928, #6003; calls of an operator await #5949). The key of a positional pack entry reads an entry of a literal in an equality (GEN-10b, GEN-17). Each key that `each` or `any` binds is held to the tuple, also where an earlier key settles the quantifier. A read is tried with the keys it names alone. Where telling whether quantifiers over `field_types` reach such an index takes more instances of one struct than GEN-13 allows one declaration, or one past its argument bounds, the call is `generic.instance_limit`. Instances of different structs do not count together (#5777). Tests in `unstated_laws` (#5578).
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
   An outer `?` allows omission. A nullable collection held inside an atomic
   needs a non-null payload for projection in composition (TYPE-14, ERR-12,
@@ -464,6 +466,7 @@ analyser: done
 
 - A range binds one `i64` in each pass. In composition a bound is any ordinary value fixed when the graph is built, a local or a `const` parameter among them, in a statement and in a loop form (#2605). A live connection cannot supply a bound (`connection.as_constant`).
 - In composition, where both bounds are compile-time constants, the name is a constant in each pass (CTRL-16, #1277).
+- One question decides the kind of a bound, the size of the list and the passes (`Typer::bound_value`, #2944). An operator of the program's own, or a function with a loop, is run on constants as the typed bound selects it (GEN-8c). A bound that needs the offset the run's provider finds is no compile-time constant (LEX-12). Left: an operator of the program's own on a generic value parameter or the name of a pass. Tests: `range_passes`.
 
 lowering: done
 
@@ -481,7 +484,7 @@ parser: done
 
 analyser: partial
 
-- A range bound computed by a direct value call on constants supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
+- A range bound computed by a value call or an operator on constants, whoever declares it, supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
 - A loop passed to a function or operator with a `list<T, N>` input supplies `N` from its constant pass count. A fixed iterable can forward its generic size. A runtime bound supplies no count. Written lists inside a loop entry or a connected list supply their own counts independently (GEN-2, GEN-5d, #2466, #2087).
 - Types each entry in the iteration scope. A fixed result gets the range's constant length or its fixed iterable's extent, which must agree with the destination after selection.
 - When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution. When the entry is missing, the iterable is read in the enclosing scope, so `[for item in item: ]` has no `item` there.
@@ -519,7 +522,10 @@ hgraph: partial
 hgl-rust: partial
 
 - A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
-- Left: one over a collection or a connection, and one whose count only wiring knows.
+- One in value code walks as a `for` does (`hgl_lower::code::Comprehension`), also in a graph
+  where no part of it is a connection (#5306).
+- Left: one in a graph over a collection or a connection that gives connections, and one of
+  connections whose count only wiring knows.
 
 ## EXPR-18
 
@@ -695,7 +701,7 @@ hgraph: partial
 - A test, a cast and a proof of a plain connection as the graph is built.
 - A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9): the struct's own fields, which may be valid alone (TYPE-9), and no node. In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
 - A branch can read a cast held by a `let`. A cast to a plain abstract struct keeps the struct it was given beside the declared fields, each valid on its own (TYPE-9, TIME-9a.1). A graph selects its fields, and refines it where a null test proves it. Tests: `given.boundaries`, `given.nullables` (#5243).
-- A struct with a nullable struct field, its own or a parent's, is one of its abstract parents' in a test, a cast and a reader of the parent (TYPE-3, TIME-9a, `hglrt::parted`). Test: `given.nullable_fields` (#5343).
+- A struct with a nullable struct or tuple field, its own or a parent's, is one of its abstract parents' in a test, a cast and a reader of the parent (TYPE-3, TIME-9a, `hglrt::parted`). Test: `given.nullable_fields` (#5343, #5464).
 
 hgl-rust: partial
 

@@ -16,6 +16,7 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Lit, Meta, Pat, Token};
 
 use super::{Tree, parent, resolve};
+use crate::includes::{self, first_text, last_name, plain, text_of};
 
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
@@ -90,13 +91,57 @@ const ACCOUNTED: &[(&str, &str)] = &[
     ("crates/hgl_rust/build.rs", "path"),
 ];
 
-/// The folders of which a build script reads only the files with one ending:
-/// the script, the folder and the ending. Of any other it counts as reading all.
-const SIFTED: &[(&str, &str, &str)] = &[(
-    "crates/hgl_rust/build.rs",
-    "runtime/hgraph/tests",
-    "_cases.inc",
-)];
+/// The folders of which a source reads only the files with some endings: the
+/// source, the folder and the endings. Of any other it counts as reading all.
+/// One without an ending only names the folder, in a message say.
+const SIFTED: &[(&str, &str, &[&str])] = &[
+    (
+        // Its tests are written to a repository of their own.
+        "crates/hgl_build_tool/tests/scripts.rs",
+        "runtime/hgraph/tests",
+        &[],
+    ),
+    (
+        "crates/hgl_cli/tests/rule_table.rs",
+        "runtime/hgraph",
+        &[".cpp", ".h"],
+    ),
+    (
+        "crates/hgl_cli/tests/rule_table.rs",
+        "runtime/rust",
+        &[".rs"],
+    ),
+    (
+        "crates/hgl_hgraph_driver/src/hgraph/sdk/preparation.rs",
+        "runtime/hgraph",
+        &[],
+    ),
+    (
+        "crates/hgl_rust/build.rs",
+        "runtime/hgraph/tests",
+        &["_cases.inc"],
+    ),
+    (AUDIT, "runtime/rust/io/src", &[".rs"]),
+    (AUDIT, "runtime/rust/src", &[".rs"]),
+];
+
+/// The engine's helper that reads the sources of the crate whose test calls it.
+const AUDIT: &str = "runtime/rust/tests/common/source_audit.rs";
+
+/// The sources that more programs compile than use, with the function that opens
+/// files. They are read only by a program that names it in another module.
+const ON_CALL: &[(&str, &str)] = &[(AUDIT, "unsafe_stays_in")];
+
+/// The files that `source` reads of `place`, a file or a folder.
+fn sifted(tree: &Tree, source: &str, place: &str) -> Vec<String> {
+    let mut rows = SIFTED.iter();
+    let row = rows.find(|(by, folder, _)| *by == source && *folder == place);
+    let mut files = tree.files(place);
+    if let Some((_, _, endings)) = row {
+        files.retain(|file| endings.iter().any(|ending| file.ends_with(ending)));
+    }
+    files
+}
 
 /// The arguments of a macro or an attribute.
 type List<T> = Punctuated<T, Token![,]>;
@@ -125,16 +170,73 @@ fn inputs(
     tests: bool,
     reads_from: Option<&str>,
 ) -> BTreeSet<String> {
+    let mut found = walk(tree, krate, entry, tests, reads_from);
+    found.reads.append(&mut found.modules);
+    found.reads
+}
+
+/// What a walk finds. A file can be both.
+pub(super) struct Found {
+    /// The Rust files that are compiled as modules, and the entry itself.
+    pub(super) modules: BTreeSet<String>,
+    /// The files that the program embeds or opens, or takes in by `include!`.
+    pub(super) reads: BTreeSet<String>,
+}
+
+/// Like [`cross_tree_inputs`], with the modules apart from what is read.
+pub(super) fn walk(
+    tree: &Tree,
+    krate: &str,
+    entry: &str,
+    tests: bool,
+    reads_from: Option<&str>,
+) -> Found {
     let mut walk = Walk {
         tree,
         krate,
         tests,
         reads_from,
-        inputs: BTreeSet::new(),
-        walked: BTreeSet::new(),
+        found: Found {
+            modules: BTreeSet::new(),
+            reads: BTreeSet::new(),
+        },
+        on_call: BTreeMap::new(),
     };
     walk.file(entry, true);
-    walk.inputs
+    let Walk {
+        mut found, on_call, ..
+    } = walk;
+    for ((source, function), files) in on_call {
+        let calls = |module: &String| {
+            module != source
+                && tree.text(module).contains(function)
+                && names(tree, module).contains(function)
+        };
+        if found.modules.iter().any(calls) {
+            found.reads.extend(files);
+        }
+    }
+    found
+}
+
+/// The names that the code of `file` has, and not its comments and texts.
+pub(super) fn names(tree: &Tree, file: &str) -> BTreeSet<String> {
+    fn gather(tokens: TokenStream, names: &mut BTreeSet<String>) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => {
+                    names.insert(plain(&name));
+                }
+                TokenTree::Group(group) => gather(group.stream(), names),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+    let tokens = tree.text(file).parse::<TokenStream>();
+    let tokens = tokens.unwrap_or_else(|error| panic!("{file}: {error}"));
+    let mut names = BTreeSet::new();
+    gather(tokens, &mut names);
+    names
 }
 
 struct Walk<'a> {
@@ -142,16 +244,16 @@ struct Walk<'a> {
     krate: &'a str,
     tests: bool,
     reads_from: Option<&'a str>,
-    inputs: BTreeSet<String>,
-    walked: BTreeSet<String>,
+    found: Found,
+    /// What each source of [`ON_CALL`] opens, by its row.
+    on_call: BTreeMap<(&'static str, &'static str), BTreeSet<String>>,
 }
 
 impl Walk<'_> {
     /// Walk one file. `owns_folder` says that its modules lie beside it, as
     /// those of `lib.rs` and `mod.rs` do, and not in a folder of its name.
     fn file(&mut self, path: &str, owns_folder: bool) {
-        self.inputs.insert(path.to_owned());
-        if !self.walked.insert(path.to_owned()) {
+        if !self.found.modules.insert(path.to_owned()) {
             return;
         }
         let syntax = parsed(self.tree, path);
@@ -245,38 +347,8 @@ fn given_path(attributes: &[Attribute], file: &str) -> Option<String> {
     None
 }
 
-/// The text of a string literal.
-fn text_of(expression: &Expr) -> Option<String> {
-    match expression {
-        Expr::Lit(literal) => match &literal.lit {
-            Lit::Str(text) => Some(text.value()),
-            _ => None,
-        },
-        Expr::Group(group) => text_of(&group.expr),
-        _ => None,
-    }
-}
-
-/// The string literal that a macro takes first.
-fn first_text(tokens: TokenStream) -> Option<String> {
-    let arguments = List::<Expr>::parse_terminated.parse2(tokens).ok()?;
-    text_of(arguments.first()?)
-}
-
-/// A name as Rust compares it: `r#include_str` is `include_str`.
-fn plain(name: &syn::Ident) -> String {
-    let name = name.to_string();
-    name.strip_prefix("r#").unwrap_or(&name).to_owned()
-}
-
 fn is_named(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|given| plain(given) == name)
-}
-
-/// The own name of a macro or a function, without the path to it.
-fn last_name(path: &syn::Path) -> String {
-    let last = path.segments.last();
-    last.map(|last| plain(&last.ident)).unwrap_or_default()
 }
 
 /// A file that a macro names.
@@ -351,14 +423,15 @@ impl File<'_, '_> {
         }
         let shown = tokens.to_string();
         let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
-        let first = arguments.as_ref().and_then(List::first);
-        if let Some(first) = first {
+        if let Some(first) = arguments.as_ref().and_then(List::first) {
             self.messages(first);
         }
-        match first.and_then(|first| self.named(first)) {
-            Some(Named::Here(file)) if kind == "include" => self.walk.file(&file, true),
+        match self.named(tokens.clone()) {
             Some(Named::Here(file)) => {
-                self.walk.inputs.insert(file);
+                if kind == "include" {
+                    self.walk.file(&file, true);
+                }
+                self.walk.found.reads.insert(file);
             }
             Some(Named::Generated) => {}
             None if self.walk.reads_from.is_some() && self.embed_folder(&tokens) => {}
@@ -409,7 +482,7 @@ impl File<'_, '_> {
                 self.path
             );
         };
-        self.walk.inputs.insert(file);
+        self.walk.found.reads.insert(file);
         self.tokens(rest.collect());
     }
 
@@ -444,35 +517,14 @@ impl File<'_, '_> {
         true
     }
 
-    fn named(&self, expression: &Expr) -> Option<Named> {
-        if let Some(name) = text_of(expression) {
-            return resolve(&self.folder, &name).map(Named::Here);
-        }
-        let Expr::Macro(joined) = expression else {
-            return None;
+    fn named(&self, given: TokenStream) -> Option<Named> {
+        let given = includes::included(given)?;
+        let folder: &str = match given.base {
+            includes::Base::Out => return Some(Named::Generated),
+            includes::Base::Package => self.walk.krate,
+            includes::Base::Beside => &self.folder,
         };
-        if last_name(&joined.mac.path) != "concat" {
-            return None;
-        }
-        let tokens = joined.mac.tokens.clone();
-        let pieces = List::<Expr>::parse_terminated.parse2(tokens).ok()?;
-        let (mut start, mut rest) = (None, String::new());
-        for (i, piece) in pieces.iter().enumerate() {
-            match piece {
-                Expr::Macro(read) if i == 0 && last_name(&read.mac.path) == "env" => {
-                    start = Some(first_text(read.mac.tokens.clone())?);
-                }
-                piece => rest.push_str(&text_of(piece)?),
-            }
-        }
-        match start.as_deref() {
-            Some("OUT_DIR") => Some(Named::Generated),
-            Some("CARGO_MANIFEST_DIR") => {
-                resolve(self.walk.krate, rest.trim_start_matches('/')).map(Named::Here)
-            }
-            Some(_) => None,
-            None => resolve(&self.folder, &rest).map(Named::Here),
-        }
+        resolve(folder, &given.path).map(Named::Here)
     }
 
     /// The path of the repository that an expression makes from the crate's
@@ -508,19 +560,32 @@ impl File<'_, '_> {
                     "workspace" if call.args.is_empty() && self.walk.reads_from.is_some() => {
                         Some(Place::whole(""))
                     }
-                    "from" | "new" if call.args.len() == 1 => self.place(call.args.first()?),
+                    "from" | "new" if call.args.len() == 1 => {
+                        let given = call.args.first()?;
+                        let mut names = function.path.segments.iter().rev().skip(1);
+                        let owner = names.next().map(|name| plain(&name.ident));
+                        self.beside(owner.as_deref(), given)
+                            .map(Place::whole)
+                            .or_else(|| self.place(given))
+                    }
                     _ => None,
                 }
             }
             Expr::MethodCall(call) => {
+                // A copied word, such as `"runtime".to_string()`, is no path.
+                if text_of(&call.receiver).is_some_and(|text| !text.contains('/')) {
+                    return None;
+                }
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
-                        Some(name) if !place.whole => panic!(
-                            "{}: cannot tell which path join({name:?}) makes: a part before it, \
+                        name if !place.whole => panic!(
+                            "{}: cannot tell which path join({}) makes: a part before it, \
                              below `{}`, is known only when the program runs. Write that part \
                              as a literal, or join the two parts in one.",
-                            self.path, place.path
+                            self.path,
+                            name.map_or("..".to_owned(), |name| format!("{name:?}")),
+                            place.path
                         ),
                         Some(name)
                             if name == "../.."
@@ -542,6 +607,37 @@ impl File<'_, '_> {
         }
     }
 
+    /// The path that `Path::new("src")` makes of a text. Cargo and the packed
+    /// runner start a test in its crate's own folder.
+    fn beside(&self, owner: Option<&str>, given: &Expr) -> Option<String> {
+        self.walk.reads_from?;
+        if !matches!(owner, Some("Path" | "PathBuf")) {
+            return None;
+        }
+        let text = text_of(given).filter(|text| text.contains(char::is_alphanumeric))?;
+        resolve(self.walk.krate, &text).filter(|place| self.walk.tree.exists(place))
+    }
+
+    /// The same path where it is written for a macro, as in `vec![Path::new("src")]`.
+    fn beside_in_macro(&self, tokens: &[TokenTree]) -> Option<String> {
+        let [
+            TokenTree::Ident(owner),
+            TokenTree::Punct(_),
+            TokenTree::Punct(_),
+            TokenTree::Ident(made),
+            TokenTree::Group(given),
+            ..,
+        ] = tokens
+        else {
+            return None;
+        };
+        if !["from", "new"].contains(&plain(made).as_str()) {
+            return None;
+        }
+        let given = syn::parse2::<Expr>(given.stream()).ok()?;
+        self.beside(Some(&plain(owner)), &given)
+    }
+
     /// Take a file that a test opens, or all of a folder.
     fn open(&mut self, place: &str) {
         let place = match self.walk.reads_from {
@@ -553,8 +649,12 @@ impl File<'_, '_> {
             Some(_) => return,
         };
         if self.walk.tree.exists(place) {
-            let files = self.walk.tree.files(place);
-            self.walk.inputs.extend(files);
+            let files = sifted(self.walk.tree, self.path, place);
+            let mut shared = ON_CALL.iter();
+            match shared.find(|(source, _)| *source == self.path) {
+                Some(row) => self.walk.on_call.entry(*row).or_default().extend(files),
+                None => self.walk.found.reads.extend(files),
+            }
         }
     }
 
@@ -603,9 +703,12 @@ impl File<'_, '_> {
         for word in words {
             let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
             for root in ["", self.walk.krate] {
-                if let Some(place) = resolve(root, &word)
+                // A word alone, such as `runtime` or the prefix `runtime/`, is
+                // more often no path.
+                if word.trim_end_matches('/').contains('/')
+                    && let Some(place) = resolve(root, &word)
                     && (Path::new(&place).starts_with(folder)
-                        || (command && word.contains('/') && Path::new(folder).starts_with(&place)))
+                        || (command && Path::new(folder).starts_with(&place)))
                 {
                     self.open(&place);
                 }
@@ -759,6 +862,9 @@ impl File<'_, '_> {
         let tokens: Vec<_> = tokens.into_iter().collect();
         let mut i = 0;
         while let Some(token) = tokens.get(i) {
+            if let Some(place) = self.beside_in_macro(&tokens[i..]) {
+                self.open(&place);
+            }
             match token {
                 TokenTree::Ident(name) => {
                     let name = plain(name);
@@ -972,12 +1078,7 @@ pub(super) fn named_by_build_script(tree: &Tree, krate: &str, script: &str) -> B
             inputs.insert(place);
             continue;
         }
-        let sifted = SIFTED
-            .iter()
-            .find(|(by, folder, _)| *by == script && *folder == place);
-        let ending = sifted.map_or("", |(_, _, ending)| *ending);
-        let files = tree.files(&place).into_iter();
-        inputs.extend(files.filter(|file| file.ends_with(ending)));
+        inputs.extend(sifted(tree, script, &place));
     }
     inputs
 }

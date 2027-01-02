@@ -472,7 +472,8 @@ fn results_on_the_sdk() {
 
 /// TYPE-12, TYPE-14, ERR-12, IDX-8, DBG-8, FN-3. Same record as the generated Rust runner's
 /// `signals_have_one_record_on_both_targets`, and the same lines as its
-/// `a_trigger_writes_its_lines` and `equal_reads_of_a_property_feed_one_sink`.
+/// `a_trigger_writes_its_lines`, `equal_reads_of_a_property_feed_one_sink` and
+/// `equal_calls_that_leave_out_an_input_are_one`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn signals_on_the_sdk() {
@@ -485,6 +486,9 @@ fn signals_on_the_sdk() {
         // FN-3, IDX-8, #5530: two equal reads feed one sink, with one state.
         let output = streams_of(&kept, "demo.signals", "equal_reads_feed_one_sink");
         assert_eq!(output.stdout, b"1 2\n2 2\n");
+        // FN-3, UNIT-8: so do two equal calls that leave out an input.
+        let output = streams_of(&kept, "demo.signals", "two_equal_calls");
+        assert_eq!(output.stdout, b"x=7 tick=false\n");
     }
 }
 
@@ -515,6 +519,26 @@ fn map_forms_on_the_sdk() {
 fn map_lists_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("map_lists", "", 0);
+    }
+}
+
+/// TYPE-9, TYPE-14, TYPE-15, TIME-9, CTRL-13. Same record as the generated Rust runner's
+/// `nullables_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn nullables_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("nullables", "", 0);
+    }
+}
+
+/// TYPE-10, TYPE-16e, TYPE-16f, CTRL-13. Same record as the generated Rust runner's
+/// `lists_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn lists_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("lists", "", 0);
     }
 }
 

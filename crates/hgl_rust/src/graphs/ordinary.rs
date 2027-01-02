@@ -16,6 +16,7 @@
 
 use std::fmt::Write as _;
 
+use hgl_analyser::hir::Expr;
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Block, StatementKind, Value};
@@ -23,8 +24,10 @@ use hgl_lower::nodes::Local;
 use hgl_lower::selection::Step;
 use hgl_lower::simple::{Simple, enum_member, scalar_literal};
 use hgl_lower::statement::{Evaluate, Ordinary};
-use hgl_lower::wire::{Call, Input, MapOperand, MapSource, Operand, Wired};
+use hgl_lower::wire::{Input, Operand};
 
+use super::operands::{Taken, taken};
+use super::test_body::Stands;
 use super::{Writer, indent};
 use crate::names;
 use crate::nodes;
@@ -74,7 +77,7 @@ impl Writer<'_> {
             return String::new();
         };
         let value = match value {
-            Some(value) => self.computed((locals, value), &ty),
+            Some(value) => self.computed(None, (locals, value), &ty),
             // The analyser finds a read before the first assignment. Rust refuses that
             // assignment in the closure of a statement.
             None => "::std::default::Default::default()".to_owned(),
@@ -105,15 +108,30 @@ impl Writer<'_> {
 
     /// The value of ordinary code as one of the type `ty` (TYPE-14, EXPR-5), or the end of
     /// the construction where it fails. It is a block, for a `let` or the head of a loop:
-    /// Rust has no call of a method of `wiring` with it as an argument.
-    fn computed(&mut self, (locals, value): (&[Local], &Value), ty: &Type) -> String {
+    /// Rust has no call of a method of `wiring` with it as an argument. `source` is the value
+    /// as written, where an input of a test's run can be it.
+    fn computed(
+        &mut self,
+        source: Option<&Expr>,
+        (locals, value): (&[Local], &Value),
+        ty: &Type,
+    ) -> String {
         let Some(rust) = nodes::ordinary_type(self.lowered.program, ty) else {
             self.decline(value.at, format!("an ordinary value of the type `{ty}`"));
             return String::new();
         };
-        let scope = (self.module, locals);
-        let made = nodes::in_graph(self.lowered, self.names, scope, value, ty);
-        let made = self.piece.expression(made);
+        let compared = source.and_then(|source| {
+            let stands = Stands::Wiring { graph: true };
+            self.comparing(source, (locals, value), ty, stands, 2)
+        });
+        let made = match compared {
+            Some((made, _)) => made,
+            None => {
+                let scope = (self.module, locals);
+                let made = nodes::in_graph(self.lowered, self.names, scope, value, ty);
+                self.piece.expression(made)
+            }
+        };
         format!(
             "{{ {LINTS} let made = (|| -> ::std::result::Result<{rust}, ::hgl_engine::Fault> \
              {{ Ok({made}) }})(); \
@@ -141,7 +159,7 @@ impl Writer<'_> {
         }
         let (locals, lowered) = value.lowered(self.lowered, &self.bindings)?;
         let ty = ty.unwrap_or(&expression.ty);
-        Some(self.computed((&locals, &lowered), ty))
+        Some(self.computed(Some(expression), (&locals, &lowered), ty))
     }
 
     /// EXPR-5. Whether `value` is an integer literal that an `f64` is made of.
@@ -171,8 +189,10 @@ impl Writer<'_> {
             .iter()
             .enumerate()
             .flat_map(|(index, step)| {
-                let arguments = arguments(step).into_iter();
-                arguments.filter_map(move |(from, ty)| Some((from.after()?, index, from, ty)))
+                let arguments = taken(step).into_iter().filter(|operand| operand.argument);
+                arguments.filter_map(move |Taken { from, ty, .. }| {
+                    Some((from.after()?, index, from, ty))
+                })
             })
             .filter(|(after, index, ..)| after < index)
             .collect();
@@ -180,8 +200,13 @@ impl Writer<'_> {
         // The sort keeps the order of the arguments of one call.
         ahead.sort_by_key(|(after, index, ..)| (*after, std::cmp::Reverse(*index)));
         let mut ahead = ahead.into_iter().peekable();
+        let rebound = self.rebound(steps);
+        let mut kept = rebound.iter().peekable();
         let mut text = String::new();
         for (index, step) in steps.iter().enumerate() {
+            while let Some((_, from)) = kept.next_if(|(turn, _)| *turn == index) {
+                text.push_str(&self.keep(from, at, depth));
+            }
             while let Some((_, _, from, ty)) = ahead.next_if(|(after, ..)| *after == index) {
                 if let Some(value) = self.early(from, ty) {
                     let name = names::ahead(self.ahead_count);
@@ -192,6 +217,9 @@ impl Writer<'_> {
             }
             let ends = ends && index + 1 == steps.len();
             text.push_str(&self.step(step, at, depth, ends));
+        }
+        for (_, from) in rebound {
+            self.let_go(from);
         }
         text
     }
@@ -247,7 +275,7 @@ impl Writer<'_> {
                     self.decline_for(read.at, &reasons::RAISING_DEFAULT, None);
                     return Some(String::new());
                 }
-                Some(self.computed((&locals, &value), ty))
+                Some(self.computed(None, (&locals, &value), ty))
             }
             _ => None,
         }
@@ -303,54 +331,6 @@ impl Writer<'_> {
         let _ = write!(before, "let {name} = {value}; ");
         Some(name)
     }
-}
-
-/// EXPR-2. The ordinary arguments and the connections that `step` takes of the graph around it,
-/// in the order in which they are evaluated, each with the type of its parameter where that is
-/// known. None of a step that takes no ordinary argument, or has it alone.
-fn arguments(step: &Step) -> Vec<(&Operand, Option<&Type>)> {
-    match step {
-        Step::Wire(wire) => match &wire.what {
-            Wired::Call { call, .. } => of_call(call),
-            Wired::Lifted { lifted, .. } => of_call(&lifted.call),
-            Wired::Capture { capture, .. } => {
-                let option = capture.restart.iter().map(|option| (option, None));
-                let inputs = capture.inputs.iter();
-                let inputs =
-                    inputs.filter_map(|input| Some((input.from.as_ref().ok()?, Some(&input.ty))));
-                option.chain(inputs).collect()
-            }
-            _ => Vec::new(),
-        },
-        Step::KeyedMap(map) => map
-            .operands()
-            .into_iter()
-            .filter_map(|operand| {
-                let MapOperand::Input(slot) = operand else {
-                    return None;
-                };
-                let input = &map.inputs[slot];
-                let from = match &input.source {
-                    MapSource::Configured(from) => &from.binding.from,
-                    MapSource::Captured(from) => from,
-                    _ => return None,
-                };
-                Some((from.as_ref().ok()?, Some(&input.ty)))
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The same of a call.
-fn of_call(call: &Call) -> Vec<(&Operand, Option<&Type>)> {
-    let order = call.evaluation_order().into_iter();
-    order
-        .filter_map(|(_, input)| {
-            let ty = input.constant.as_ref().map(|(ty, _)| ty);
-            Some((input.from.as_ref().ok()?, ty))
-        })
-        .collect()
 }
 
 /// Where the ordinary value `from` is written.

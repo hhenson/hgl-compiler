@@ -70,6 +70,8 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
+- Left: an outside endpoint behind a member of a `map` in the part keeps its value and is
+  not followed (ERR-8.5, MAP-10, #5957).
 - Left: the place of a failure that native code held and threw again, as listed
   under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
@@ -91,17 +93,24 @@ hgl-rust: partial
 - Tested by hand in `runtime/rust/tests/graph/capture.rs` and
   `runtime/rust/src/capture/tests.rs`. A generated `map` in a capture
   gives the error of its member and starts fresh members at the next input (MAP-7,
-  #4736). Test: `generated::captures`. Window expiry, reference and nested
-  collection results and service inputs remain open.
+  #4736). Test: `generated::captures`. Window expiry, nested collection results and service
+  inputs remain open.
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
   of a struct is held and published alone (`generated::captures`, #5191). Its readers and
   those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
-- ERR-8.5: `.value` goes on with an outside endpoint: an argument that the part returns, or
-  the entry that `d[key]` selected, also through a branch, an inner capture or one part of a
-  composite, wherever in the part it was selected (#5488). It hears of its ticks and losses,
-  in the failing cycle too, until a new part has a value. A later entry of the key is another
-  one (END-10). A switch whose selector then matches no case leaves the endpoint of its last
-  branch (CTRL-6, #5685). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`
-  (with the cheat sheet's `unmatched_switch.hgl`).
-- Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
-  dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).
+- ERR-8.5: `.value` goes on with an endpoint outside that it observed through a reference:
+  the entry that `d[key]` selected (also where a branch or an inner `capture` in the part
+  gave `d`, #5501), what a branch gave, or an argument that is such a reference where the
+  `capture` takes it. So it does through an inner capture or in one part of a composite,
+  wherever in the part it was selected (#5488). It hears of its ticks and losses, in the
+  failing cycle too, until a new part has a value. A later entry of the key is another one
+  (END-10). A switch whose selector then matches no case leaves the endpoint of its last
+  branch (CTRL-6, #5685). What a `ref` result of the part designates is followed so too, also
+  where the node designated it in the cycle of the failure (ERR-8.1, #5710:
+  `review.capture_references.hgl`). An ordinary argument that the part gives straight back is
+  no reference: `.value` keeps what it held (#5899). Tests: `graph::capture`, `graph::rewalk`,
+  `generated::captures` (with `review.capture_endpoints.hgl`,
+  `review.capture_copied_entries.hgl` and the cheat sheet's `unmatched_switch.hgl`).
+- Left: an outside endpoint behind a member of a `map` (where hgraph keeps the last value
+  too, #5957) or a mesh ask (mesh generation awaits #3905) keeps its value and is not
+  followed (#5501). A `capture` of what a `map` or a `reduce` makes of a reference is refused.

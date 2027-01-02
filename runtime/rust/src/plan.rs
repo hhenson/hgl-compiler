@@ -48,6 +48,9 @@ pub struct Plan {
     /// `stop`, its designation stamp or dropped wakes. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
+    /// What follows the reference that a node here gives, by `seq`, rising. Where the
+    /// graph is in another and fails, `graph::settle` runs them (ERR-8).
+    pub(crate) follows: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
     pub(crate) begins: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
@@ -455,7 +458,7 @@ fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &m
 pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let Wiring {
         mut layout,
-        graph,
+        mut graph,
         mut kinds,
         sinks,
         result,
@@ -467,11 +470,12 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         services,
         ..
     } = wiring;
-    let results = result
-        .iter()
-        .flat_map(|result| result.nodes.iter().copied());
-    let ends = sinks.into_iter().chain(results);
+    let results = result.as_ref().map_or(&[][..], |result| &result.nodes);
+    let ends = sinks.into_iter().chain(results.iter().copied());
     let mut used = used(&graph, ends);
+    if outer.is_none() {
+        graph.trim_forwarders(&used, results);
+    }
     kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
     // They have readers and nothing else.
@@ -491,7 +495,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         Storage::Wired => numbers(&used).collect(),
     };
 
-    let (mut starts, mut stops) = (Vec::new(), Vec::new());
+    let (mut starts, mut stops, mut follows) = (Vec::new(), Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
     layout.begin(levels.words() + graph.retired_words(&used, count), count);
@@ -501,6 +505,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
             .of(node)
             .map_or_else(|| readers.woken(node).count(), <[u32]>::len);
         let hooks = kinds.place(wired, woken, &mut layout, &mut room);
+        let resolver = graph.resolver(node).filter(|node| used[*node as usize]);
+        let resolver = resolver.map(|node| seqs[node as usize]);
+        follows.extend(resolver);
         if hooks.starts {
             starts.push(seq);
         }
@@ -508,11 +515,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
             stops.push(seq);
             // ERR-5, TIME-10. Stops run in reverse rank order, so a live
             // resolver can prepare the producer's final designation first.
-            if let Some(resolver) = graph.resolver(node)
-                && used[resolver as usize]
-            {
-                stops.push(seqs[resolver as usize]);
-            }
+            stops.extend(resolver);
         }
     }
 
@@ -536,6 +539,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
+    follows.sort_unstable();
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
@@ -560,6 +564,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         levels,
         starts: starts.into(),
         stops: stops.into(),
+        follows: follows.into(),
         seqs: seqs.into(),
         splitters: splitters.into(),
         result,

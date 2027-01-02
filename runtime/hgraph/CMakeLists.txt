@@ -369,6 +369,7 @@ if(BUILD_TESTING)
         tests/generator_tests.cpp
         tests/host_entry.cpp
         tests/host_tests.cpp
+        tests/key_parts_tests.cpp
         tests/keyed_dictionary_replay_tests.cpp
         tests/keyed_entries_tests.cpp
         tests/keyed_evaluation_tests.cpp

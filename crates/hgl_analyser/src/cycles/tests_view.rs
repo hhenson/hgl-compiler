@@ -1,14 +1,14 @@
 //! Defaults that depend on themselves with a test's candidates (UNIT-8,
 //! TST-1).
 //!
-//! A default is part of the function that a test calls, so its calls select
-//! among the candidates of the module's tests too. Such a candidate may leave
-//! out the same default:
+//! A default that a test declares selects among the candidates of the module's
+//! tests, and such a candidate may leave out the same default. A module's own
+//! default selects none of them (TST-26).
 //!
 //! ```text
-//! const fn taken(k: i64 = kind(7)) -> i64 => k
 //! test t {
 //!     impl const fn kind(value: i64) -> i64 => taken()
+//!     const fn taken(k: i64 = kind(7)) -> i64 => k
 //!     assert taken() == 1
 //! }
 //! ```
@@ -29,20 +29,20 @@ use petgraph::graph::{DiGraph, NodeIndex};
 
 use super::callbacks::{CallbackUses, supplied_slots};
 use super::{Application, Declared, callback_slots, cycles_in, default_cycle, omitted_generics};
-use crate::call_inputs::{LeftOut, left_out};
+use crate::call_inputs::{DefaultValue, LeftOut, left_out};
 use crate::codes;
 use crate::expected_calls::instance_of;
 use crate::hir::{Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::instance_set::{Instance, InstanceKey};
-use crate::program::{Module, Program};
+use crate::program::Program;
 use crate::test_candidates::declares_test_candidates;
 use crate::types::Detail;
-use crate::values::{OperatorDefaultReads, reread_generic_default};
+use crate::values::{FieldDefaults, OperatorDefaultReads, omitted_fields, reread_generic_default};
 
 /// Reports each default that needs itself in a test's view, at its
 /// expression, unless the ordinary reading has reported it.
 pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
+    for (index, module) in program.modules.iter().enumerate() {
         if !declares_test_candidates(module) {
             continue;
         }
@@ -50,7 +50,7 @@ pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &m
         // Where one does, only those that a body invokes count (FN-17), and
         // the bodies are the ones that the tests reach.
         let every = Reached::of(
-            module,
+            index,
             Walk {
                 program,
                 invoked: None,
@@ -64,7 +64,7 @@ pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &m
             program,
             invoked: Some(&invoked),
         };
-        Reached::of(module, walk).report(&module.path, diagnostics);
+        Reached::of(index, walk).report(&module.path, diagnostics);
     }
 }
 
@@ -95,41 +95,54 @@ impl Walk<'_> {
     }
 
     fn gather(self, statements: &[Stmt], found: &mut Vec<Made>) {
-        walk_statements(statements, &mut |value| {
-            let ExprKind::Call {
+        walk_statements(statements, &mut |value| match &value.kind {
+            ExprKind::Call {
                 callee, arguments, ..
-            } = &value.kind
-            else {
-                return;
-            };
-            // A function written out and called on the spot.
-            if let Callee::Anonymous(function) = callee {
-                self.gather(&function.body.statements, found);
-            }
-            // A call outside the view never comes back into it, except by a
-            // function that it is given.
-            let Some(called) = callee.declaration() else {
-                return;
-            };
-            if callee.test_candidates().is_some() {
-                found.push(Made {
-                    value: value.clone(),
-                    supplied: supplied_slots(arguments),
-                });
-            }
-            if let Some(invoked) = self.invoked {
-                for (target, value, supplied) in
-                    invoked.of_made_call(self.program, value, called, arguments)
-                {
-                    self.given(target, value, supplied, found);
+            } => {
+                // A function written out and called on the spot.
+                if let Callee::Anonymous(function) = callee {
+                    self.gather(&function.body.statements, found);
                 }
-            } else {
-                for argument in arguments {
-                    if let ExprKind::StaticCallable(target) = &argument.value.kind {
-                        self.given(target, &argument.value, &[], found);
+                // A call outside the view never comes back into it, except by a
+                // function that it is given.
+                let Some(called) = callee.declaration() else {
+                    return;
+                };
+                if callee.test_candidates().is_some() {
+                    found.push(Made {
+                        value: value.clone(),
+                        supplied: supplied_slots(arguments),
+                    });
+                }
+                if let Some(invoked) = self.invoked {
+                    for (target, value, supplied) in
+                        invoked.of_made_call(self.program, value, called, arguments)
+                    {
+                        self.given(target, value, supplied, found);
+                    }
+                } else {
+                    for argument in arguments {
+                        if let ExprKind::StaticCallable(target) = &argument.value.kind {
+                            self.given(target, &argument.value, &[], found);
+                        }
                     }
                 }
             }
+            ExprKind::Construct {
+                module,
+                declaration,
+                ..
+            } => {
+                // TYPE-5, TST-1: constructing a test-only struct reads its
+                // omitted field defaults in the tests' view.
+                if self.program.modules[*module].declarations[*declaration].test_only {
+                    found.push(Made {
+                        value: value.clone(),
+                        supplied: Vec::new(),
+                    });
+                }
+            }
+            _ => {}
         });
     }
 
@@ -178,8 +191,9 @@ struct Reached<'a> {
 }
 
 impl<'a> Reached<'a> {
-    /// What the tests of `module` reach.
-    fn of(module: &Module, walk: Walk<'a>) -> Self {
+    /// What the tests of `module_index` reach.
+    fn of(module_index: usize, walk: Walk<'a>) -> Self {
+        let module = &walk.program.modules[module_index];
         let mut reached = Self {
             walk,
             graph: DiGraph::new(),
@@ -192,6 +206,35 @@ impl<'a> Reached<'a> {
         for body in module.test_bodies.iter().flatten() {
             for call in walk.calls_of(&body.statements) {
                 reached.call(None, &call);
+            }
+        }
+        // UNIT-8, TST-1: a default that a test declares is read in the tests'
+        // view even where no statement of the test calls or constructs its
+        // owner.
+        for (position, defaults) in module.defaults.iter().enumerate() {
+            if !module.declarations[position].test_only {
+                continue;
+            }
+            let declaration = (module_index, position);
+            for (slot, default) in defaults.iter().enumerate() {
+                let Some(default) = default else { continue };
+                let name = match module.details.get(position) {
+                    Some(Detail::Callable(signature))
+                        if module.declarations[position].declares_default(default) =>
+                    {
+                        signature
+                            .parameters
+                            .get(slot)
+                            .map(|parameter| parameter.name.as_str())
+                    }
+                    Some(Detail::Struct(structure)) => {
+                        structure.fields.get(slot).map(|field| field.name.as_str())
+                    }
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    reached.default_node(declaration, name, DefaultValue::Declared(default));
+                }
             }
         }
         while let Some((from, calls)) = reached.pending.pop() {
@@ -213,12 +256,41 @@ impl<'a> Reached<'a> {
             .filter(|(group, _)| group.iter().any(|&node| self.graph[node].default.is_some()))
     }
 
+    /// The graph node for `default`, declared as `name` on `declaration`, where
+    /// its body makes at least one call or construction in the tests' view.
+    fn default_node(
+        &mut self,
+        declaration: Declared,
+        name: &str,
+        default: DefaultValue<'_>,
+    ) -> Option<NodeIndex> {
+        let calls = self.walk.calls_of(&default.body().statements);
+        if calls.is_empty() {
+            return None;
+        }
+        let key = (default.at, format!("{:?}", default.kind));
+        let node = match self.defaults.get(&key) {
+            Some(&node) => node,
+            None => {
+                let of = Some((default.at, name.to_string()));
+                let node = self.add(declaration, of, calls);
+                self.defaults.insert(key, node);
+                node
+            }
+        };
+        Some(node)
+    }
+
     /// Follows `call`, which `from` makes, or a test's own statements.
     fn call(&mut self, from: Option<NodeIndex>, call: &Made) {
         let program = self.walk.program;
         let callee = match &call.value.kind {
             ExprKind::Call { callee, .. } => callee,
             ExprKind::StaticCallable(callee) => callee.as_ref(),
+            ExprKind::Construct { .. } => {
+                self.constructor_defaults(from, &call.value);
+                return;
+            }
             _ => return,
         };
         let Some(declaration) = callee.declaration() else {
@@ -252,21 +324,32 @@ impl<'a> Reached<'a> {
             let Some(LeftOut::Default(default)) = left_out(program, callee, slot, parameter) else {
                 continue;
             };
-            let calls = self.walk.calls_of(&default.body().statements);
-            if calls.is_empty() {
-                continue;
+            if let Some(node) = self.default_node(declaration, &parameter.name, default) {
+                self.edge(from, node);
             }
-            let key = (default.at, format!("{:?}", default.kind));
-            let node = match self.defaults.get(&key) {
-                Some(&node) => node,
-                None => {
-                    let of = Some((default.at, parameter.name.clone()));
-                    let node = self.add(declaration, of, calls);
-                    self.defaults.insert(key, node);
-                    node
-                }
+        }
+    }
+
+    /// TYPE-5, UNIT-8: the field defaults that constructing `value` leaves
+    /// out, including defaults inherited from a parent struct.
+    fn constructor_defaults(&mut self, from: Option<NodeIndex>, value: &Expr) {
+        let program = self.walk.program;
+        for (_, field) in omitted_fields(program, value) {
+            let Some(default) = program.declared_field_default(field) else {
+                continue;
             };
-            self.edge(from, node);
+            let owner = (field.module, field.declaration);
+            let Some(Detail::Struct(owning)) = program.modules[owner.0].details.get(owner.1) else {
+                continue;
+            };
+            let Some(owning_field) = owning.fields.get(field.field) else {
+                continue;
+            };
+            if let Some(node) =
+                self.default_node(owner, &owning_field.name, DefaultValue::Declared(default))
+            {
+                self.edge(from, node);
+            }
         }
     }
 
@@ -401,7 +484,7 @@ fn a_chain_of_relays_in_a_test_is_walked_a_fixed_number_of_times() {
             program: &program,
             invoked: None,
         };
-        let reached = Reached::of(&program.modules[module], every);
+        let reached = Reached::of(module, every);
         assert!(reached.made.len() > relays, "{}", reached.made.len());
         let invoked = CallbackUses::of(&program).in_instances(&program, &reached.made);
         invoked.walks

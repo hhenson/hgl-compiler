@@ -83,6 +83,7 @@
 // Layers 1 to 4, a crate of their own. Its modules keep their paths here.
 pub use hgl_program::body::input::*;
 pub use hgl_program::program::{DispatchTable, DispatchTarget};
+pub use hgl_program::type_facts::held_value;
 pub use hgl_program::{
     Argument, BUFFER_POOL, Binding, CHANNEL_RESET, CORE_FILES, CallArguments, ConstInput,
     ConstInputFault, Constant, ConstantValue, Decision, Declaration, DeclarationKind,
@@ -94,7 +95,7 @@ pub use hgl_program::{
     NativeType, OperatorRef, Pack, Parameter, PartEquality, Phase, PreludeName, Program,
     REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, ScalarProperty,
     Signature, StructType, Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical,
-    codes, hir, instance_set, octets, requires, selections,
+    codes, hir, instance_set, limits, octets, requires, selections,
 };
 use hgl_program::{
     FIELD_TYPES, assemble, body, candidate_options, declare, error, error_codes, imports,
@@ -111,7 +112,9 @@ mod channel_sites;
 mod channels;
 mod const_inputs;
 mod constant;
+mod constant_scalars;
 mod constant_terms;
+mod constant_values;
 pub mod core_base;
 mod cycles;
 mod declared;
@@ -152,6 +155,7 @@ mod tests;
 mod trace_order;
 mod type_parts;
 mod type_values;
+mod typed_constants;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{

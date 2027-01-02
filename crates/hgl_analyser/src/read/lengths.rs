@@ -204,7 +204,7 @@ fn narrow(ranges: &mut [(u128, u128)], sums: &[Sum]) -> bool {
 }
 
 /// The greatest number that divides both; `0` leaves the other as it is.
-fn common_divisor(mut one: u128, mut other: u128) -> u128 {
+pub(crate) fn common_divisor(mut one: u128, mut other: u128) -> u128 {
     while other != 0 {
         (one, other) = (other, one % other);
     }

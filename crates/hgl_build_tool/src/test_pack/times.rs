@@ -24,7 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -66,6 +66,10 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 /// The line with which a harness begins.
 static BANNER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^running ([0-9]+) tests?$").unwrap());
+
+/// The same for a harness inside a test, which can begin behind other output.
+static INNER_BANNER: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new(r"running ([0-9]+) tests?$").unwrap());
 
 /// What libtest writes to standard error, with no end of line, before all else.
 pub(super) const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
@@ -188,6 +192,9 @@ struct Written {
     /// The most tests that can have passed, failed and been ignored. A line of a
     /// message can look like an entry, so there can have been fewer.
     counts: [usize; 3],
+    /// Whether libtest wrote any failure message whose lines can look like
+    /// entries of their own.
+    any_message: bool,
 }
 
 /// A test that ran, from libtest's file.
@@ -371,8 +378,6 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
     // Whether the lines are of a failure's message, which goes on at least to a
     // line that can end the entry.
     let mut message = false;
-    // Whether there has been such a message.
-    let mut any_message = false;
     for line in lines {
         let line = line?;
         if !message {
@@ -380,12 +385,12 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
                 *count += usize::from(line.starts_with(begin.as_bytes()));
             }
             message = line.starts_with(b"failed: ");
-            any_message |= message;
+            written.any_message |= message;
         }
         if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
             let outcome = match line.starts_with(b"ok ") {
                 true if message => Outcome::Failed,
-                true if any_message => Outcome::Unknown,
+                true if written.any_message => Outcome::Unknown,
                 true => Outcome::Passed,
                 false => Outcome::Failed,
             };
@@ -434,6 +439,9 @@ struct Places<'a> {
     /// The tests that failed, where the program is whole and lists them. A harness
     /// has that list under its last heading.
     failed: Option<Vec<&'a str>>,
+    /// Byte spans of harnesses inside a test that ran to their summary, sorted
+    /// and disjoint, by [`InnerHarnesses`].
+    inner: Vec<Range<u64>>,
 }
 
 /// The line `failures:` or `successes:` of a harness.
@@ -441,6 +449,75 @@ struct Heading<'a> {
     at: u64,
     /// The test whose output is the first under it, if libtest's file has it.
     first: Option<&'a str>,
+    /// Whether a harness inside a test printed it, by [`InnerHarnesses`].
+    inner: bool,
+}
+
+/// One harness that began and has no summary yet.
+struct StartedHarness {
+    /// How many tests its banner says it runs.
+    tests: usize,
+    /// How many headings came before it.
+    headings: usize,
+    /// Where its `running N tests` banner starts in the transcript.
+    start: u64,
+}
+
+/// The harnesses that began and have no summary yet. The first is the program's
+/// own.
+#[derive(Default)]
+struct InnerHarnesses(Vec<StartedHarness>);
+
+impl InnerHarnesses {
+    /// A line with text starting at `begin`, after `headings`. `before` has the
+    /// counts and start offset of the line with text before it, if that is a
+    /// summary. The last summary of a whole program is its own, and no such line
+    /// follows it.
+    fn line(
+        &mut self,
+        text: &[u8],
+        begin: u64,
+        before: Option<([usize; 3], u64)>,
+        headings: &mut [Heading],
+        spans: &mut Vec<Range<u64>>,
+    ) {
+        // A harness that died has no summary. So the one that ended is the last
+        // with as many tests, and those that began after it died. One with a
+        // failed test has printed two headings: of the output and of the list.
+        // A harness that died inside that output began after the first of them.
+        if let Some((counts @ [_, failed, _], end)) = before
+            && let ran = counts.iter().sum::<usize>()
+            && let own = if failed == 0 { 0 } else { 2 }
+            && let Some(at) = self
+                .0
+                .iter()
+                .rposition(|h| h.tests == ran && headings.len() >= h.headings + own)
+            && at > 0
+        {
+            let started = &self.0[at];
+            for heading in &mut headings[started.headings..] {
+                heading.inner = true;
+            }
+            // Nested inner harnesses began at or after `started.start`, so
+            // dropping them keeps `spans` sorted and disjoint.
+            let start = started.start;
+            while spans.last().is_some_and(|span| span.start >= start) {
+                spans.pop();
+            }
+            spans.push(start..end);
+            self.0.truncate(at);
+        }
+        if let Some(found) = INNER_BANNER.captures(text)
+            && let Some(tests) = str::from_utf8(&found[1]).ok().and_then(|n| n.parse().ok())
+        {
+            let start = begin + found.get(0).unwrap().start() as u64;
+            self.0.push(StartedHarness {
+                tests,
+                headings: headings.len(),
+                start,
+            });
+        }
+    }
 }
 
 impl<'a> Places<'a> {
@@ -456,12 +533,15 @@ impl<'a> Places<'a> {
             summary: None,
             warned: false,
             failed: None,
+            inner: Vec::new(),
         };
         let mut own = OwnTests::default();
         for test in entries {
             own.left.entry(&test.name).or_default().push(&test.time);
         }
+        let mut inner = InnerHarnesses::default();
         let mut begin = 0;
+        let mut summary_at = 0;
         let mut after_empty = false;
         // The lines since the last heading.
         let mut under = 0;
@@ -469,10 +549,15 @@ impl<'a> Places<'a> {
         while log.read_until(b'\n', &mut line)? != 0 {
             let text = line.strip_suffix(b"\n").unwrap_or(&line);
             places.warned |= begin == 0 && text.starts_with(DEPRECATED);
+            if !text.is_empty() {
+                let before = places.summary.map(|counts| (counts, summary_at));
+                inner.line(text, begin, before, &mut places.outputs, &mut places.inner);
+            }
             if after_empty && matches!(text, b"failures:" | b"successes:") {
                 places.outputs.push(Heading {
                     at: begin,
                     first: None,
+                    inner: false,
                 });
                 places.listed.clear();
                 under = 0;
@@ -483,14 +568,20 @@ impl<'a> Places<'a> {
             after_empty = text.is_empty();
             if !text.is_empty() {
                 places.summary = summary(text);
+                if places.summary.is_some() {
+                    summary_at = begin;
+                }
             }
             places.running = places.running.or_else(|| banner(text));
             for name in NAME.captures_iter(text) {
+                let rest = &text[name.get(0).unwrap().end()..];
                 let at = begin + name.get(0).unwrap().start() as u64;
-                if let Some(names) = known(&mut places.names, &name[1]) {
+                if !(rest == b"ignored" || rest.starts_with(b"ignored, "))
+                    && let Some(names) = known(&mut places.names, &name[1])
+                {
                     names.push(at);
                 }
-                own.name(&name[1], at, &text[name.get(0).unwrap().end()..]);
+                own.name(&name[1], at, rest);
             }
             if let Some(result) = TIMED.captures(text) {
                 let at = begin + result.get(2).unwrap().start() as u64;
@@ -566,25 +657,166 @@ impl<'a> Places<'a> {
     /// Where the output of tests at the end of the transcript begins, if it has
     /// any. A failed test can have printed the log of another harness. So it is
     /// the first heading after a place for each test in turn. A harness inside a
-    /// test can print a heading before the result of that test. So where the
+    /// test can print a heading before the result of that test. Where it has its
+    /// summary too, the heading is known as an inner one. Where it died and the
     /// failed tests are known, the heading has the output of one of them, or else
     /// is the last one, with their list.
-    fn output(&self, entries: &[Timed]) -> Option<u64> {
-        let mut at = 0;
-        for test in entries {
-            if let Some(name) = first_from(&self.names[test.name.as_str()], at)
-                && let Some(time) = first_from(self.results(test), name)
-            {
-                at = time;
+    fn output(&self, entries: &[Timed], any_message: bool) -> Option<u64> {
+        let at = if any_message {
+            self.earliest_end(entries)
+        } else {
+            let mut at = 0;
+            for test in entries {
+                if let Some(name) = first_from(&self.names[test.name.as_str()], at)
+                    && let Some(time) = first_from(self.results(test), name)
+                {
+                    at = time;
+                }
             }
-        }
-        let mut later = self.outputs.iter().filter(|heading| heading.at >= at);
+            at
+        };
+        let outer = self.outputs.iter().filter(|heading| !heading.inner);
+        let mut later = outer.filter(|heading| heading.at >= at);
         let Some(failed) = &self.failed else {
             return later.next().map(|heading| heading.at);
         };
         let own = |heading: &&Heading| heading.first.is_some_and(|test| failed.contains(&test));
         let last = self.outputs.last();
         later.find(own).or(last).map(|heading| heading.at)
+    }
+
+    /// The earliest end of the longest forward chain of distinct tests in
+    /// `entries` (#5849). A quoted line in a failure message cannot jump `at`
+    /// past the real results into the `failures:` section when the real entries
+    /// form a longer or earlier chain.
+    fn earliest_end(&self, entries: &[Timed]) -> u64 {
+        let repeated = repeated_names(entries);
+        // Each slot `k` holds the smallest `time` offset for a chain of `k`
+        // distinct entries.
+        let mut frontier = Frontier::new(0);
+        for (index, test) in entries.iter().enumerate() {
+            let names = &self.names[test.name.as_str()];
+            let results = self.results(test);
+            let Some(&first_name) = names.first() else {
+                continue;
+            };
+            let Some(min_time) = first_from(results, first_name) else {
+                continue;
+            };
+            let check_dup = repeated.contains(test.name.as_str());
+            for count in (0..frontier.len()).rev() {
+                // The frontier is non-decreasing, so no shorter chain can beat
+                // slot `count + 1` once it already ends at or before `min_time`.
+                if count + 1 < frontier.len() && frontier.key(count + 1) <= min_time {
+                    break;
+                }
+                let (from, prev) = frontier.slot(count);
+                if check_dup && frontier.has(prev, entries, &test.name) {
+                    continue;
+                }
+                let Some(name) = first_from(names, from) else {
+                    continue;
+                };
+                let Some(time) = first_from(results, name) else {
+                    continue;
+                };
+                let link = Link {
+                    entry: index,
+                    time,
+                    next: prev,
+                };
+                frontier.update(count, time, link, |new, old| new < old);
+            }
+        }
+        frontier.best.last().map_or(0, |&(at, _)| at)
+    }
+
+    /// Match the longest valid subsequence of `entries` before `limit` in
+    /// reverse order, using each test name at most once (#5849).
+    ///
+    /// A failure message in libtest's file can quote any earlier or later test's
+    /// name and time, and even an entry header right after it. Keeping the
+    /// largest starting offset for each matched count lets the real entries
+    /// displace a quoted one whose match spans over them, while still pairing
+    /// each chosen entry at its latest valid position before the next one.
+    fn match_entries(
+        &self,
+        entries: &[Timed],
+        limit: u64,
+        cuts: &mut Vec<Range<u64>>,
+    ) -> Vec<Timed> {
+        let repeated = repeated_names(entries);
+        // Each slot `k` holds `(end, time)` for the best suffix chain of `k`
+        // distinct entries: largest `end` first so earlier entries keep the most
+        // room, then largest `time` so a test's own result beats earlier
+        // result-like child output.
+        let mut frontier = Frontier::new((limit, limit));
+        for (index, test) in entries.iter().enumerate().rev() {
+            let Some(max_name) = last_before(&self.names[test.name.as_str()], limit) else {
+                continue;
+            };
+            let check_dup = repeated.contains(test.name.as_str());
+            for count in (0..frontier.len()).rev() {
+                // The frontier is non-increasing in `end`, so no shorter chain
+                // can beat slot `count + 1` once its `end` exceeds `max_name`.
+                if count + 1 < frontier.len() && frontier.key(count + 1).0 > max_name {
+                    break;
+                }
+                let ((prev_end, _), prev) = frontier.slot(count);
+                if check_dup && frontier.has(prev, entries, &test.name) {
+                    continue;
+                }
+                let Some((name, time)) = self.pair(test, prev_end) else {
+                    continue;
+                };
+                let link = Link {
+                    entry: index,
+                    time,
+                    next: prev,
+                };
+                frontier.update(count, (name, time), link, |new, old| new > old);
+            }
+        }
+        // Walking `next` goes from the earliest matched entry to the latest, so
+        // `cuts` and `timed` are already in ascending order.
+        let mut timed = Vec::with_capacity(frontier.len().saturating_sub(1));
+        let mut cursor = frontier.best.last().and_then(|&(_, node)| node);
+        while let Some(id) = cursor {
+            let link = &frontier.links[id];
+            let test = &entries[link.entry];
+            cuts.push(link.time..link.time + format!(" <{}s>", test.time).len() as u64);
+            timed.push(test.clone());
+            cursor = link.next;
+        }
+        timed
+    }
+
+    /// Whether `at` lies inside a harness that a test ran to its summary.
+    fn is_inner(&self, at: u64) -> bool {
+        let next = self.inner.partition_point(|span| span.start <= at);
+        next > 0 && at < self.inner[next - 1].end
+    }
+
+    /// The last name and result of `test` before `end`, preferring places
+    /// outside finished inner harnesses so a child test of the same name does
+    /// not pair with the outer result. Falls back to any place before `end` for
+    /// a multi-threaded run where another test's line landed inside a child's
+    /// output.
+    fn pair(&self, test: &Timed, end: u64) -> Option<(u64, u64)> {
+        let outer = |places: &[u64], limit| {
+            let before = &places[..places.partition_point(|place| *place < limit)];
+            before.iter().copied().rfind(|&at| !self.is_inner(at))
+        };
+        let names = &self.names[test.name.as_str()];
+        let results = self.results(test);
+        if let Some(time) = outer(results, end)
+            && let Some(name) = outer(names, time)
+        {
+            return Some((name, time));
+        }
+        let time = last_before(results, end)?;
+        let name = last_before(names, time)?;
+        Some((name, time))
     }
 }
 
@@ -673,6 +905,86 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
     places[..at].last().copied()
 }
 
+/// One link in a chain of matched entries held by [`Frontier`].
+struct Link {
+    entry: usize,
+    time: u64,
+    next: Option<usize>,
+}
+
+/// Frontier of the best distinct-name chains of each length, shared by
+/// [`Places::earliest_end`] and [`Places::match_entries`] (#5849).
+struct Frontier<K> {
+    best: Vec<(K, Option<usize>)>,
+    links: Vec<Link>,
+}
+
+impl<K: Copy> Frontier<K> {
+    fn new(initial: K) -> Self {
+        Self {
+            best: vec![(initial, None)],
+            links: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.best.len()
+    }
+
+    fn slot(&self, count: usize) -> (K, Option<usize>) {
+        self.best[count]
+    }
+
+    fn key(&self, count: usize) -> K {
+        self.best[count].0
+    }
+
+    /// Whether the chain starting at `cursor` already includes an entry for `name`.
+    fn has(&self, mut cursor: Option<usize>, entries: &[Timed], name: &str) -> bool {
+        while let Some(id) = cursor {
+            let link = &self.links[id];
+            if entries[link.entry].name == name {
+                return true;
+            }
+            cursor = link.next;
+        }
+        false
+    }
+
+    /// Allocate `link` and store it at slot `count + 1` when that slot is empty
+    /// or `beats(key, existing)` holds.
+    fn update(&mut self, count: usize, key: K, link: Link, beats: impl FnOnce(K, K) -> bool) {
+        let better = self
+            .best
+            .get(count + 1)
+            .is_none_or(|&(existing, _)| beats(key, existing));
+        if !better {
+            return;
+        }
+        let id = self.links.len();
+        self.links.push(link);
+        let slot = (key, Some(id));
+        if count + 1 == self.best.len() {
+            self.best.push(slot);
+        } else {
+            self.best[count + 1] = slot;
+        }
+    }
+}
+
+/// The test names that appear more than once in `entries`. Only those can be
+/// matched twice when a failure message quotes a real test's name.
+fn repeated_names(entries: &[Timed]) -> HashSet<&str> {
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    for test in entries {
+        if !seen.insert(test.name.as_str()) {
+            repeated.insert(test.name.as_str());
+        }
+    }
+    repeated
+}
+
 /// Look in a transcript for the results of the tests in libtest's file, which
 /// are in its order.
 ///
@@ -696,29 +1008,36 @@ fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found>
     }
     let output = match summary {
         Some([_, 0, _]) => None,
-        _ => places.output(entries),
+        _ => places.output(entries, written.any_message),
     };
     let unfinished = places.unfinished.filter(|_| !whole);
     let ends = [output, unfinished];
     let mut end = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
-    let mut cuts = Vec::new();
-    let mut timed = Vec::new();
-    for test in entries.iter().rev() {
-        // Other output can have split a result, and an entry can be a line of a
-        // failure message: then there is none, and `end` stays.
-        if let Some(time) = last_before(places.results(test), end)
-            && let Some(name) = last_before(&places.names[test.name.as_str()], time)
-        {
-            cuts.push(time..time + format!(" <{}s>", test.time).len() as u64);
-            timed.push(test.clone());
-            end = name;
+    let (cuts, timed) = if written.any_message {
+        let mut cuts = Vec::new();
+        if places.warned {
+            cuts.push(0..DEPRECATED.len() as u64);
         }
-    }
-    if places.warned {
-        cuts.push(0..DEPRECATED.len() as u64);
-    }
-    cuts.reverse();
-    timed.reverse();
+        let timed = places.match_entries(entries, end, &mut cuts);
+        (cuts, timed)
+    } else {
+        let mut cuts = Vec::new();
+        let mut timed = Vec::new();
+        for test in entries.iter().rev() {
+            // Other output can have split a result: then there is none, and `end` stays.
+            if let Some((name, time)) = places.pair(test, end) {
+                cuts.push(time..time + format!(" <{}s>", test.time).len() as u64);
+                timed.push(test.clone());
+                end = name;
+            }
+        }
+        if places.warned {
+            cuts.push(0..DEPRECATED.len() as u64);
+        }
+        cuts.reverse();
+        timed.reverse();
+        (cuts, timed)
+    };
     let ran = summary.map_or(timed.len(), |[passed, failed, _]| passed + failed);
     Ok(Found { cuts, timed, ran })
 }
@@ -806,6 +1125,117 @@ ok
             .replace(" <2.500s>", "")
             .replace(" <0.002s>", "");
         assert_eq!(str::from_utf8(&plain).unwrap(), expected);
+    }
+
+    /// #5849: `x` fails with a message, `a0` and `a1` pass, `z` has the result
+    /// `between`, and a line in the message of `b` ends in the name `quoted` and
+    /// the time that all but `x` and `b` have. Each test keeps its own time.
+    fn check_a_quoted_time(quoted: &str, between: &str) {
+        let begin = if between == "ok" { "ok" } else { "failed" };
+        let messages = [
+            format!(" details {quoted} <0.000s>\nlast line"),
+            format!(" details {quoted} <0.000s>\n\nlast line"),
+            format!(" details {quoted} <0.000s>\nok then"),
+            format!(" details {quoted} <0.000s>\nok"),
+            format!(" details {quoted} <0.000s>\nfailed: quoted header\nlast line"),
+            format!(" details phantom <900.000s>\n{begin} {quoted} <0.000s>\nlast line"),
+        ];
+        for message in messages {
+            let results = format!(
+                "failed: first line\nlast line x <0.002s>\nok a0 <0.000s>\nok a1 <0.000s>\n\
+                 {begin} z <0.000s>\n\
+                 failed: first line\n{message} b <0.001s>\n"
+            );
+            let log = |x: &str, zero: &str, b: &str| {
+                format!(
+                    "test x ... FAILED{x}\ntest a0 ... ok{zero}\ntest a1 ... ok{zero}\n\
+                     test z ... {between}{zero}\ntest b ... FAILED{b}\n"
+                )
+            };
+            let timed = log(" <0.002s>", " <0.000s>", " <0.001s>");
+            let (plain, tests) = printed(timed.as_bytes(), &results);
+            let expected = [
+                ("x", "0.002"),
+                ("a0", "0.000"),
+                ("a1", "0.000"),
+                ("z", "0.000"),
+                ("b", "0.001"),
+            ];
+            assert_eq!(tests, named(&expected), "{results}");
+            assert_eq!(str::from_utf8(&plain).unwrap(), log("", "", ""));
+        }
+    }
+
+    /// The tests between the quoted one and the failure passed.
+    #[test]
+    fn a_time_in_a_failure_message_hides_no_passed_test() {
+        check_a_quoted_time("a0", "ok");
+        check_a_quoted_time("x", "ok");
+    }
+
+    /// One between them failed, as the quoted line seems to say of its test.
+    #[test]
+    fn a_passed_test_in_a_failure_message_hides_no_failed_test() {
+        check_a_quoted_time("a0", "FAILED");
+    }
+
+    /// The quoted test failed too, with a message of its own.
+    #[test]
+    fn a_failed_test_in_a_failure_message_hides_no_failed_test() {
+        check_a_quoted_time("x", "FAILED");
+    }
+
+    /// The quoted test ends later, with a message of its own. To quote it, even
+    /// with a quoted entry header right after it, does not end it or drop its
+    /// real result.
+    #[test]
+    fn a_later_test_in_a_failure_message_keeps_its_time() {
+        for tail in [
+            "last line",
+            "ok then",
+            "ok",
+            "failed: quoted header\nlast line",
+            "ok phantom <900.000s>\nlast line",
+            "ignored: quoted\nlast line",
+        ] {
+            let results = format!(
+                "failed: first line\n details c <0.000s>\n{tail} b <0.001s>\n\
+                 failed: first line\nlast line c <0.002s>\nok d <0.003s>\n"
+            );
+            let log = b"test b ... FAILED <0.001s>
+test c ... FAILED <0.002s>
+test d ... ok <0.003s>
+";
+            let (plain, tests) = printed(log, &results);
+            let expected = [("b", "0.001"), ("c", "0.002"), ("d", "0.003")];
+            assert_eq!(tests, named(&expected), "{results}");
+            assert_eq!(
+                plain,
+                b"test b ... FAILED\ntest c ... FAILED\ntest d ... ok\n"
+            );
+        }
+    }
+
+    /// #5849: a quoted time for an earlier test that matches result-like child
+    /// output does not beat the test's own later result.
+    #[test]
+    fn a_quoted_time_does_not_beat_a_tests_own_later_result() {
+        for first in [
+            "failed x <0.002s>",
+            "failed: x message\nlast line x <0.002s>",
+        ] {
+            let results =
+                format!("{first}\nfailed: first line\n details x <0.001s>\nlast line b <0.003s>\n");
+            let log = |x_time: &str, b_time: &str| {
+                format!(
+                    "test x ... child FAILED <0.001s>\nFAILED{x_time}\ntest b ... FAILED{b_time}\n"
+                )
+            };
+            let timed = log(" <0.002s>", " <0.003s>");
+            let (plain, tests) = printed(timed.as_bytes(), &results);
+            assert_eq!(tests, named(&[("x", "0.002"), ("b", "0.003")]), "{results}");
+            assert_eq!(str::from_utf8(&plain).unwrap(), log("", ""));
+        }
     }
 
     /// The log that is printed has every other byte as it was.
@@ -1092,22 +1522,24 @@ test result: FAILED. 1 passed; 1 failed; finished in 3.00s
     /// look like an entry, and the last one can begin with `ok`.
     #[test]
     fn a_failure_message_does_not_hide_a_later_outer_result() {
-        let log = |inside: &str, x: &str, same: &str| {
+        let log = |[inner, inside, said]: [&str; 3], x: &str, same: &str| {
+            let passed = inside.matches("test ").count();
+            let tests = passed + 1;
             format!(
                 "running 2 tests
 test x - should panic ... FAILED{x}
-test same ... running 2 tests
-{inside}test inner ... FAILED <6.000s>
+test same ... running {tests} tests
+{inside}test {inner} ... FAILED <6.000s>
 
 failures:
 
----- inner stdout ----
-said
+---- {inner} stdout ----
+{said}
 
 failures:
-    inner
+    {inner}
 
-test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
+test result: FAILED. {passed} passed; 1 failed; 0 ignored; finished in 6.00s
 
 ok{same}
 
@@ -1132,13 +1564,149 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
                 "failed: panic did not contain expected string\n{message} x <0.002s>\n\
                  ok same <6.000s>\n"
             );
-            for inside in ["", "test other ... ok <6.000s>\n"] {
-                let timed = log(inside, " <0.002s>", " <6.000s>");
-                let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
-                assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
-                assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
+            let other = "test other ... ok <6.000s>\n";
+            // A harness of its own in the inner one, that died with no summary.
+            let died = "test other ... running 7 tests\nok <6.000s>\n";
+            // The inner failed test can have the name of the outer one (#5943).
+            // Its output can have the first line of a harness with as many tests.
+            let said = ["said", "running 1 test", "running 2 tests"];
+            for (inner, said) in ["inner", "x"]
+                .into_iter()
+                .flat_map(|n| said.map(|s| (n, s)))
+            {
+                for inside in ["", other, died] {
+                    let inside = [inner, inside, said];
+                    let timed = log(inside, " <0.002s>", " <6.000s>");
+                    let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
+                    assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
+                    assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
+                }
             }
         }
+    }
+
+    /// #6022: a child harness inside a test can run tests with the same names
+    /// as the outer ones, including the test that runs it. Its own lines keep
+    /// their times, and the outer lines lose theirs.
+    #[test]
+    fn a_child_harness_with_outer_test_names_does_not_take_the_parents_timing() {
+        let log = |outer_a: &str, outer_b: &str, child_b: &str| {
+            format!(
+                "running 2 tests
+test a ... ok{outer_a}
+test b ... running 2 tests
+test a ... ok <0.001s>
+test b ... FAILED <{child_b}s>
+
+failures:
+
+---- b stdout ----
+child failed
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 0.01s
+
+FAILED{outer_b}
+
+failures:
+
+---- b stdout ----
+outer failed
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 0.02s
+
+"
+            )
+        };
+        let results = "ok a <0.001s>\nfailed b <0.010s>\n";
+        for child_b in ["0.005", "0.010"] {
+            let timed = log(" <0.001s>", " <0.010s>", child_b);
+            let (plain, tests) = printed_after(true, timed.as_bytes(), results);
+            let plain = str::from_utf8(&plain).unwrap();
+            assert_eq!(tests, named(&[("a", "0.001"), ("b", "0.010")]));
+            assert_eq!(plain, log("", "", child_b));
+            assert_eq!(
+                plain.lines().filter_map(passed_name).collect::<Vec<_>>(),
+                ["a"]
+            );
+        }
+        // The same where the child harness passes all its tests.
+        let passed = |outer_a: &str, outer_b: &str| {
+            format!(
+                "running 2 tests
+test a ... ok{outer_a}
+test b ... running 2 tests
+test a ... ok <0.001s>
+test b ... ok <0.005s>
+
+test result: ok. 2 passed; 0 failed; 0 ignored; finished in 0.01s
+
+ok{outer_b}
+
+test result: ok. 2 passed; 0 failed; 0 ignored; finished in 0.02s
+
+"
+            )
+        };
+        let (plain, tests) = printed_after(
+            true,
+            passed(" <0.001s>", " <0.010s>").as_bytes(),
+            "ok a <0.001s>\nok b <0.010s>\n",
+        );
+        assert_eq!(tests, named(&[("a", "0.001"), ("b", "0.010")]));
+        assert_eq!(str::from_utf8(&plain).unwrap(), passed("", ""));
+        // With several threads libtest prints each outer line whole when that
+        // test ends, so outer `a` can land inside `b`'s child output while
+        // outer `b` follows the child summary.
+        let interleaved = |outer_a: &str, outer_b: &str| {
+            format!(
+                "running 2 tests
+running 1 test
+test a ... ok{outer_a}
+test b ... FAILED <0.005s>
+
+failures:
+
+---- b stdout ----
+child failed
+
+failures:
+    b
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 0.01s
+
+test b ... FAILED{outer_b}
+
+failures:
+
+---- b stdout ----
+outer failed
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 0.02s
+
+"
+            )
+        };
+        let (plain, tests) = printed_after(
+            true,
+            interleaved(" <0.001s>", " <0.010s>").as_bytes(),
+            results,
+        );
+        let plain = str::from_utf8(&plain).unwrap();
+        assert_eq!(tests, named(&[("a", "0.001"), ("b", "0.010")]));
+        assert_eq!(plain, interleaved("", ""));
+        assert_eq!(
+            plain.lines().filter_map(passed_name).collect::<Vec<_>>(),
+            ["a"]
+        );
     }
 
     /// What a failed test printed can have any size. Only names of the program's

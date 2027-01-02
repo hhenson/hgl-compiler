@@ -71,7 +71,7 @@ fn place_reported(
 
 /// GEN-10, GEN-30: whether `ty` spreads the pack declared at `pack`, and does
 /// not only name a member of it.
-fn spreads(ty: &Type, pack: Location) -> bool {
+pub(in crate::values) fn spreads(ty: &Type, pack: Location) -> bool {
     ty.any_part(
         &|part| {
             matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
@@ -225,6 +225,36 @@ impl<'a> Typer<'a> {
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
         self.results.diagnostics.len() == reported
+    }
+
+    /// FN-7, GEN-8c: reports why `node`, a generic argument at `at` that waited
+    /// for the declarations and holds no `type(e)`, has no value. An error in the
+    /// expression itself is told in place of the general one (ERR-9). True where
+    /// the argument has an error, now or from an earlier reading.
+    pub(super) fn refuse_awaited(
+        &mut self,
+        node: Written<'_>,
+        at: Location,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> bool {
+        let told = |typer: &Self| {
+            typer.results.diagnostics.as_slice().iter().any(|report| {
+                let (inner, outer) = (report.primary.span, at.span);
+                report.severity == hgl_diagnostics::Severity::Error
+                    && report.primary.file == at.file
+                    && outer.start <= inner.start
+                    && inner.end <= outer.end
+            })
+        };
+        let value = self.read_generic_argument(&node.retain(), expected.unwrap_or(&Type::Hole));
+        if let Some(expected) = expected {
+            self.fit(value, expected, place);
+        }
+        if !told(self) {
+            self.resolve_deferred_constant(at, Some(node), expected, Some(place));
+        }
+        told(self)
     }
 
     /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
@@ -428,8 +458,12 @@ impl<'a> Typer<'a> {
             if whole(&expected) {
                 let read = self.computed_constant(node, Some(&expected));
                 let known = matches!(&read, Ok(value)
-                    if crate::constant::worked_out(value)
-                        && !crate::constant::unsettled_comparison(value, self.env.program, &self.constants));
+                if crate::constant::worked_out(value)
+                    && !crate::constant::unsettled_comparison(
+                        value,
+                        self.env.program,
+                        self.constants_at(node.view()),
+                    ));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
                     self.resolve_deferred_constant(
@@ -474,7 +508,7 @@ impl<'a> Typer<'a> {
     /// gives as `value` of the type `expected`: the one that the same constant
     /// written after the callee's name gives.
     fn fitted_named_value(
-        &self,
+        &mut self,
         node: &SourceUse,
         value: ConstantValue,
         expected: &Type,

@@ -65,7 +65,7 @@ No check measures an entry: a reviewer holds it to this rule.
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
 | hgl-rust | `hgl_rust`, `hgl_value_rules`, `runtime/rust` | Rust emission, shared value rules and the Rust engine |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
-| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
+| driver | `hgl_cli`, `hgl_driver`, `hgl_inputs`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
@@ -218,7 +218,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | --- | --- |
 | A `const fn`, an HGL candidate of an operator, and each instance of a generic one | FN-1, GEN-2, GEN-4 |
 | A parameter, a `var` parameter, and a call that gives it a place; a copy where the copy rule says | FN-13, FN-15 |
-| A module constant, one value wherever it is read in each application | UNIT-13, UNIT-14 |
+| A module constant, one value wherever it is read | UNIT-13 |
 | An enum and its members; `switch` on one | TYPE-7, CTRL-6 |
 | The scalars, `tenor` among them, `T?` and `null`, tuples, lists and fixed lists, and their literals | TYPE-1, TYPE-2, TYPE-4, TYPE-10, TYPE-14, TYPE-17, LEX-11 |
 | `let`, `var`, assignment, compound assignment, a place of a list or a tuple | EXPR-3 |

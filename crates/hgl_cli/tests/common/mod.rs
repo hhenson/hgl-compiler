@@ -9,9 +9,13 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
+pub mod heard;
+
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{LazyLock, Mutex};
 
 use hgl_driver::case_results::CaseResult;
 
@@ -81,13 +85,16 @@ pub struct TestRun {
     pub results: Result<Vec<CaseResult>, String>,
 }
 
-/// Runs `hgl test` on `root` with `arguments`, in `directory`. The results
-/// name each file as `root` does.
-pub fn test_run(directory: &Path, root: &str, arguments: &[String]) -> TestRun {
+/// Runs `hgl test` on `root` with `arguments`, in `directory`. With `None`,
+/// `hgl` finds `hgl.toml` in `directory` (LIB-12). The results name each file
+/// as `root` or the manifest does.
+pub fn test_run(directory: &Path, root: Option<&str>, arguments: &[String]) -> TestRun {
     let scratch = tempfile::tempdir().expect("a directory for the results");
     let report = scratch.path().join("results.json");
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", root, "--results-json"])
+        .arg("test")
+        .args(root)
+        .arg("--results-json")
         .arg(&report)
         .args(arguments)
         .current_dir(directory)
@@ -107,7 +114,12 @@ pub fn test_run(directory: &Path, root: &str, arguments: &[String]) -> TestRun {
 /// Lists the cases in `files` of the program in `root`, as [`test_run`] gives
 /// them. It names no target, so that nothing is built. A rejection case can
 /// fail the command, and the list is still whole.
-pub fn test_list(directory: &Path, root: &str, files: &[String], integration: bool) -> TestRun {
+pub fn test_list(
+    directory: &Path,
+    root: Option<&str>,
+    files: &[String],
+    integration: bool,
+) -> TestRun {
     let mut arguments = test_paths(files);
     if integration {
         arguments.push("--integration".to_owned());
@@ -135,23 +147,48 @@ pub fn text(bytes: &[u8]) -> String {
 
 /// An empty directory for the test named `test`, in a directory named
 /// after the test file: `check/listed` for the test of `check.rs` that
-/// asks for `listed`.
+/// asks for `listed`. A directory belongs to one test for the lifetime of
+/// the harness process, since taking it again deletes its contents.
 pub fn scratch(test: &str) -> PathBuf {
+    static OWNERS: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
     // Cargo gives integration tests a scratch directory under `target/`,
     // and names the program it compiles from `tests/check.rs` `check`.
     let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR")
         .join(env!("CARGO_CRATE_NAME"))
         .join(test);
+    let thread = std::thread::current();
+    let name = thread.name().expect("scratch requires a named test thread");
+    let previous = {
+        let mut owners = OWNERS.lock().unwrap();
+        let owner = owners
+            .entry(directory.clone())
+            .or_insert_with(|| name.to_owned());
+        (owner.as_str() != name).then(|| owner.clone())
+    };
+    if let Some(owner) = previous {
+        panic!(
+            "scratch directory {} belongs to test {owner}, also requested by test {name}",
+            directory.display()
+        );
+    }
     // Left over from an earlier run, perhaps; `ok()` ignores "not there".
     fs::remove_dir_all(&directory).ok();
     fs::create_dir_all(&directory).unwrap();
     directory
 }
 
+/// What [`copy_directory`] copies of the directory `from`, itself first.
+fn entries_to_copy(from: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    walkdir::WalkDir::new(from)
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry"))
+}
+
 /// Copies every file under `from` to the same place under `to`.
 pub fn copy_directory(from: &Path, to: &Path) {
-    for entry in walkdir::WalkDir::new(from) {
-        let entry = entry.expect("a directory entry");
+    for entry in entries_to_copy(from) {
         let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
         if entry.file_type().is_dir() {
             fs::create_dir_all(&target).expect("a directory of the copy");
@@ -159,6 +196,13 @@ pub fn copy_directory(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).expect("a file of the copy");
         }
     }
+}
+
+/// The files of the directory `from` that [`copy_directory`] copies.
+pub fn copied_files(from: &Path) -> impl Iterator<Item = PathBuf> {
+    entries_to_copy(from)
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
 }
 
 /// Writes `text` to `directory/name`, making the directories on the way,

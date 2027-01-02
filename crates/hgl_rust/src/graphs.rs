@@ -53,8 +53,10 @@ mod list_traces;
 mod loops;
 mod map_forms;
 mod maps;
+mod operands;
 mod ordinary;
 mod reads;
+mod rebinds;
 mod reductions;
 mod results;
 mod structs;
@@ -280,12 +282,17 @@ pub(crate) struct Writer<'a> {
     /// EXPR-2. The ordinary arguments that have a `let` before the producers of those after
     /// them: its name, by the place of the operand in lowering's steps.
     ahead: HashMap<*const Operand, String>,
-    /// How many such names there are.
+    /// EXPR-2, CTRL-14. In the same way, the connections that are taken before an operand
+    /// after them rebinds their `var` (`rebinds`).
+    kept: HashMap<*const Operand, String>,
+    /// How many names `ahead` and `kept` have given.
     ahead_count: usize,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
     /// What the trace at hand needs that the test works out (TST-5, TST-7).
     computed: test_body::Computed,
+    /// The statement of a test that is being written. None outside a test.
+    standing: Option<test_body::Standing>,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -323,9 +330,11 @@ impl<'a> Writer<'a> {
             captured: BTreeSet::new(),
             inputs: Vec::new(),
             ahead: HashMap::new(),
+            kept: HashMap::new(),
             ahead_count: 0,
             unknown_start: false,
             computed: test_body::Computed::default(),
+            standing: None,
             nodes: String::new(),
             node_count: 0,
             member_count: 0,
@@ -1218,6 +1227,9 @@ impl<'a> Writer<'a> {
     /// A borrowed input or temporary can be passed on or indexed directly.
     fn borrowed_name(&mut self, operand: &Operand) -> Option<String> {
         match operand {
+            Operand::Local { local, .. } if let Some(name) = self.kept_name(operand) => {
+                self.boxed.contains(local).then_some(name)
+            }
             Operand::Local { local, .. } if self.borrowed.contains(local) => {
                 Some(self.read(*local).to_owned())
             }
@@ -1246,7 +1258,9 @@ impl<'a> Writer<'a> {
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } => {
                 let clone = if self.structs[*local] { ".clone()" } else { "" };
-                format!("{}{clone}", self.read(*local))
+                let name = self.kept_name(operand);
+                let name = name.unwrap_or_else(|| self.read(*local).to_owned());
+                format!("{name}{clone}")
             }
             Operand::Temp { name, .. } => names::temporary(name.0),
             Operand::Value { value, .. }

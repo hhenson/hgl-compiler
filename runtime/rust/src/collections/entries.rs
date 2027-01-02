@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 
 use super::{DictDelta, Record, changed, dict_literal, holding, members_text, sorted};
 use crate::composite::{Described, EntryParts, InPlace, Moved, Names, Told};
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
@@ -33,7 +33,12 @@ registered! {
 }
 
 impl<K: Key, P: EntryParts> Publishes<Dict<K, InPlace<P>>> for EntriesEdit<K, P> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, InPlace<P>>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, InPlace<P>>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace_wholes(entries.clone(), at),
             Self::Delta(delta) => out.change(delta.clone(), at),
@@ -226,7 +231,8 @@ mod tests {
     }
 
     fn published(place: &mut Stamped<Book>, now: Time, edit: &EntriesEdit<i64, Quote>) -> Seen {
-        edit.publish(&mut Evaluation::new(place, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(place, now), AT, &mut Cx::ending(now))
+            .unwrap();
         Seen::observe(In::new(place, now), true).expect("it ticked")
     }
 

@@ -112,7 +112,12 @@ impl From<StructWire> for StructPart {
 /// A connection of a struct or of its nullable. A copy names the same
 /// endpoints. The default is the null of a cast that failed (EXPR-34.9).
 #[derive(Clone, Default)]
-pub struct StructWire(Option<Held>);
+pub struct StructWire {
+    held: Option<Held>,
+    /// TYPE-9. What says that a nullable holds a null, where its connection can: a wire
+    /// with a value while it does. A cast, a field and a write see the struct alone.
+    null: Option<Wire<bool>>,
+}
 
 #[derive(Clone)]
 struct Held {
@@ -126,21 +131,41 @@ impl StructWire {
         ty: &'static StructType,
         parts: impl IntoIterator<Item = (&'static str, StructPart)>,
     ) -> Self {
-        Self(Some(Held {
-            ty,
-            parts: parts.into_iter().collect(),
-        }))
+        Self {
+            held: Some(Held {
+                ty,
+                parts: parts.into_iter().collect(),
+            }),
+            null: None,
+        }
+    }
+
+    /// TYPE-9. The same connection of a nullable, which holds a null while `null` has a
+    /// value.
+    #[must_use]
+    pub fn with_null(self, null: Wire<bool>) -> Self {
+        Self {
+            null: Some(null),
+            ..self
+        }
+    }
+
+    /// TYPE-9. The wire that has a value while this holds a null. That of a connection
+    /// which never does never ticks. It is the same one each time, so that two equal calls of
+    /// a node that takes the nullable are one (FN-3).
+    pub fn null_or_silent(&self, wiring: &mut Wiring) -> Wire<bool> {
+        self.null.unwrap_or_else(|| wiring.shared_silent())
     }
 
     /// EXPR-34.9: whether there is a struct, asked once as the graph is built.
     pub fn present(&self) -> bool {
-        self.0.is_some()
+        self.held.is_some()
     }
 
     /// EXPR-34.8: whether the struct is `target` or inherits from it. An
     /// abstract one can still prove its own parents.
     pub fn is(&self, target: &StructType) -> Result<bool, UnknownStruct> {
-        let Some(Held { ty, .. }) = self.0 else {
+        let Some(Held { ty, .. }) = self.held else {
             return Ok(false);
         };
         structs::is(
@@ -171,10 +196,17 @@ impl StructWire {
     }
 
     /// TIME-9: the struct that a child of a nullable is read from. For a null it
-    /// is `silent`'s, whose fields never tick, so the child is invalid.
+    /// is `silent`'s, whose fields never tick, so the child is invalid. A null that is
+    /// published stays one.
     #[must_use]
     pub fn or_silent(self, silent: impl FnOnce() -> Self) -> Self {
-        if self.present() { self } else { silent() }
+        if self.present() {
+            return self;
+        }
+        Self {
+            null: self.null,
+            ..silent()
+        }
     }
 
     /// The field `name`, which gives a `T`. Panics if there is none: the
@@ -196,7 +228,7 @@ impl StructWire {
         if self.present() {
             self.field(name)
         } else {
-            wiring.replay(vec![])
+            wiring.silent()
         }
     }
 
@@ -272,12 +304,15 @@ impl StructWire {
         } else {
             self.struct_field(name).with(inner, part).into()
         };
-        let mut held = self.0.expect("a write of a struct that is there");
+        let mut held = self.held.expect("a write of a struct that is there");
         let mut parts = held.parts.to_vec();
         let place = parts.iter_mut().find(|(field, _)| field == name);
         place.expect("the struct has the field").1 = part;
         held.parts = parts.into();
-        Self(Some(held))
+        Self {
+            held: Some(held),
+            null: self.null,
+        }
     }
 
     /// The same struct inside a branch, with each field of the leaf that it carries
@@ -292,16 +327,21 @@ impl StructWire {
                 StructPart::Parts((apart.bring)(how, wiring, &**wires), *apart)
             }
         };
-        Self(self.0.as_ref().map(|Held { ty, parts }| {
+        let held = self.held.as_ref().map(|Held { ty, parts }| {
             let parts = parts.iter().map(|(name, part)| (*name, bring(part)));
             let parts = parts.collect();
             Held { ty, parts }
-        }))
+        });
+        let null = self.null.map(|null| null.bring(wiring, how));
+        Self { held, null }
     }
 
     /// Shows the node of each field, at any depth.
     pub(crate) fn each_node(&self, each: &mut dyn FnMut(NodeId, Reads)) {
-        for (_, part) in self.0.iter().flat_map(|held| held.parts.iter()) {
+        if let Some(null) = self.null {
+            each(null.node(), Reads::of::<bool>());
+        }
+        for (_, part) in self.held.iter().flat_map(|held| held.parts.iter()) {
             match part {
                 StructPart::Wire(node, _, within) => each(*node, within.reads),
                 StructPart::Struct(part) => part.each_node(each),
@@ -311,7 +351,7 @@ impl StructWire {
     }
 
     fn part(&self, name: &str) -> Option<&StructPart> {
-        let held = self.0.as_ref()?;
+        let held = self.held.as_ref()?;
         let named = held.parts.iter().find(|(field, _)| *field == name);
         named.map(|(_, part)| part)
     }
@@ -452,6 +492,20 @@ mod tests {
         let silent = wiring.replay::<f64>(vec![]);
         let read = null.or_silent(|| StructWire::new(&ROUND, [("radius", silent.into())]));
         assert!(read.field::<f64>("radius").node() == silent.node());
+    }
+
+    /// TYPE-9, FN-3: each use of a struct as its nullable has one and the same wire for the
+    /// null, and one that can hold a null has its own.
+    #[test]
+    fn a_struct_given_for_its_nullable_has_one_silent_null() {
+        let mut wiring = Wiring::new();
+        let radius = wiring.replay::<f64>(vec![(0, 2.0)]);
+        let round = StructWire::new(&ROUND, [("radius", radius.into())]);
+        let first = round.null_or_silent(&mut wiring).node();
+        assert!(round.clone().null_or_silent(&mut wiring).node() == first);
+        let null = wiring.replay::<bool>(vec![(0, true)]);
+        let held = round.with_null(null);
+        assert!(held.null_or_silent(&mut wiring).node() == null.node());
     }
 
     /// TYPE-5, TIME-9: a list and a tuple are fields by the value of their wires. A

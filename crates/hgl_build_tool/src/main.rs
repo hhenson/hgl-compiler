@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Output};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use hgl_source_checks::file_length;
 
 mod accepted;
 mod analyser_layers;
@@ -15,7 +16,8 @@ mod core_target;
 #[cfg(all(test, unix))]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
-mod file_length;
+#[cfg(unix)]
+mod includes;
 mod judge;
 mod launch;
 mod list_checks;
@@ -33,6 +35,8 @@ mod run_output;
 #[cfg(unix)]
 mod test_pack;
 mod unique;
+#[cfg(unix)]
+mod workspace;
 
 use core_target::CoreTarget;
 
@@ -177,7 +181,8 @@ enum Mode {
     /// Exits 0 when every case passes as expected or is listed as pending, 1
     /// when one does not, and 2 for unreadable or invalid input.
     Judge(judge::command::Options),
-    /// Run every check of a hand-kept count or list (#2694).
+    /// Run each check of a hand-kept count or list that is not in
+    /// `cargo test -p hgl_source_checks`, which has those that only read source (#2694).
     CheckLists {
         /// Only the checks of the lists that follow the spec pins.
         #[arg(long, conflicts_with = "no_pins")]

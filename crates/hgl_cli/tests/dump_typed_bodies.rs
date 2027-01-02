@@ -75,6 +75,81 @@ fn the_size_limit_of_an_instance_is_the_commands() {
     assert!(!made(&["--instance-size-limit", "1"]));
 }
 
+/// FN-17, SVC-11: under a limit that leaves a graph no instance, the dump gives
+/// the finding to the diagnostics and exits as `hgl check` does.
+#[test]
+fn the_dump_refuses_what_the_check_refuses() {
+    let example =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/weather-station");
+    let example = argument(&example);
+    for (limit, status) in [(&[][..], 0), (&["--instance-size-limit", "1"][..], 1)] {
+        for command in ["check", "dump-typed-bodies"] {
+            let output = hgl(&[&[command, example.as_str()], limit].concat());
+            let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+            assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
+            let refused = stderr
+                .matches("error[phase/admission.graph_unmade]")
+                .count();
+            assert_eq!(refused, usize::from(status == 1), "{command}: {stderr}");
+            assert!(!stdout.contains("graph_unmade"), "{command}");
+        }
+    }
+}
+
+/// UNIT-14, SVC-11: where lowering refuses the first application, the second is
+/// lowered and dumped all the same.
+#[test]
+fn an_application_is_lowered_after_one_that_is_refused() {
+    let root = scratch("dump-refused-application");
+    write(
+        &root,
+        "z.hgl",
+        concat!(
+            "module z\n",
+            "export const base: i64 = 3\n",
+            "export subscribe quotes(symbol: str) -> f64\n",
+            "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
+            "export adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
+        ),
+    );
+    write(
+        &root,
+        "p.hgl",
+        concat!(
+            "application p\n",
+            "use z::{quotes, fix}\n",
+            "fn plain(s: str) -> f64 => 1.0\n",
+            "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
+            "fn entry() -> f64 => beside(plain, \"x\")\n",
+            "bind fix\n",
+            "eval entry()\n",
+        ),
+    );
+    write(
+        &root,
+        "q.hgl",
+        concat!(
+            "application q\n",
+            "use z::{base}\n",
+            "const fn id_q<T>(x: T) -> T => x\n",
+            "fn g() -> i64 => id_q(base)\n",
+            "eval g()\n",
+        ),
+    );
+    let root = argument(&root);
+    for (limit, refused) in [(&[][..], 0), (&["--instance-size-limit", "1"][..], 1)] {
+        let output = hgl(&[&["dump-typed-bodies", root.as_str()], limit].concat());
+        let (dump, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(refused), "{stderr}");
+        for error in ["error[", "error[phase/admission.graph_unmade]"] {
+            let told = stderr.matches(error).count();
+            assert_eq!(told, usize::from(refused == 1), "{stderr}");
+        }
+        let second = |line: &str| line.starts_with("--- q concrete ") && line.contains(" `id_q` @");
+        assert!(dump.lines().any(second), "{dump}");
+    }
+}
+
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
@@ -193,21 +268,17 @@ fn a_production_dump_skips_the_documentation_examples() {
     }
 }
 
-/// UNIT-14, GEN-2: each instance is labelled with the module in its view.
+/// UNIT-14, GEN-2: each instance is labelled with its own application.
 #[test]
 fn concrete_instances_in_the_second_application() {
     let root = scratch("dump-applications");
-    write(
-        &root,
-        "z.hgl",
-        "module z\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n",
-    );
-    for (name, by) in [("p", 1), ("q", 7)] {
+    write(&root, "z.hgl", "module z\nexport const base: i64 = 3\n");
+    for name in ["p", "q"] {
         write(
             &root,
             &format!("{name}.hgl"),
             &format!(
-                "application {name}\nuse z::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
+                "application {name}\nuse z::{{base}}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
             ),
         );
     }

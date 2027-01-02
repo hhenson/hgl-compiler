@@ -14,6 +14,7 @@
 //! The host itself (`map`) then knows dictionaries only, and a result is one output in
 //! the member's own frame, which an entry of the `map`'s result is read from.
 
+use std::any::TypeId;
 use std::marker::PhantomData;
 
 use super::parts::Nth;
@@ -70,9 +71,23 @@ impl Wiring {
     }
 
     /// A connection of any type that never ticks: what a member gives whose function has
-    /// no result (MAP-10), or a graph that failed as it was wired (ERR-17).
+    /// no result (MAP-10), a graph that failed as it was wired (ERR-17), or an input that
+    /// is left out (UNIT-8). A graph has one of each type, so that equal calls which leave
+    /// out the same input are one (FN-3).
     pub fn silent<T: Stored + Default>(&mut self) -> Wire<T> {
+        self.shared(TypeId::of::<Silent<T>>(), (), Self::silent_input)
+    }
+
+    /// The same for an input of an `eval` whose trace gives it nothing (TST-5). Each is a
+    /// connection of its own, as any two inputs are.
+    pub fn silent_input<T: Stored + Default>(&mut self) -> Wire<T> {
         self.node::<Silent<T>>((), ())
+    }
+
+    /// The one such connection of this graph, for what stands beside a connection that lacks
+    /// it: two equal calls that are given it stay one node (FN-3).
+    pub(crate) fn shared_silent<T: Stored + Default>(&mut self) -> Wire<T> {
+        self.written::<Silent<T>, 0, 0>((), (), [], [])
     }
 
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
@@ -197,9 +212,9 @@ impl<P: EntryParts, T: Stored + Default + Clone> Piece for OwnLeaf<P, T> {
         out: &mut Out<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let mut nth = nth.0;
+        let nth = nth.0;
         let edited = edited.is_none_or(|leaves| leaves[nth as usize].is_some());
-        let leaf = entry.value().and_then(|parts| parts.0.leaf(&mut nth));
+        let leaf = entry.value().and_then(|parts| parts.0.leaf(nth));
         let leaf = leaf.map(|leaf| {
             let leaf: &Stamped<T> = leaf
                 .downcast_ref()

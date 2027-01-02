@@ -21,6 +21,16 @@ const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
 }
+# CTRL-5, CTRL-10: a block that stands as a statement.
+const fn with_fee(size: i64) -> i64 {
+    var total = size
+    {
+        let fee = 2
+        if size < 0 { return fee }
+        total += fee
+    }
+    return total
+}
 const fn sign(side: Side) -> i64 {
     switch side {
         case .buy: { return 1 }
@@ -58,6 +68,15 @@ const fn rank(b: bool) -> i64 {
 }
 impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
 
+# GEN-6f: `forced` has a default, so a plain `==` calls this `eq_`.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool = true) -> bool => forced
+
+test a_plain_comparison_takes_the_default {
+    assert Ticket(id: 1) == Ticket(id: 2)
+    assert !eq_(Ticket(id: 1), Ticket(id: 1), forced: false)
+}
+
 test in_value_code {
     assert rank(true) == 1
     assert rank(false) == 2
@@ -73,6 +92,8 @@ test in_value_code {
     assert optional_rate(false, false) == null
     assert doubled(-1) == 0
     assert doubled(2) == 4
+    assert with_fee(5) == 7
+    assert with_fee(-1) == 2
     assert sign(.sell) == -1
     assert flag_sign(true) == 1
     assert flag_sign(false) == -1

@@ -3,7 +3,7 @@
 //! for, which [`super::function_arguments`] checks. Part of the typing pass
 //! ([`super`]).
 
-use super::callback_evidence::CallbackInputs;
+use super::callback_evidence::{CallbackInputs, ReadingFailure};
 use super::dependent_packs::PackTypes;
 use super::fit::{function_type, operator_callback_type, takes_input_count};
 use super::modes::Modes;
@@ -11,6 +11,7 @@ use super::read_state::{Expected, Read};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
+use std::borrow::Cow;
 
 use super::Typer;
 use crate::hir::{AnonymousFunction, AnonymousSpecialization, Callee, ExprKind, ValueCategory};
@@ -32,11 +33,13 @@ impl<'a> Typer<'a> {
             // A kept reading goes by the completed template, so one for
             // another candidate's types never stands for it (GEN-34).
             // What is ambiguous stays unresolved, and the reading reports it.
-            let completed = self.reflected_template(node, template, inputs);
-            let completed = completed
-                .as_ref()
-                .map_or(template, |(completed, _)| completed.as_ref());
-            return self.memoised_callback(node, completed);
+            // A search that the allowance ended has its own report (EXPR-5).
+            let completed = match self.reflected_template(node, template, inputs) {
+                Ok((completed, _)) => completed,
+                Err(ReadingFailure::Limit) => return None,
+                Err(_) => Cow::Borrowed(template),
+            };
+            return self.memoised_callback(node, &completed);
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()

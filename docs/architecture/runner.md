@@ -185,7 +185,8 @@ where its item is, or changes:
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
 - a store key that the surviving source uses with another type in the same
-  application (TIME-12, UNIT-14): this case is read twice
+  program (TIME-12): this case is read twice. Another application is another
+  program (UNIT-14)
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
@@ -458,15 +459,20 @@ writes only a regular file inside the root that is no source of the pack, or
 makes a new one there that neither becomes one nor gives one, as by a link from
 the sources that leads to a source once the file and its directories are there.
 Outside the directories of the sources it can have any name, also `*.hgl`. It
-follows a link, and refuses one by or to a directory that is not there. It
-checks this before the run, and again under the lock. It makes every new file
-beside its place before it replaces the first, each by a rename. A file keeps its permissions, and a link to one stays.
+follows a link, and refuses one by or to a directory that is not there. Nor may
+a new file break a link from the sources, as one that goes through the file as
+if it were a directory. It checks this before the run, and again under the
+lock. There it also reads `pack.toml` again, and refuses one that says
+something else than before the run. It makes every new file beside its place
+before it replaces the first, each by a rename. A file keeps its permissions,
+and a link to one stays.
 If a file cannot be replaced, the command puts those before it back. For one
 that it cannot put back, it names the copy of the old file, which it keeps. So
 each file is whole at any time, but the files together are not one step: a
 command that is killed between two renames leaves some old and some new. Run it
 again. Writers of one pack wait for each other by a lock on
-`conformance/.judge.lock`, which stays. No two folders may have a case of one
+`conformance/.judge.lock`, which stays. The rules for a new record hold for the
+lock too, and it may not be a link. No two folders may have a case of one
 name, and nothing is written that would give a pack with two. Nor is anything
 written that would leave a listed case without its record, or without one of
 the lists, once every folder has a record: to rename a case, change the lists
@@ -496,7 +502,7 @@ ignores which target the record names. Each of these is a fault:
 A case of the sources that the run does not report by its name and place is a
 fault too, as is an exit status that does not fit the results. Status 0 means
 no fault, 1 a fault, and 2 input that cannot be read or is refused, such as a
-pack without a list for the target, a link that leads outside the workspace or a
+pack without a list for the target, a root or link that leads outside the workspace or a
 record that is cut short, also with `--write-expected`.
 
 ### The baseline programs

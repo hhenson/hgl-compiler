@@ -23,6 +23,9 @@
 // members in order, from which its hash and its identity as a key are made.
 // A value of an abstract struct holds any struct that inherits from it
 // (TYPE-3); the compiler writes its class over `held_value` and `held_as`.
+//
+// A key that names its parts, `Option with key {.id}` (TYPE-25), is a type of
+// its own, `keyed` (key_parts.h), whose `==` and hash are of those parts.
 #pragma once
 
 #include <hglrt/any.h>
@@ -101,6 +104,15 @@ void check_stable_key(const K& key, std::source_location where) {
              field.empty() ? "an `any` holding an `f64` cannot be a set element or dictionary key"
                            : field + " holds an `f64` and cannot be part of a key",
              where);
+    }
+}
+
+/// The same of a key with parts that selects an entry of a temporal dictionary,
+/// before it is looked up: hgraph hashes a key and does not check it (TYPE-25.3).
+template <class K>
+void check_selected_key([[maybe_unused]] const K& key) {
+    if constexpr (is_keyed<K>::value) {
+        check_stable_key(key, std::source_location::current());
     }
 }
 

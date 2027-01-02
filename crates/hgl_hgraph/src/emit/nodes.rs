@@ -31,6 +31,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::follow::Designation;
 use hgl_hgraph_plan::writes::lent_outputs;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
@@ -70,6 +71,20 @@ pub(super) const RESULT_OUT: &str = "result_out_";
 pub(super) const RESULT_FORM: &str = "result_form_";
 /// A scalar label that a source parameter name cannot match.
 const RESULT_FORM_LABEL: &str = "hgl.result.form";
+
+/// What a node's wiring function gives the node a second time, after its
+/// parameters. Nothing for a graph and a source.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Again<'a> {
+    /// FN-16: what its `ref` result can designate.
+    pub(super) designates: &'a [Designation],
+    /// The inputs whose failures it watches (ERR-12).
+    pub(super) watched: &'a [usize],
+    /// The fixed lists whose designations this reader variant observes (TIME-10).
+    pub(super) observed: &'a [usize],
+    /// The same before reader-variant filtering, for wiring by the declared signature.
+    pub(super) declared_observed: &'a [usize],
+}
 
 /// The name of the view of a node's state.
 pub(super) const STATE: &str = "state_";
@@ -764,8 +779,10 @@ impl Emitter<'_> {
         // TIME-3, TIME-10, TYPE-16e.1: an observed fixed list can wake its
         // readers on a whole switch and report the delta of that sample.
         // A reader variant keeps its own physical form.
-        let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
-            .into_iter()
+        let declared_observed = hgl_lower::nodes::observed_inputs(signature, body);
+        let observed: Vec<usize> = declared_observed
+            .iter()
+            .copied()
             .filter(|local| {
                 !context
                     .input_reads
@@ -839,7 +856,7 @@ impl Emitter<'_> {
         // FN-16: the ordinary inputs a `ref` result designates, which the
         // node follows (`references`), and the validity that leaves the
         // node's own.
-        let Some(designated) = self.designated_inputs(signature, body) else {
+        let Some(designated) = self.designated_inputs(body, &node.designates) else {
             return;
         };
         context.followers = designated.slots();
@@ -1485,7 +1502,12 @@ impl Emitter<'_> {
             shown,
             body,
             forms.as_ref(),
-            (&watched, &observed),
+            Again {
+                designates: &node.designates,
+                watched: &watched,
+                observed: &observed,
+                declared_observed: &declared_observed,
+            },
         ) else {
             return;
         };
@@ -1778,7 +1800,14 @@ impl Emitter<'_> {
         wired: &str,
         body: &Body,
     ) -> Option<(String, String)> {
-        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), (&[], &[]))
+        self.wiring_function_in_form(
+            signature,
+            placed,
+            shown,
+            body,
+            (wired, None),
+            Again::default(),
+        )
     }
 
     /// Write the ordinary wiring function and the available result
@@ -1790,7 +1819,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         forms: Option<&ResultForms>,
-        extra: (&[usize], &[usize]),
+        again: Again<'_>,
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
         let wired = format!("::hglrt::shared_node<{qualified}>");
@@ -1800,7 +1829,7 @@ impl Emitter<'_> {
             shown,
             body,
             (&wired, forms.map(|forms| (forms, ResultForm::Whole))),
-            extra,
+            again,
         )?;
         if let Some(forms) = forms {
             for (form, ty) in [
@@ -1822,7 +1851,7 @@ impl Emitter<'_> {
                     shown,
                     body,
                     (&wired, Some((forms, form))),
-                    extra,
+                    again,
                 )?;
                 declarations.push_str(&declaration);
                 definitions.push_str(&definition);
@@ -1840,28 +1869,32 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         (wired, form): (&str, Option<(&ResultForms, ResultForm)>),
-        (watched, observed): (&[usize], &[usize]),
+        again: Again<'_>,
     ) -> Option<(String, String)> {
         use super::graphs::{CALL_SITE, CALL_SITE_DEFAULT, CALL_SITE_PARAMETER};
 
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
+        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
+        // `compose` takes each as a value function takes it.
+        let node = wired.starts_with("::hglrt::shared_node<");
         // FN-16, TIME-10: emit a separate `*_refs_` helper when a node's `ref`
         // result follows a child of a `ref` parameter (or whole follower), so
         // callers with dual-routed inputs can supply the original `REF` port
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
-        let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_hgraph_plan::references::node_split_ref_params(signature, body)
+        let split_params = if node && signature.reference && !again.designates.is_empty() {
+            hgl_hgraph_plan::references::node_split_ref_params(
+                signature,
+                again.declared_observed,
+                again.designates,
+            )
         } else {
             std::collections::BTreeSet::new()
         };
         let mut split_given = vec![super::graphs::WIRING.to_string()];
         let mut split_parameters: Vec<String> = Vec::new();
-        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
-        // `compose` takes each as a value function takes it.
-        let node = wired.starts_with("::hglrt::shared_node<");
         let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
@@ -1907,13 +1940,13 @@ impl Emitter<'_> {
         }
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
-        for port in self.designated_ports(signature, body, &local_names) {
+        for port in self.designated_ports(body, again.designates, &local_names) {
             given.push(port.clone());
             if !split_params.is_empty() {
                 split_given.push(port);
             }
         }
-        for &local in watched {
+        for &local in again.watched {
             let port = local_names.local(&body.locals, local);
             given.push(port.clone());
             if !split_params.is_empty() {
@@ -1922,7 +1955,7 @@ impl Emitter<'_> {
         }
         // TIME-10: each observed list is given again to its observer, from
         // the original `REF` port where the wrapper takes one.
-        for &local in observed {
+        for &local in again.observed {
             let port = local_names.local(&body.locals, local);
             given.push(port.clone());
             if !split_params.is_empty() {
@@ -1935,7 +1968,7 @@ impl Emitter<'_> {
             }
         }
         // TIME-10: and the count of its designations (`DesignationCount`).
-        for &local in observed {
+        for &local in again.observed {
             let port = local_names.local(&body.locals, local);
             let schema = self.temporal_schema(
                 &signature.parameters[local].ty,
@@ -2289,6 +2322,7 @@ fn contains_leaf(
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
+        | Type::Keyed(element, _)
         | Type::RollingWindow { value: element, .. } => {
             contains_leaf(program, element, seen, matches_leaf)
         }

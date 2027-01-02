@@ -22,7 +22,7 @@ use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
 
-use crate::project::{failure, in_cache, own_roots, path_libraries};
+use crate::project::{cache_directory, failure, in_cache, own_roots, path_libraries};
 
 /// Arguments of `hgl format`.
 #[derive(Args)]
@@ -200,7 +200,8 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
 }
 
 /// The roots of the project whose manifest is `found`, looked for from the
-/// current directory: its `source` and its `tests`. With them come the directories of its `path` libraries,
+/// current directory: its `source` and its `tests`. With them come the
+/// directories of its `path` libraries and the cache of the fetched ones,
 /// whose files are not the project's own, also inside one of its roots.
 fn project_roots(
     found: Option<PathBuf>,
@@ -223,7 +224,9 @@ fn project_roots(
     }
     widths.add(&parsed);
     let roots = own_roots(project, true, &BTreeSet::new()).map_err(failure)?;
-    Ok((roots, path_libraries(project).map_err(failure)?))
+    let mut libraries = path_libraries(project).map_err(failure)?;
+    libraries.extend(cache_directory());
+    Ok((roots, libraries))
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.

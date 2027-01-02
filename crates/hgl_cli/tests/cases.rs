@@ -60,6 +60,26 @@ test candidate_rejection {
     }
 }
 
+/// TST-14: a result under the earlier name of a case is none of the case that
+/// is written, though its kind and its place are as before.
+#[test]
+#[should_panic(expected = "unexpected, renamed or duplicate case")]
+fn a_renamed_case_needs_a_result_of_its_own() {
+    let root = scratch("test_case_name");
+    let named = |name: &str| {
+        let text = format!(
+            "module m\ntest {name} {{\n    # expect-error(parse, \"string.unknown_escape\")\n    \
+             assert \"a\\q\" == \"a\"\n}}\n"
+        );
+        write(&root, "m.hgl", &text);
+    };
+    named("earlier");
+    check_rejections(&root);
+    named("later");
+    let json = root.join("results.json");
+    cases::check_results(&root, &json, cases::Suite::Rejections, &[]);
+}
+
 /// A program of rejection cases that pass, with one test to run.
 const PASSING: &str = concat!(
     "module examples.rejection\n",
@@ -103,6 +123,28 @@ fn a_rejection_only_run_that_passes_exits_zero() {
     // TST-13: the two independent checks share one verified body tree.
     if cfg!(debug_assertions) {
         assert_eq!(std::fs::read_to_string(stats).unwrap().lines().count(), 1);
+    }
+}
+
+/// TST-15: a result at the place of a case, under another module or name, is not
+/// the result of that case (#5984).
+#[test]
+fn a_result_under_another_name_is_not_accepted() {
+    use cases::{Suite, check_results};
+
+    let root = scratch("misnamed_result");
+    write(&root, "cases.hgl", PASSING);
+    check_rejections(&root);
+    let report = std::fs::read(root.join("results.json")).unwrap();
+    for field in ["module", "name"] {
+        let mut rows: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        rows[0][field] = "another".into();
+        let changed = root.join(format!("{field}.json"));
+        std::fs::write(&changed, rows.to_string()).unwrap();
+        let check = || check_results(&root, &changed, Suite::Rejections, &[]).len();
+        let refused = std::panic::catch_unwind(check).unwrap_err();
+        let said = refused.downcast_ref::<String>().unwrap();
+        assert!(said.contains("misnamed case"), "{field}: {said}");
     }
 }
 

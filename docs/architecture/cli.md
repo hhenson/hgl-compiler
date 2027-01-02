@@ -48,7 +48,7 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   library's function gives it. Roots given on the command line are not checked.
 - Each root carries its tree: the manifest's directory, the library's name
   where it has one, and whether it is the project, a path library or a
-  fetched one (`hgl_driver::tree`). Discovery gives each source file the
+  fetched one (`hgl_inputs::tree`). Discovery gives each source file the
   tree of its root, and a target driver looks a tree up by file. A file two
   roots reach has the tree that holds it most closely. A root given on the
   command line has no tree.
@@ -67,7 +67,8 @@ See the [generic stats example](../../examples/generic-stats/README.md).
 The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `prepare`, `build`,
 `run`, and `test --target`. That crate owns the accepted target names,
 the default driver, and the compiler version text. The interface, shared
-program preparation, and reports live in `hgl_driver`. `build --clean`
+program preparation, and reports live in `hgl_driver`. Source discovery, the
+trees and progress are in `hgl_inputs`, below lowering. `build --clean`
 calls the driver's `clean` operation, which clears generated artifacts
 and rebuilds while holding the same workspace lock. The hgraph
 implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
@@ -75,7 +76,7 @@ implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
 cases, their launch and time limit (`launch`), the results file and the
 [record](runner.md#the-record-of-a-run).
 
-The integration test `target_boundary` checks filenames and contents under
+The check `cli_targets` of `hgl_source_checks` reads filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, `hgraph`, `hgl-rust` and `hgl_rust`,
 ignoring case.
 
@@ -188,7 +189,7 @@ written    native/hgraph/std/text.cpp
 
 `hgl check`, `test`, `build` and `run` show their progress on standard
 error (#1941). A phase is marked where it happens through
-`hgl_driver::progress`; the CLI's `progress` module chooses the form and
+`hgl_inputs::progress`; the CLI's `progress` module chooses the form and
 draws it. Standard output is unchanged.
 
 | Phase | Name | Counts |
@@ -227,6 +228,8 @@ waits for the native tool under way, and that it waits for another command
 which uses the same workspace. Both lines are a best effort. That of the stop
 can be missing where the tool ends right after it. That of the workspace can
 come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+In the `live` form each takes the place of the line drawn, which is drawn again
+below it while the phase goes on.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
@@ -306,7 +309,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function for the same parameter than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
@@ -589,19 +592,23 @@ a directory searched as [above](#finding-source-files). With none, the
 none of its libraries. Each file is read on its own: no program, lock or core
 is needed.
 
-With no path, the directory of a `path` library is not searched, also where it
-is inside `source` or a link leads to it, and no link in it is followed, also
-as a step of another link. That holds for what is found below a root. Each
-directory that `source` and `tests` name is resolved first, as for every command
-(LIB-6), so one that leads nowhere or out of the project is refused, also where
-a link in a library is the cause.
+With no path, the directory of a `path` library and the library cache are not
+searched, also where one is inside `source` or a link leads to it, and no link
+in them is followed, also as a step of another link. That holds for what is
+found below a root. Each directory that `source` and `tests` name is resolved
+first, as for every command (LIB-6), so one that leads nowhere or out of the
+project is refused, also where a link in a library is the cause.
 
 To find the directories of the libraries, the manifests of the project's `path`
 libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
-is passed over. A manifest that is there and cannot be read stops the command
-before any file is changed, also for a library outside `source`: it may name one
-inside. Giving a path reads no library's manifest for this.
+is passed over, and an `hgl.toml` that is no file is none. A manifest that is
+there and cannot be read stops the command before any file is changed, also for
+a library outside `source`: it may name one inside. One at the root of a tree
+that the cache has an inventory for (LIB-11), also a damaged tree, is not read,
+as a fetched library names no directory (LIB-7), unless the project is in that
+tree too. Any other library below the cache, including one nested inside a
+fetched checkout, is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
@@ -812,7 +819,8 @@ No other command reads them.
 - A code local to this compiler is in no catalogue, and is unknown here.
 
 The exit status is 2 for an unknown rule or code. The message names the
-nearest one, if at most a third of the name differs.
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
 
 `--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
 For a code it has these keys:

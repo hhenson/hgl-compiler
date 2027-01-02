@@ -217,6 +217,18 @@ impl<K: Key, V: Stored> Dict<K, V> {
         self.place(each!(self, table => table.resolve(entry))?)
     }
 
+    /// The key that `entry` designates, if that entry is still held (END-10).
+    pub(crate) fn key_of(&self, entry: EntryId) -> Option<K> {
+        let at = each!(self, table => table.resolve(entry))?;
+        Some(self.key(at))
+    }
+
+    /// The entry that `key` designates now, if the dictionary holds it.
+    pub(crate) fn entry_of(&self, key: &K) -> Option<EntryId> {
+        let slots = self.slots();
+        slots.member(key).map(|slot| slots.entry_id(slot))
+    }
+
     /// The slots that a reader looks at in the cycle at `now`: those touched in
     /// it, or, for one that is new to the dictionary, all.
     fn looked_at(&self, now: Time, all: bool) -> LookedAt<'_, K, V> {
@@ -391,8 +403,10 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
         let was = self.was_valid();
-        let (valid, (ticks, keyed)) =
-            each!(self.inside(), table => (table.has_value(), table.so_far()));
+        let (valid, (ticks, keyed), null) =
+            each!(self.inside(), table => (table.has_value(), table.so_far(), table.null));
+        // TYPE-9. An empty dictionary in place of a null is a change, and has no entry.
+        let ticks = ticks || self.null_changed(null);
         if valid && (ticks || !was) {
             self.publish();
             News::Value
