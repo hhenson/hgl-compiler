@@ -8,6 +8,7 @@ mod generic_values;
 mod packs;
 mod placing;
 
+pub(super) use self::generic_values::spreads;
 use self::packs::pack_bindings;
 use super::unification::{
     MayBind, bare_parameter, expanded_pack, infer, infer_allowed, infer_callback_parts,

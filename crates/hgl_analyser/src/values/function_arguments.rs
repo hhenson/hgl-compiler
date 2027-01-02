@@ -2213,7 +2213,11 @@ fn reflected_arguments<'a>(
     };
     let at = node.at();
     let mut select = |check| {
-        select_readings(&choices, |trial, complete| {
+        let mut stopped = false;
+        let selected = select_readings(&choices, |trial, step| {
+            if stopped {
+                return false;
+            }
             let trial_result = evidence.map_or_else(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
@@ -2248,12 +2252,15 @@ fn reflected_arguments<'a>(
             let Some((operator, candidates, written)) =
                 operator_trial.filter(|_| check != ReflectedTrial::TypesOnly)
             else {
-                return true;
+                // EXPR-5: with no candidate to try, a step costs something
+                // only once the search goes back.
+                stopped = step.again && !typer.may_reread();
+                return !stopped;
             };
             if !typer.may_reread() {
                 return false;
             }
-            if !complete {
+            if !step.whole_call {
                 return true;
             }
             let (mut given, _) = reflected_operands(
@@ -2331,8 +2338,11 @@ fn reflected_arguments<'a>(
             });
             typer.take_back(mark, false);
             possible
-        })
-        .map(|readings| (readings, check == ReflectedTrial::Proven))
+        });
+        if stopped {
+            return Err(ReadingFailure::Limit);
+        }
+        selected.map(|readings| (readings, check == ReflectedTrial::Proven))
     };
     let mut readings = if include_requirements && operator_trial.is_some() {
         select(ReflectedTrial::Proven)
@@ -2355,7 +2365,11 @@ fn reflected_arguments<'a>(
         }
         result => result,
     }
-    .map_err(|_| {
+    .map_err(|failure| {
+        // EXPR-5: a search that did not end says nothing of the types.
+        if matches!(failure, ReadingFailure::Limit) {
+            return;
+        }
         let reference = if node.bare_function() {
             "the bare function"
         } else {
