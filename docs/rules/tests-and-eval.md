@@ -15,9 +15,10 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). So does a `switch` label that a module's function writes (#5758, `scalar_comparisons`). TST-26 has the defaults and the const expressions. What a test declares, a type of its own function among it, is worked out with the candidates of tests (#5825, `scalar_comparisons`). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
-- Left: a size or a `switch` label that the body of a module's function writes, and that calls an operator itself, as `TOP[0]` on a struct does, is read again with the test's candidates where a test calls the function (#5758).
+- Left: a size or a `switch` label that a program's `getitem_` gives, `TOP[0]` on a struct, is not worked out in any view, so a type with it fits no known size and a `case` with it reports `switch.label_constant` (#5758).
+- Left: `<=>` of two scalars in the type of a test's own generic declaration, `Truth<((N <=> 3) == .less)>`, is settled without the candidates of tests.
 
 ## TST-2
 
@@ -484,6 +485,6 @@ driver: done
 
 analyser: partial
 
-- Proposed: a field default, and the default of a struct's generic value parameter, keep the production candidate in a test. Tests: `generic_defaults`, of the generic value parameter alone.
-- Left: a call in the default of a parameter, or of a function's generic value parameter, still selects a test's candidate where a test's call leaves the argument out (#771, #5706). Tests: `parameter_defaults`.
-- Left: a comparison that a declaration of the module writes for a generic value parameter, `flag<(1 < 2)>()` or `flag<(N < 3)>()`, still selects a test's candidate where a test calls the declaration. The other const expressions that the rule names are not looked at yet (#5706)
+- Proposed: a default that a module declares, of a parameter, of a field or of a generic value parameter, keeps the production candidate in a test, also for a call that the declaration's `requires` answers (GEN-16). A test's own default has the candidates of tests (#5706). Tests: `parameter_defaults`, `generic_defaults`, `omitted_defaults` of the emitter, SDK `demo.inherited_defaults`.
+- Proposed: so does an expression that a declaration of the module writes for a generic value parameter, `flag<(1 < 2)>()` or `flag<(N < 3)>()`, where a test calls the declaration. Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons`.
+- Left: an expression that a hook or a value function of the module writes for a `const` parameter (FN-1) still selects a test's candidate where a test calls it (#5706)

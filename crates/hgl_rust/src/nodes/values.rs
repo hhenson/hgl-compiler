@@ -474,7 +474,7 @@ impl<'a> Writer<'a> {
                 // TYPE-10. A default is ordinary value code. Convert its fixed list after
                 // the call or other expression gives its ordinary form.
                 let written = nested.fitted(value, Some(&ordinary), depth);
-                self.to_engine(&value.ty, written)
+                self.default_to_engine(&value.ty, written)
             } else {
                 nested.fitted(value, Some(repr), depth)
             };

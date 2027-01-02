@@ -563,6 +563,12 @@ struct S {
     xs: list<i64, 2> = pair()
     n: i64
 }
+struct Grid {
+    called: list<list<i64, 2>, 2> = grid()
+    written: list<tuple<i64, i64>, 2> = [(1, 2), (3, 4)]
+    mixed: tuple<list<i64, 2>, i64> = ([5, 6], 7)
+    n: i64
+}
 struct Pair {
     a: i64
     b: i64 = {
@@ -573,6 +579,7 @@ struct Pair {
 const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
 const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
 const fn pair() -> list<i64, 2> => [1, 2]
+const fn grid() -> list<list<i64, 2>, 2> => [[1, 2], [3, 4]]
 const fn of_set(s: set<i64>) -> list<i64> => [for x in s: x + 1]
 const fn of_dict(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
 const fn nested(n: i64) -> list<list<i64>> => [for row in [for i in 0..<n: [i, i + 1]]: [for x in row: x * 2]]
@@ -598,6 +605,7 @@ fn pair_rows(x: i64) -> list<tuple<i64, i64>, 2> {
     when { return [for i in 0..<2: (x, i)] }
 }
 fn defaulted(x: i64) -> S { when { return S(n: x) } }
+fn gridded(x: i64) -> Grid { when { return Grid(n: x) } }
 fn day(d: date) -> i64 { when { return d.day } }
 fn rows(const n: i64) -> list<i64, 2> {
     let first: list<i64, 2> = [for i in 0..<2: i + n]
@@ -638,6 +646,7 @@ test hooks {
     assert eval walked([1, 5]) == [2, 6]
     assert eval pair_rows([7]) == [[(7, 0), (7, 1)]]
     assert eval defaulted([4]) == [S(n: 4)]
+    assert eval gridded([4]) == [Grid(n: 4)]
     assert eval day([@2024-02-29]) == [29]
 }
 test sources { assert eval rows(n: 3) == [_, [0, 3], [3, 4]] }

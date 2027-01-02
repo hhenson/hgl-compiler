@@ -11,9 +11,11 @@
 
 pub mod heard;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{LazyLock, Mutex};
 
 use hgl_driver::case_results::CaseResult;
 
@@ -145,13 +147,32 @@ pub fn text(bytes: &[u8]) -> String {
 
 /// An empty directory for the test named `test`, in a directory named
 /// after the test file: `check/listed` for the test of `check.rs` that
-/// asks for `listed`.
+/// asks for `listed`. A directory belongs to one test for the lifetime of
+/// the harness process, since taking it again deletes its contents.
 pub fn scratch(test: &str) -> PathBuf {
+    static OWNERS: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
     // Cargo gives integration tests a scratch directory under `target/`,
     // and names the program it compiles from `tests/check.rs` `check`.
     let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR")
         .join(env!("CARGO_CRATE_NAME"))
         .join(test);
+    let thread = std::thread::current();
+    let name = thread.name().expect("scratch requires a named test thread");
+    let previous = {
+        let mut owners = OWNERS.lock().unwrap();
+        let owner = owners
+            .entry(directory.clone())
+            .or_insert_with(|| name.to_owned());
+        (owner.as_str() != name).then(|| owner.clone())
+    };
+    if let Some(owner) = previous {
+        panic!(
+            "scratch directory {} belongs to test {owner}, also requested by test {name}",
+            directory.display()
+        );
+    }
     // Left over from an earlier run, perhaps; `ok()` ignores "not there".
     fs::remove_dir_all(&directory).ok();
     fs::create_dir_all(&directory).unwrap();

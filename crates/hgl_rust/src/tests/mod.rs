@@ -128,7 +128,7 @@ fn written_with(files: &[(&str, &str)], supplied: bool) -> (Output, Vec<String>)
 
 /// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
 /// `source`.
-fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+pub(crate) fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
     lowered(&[("m.hgl", source)], |lowered| {
         let mut diagnostics = Diagnostics::new();
         transpile(lowered, &mut diagnostics);
@@ -859,11 +859,11 @@ fn arguments_are_wired_as_written_and_given_by_parameter() {
     );
     assert_eq!(said, [""; 0]);
     let expected = "fn swapped(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {\n    \
-                    let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::one(wiring, value) };\n    \
-                    if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
-                    let temp1 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::two(wiring, value) };\n    \
-                    if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
-                    { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::pair(wiring, temp1, temp0, -7, -0.5) }\n}\n";
+                    let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.silent::<i64>(); }; crate::one(wiring, value) };\n    \
+                    if wiring.failure().is_some() {\n        return wiring.silent::<i64>();\n    }\n    \
+                    let temp1 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.silent::<i64>(); }; crate::two(wiring, value) };\n    \
+                    if wiring.failure().is_some() {\n        return wiring.silent::<i64>();\n    }\n    \
+                    { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.silent::<i64>(); }; crate::pair(wiring, temp1, temp0, -7, -0.5) }\n}\n";
     assert!(text.contains(expected), "{text}");
 }
 
@@ -917,8 +917,8 @@ fn a_loop_over_a_range_is_rusts() {
     assert_eq!(said, [""; 0]);
     let expected = "    let mut last = value;\n    \
                     for k in -3_i64..5000000000 {\n        \
-                    last = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::taken(wiring, last, k) };\n        \
-                    if wiring.failure().is_some() {\n            return wiring.replay::<i64>(vec![]);\n        }\n    }\n    \
+                    last = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.silent::<i64>(); }; crate::taken(wiring, last, k) };\n        \
+                    if wiring.failure().is_some() {\n            return wiring.silent::<i64>();\n        }\n    }\n    \
                     for k in n..4 {\n        return last;\n    }\n    value\n}\n";
     assert!(text.contains(expected), "{text}");
 }
@@ -1723,7 +1723,7 @@ fn a_failed_default_returns_from_construction() {
          fn shifted(x: i64) -> i64 => offset(x)\n",
     );
     assert!(said.is_empty(), "{said:?}");
-    let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
+    let exit = "wiring.fail(fault); return wiring.silent::<i64>();";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
 

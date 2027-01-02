@@ -142,7 +142,15 @@ pub(super) struct Defaults<'a> {
 
 struct Coverage {
     scope: Option<crate::TestCandidateScope>,
-    pending: Vec<hir::DefaultExpr>,
+    pending: Vec<CoverageInitializer>,
+}
+
+/// An omitted default queued for coverage, with the declaration instance
+/// that used it so each root expression keeps its own instance budget.
+pub(super) struct CoverageInitializer {
+    owner: (usize, usize),
+    given: Given,
+    pub(super) default: hir::DefaultExpr,
 }
 
 /// The generic arguments and the type packs a call or a construction gives.
@@ -195,7 +203,7 @@ struct DefaultUse {
     owner: (usize, usize),
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
-    /// The tests' view it is read in (TST-1).
+    /// The tests' view that a test's own default is read in (TST-1).
     tests: Option<crate::TestCandidateScope>,
     expected: Type,
 }
@@ -296,9 +304,35 @@ impl<'a> Defaults<'a> {
         self.exhausted
     }
 
+    /// Clear the per-root instance budget while keeping deduplication across
+    /// the view (GEN-13, GEN-39d.1).
+    pub(super) fn reset_budget(&mut self) {
+        self.instances.clear();
+    }
+
+    /// Take all queued root initializers for coverage.
+    pub(super) fn take_initializers(&mut self) -> Vec<CoverageInitializer> {
+        self.coverage
+            .as_mut()
+            .map_or_else(Vec::new, |coverage| std::mem::take(&mut coverage.pending))
+    }
+
+    /// Start a new root budget seeded with the instance that omitted `item`.
+    pub(super) fn seed_budget(&mut self, item: &CoverageInitializer) {
+        self.instances.clear();
+        self.instances
+            .entry(item.owner)
+            .or_default()
+            .push(item.given.clone());
+    }
+
     /// Take the next initializer for the caller's iterative type walk.
     pub(super) fn next_initializer(&mut self) -> Option<hir::DefaultExpr> {
-        self.coverage.as_mut()?.pending.pop()
+        self.coverage
+            .as_mut()?
+            .pending
+            .pop()
+            .map(|item| item.default)
     }
 
     fn scope(&self, callee: &Callee) -> Option<crate::TestCandidateScope> {
@@ -443,8 +477,9 @@ fn check_declared_defaults<'a>(
             continue;
         };
         // TST-1: a default that names no generic parameter is judged where it
-        // is written, and again with the candidates of the tests that use it.
-        if !default.depends_on_generics(&parameter.ty, &own) && given.tests_view(default).is_none()
+        // is written, and one of a test's own function again in its view.
+        if !default.depends_on_generics(&parameter.ty, &own)
+            && given.tests_view(program, owner, default).is_none()
             || supplied(slot)
             || parameter.configuration
                 && program
@@ -575,14 +610,7 @@ impl<'a> Defaults<'a> {
             return true;
         }
         let limits = &program.limits;
-        // All roots of a view share the search for coverage (GEN-39d.1). The
-        // program's own limit is of what one expression makes.
-        let most = if self.coverage.is_some() {
-            crate::INSTANCES
-        } else {
-            program.most_instances()
-        };
-        if instances.len() < most
+        if instances.len() < program.most_instances()
             && crate::instance_set::bounded_instance_key(limits, owner, generics, type_packs, &[])
                 .is_some()
         {
@@ -791,7 +819,13 @@ impl<'a> Defaults<'a> {
                 &mut reports,
             );
             if let Some(coverage) = &mut self.coverage {
-                coverage.pending.extend(read);
+                if let Some(default) = read {
+                    coverage.pending.push(CoverageInitializer {
+                        owner,
+                        given: (arguments.to_vec(), owner_packs.clone()),
+                        default,
+                    });
+                }
                 continue;
             }
             if let Some(checked) = &read
@@ -950,7 +984,7 @@ impl<'a> Defaults<'a> {
             type_packs,
             ..
         } = given;
-        let tests = given.tests_view(default);
+        let tests = given.tests_view(program, owner, default);
         let pack_condition = default.needs_pack_specialization();
         if self.pack_conditions_only && !pack_condition {
             return;
@@ -980,7 +1014,11 @@ impl<'a> Defaults<'a> {
             program.specialize_parameter_default(default, owner, given, parameter, &mut reports);
         if let Some(coverage) = &mut self.coverage {
             if !reports.has_errors() {
-                coverage.pending.push(specialized);
+                coverage.pending.push(CoverageInitializer {
+                    owner,
+                    given: (generics.to_vec(), type_packs.to_vec()),
+                    default: specialized,
+                });
             }
             return;
         }
@@ -995,7 +1033,13 @@ impl<'a> Defaults<'a> {
         {
             return;
         }
-        let callee = (owner, given.test_candidates);
+        let unit = &program.modules[owner.0];
+        let declared = &unit.declarations[owner.1];
+        let view = given.test_candidates;
+        let callee = (
+            owner,
+            crate::TestCandidateScope::of_writer(program, view, unit, declared),
+        );
         let given = (generics, type_packs);
         let mut applied = Vec::new();
         let mut faults = Diagnostics::new();
@@ -1220,12 +1264,10 @@ impl OrdinaryLoop<'_> {
             return !matches!(count.value, ConstantValue::Int(0));
         }
         if matches!(self.sequence.kind, ExprKind::Range { .. }) {
-            // EXPR-16: a bound that is a local, or that an operator of the
-            // program's own gives (GEN-4a), proves no number of passes.
+            // EXPR-16: a bound that is a local proves no number of passes.
             let bounds = node
                 .iteration_domain()
-                .filter(|_| typer.bounds_answered_by_core(self.sequence))
-                .and_then(|domain| typer.range_bounds(&domain));
+                .and_then(|domain| typer.passes_over(&domain, self.sequence));
             return !matches!(bounds, Some(RangePasses::Known(passes)) if passes.is_empty());
         }
         !matches!(

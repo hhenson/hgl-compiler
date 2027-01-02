@@ -568,17 +568,21 @@ impl Writer<'_> {
     /// comparison with `cells` reads. What a collection holds is a copy of the whole, and so
     /// is kept at the times of the whole cells alone, where these are written out.
     fn kept_for(&self, cells: &[Cell], ty: Option<&Type>) -> String {
-        let collection = ty.is_some_and(|ty| {
-            Keyed::of(self.lowered.program, ty).is_some()
-                || listed(self.lowered.program, ty).is_some()
-                || Entries::of(self.lowered.program, ty).is_some()
-        });
+        let program = self.lowered.program;
+        let nullable = ty.is_some_and(|ty| nullable_keyed(program, ty).is_some());
+        let collection = nullable
+            || ty.is_some_and(|ty| {
+                Keyed::of(program, ty).is_some() || Entries::of(program, ty).is_some()
+            });
         if !collection {
             return "Whole".to_owned();
         }
-        let whole = (0..)
-            .zip(cells)
-            .filter(|(_, cell)| cell.value.is_some() && !cell.publication.is_delta());
+        let whole = (0..).zip(cells).filter(|(_, cell)| {
+            cell.value.as_ref().is_some_and(|value| {
+                !cell.publication.is_delta()
+                    && (!nullable || simple::composite_payload(value).is_some())
+            })
+        });
         let times = whole.map(|(place, cell)| match &cell.time {
             None => Some(place),
             // TST-7. An instant counts from a start that the run may set.
@@ -1282,17 +1286,22 @@ impl Writer<'_> {
         let Some(plain) = simple::nullable_payload(value) else {
             return "None".into();
         };
+        let ty = match &plain.ty {
+            Type::Nullable(_) => plain.ty.clone(),
+            ty => Type::Nullable(Box::new(ty.clone())),
+        };
+        self.nullable_of(&plain, &ty)
+    }
+
+    /// TYPE-14, TST-5. A nullable scalar of the type `ty`, written out or worked out.
+    pub(super) fn nullable_of(&mut self, plain: &Expr, ty: &Type) -> String {
         let optional = matches!(plain.ty, Type::Nullable(_));
-        match self.settled_literal(&plain) {
+        match self.settled_literal(plain) {
             Some(data) if optional => data,
             Some(data) => format!("Some({data})"),
             None => {
-                let ty = match optional {
-                    true => plain.ty.clone(),
-                    false => Type::Nullable(Box::new(plain.ty.clone())),
-                };
-                let rust = nullable_scalar(self.lowered.program, &ty).unwrap_or_default();
-                self.fitting(&plain, &ty, &rust)
+                let rust = nullable_scalar(self.lowered.program, ty).unwrap_or_default();
+                self.fitting(plain, ty, &rust)
             }
         }
     }

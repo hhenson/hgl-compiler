@@ -443,6 +443,7 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        self.report_type_struct_repeats(&call.ty);
         *generics = resolved;
         *type_packs = packs;
         contextual.clear();

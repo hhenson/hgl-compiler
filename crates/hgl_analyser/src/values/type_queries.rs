@@ -491,7 +491,7 @@ fn settle_applied_types(
 /// TST-1, UNIT-14: the candidates that what `owner` writes in `module` sees.
 /// An `instantiate`, a `run` or a `store` belongs to no declaration and is no
 /// test's. A `bind` is one's where a test holds it (SVC-11).
-fn owner_view(
+pub(super) fn owner_view(
     program: &Program,
     module: &crate::Module,
     owner: OwnerId,
@@ -1793,6 +1793,18 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// Whether `value` is worked out, with no comparison or `type(e)` in it
+    /// that waits (OPS-12, TYPE-18).
+    pub(super) fn settled_constant(&self, node: super::Written<'_>, value: &ConstantValue) -> bool {
+        crate::constant::worked_out(value)
+            && !crate::constant::unsettled_comparison(
+                value,
+                self.env.program,
+                self.constants_at(node),
+            )
+            && !crate::constant::has_deferred_type_query(value)
+    }
+
     /// Evaluates the deferred constant expression at `expr_at` in the current
     /// body scope (or in its owning file if it came from a declaration default),
     /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
@@ -1815,17 +1827,7 @@ impl<'a> Typer<'a> {
             read => read,
         };
         let report = match read {
-            Ok(value)
-                if crate::constant::worked_out(&value)
-                    && !crate::constant::unsettled_comparison(
-                        &value,
-                        self.env.program,
-                        &self.constants,
-                    )
-                    && !crate::constant::has_deferred_type_query(&value) =>
-            {
-                return value;
-            }
+            Ok(value) if self.settled_constant(node, &value) => return value,
             Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
             Err(Fault::NotConstant) => refused(Refused::NoConstant(
                 "it is known only when the program runs",

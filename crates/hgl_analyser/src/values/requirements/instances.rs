@@ -683,8 +683,8 @@ fn untold_paths<'p>(
         .iter()
         .filter_map(|path| path.first().map(|call| call.at))
         .collect();
-    // A longer path repeats the rejection at its outermost call unless
-    // the direct read of the same innermost call already told it.
+    // A longer path repeats the rejection at its outermost call unless an
+    // inner call along the path already told it directly (ERR-9).
     let mut untold = Vec::new();
     for path in paths {
         // GEN-13, ERR-9: the bound that rejects the outermost call is told
@@ -697,15 +697,14 @@ fn untold_paths<'p>(
             continue;
         }
         if path.len() > 1 {
-            let Some(inner) = path.first() else {
-                continue;
-            };
-            if told.contains(&inner.at)
-                || diagnostics
-                    .as_slice()
-                    .iter()
-                    .any(|existing| told_at(existing, report, inner.at))
-            {
+            let inner = &path[..path.len() - 1];
+            if inner.iter().any(|call| {
+                told.contains(&call.at)
+                    || diagnostics
+                        .as_slice()
+                        .iter()
+                        .any(|existing| told_at(existing, report, call.at))
+            }) {
                 continue;
             }
         }
@@ -714,12 +713,12 @@ fn untold_paths<'p>(
     untold
 }
 
-/// True when `existing` tells this rejection at `innermost`, the call
-/// that makes the instance directly.
-fn told_at(existing: &Diagnostic, report: &Diagnostic, innermost: Location) -> bool {
+/// True when `existing` tells this rejection at `at`, a call along the
+/// making path.
+fn told_at(existing: &Diagnostic, report: &Diagnostic, at: Location) -> bool {
     existing.code == report.code
         && existing.message == report.message
-        && existing.primary == innermost
+        && existing.primary == at
         && existing
             .related
             .iter()
@@ -1371,9 +1370,11 @@ pub(in crate::values) fn rejected_instance(
 ) -> bool {
     // EXPR-7: a `requires` with an index outside its tuple rejects as
     // `tuple.index`, at the application or, where the index names no
-    // parameter, in the `requires` itself (ERR-9).
+    // parameter, in the `requires` itself (ERR-9). One whose quantifiers are
+    // past a limit rejects as that (GEN-13).
     if !unmet_reported(diagnostics, at)
         && !reported_at(diagnostics, codes::TUPLE_INDEX, at)
+        && !limit_reported(diagnostics, at)
         && !rejections::rejected_in_callee(program, callee, at)
     {
         return false;

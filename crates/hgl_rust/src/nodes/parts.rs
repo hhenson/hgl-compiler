@@ -585,6 +585,19 @@ impl Writer<'_> {
         }
     }
 
+    /// TYPE-5, TYPE-10. The same for a field default, which is ordinary value code. A node
+    /// keeps a tuple or a list of no more than tuples, lists and scalars in the engine's form,
+    /// so [`Self::to_engine`] leaves those as they are. A default has each of them in a `Vec`.
+    pub(super) fn default_to_engine(&self, ty: &Type, value: String) -> String {
+        let plain = ordinary_type(self.lowered.program, ty);
+        match (self.shape(ty), plain) {
+            (Some(shape), Some(plain)) if !shape.is_leaf_list() && shape.value() != plain => {
+                format!("{PATH}::engine::<{}, {plain}>({value})", shape.value())
+            }
+            _ => self.to_engine(ty, value),
+        }
+    }
+
     /// TIME-7. The part of an input that `value` names, where that has parts itself: an
     /// input passed on, as far as the place that it is written to has its type.
     pub(super) fn passed_part<'v>(&self, value: &'v Value) -> Option<&'v Part> {

@@ -37,11 +37,13 @@ use crate::body::terms::{
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::{Form, default_of, generic_forms};
+pub(super) use crate::constant_values::{copied_parts, failing, is_failure, sure_parts};
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
 use crate::substitution::{stored_type_weight, substitute_within};
 use crate::type_facts::symbolic;
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use crate::written_use::Written;
 use hgl_source::FileId;
 
 /// How many calls, and choices an instance makes, one expression is
@@ -232,54 +234,6 @@ pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scop
     Some(substitute_within(&ty, given))
 }
 
-/// The payloads copied with a constant, including the outer value.
-/// The iterator keeps the pending children between calls to `next`.
-pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
-    parts_of(value, false)
-}
-
-/// The [`copied_parts`] that every instance evaluates: not the right side of
-/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
-/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
-pub(super) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
-    parts_of(value, true)
-}
-
-fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
-    let mut waiting = vec![value];
-    std::iter::from_fn(move || {
-        let value = waiting.pop()?;
-        match value {
-            ConstantValue::Unary(_, of)
-            | ConstantValue::Boxed(_, of, _)
-            | ConstantValue::BoxRead(_, of)
-            | ConstantValue::Compared(of)
-            | ConstantValue::Field(of, _, _)
-            | ConstantValue::Octets { read: of, .. }
-            | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
-            ConstantValue::Binary(operator, left, _)
-                if sure && super::skipping(*operator).is_some() && symbolic(left) =>
-            {
-                waiting.push(left)
-            }
-            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
-            ConstantValue::Binary(_, left, right)
-            | ConstantValue::Entry(left, right, _)
-            | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
-            ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
-            ConstantValue::Struct(_, fields) => {
-                waiting.extend(fields.iter().map(|(_, value)| value))
-            }
-            ConstantValue::List(values)
-            | ConstantValue::Tuple(values)
-            | ConstantValue::Set(values, _)
-            | ConstantValue::Dict(values, _) => waiting.extend(values),
-            _ => {}
-        }
-        Some(value)
-    })
-}
-
 /// What the constant expression `used` comes to, as [`super::typed`] reads
 /// it, with the value functions it calls evaluated. [`Fault::NotConstant`]
 /// where it names what is known only when the program runs, in a part that is
@@ -290,6 +244,54 @@ pub(crate) fn computed(
     scope: &Scope,
 ) -> Result<Typed, Fault> {
     compute(used, expected, scope, None, false)
+}
+
+/// GEN-8c.3, UNIT-13: what `used` comes to as a value of `expected`. An ordinary
+/// reading is tried first, and the value functions that it calls are evaluated
+/// only where that gives none. Comparisons use the candidates of `scope`, so the
+/// declarations are read by now (GEN-5).
+pub(crate) fn checked(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<ConstantValue, Fault> {
+    let ordinary = super::typed(used, expected, scope)
+        .map(|read| super::compared_in(read, scope))
+        .and_then(|read| fit(read, expected, scope.program));
+    match ordinary {
+        Err(Fault::NotConstant) => {}
+        read => return read,
+    }
+    let read = super::compared_in(computed(used, expected, scope)?, scope);
+    // LEX-12: even an argument discarded by the function may contain
+    // a zone lookup. Its evaluation must survive until runtime.
+    if scope.constants.reads_left_out(scope.program, used) {
+        return Err(Fault::NotConstant);
+    }
+    // ERR-9: required positions report a failed computation. Optional
+    // checks leave it for runtime, as for ordinary failed expressions.
+    if read.evaluation_failed() {
+        return Ok(ConstantValue::Unevaluated);
+    }
+    if matches!(read.value, ConstantValue::Unevaluated) {
+        return Err(Fault::NotConstant);
+    }
+    fit(read, expected, scope.program)
+}
+
+/// EXPR-9: whether `sole`, the expression alone in a block
+/// ([`crate::brackets::one_member`]), is a constant of the type `member`.
+/// A comparison with no value here is none (GEN-8c), in a set too.
+pub(crate) fn constant_member(sole: Written<'_>, member: Option<&Type>, scope: &Scope) -> bool {
+    // A block's last expression is written as a statement: the constant
+    // reader goes by the expression's own place.
+    let used = Use {
+        at: sole.body().term_site(sole.used.term),
+        ..sole.used
+    };
+    checked((sole.owner, used), member, scope).is_ok_and(|value| {
+        worked_out(&value) && !super::unsettled_comparison(&value, scope.program, scope.constants)
+    })
 }
 
 /// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
@@ -453,6 +455,7 @@ pub(super) fn of_constant(
     ) else {
         return Ok(hold(None));
     };
+    let read = super::settle_in_scope(read, scope);
     if read.failed {
         return Err(Fault::Failed);
     }
@@ -1080,7 +1083,7 @@ enum End {
 fn may_fail(value: &ConstantValue) -> bool {
     match value {
         _ if is_failure(value) => true,
-        ConstantValue::Compared(_) => true,
+        ConstantValue::Compared(..) => true,
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
@@ -1130,7 +1133,7 @@ fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
         ConstantValue::Unary(_, of)
         | ConstantValue::Boxed(_, of, _)
         | ConstantValue::BoxRead(_, of)
-        | ConstantValue::Compared(of)
+        | ConstantValue::Compared(of, _)
         | ConstantValue::Field(of, _, _)
         | ConstantValue::Octets { read: of, .. }
         | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),
@@ -1219,22 +1222,6 @@ fn after(
         End::Done(value) => End::Done(owing(owed, value, scope)?),
         End::Fails => End::Fails,
     })
-}
-
-/// What fails where it is evaluated, as an entry of an empty list does, and
-/// only there (`parts::read_out`).
-pub(super) fn failing() -> ConstantValue {
-    ConstantValue::Entry(
-        Box::new(ConstantValue::List(Vec::new())),
-        Box::new(ConstantValue::Int(0)),
-        Default::default(),
-    )
-}
-
-/// The failure kept by [`failing`] has no value for any instance.
-pub(super) fn is_failure(value: &ConstantValue) -> bool {
-    matches!(value, ConstantValue::Entry(of, _, _)
-        if matches!(&**of, ConstantValue::List(items) if items.is_empty()))
 }
 
 /// What a statement that ends so owes, its own value dropped: `true`, or an

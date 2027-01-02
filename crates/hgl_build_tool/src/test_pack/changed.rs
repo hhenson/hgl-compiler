@@ -26,6 +26,7 @@ use super::{
 };
 
 mod crate_tests;
+pub(super) mod embedded;
 pub(crate) mod inputs;
 mod runner;
 
@@ -118,7 +119,8 @@ struct PlannedCase {
 /// Why a case is in the plan. The groups start in this order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Group {
-    /// The change edits the test, or a program in HGL that it reads ([`inputs`]).
+    /// The change edits the test, or a program in HGL that it reads ([`embedded`],
+    /// [`inputs`]).
     Edited,
     /// Another test of a changed file.
     File,
@@ -221,6 +223,10 @@ struct ChangedFile {
     edits_source: bool,
     /// The names of the edited functions by the line that they stand on.
     edited_functions: OnceCell<EditedNames>,
+    /// The lines of the names of its tests that embed a changed program in HGL.
+    readers: BTreeSet<usize>,
+    /// Whether it is here for those tests alone: the change does not touch the file.
+    unchanged: bool,
 }
 
 /// A macro's line can hold more names than that of its test.
@@ -294,6 +300,17 @@ fn changed_files(
     Ok(files)
 }
 
+/// Add the tests that embed a changed program, each at its place.
+fn add_readers(files: &mut ChangedFiles, places: embedded::Places) {
+    for (path, lines) in places {
+        let file = files.entry(path).or_insert_with(|| ChangedFile {
+            unchanged: true,
+            ..ChangedFile::default()
+        });
+        file.readers = lines;
+    }
+}
+
 /// One zero-context hunk. It describes exactly the lines written on the HEAD side.
 #[derive(Debug)]
 pub(super) struct Hunk {
@@ -321,10 +338,10 @@ impl Hunk {
         (next == line).then(|| self.removed_tokens())
     }
 
-    /// The tokens that it removed right after the line, if it did.
-    fn removed_after(&self, line: usize) -> Option<Vec<TokenTree>> {
-        let next = line + usize::from(self.count != 0);
-        (self.start == next).then(|| self.removed_tokens())
+    /// The tokens that it removed after `first` and before `last`, if it did.
+    /// Comments or empty lines can stand between `first` and the deleted lines.
+    fn removed_between(&self, first: usize, last: usize) -> Option<Vec<TokenTree>> {
+        (first < last && self.changes(first, last)).then(|| self.removed_tokens())
     }
 
     /// None for lines that are no whole tokens, as a part of a long literal.
@@ -463,23 +480,23 @@ fn end_with_attribute(tokens: &[TokenTree]) -> bool {
 impl EditedFunctions<'_> {
     /// Take the name where the change edits a line from `first` to `last`. What
     /// it deletes right before them counts if that ends with an attribute. What it
-    /// deletes right after them counts if they end with a body in braces and it
-    /// starts no other row. `body_until` is then the line of what follows the body:
-    /// the next row or the closing delimiter. Where that is on the line `last`, the
-    /// deleted lines stood behind it, and so are no argument of this row.
+    /// deletes after them counts if they end with a body in braces and it starts
+    /// no other row. `body_until` is then the line of what follows the body: the
+    /// next row or the closing delimiter. Comments or empty lines can stand
+    /// between `last` and the deleted argument. Where `body_until` is on the line
+    /// `last`, the deleted lines stood behind it, and so are no argument of this
+    /// row.
     fn take(&mut self, name: &Ident, first: usize, last: usize, body_until: Option<usize>) {
         let edited = self.hunks.iter().any(|hunk| {
             let attribute = || {
                 let removed = hunk.removed_before(first);
                 removed.is_some_and(|tokens| end_with_attribute(&tokens))
             };
-            let argument = || {
-                let removed = hunk.removed_after(last).unwrap_or_default();
+            let argument = |until| {
+                let removed = hunk.removed_between(last, until).unwrap_or_default();
                 removed.first().is_some_and(|token| !starts_row(token))
             };
-            hunk.changes(first, last)
-                || attribute()
-                || (body_until.is_some_and(|until| last < until) && argument())
+            hunk.changes(first, last) || attribute() || body_until.is_some_and(argument)
         });
         if edited {
             let edited = self.starts.entry(name.span().start().line).or_default();
@@ -543,10 +560,14 @@ impl Case {
             if let Ok(path) = root.join(&self.source_path).canonicalize()
                 && let Some(file) = files.get(&path)
             {
-                if file.edits_function(&path, self.start_line)? {
+                if file.readers.contains(&self.start_line)
+                    || file.edits_function(&path, self.start_line)?
+                {
                     return Ok(Some(true));
                 }
-                matched = Some(false);
+                if !file.unchanged {
+                    matched = Some(false);
+                }
             }
         }
         Ok(matched)
@@ -614,7 +635,7 @@ struct Wanted<'a> {
     /// Its changed modules, where it has any: the cases of no changed file are then
     /// taken too, with their distance from those.
     near: Option<&'a Vec<Vec<String>>>,
-    /// The cases that read a changed program in HGL.
+    /// The cases that read a changed file.
     readers: BTreeSet<&'static str>,
 }
 
@@ -795,24 +816,30 @@ pub(super) fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
 
 /// The change of one file, without context.
 fn patch(base: &str, path: &Path) -> Result<Vec<u8>> {
-    let patch = crate::output(
-        Command::new("git")
-            .args([
-                "--literal-pathspecs",
-                "diff",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--unified=0",
-                "--inter-hunk-context=0",
-                base,
-                "HEAD",
-                "--",
-            ])
-            .arg(path),
-    )?;
-    Ok(patch.stdout)
+    Ok(crate::output(&mut patch_command(base, path))?.stdout)
+}
+
+/// The command that prints [`patch`]. With `--text`, Git shows the lines of a file
+/// that it takes for binary, as for a NUL byte, and not only that it differs.
+fn patch_command(base: &str, path: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "--literal-pathspecs",
+            "diff",
+            "--text",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            base,
+            "HEAD",
+            "--",
+        ])
+        .arg(path);
+    command
 }
 
 /// Whether the change touches more of this source file than its tests. The
@@ -848,7 +875,8 @@ pub(super) fn pack_cases(
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff.present, source, |path| patch(base, path))?;
+    let mut files = changed_files(&diff.present, source, |path| patch(base, path))?;
+    add_readers(&mut files, embedded::readers(source, &diff.present)?);
     documents::pack(tree, source, &diff.present, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
@@ -1149,20 +1177,28 @@ fn record_cases(
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
+    record_ended(ended, names, group, children::stopped(), out)
+}
+
+/// [`record_cases`], with whether the run was `stopped` as a value.
+fn record_ended(
+    ended: Cases<'_, Result<Option<ExitStatus>>>,
+    names: &[&str],
+    group: Group,
+    stopped: bool,
+    out: &mut fs::File,
+) -> HarnessResult<runner::BatchResult> {
     let written = fs::read(ended.results.path())?;
     let mut ended = ended.harness;
     ended.log = without_warning(ended.log)?;
     let report = Report::default();
+    if stopped || matches!(ended.state, Ok(Err(_))) {
+        let _ = ended.record_with(&report, stopped, out)?;
+        return Err("the run was stopped: tests interrupted".into());
+    }
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
         return record_stopped(ended, &written, names, out);
-    }
-    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
-        let ran = ended.state.is_ok();
-        return Ok(runner::BatchResult {
-            ran,
-            ..vec![ended.record(&report, out)?].into()
-        });
     }
     let status = ended
         .state
@@ -1360,11 +1396,35 @@ mod fixture;
 mod fixture_panic;
 #[cfg(test)]
 mod fixture_second;
+#[cfg(test)]
+#[path = "../../tests/support/repository.rs"]
+mod repository;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// #5992: Git takes a file with a NUL byte for a binary one.
+    #[test]
+    fn a_patch_shows_the_lines_of_a_file_with_a_nul_byte() -> Result<()> {
+        let root = repository::repository()?;
+        let root = root.path();
+        let old = b"module m\n# \0\ntest smoke { assert true }\n";
+        let new = b"module m\n# A comment.\ntest smoke { assert false }\n";
+        for text in [&old[..], new] {
+            fs::write(root.join("m.hgl"), text)?;
+            repository::git(root, &["add", "m.hgl"]);
+            repository::git(root, &["commit", "-q", "-m", "change"]);
+        }
+        let mut command = patch_command("HEAD^", Path::new("m.hgl"));
+        let patch = crate::output(command.current_dir(root))?.stdout;
+        let hunks = hunks(&patch)?;
+        assert!(!hunks.is_empty());
+        let (before, _) = before(new, &hunks).expect("it fits");
+        assert_eq!(before, old);
+        Ok(())
+    }
 
     /// A change, a deletion and an addition: each kept line has its old number.
     #[test]
@@ -1495,6 +1555,54 @@ mod tests {
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
+        }
+        Ok(())
+    }
+
+    /// #5959: a signal before the results of a batch are written. The run ends with that,
+    /// and writes the stop to the transcript, rather than a count of results or a timeout.
+    #[test]
+    fn a_stopped_batch_says_that_the_run_was_stopped() -> HarnessResult<()> {
+        let program = Program {
+            crate_dir: "crates/sample".into(),
+            kind: "lib".into(),
+            label: "unittests src/lib.rs".into(),
+            path: PathBuf::new(),
+        };
+        let states = [
+            Ok(Ok(Some(ExitStatus::default()))),
+            Ok(Ok(None)),
+            Ok(Err("packed tests interrupted".into())),
+            Err(io::Error::other("no such program")),
+        ];
+        for state in states {
+            let harness = Harness {
+                program: &program,
+                path: PathBuf::new(),
+                case: String::new(),
+                header: "Running the batch".into(),
+                log: tempfile::tempfile()?,
+                state,
+            };
+            let results = NamedTempFile::new()?;
+            fs::write(results.path(), "failed early\n")?;
+            let ended = Cases { harness, results };
+            let names = ["early", "late"];
+            let mut record = tempfile::tempfile()?;
+            let result = record_ended(ended, &names, Group::Crate(0), true, &mut record);
+            let error = result.err().ok_or("expected an error")?;
+            assert!(error.to_string().contains("the run was stopped"), "{error}");
+            record.rewind()?;
+            let mut transcript = String::new();
+            record.read_to_string(&mut transcript)?;
+            assert!(
+                transcript.contains("unittests src/lib.rs interrupted by SIGTERM"),
+                "{transcript}"
+            );
+            assert!(
+                !transcript.contains("failed before the step limit"),
+                "{transcript}"
+            );
         }
         Ok(())
     }
@@ -1790,7 +1898,9 @@ mod tests {
         Ok(())
     }
 
-    /// #5943: text deleted at the edge of a test is of the test, or of another one.
+    /// #5943, #6022: text deleted at the edge of a test is of the test, or of
+    /// another one, also where a retained comment stands between a body and the
+    /// deletion.
     #[test]
     fn a_deletion_beside_a_test_is_an_edit_where_it_was_of_the_test() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1798,9 +1908,20 @@ mod tests {
         fs::write(
             &path,
             "#[test]\nfn plain() {\n}\nignored_case!(price, {\n    check(1);\n}\n);\n\
-             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n}\n",
+             ignored_case!(commented, {\n    check(1);\n}\n    // Repeat count\n);\n\
+             ignored_case!(blanked, {\n    check(1);\n}\n    // Repeat count\n\n);\n\
+             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n    // A note.\n    \
+             fn third() {\n    }\n}\n",
         )?;
-        let tests = [(2, "plain"), (4, "price"), (9, "first"), (11, "second")];
+        let tests = [
+            (2, "plain"),
+            (4, "price"),
+            (8, "commented"),
+            (13, "blanked"),
+            (20, "first"),
+            (22, "second"),
+            (25, "third"),
+        ];
         for (hunk, edited) in [
             // An attribute, a whole test and a comment before a function.
             ("@@ -1 +0,0 @@\n-#[should_panic]\n", "plain"),
@@ -1810,11 +1931,21 @@ mod tests {
             ("@@ -7 +6,0 @@\n-    , 2\n", "price"),
             ("@@ -7,2 +6,0 @@\n-    // Twice.\n-    , 2\n", "price"),
             ("@@ -7 +6,0 @@\n-    // A note.\n", ""),
-            // The same between two rows, and the attribute of the later one.
-            ("@@ -11 +10,0 @@\n-    => 2\n", "first"),
-            ("@@ -11 +10,0 @@\n-    #[ignore]\n", "second"),
-            ("@@ -11 +10,0 @@\n-    fn gone() {}\n", ""),
-            ("@@ -13 +12,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -7 +7 @@\n-    , 2\n+\n", "price"),
+            // The same with a retained comment before the deletion, behind `);`,
+            // and where the deleted argument left an empty line before `);`.
+            ("@@ -12 +11,0 @@\n-    , 2\n", "commented"),
+            ("@@ -12 +11,0 @@\n-    // More.\n", ""),
+            ("@@ -13 +12,0 @@\n-::some_crate::register!();\n", ""),
+            ("@@ -17 +17 @@\n-    , 2\n+\n", "blanked"),
+            // The same between two rows, with and without a retained comment.
+            ("@@ -22 +21,0 @@\n-    => 2\n", "first"),
+            ("@@ -22 +21,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -22 +21,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -25 +24,0 @@\n-    => 2\n", "second"),
+            ("@@ -25 +24,0 @@\n-    #[ignore]\n", "third"),
+            ("@@ -25 +24,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -27 +26,0 @@\n-    fn gone() {}\n", ""),
         ] {
             let file = ChangedFile {
                 hunks: hunks(hunk.as_bytes())?,
@@ -1825,12 +1956,6 @@ mod tests {
                 assert_eq!(found, name == edited, "{name}: {hunk}");
             }
         }
-        // The deleted argument left an empty line.
-        let file = ChangedFile {
-            hunks: hunks(b"@@ -7 +7 @@\n-    , 2\n+\n")?,
-            ..ChangedFile::default()
-        };
-        assert!(file.edits_function(&path, 4)?);
         Ok(())
     }
 
@@ -2274,6 +2399,39 @@ mod tests {
         );
         let error = planned(&[reader, "gone"]).unwrap_err().to_string();
         assert!(error.contains(r#"{"gone"}"#), "{error}");
+        Ok(())
+    }
+
+    /// #5927: a test that embeds a changed program is planned as an edited one, and the
+    /// others of its file are not.
+    #[test]
+    fn a_test_that_embeds_a_changed_program_is_planned_alone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let path = source.join("crates/hgl_build_tool/src/test_pack/changed/fixture.rs");
+        let text = fs::read_to_string(&path)?;
+        let name = "earlier_in_discovery_order";
+        let line = text
+            .lines()
+            .position(|line| line.starts_with(&format!("fn {name}()")))
+            .ok_or("expected the fixture")?
+            + 1;
+        let mut files = ChangedFiles::new();
+        let places = embedded::Places::from([(path, BTreeSet::from([line]))]);
+        add_readers(&mut files, places);
+        pack_cases_for_diff(&tree, &source, &pack, &surviving(b""), &files, usize::MAX)?;
+        let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
+            panic!("expected a compared plan");
+        };
+        assert_eq!(
+            cases,
+            [PlannedCase {
+                program: 0,
+                name: format!("test_pack::changed::fixture::{name}"),
+                group: Group::Edited,
+            }]
+        );
         Ok(())
     }
 

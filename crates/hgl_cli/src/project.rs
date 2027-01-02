@@ -6,17 +6,16 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
+pub(super) use hgl_cli::project_roots::own_roots;
+use hgl_cli::project_roots::roots;
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
+use hgl_driver::tree::{MISSING_STD, SourcePath};
 use hgl_fetch::{Cache, Event, Missing};
-use hgl_manifest::{
-    MANIFEST_FILE, Manifest, Requirement, Source, compiler_release, find_manifest, manifest_in,
-};
+use hgl_manifest::{MANIFEST_FILE, Manifest, Requirement, find_manifest, manifest_in};
 
 use crate::{Cli, Command};
 
@@ -160,24 +159,33 @@ pub(super) fn cache_directory() -> Option<PathBuf> {
     cache.root().canonicalize().ok()
 }
 
-/// The fetched tree (LIB-11) that `directory` is in, which has its links
-/// resolved. The cache holds it as `NAME/COMMIT` and has an inventory for it,
-/// which a damaged one no longer matches. Any other directory below the cache
-/// is an ordinary one.
-fn fetched_tree(directory: &Path) -> Option<PathBuf> {
-    let root = cache_directory()?;
-    let mut below = directory.strip_prefix(&root).ok()?.iter();
-    let (name, commit) = (below.next()?.to_str()?, below.next()?.to_str()?);
-    Cache::check_name(name).ok()?;
-    let cache = Cache::new(root);
-    cache.placed(name, commit).then(|| cache.tree(name, commit))
+/// Whether `directory`, which has its links resolved, is the root `NAME/COMMIT`
+/// of a fetched tree in the cache (LIB-11). The cache holds an inventory for
+/// it, which a damaged tree no longer matches. Any other directory below the
+/// cache, including a nested directory inside a fetched checkout, is an
+/// ordinary `path` library whose manifest can name local dependencies (LIB-7).
+fn is_fetched_root(directory: &Path) -> bool {
+    let Some(root) = cache_directory() else {
+        return false;
+    };
+    let Ok(relative) = directory.strip_prefix(&root) else {
+        return false;
+    };
+    let mut below = relative.iter();
+    let (Some(name), Some(commit), None) = (below.next(), below.next(), below.next()) else {
+        return false;
+    };
+    let (Some(name), Some(commit)) = (name.to_str(), commit.to_str()) else {
+        return false;
+    };
+    Cache::new(root).placed(name, commit)
 }
 
 /// The directories of the project's `path` libraries, those for its tests and
 /// those that only a library names included (LIB-7, LIB-10). Links are
 /// resolved. No lock is asked for. A directory that is not there is left out.
-/// One with no manifest names no other, and nor does one in a fetched tree,
-/// unless the project is in that tree too. Any other fault of either is
+/// One with no manifest names no other, and nor does the root of a fetched
+/// tree, unless the project is in that tree too. Any other fault of either is
 /// refused, as the libraries it may name are not known.
 pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
     // `chain` goes over both tables. A library's own test table is not read:
@@ -207,9 +215,11 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
         if !found.insert(directory.clone()) {
             continue;
         }
-        // A fetched library names no directory (LIB-7), so its manifest leads
-        // to no other library. The tests of a project may name one in its tree.
-        if fetched_tree(&directory).is_some_and(|tree| !own.starts_with(tree)) {
+        // A fetched library's root names no directory (LIB-7), so its manifest
+        // leads to no other library. The tests of a project may name one in its
+        // tree. A nested directory inside a fetched checkout used by `path` is
+        // an ordinary library and may name local directories.
+        if is_fetched_root(&directory) && !own.starts_with(&directory) {
             continue;
         }
         let Some(file) = manifest_in(&directory).map_err(|error| error.to_string())? else {
@@ -242,118 +252,6 @@ pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(EXIT_FAILED)
 }
 
-/// The project's own roots, without its libraries: `source`, and with `test`
-/// its `tests`. `uses` names the libraries that are read with it.
-pub(super) fn own_roots(
-    project: &Manifest,
-    test: bool,
-    uses: &BTreeSet<String>,
-) -> Result<Vec<SourcePath>, String> {
-    let roots = |kind, paths: &[PathBuf]| -> Vec<SourcePath> {
-        let tree = Arc::new(tree(project, kind, None, uses.clone()));
-        paths.iter().map(|path| root(&tree, path)).collect()
-    };
-    let mut own = roots(TreeKind::Project, source(project)?);
-    if test && let Some(tests) = &project.tests {
-        own.extend(roots(TreeKind::Tests, tests));
-    }
-    Ok(own)
-}
-
-/// LIB-12: include test roots and test-only libraries only for `hgl test`.
-/// Each root has the tree of its manifest. `cache` is called only for a
-/// library that is fetched, as a project without one needs no cache. `report`
-/// is told of each tree that `missing` has fetched.
-fn roots(
-    project: &Manifest,
-    test: bool,
-    ignore_compiler: bool,
-    missing: Missing,
-    cache: impl FnOnce() -> Result<Cache, String>,
-    warnings: &mut Vec<String>,
-    report: &mut dyn FnMut(Event),
-) -> Result<Vec<SourcePath>, String> {
-    // Before anything is fetched: a project with no `source` has no roots.
-    source(project)?;
-    let locked = hgl_fetch::locked(project, test, missing, cache, report)?;
-    warnings.extend(locked.warnings);
-    let uses: BTreeSet<String> = locked
-        .libraries
-        .iter()
-        .map(|held| held.library.name.clone())
-        .collect();
-    let mut roots = own_roots(project, test, &uses)?;
-    let compiler = compiler_release();
-    for held in locked.libraries {
-        let name = &held.library.name;
-        // Only `Missing::Allow` gives a library without its manifest.
-        let Some(manifest) = held.manifest else {
-            return Err(format!("library `{name}` has no manifest"));
-        };
-        // LIB-13, FND-12: the override skips only this comparison.
-        if !ignore_compiler
-            && manifest.needs_later_compiler(&compiler)
-            && let Some(wanted) = manifest.library.as_ref().and_then(|table| table.compiler)
-        {
-            return Err(format!(
-                "library `{name}` needs compiler {wanted}, and this compiler is {compiler}. \
-                 Upgrade or pass --ignore-library-compiler to continue"
-            ));
-        }
-        let (kind, release) = match &held.library.source {
-            Source::Path { .. } => (TreeKind::Path, None),
-            Source::Release { release, .. } => (TreeKind::Fetched, Some(release.to_string())),
-            Source::Rev { rev, .. } => (TreeKind::Fetched, Some(rev.clone())),
-        };
-        let mut tree = tree(&manifest, kind, release, BTreeSet::new());
-        tree.entry = held.library.entry();
-        let tree = Arc::new(tree);
-        roots.extend(source(&manifest)?.iter().map(|path| root(&tree, path)));
-    }
-    Ok(roots)
-}
-
-/// The source directories a manifest names, which it has to (LIB-6).
-fn source(manifest: &Manifest) -> Result<&[PathBuf], String> {
-    let source = manifest.source.as_deref();
-    source.ok_or_else(|| format!("{}: missing `source`", manifest.file.display()))
-}
-
-/// The tree `manifest` heads, with the names of the libraries it `uses` where
-/// it is the project's. A library's `[test-dependencies]` are for its own
-/// tests, which no user of it reads.
-fn tree(
-    manifest: &Manifest,
-    kind: TreeKind,
-    release: Option<String>,
-    uses: BTreeSet<String>,
-) -> Tree {
-    let test_names = match kind {
-        TreeKind::Project | TreeKind::Tests => manifest.test_dependencies.keys().cloned().collect(),
-        TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
-    };
-    Tree {
-        directory: manifest.directory().to_path_buf(),
-        manifest: manifest.file.clone(),
-        library: manifest.library.as_ref().map(|table| table.name.clone()),
-        release,
-        kind,
-        uses,
-        names: manifest.dependencies.keys().cloned().collect(),
-        test_names,
-        entry: String::new(),
-    }
-}
-
-/// The root a manifest writes as `path`, relative to its directory.
-fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
-    SourcePath {
-        path: tree.directory.join(path),
-        tree: Some(Arc::clone(tree)),
-        tests: tree.kind == TreeKind::Tests,
-    }
-}
-
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match
 /// its first identifier only, so e.g. `stdout` never gets this advice. A
 /// `use` refused for want of the project's entry points there too (LIB-12).
@@ -377,8 +275,10 @@ fn missing_std(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Arc;
 
     use hgl_driver::source::discover_sources;
+    use hgl_driver::tree::{Tree, TreeKind};
     use tempfile::tempdir;
 
     use super::*;

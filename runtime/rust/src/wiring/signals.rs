@@ -47,16 +47,29 @@ impl Reads {
     }
 }
 
+/// What an output did in a cycle.
+struct Seen {
+    /// It was published, or is sampled (CTRL-2).
+    ticked: bool,
+    /// It lost its value (END-4).
+    lost: bool,
+    valid: bool,
+}
+
 /// An output of any type, as a signal asks it.
 trait Ticks: 'static + Send + Sync {
-    /// Whether it ticked in this cycle, a sample included (CTRL-2), and whether it is valid.
-    fn seen(&self, reader: Reader<'_, '_>) -> (bool, bool);
+    /// What a signal asks of it in this cycle.
+    fn seen(&self, reader: Reader<'_, '_>) -> Seen;
 }
 
 impl<T: Stored> Ticks for Link<T> {
-    fn seen(&self, reader: Reader<'_, '_>) -> (bool, bool) {
+    fn seen(&self, reader: Reader<'_, '_>) -> Seen {
         let view = reader.view(*self);
-        (view.modified(), view.valid())
+        Seen {
+            ticked: view.modified(),
+            lost: view.lost(),
+            valid: view.valid(),
+        }
     }
 }
 
@@ -64,7 +77,8 @@ impl Wiring {
     /// TYPE-12: the connection `of` as a `signal`. It ticks in each cycle in which `of`
     /// does, with an equal value too, and where a branch samples it (CTRL-2). It is valid
     /// while `of` is. A connection with parts ticks as any of them does, and is valid while
-    /// one of them is. A `signal` stays the connection that it is.
+    /// one of them is. One that loses a part and stays valid ticks too (END-3). A `signal`
+    /// stays the connection that it is.
     ///
     /// Two of one connection are one node (FN-3). Panics if a wire is of another `Wiring`.
     pub fn signal<C: Connection>(&mut self, of: &C) -> Wire<Signal> {
@@ -152,16 +166,17 @@ impl Host {
     ) -> Flow<'p> {
         let (lower, Node { out, .. }) = frame.split(self.at);
         let reader = Reader::new(&lower, cx);
-        let (mut ticked, mut valid) = (false, false);
+        let (mut ticked, mut lost, mut valid) = (false, false, false);
         for part in &self.parts {
             let seen = part.seen(reader);
-            ticked |= seen.0;
-            valid |= seen.1;
+            ticked |= seen.ticked;
+            lost |= seen.lost;
+            valid |= seen.valid;
         }
         let mut out = Evaluation::with(out, cx.now(), after);
-        // END-4. A loss is no tick. One part that loses its value leaves the whole
-        // valid while another has one.
-        if ticked {
+        // END-3, END-4. The loss of one part is a change of the whole while another has
+        // a value. That of the last one is no tick.
+        if ticked || (lost && valid) {
             out.write(Signal);
         } else if !valid {
             out.invalidate();

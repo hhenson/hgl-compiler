@@ -5,7 +5,8 @@
 //! Quote?       OrNull<P> = Both<Leaf<bool>, P>, where P is the parts of a Quote
 //! a null       the leaf is published, and each part loses its value
 //! a Quote      the leaf loses its value, and each part is published
-//! its change   the leaf loses its value, and the parts are published that it names
+//! its change   where it gives a part a value, the leaf loses its value; the parts change
+//!              as it names
 //! ```
 //!
 //! So at most one of the two has a value. The whole has one while either has (TIME-9), and
@@ -32,10 +33,15 @@ pub fn null<P: EntryParts>() -> NullChange<P> {
     }
 }
 
-/// The change that does `change` to the V.
+/// The change that does `change` to the V. Where `change` gives no part a value, a held
+/// null stands (TIME-7, TIME-9).
 pub fn present<P: EntryParts>(change: P::Change) -> NullChange<P> {
     Both {
-        first: Moved::Lost,
+        first: if P::gives(&change) {
+            Moved::Lost
+        } else {
+            Moved::Kept
+        },
         rest: change,
     }
 }
@@ -222,10 +228,61 @@ mod tests {
         };
         let bid = present::<Quote>(bid);
         assert_eq!(seen(place, 4, bid), (true, Some(false), false, true));
-        // A change that names nothing leaves a null for no value at all.
+        // TIME-7, TIME-9: a change that gives no part a value leaves a published null.
         seen(place, 5, none());
         let nothing = present::<Quote>(Both::default());
-        assert_eq!(seen(place, 6, nothing), (false, None, false, false));
+        assert_eq!(seen(place, 6, nothing), (false, Some(true), true, false));
+        let removed_bid = present::<Quote>(Both {
+            first: Moved::Lost,
+            rest: Both::default(),
+        });
+        assert_eq!(
+            seen(place, 7, removed_bid),
+            (false, Some(true), true, false)
+        );
+        let later = OrNull::<Quote>::views(Some(&place.inside().0), In::new(place, 8));
+        assert!(crate::composite::valid(&later));
+        assert_eq!(is_null(&later), Some(true));
+    }
+
+    /// TIME-7, TIME-9: through `Editing::publish` (the path emitted for node results), an
+    /// empty struct update after a published null keeps the null valid on later cycles and
+    /// within the same evaluation.
+    #[test]
+    fn an_empty_struct_update_keeps_a_published_null() {
+        const AT: crate::piece::Place = crate::piece::Place {
+            file: "m.hgl",
+            line: 1,
+        };
+        let mut place = Stamped::never(InPlace::<OrNull<Quote>>::default());
+        {
+            let mut out = Out::new(&mut place, 1);
+            let mut cx = Cx::ending(1);
+            let mut edit = out.edit_parts::<3>(&mut cx);
+            edit.publish(null::<Quote>(), AT).unwrap();
+        }
+        {
+            let mut out = Out::new(&mut place, 2);
+            let mut cx = Cx::ending(2);
+            let mut edit = out.edit_parts::<3>(&mut cx);
+            edit.publish(present::<Quote>(Both::default()), AT).unwrap();
+        }
+        let views = OrNull::<Quote>::views(Some(&place.inside().0), In::new(&place, 3));
+        assert!(crate::composite::valid(&views));
+        assert_eq!(is_null(&views), Some(true));
+        assert!(all_valid_or_null(&views));
+        assert!(!views.modified());
+        // Within one evaluation, publishing null then an empty delta still ticks with null.
+        {
+            let mut out = Out::new(&mut place, 4);
+            let mut cx = Cx::ending(4);
+            let mut edit = out.edit_parts::<3>(&mut cx);
+            edit.publish(null::<Quote>(), AT).unwrap();
+            edit.publish(present::<Quote>(Both::default()), AT).unwrap();
+        }
+        let views = OrNull::<Quote>::views(Some(&place.inside().0), In::new(&place, 4));
+        assert!(views.modified());
+        assert_eq!(is_null(&views), Some(true));
     }
 
     /// TIME-9: a part that is optional is not asked, but the whole is not all valid before it

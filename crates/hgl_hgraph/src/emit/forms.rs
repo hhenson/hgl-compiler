@@ -40,6 +40,7 @@ use hgl_analyser::{NamedKind, Type, omission_removed};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;
 use hgl_lower::pieces::Used;
+use hgl_lower::types::has_key_parts;
 
 use super::graphs::WIRING;
 use super::names;
@@ -247,6 +248,10 @@ impl Emitter<'_> {
     fn family_schema(&mut self, ty: &Type) -> Option<String> {
         if self.program.holds_type_value(ty).ok()? {
             return None;
+        }
+        // TYPE-25: a key with parts is one endpoint, whatever its value has.
+        if has_key_parts(ty) {
+            return Some(format!("::hgraph::TS<{}>", self.named_type(ty)?));
         }
         FAMILIES.iter().find_map(|family| family.schema(self, ty))
     }

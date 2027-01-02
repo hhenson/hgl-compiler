@@ -179,6 +179,39 @@ fn made(x: i64) -> S { when { return S(n: x) } }
     );
 }
 
+/// TYPE-5, TYPE-10: a default whose lists lie in lists or tuples is converted whole, also
+/// where it is written out.
+#[test]
+fn a_nested_fixed_list_field_default_is_converted() {
+    let (text, said) = module(
+        "module m
+const fn grid() -> list<list<i64, 2>, 2> => [[1, 2], [3, 4]]
+struct S {
+    called: list<list<i64, 2>, 2> = grid()
+    written: list<tuple<i64, i64>, 2> = [(1, 2), (3, 4)]
+    mixed: tuple<list<i64, 2>, i64> = ([5, 6], 7)
+    plain: tuple<i64, i64> = (8, 9)
+    n: i64
+}
+fn made(x: i64) -> S { when { return S(n: x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let path = "::hgl_engine::composite";
+    let pair = format!("{path}::Both<i64, {path}::Both<i64, ()>>");
+    let list = "::std::vec::Vec";
+    let called = format!(
+        "{path}::engine::<{path}::Row<{path}::Row<i64, 2>, 2>, {list}<{list}<i64>>>({{ crate::grid()? }})"
+    );
+    let written = format!("{path}::engine::<{path}::Row<{pair}, 2>, {list}<{pair}>>(");
+    let mixed = format!(
+        "{path}::engine::<{path}::Both<{path}::Row<i64, 2>, {path}::Both<i64, ()>>, \
+         {path}::Both<{list}<i64>, {path}::Both<i64, ()>>>("
+    );
+    holds(&text, &[&called, &written, &mixed]);
+    assert_eq!(text.matches("composite::engine::<").count(), 3, "{text}");
+}
+
 /// TYPE-5, CTRL-10, FN-14: a default can be a block. One that makes other structs is written out
 /// with their defaults, up to a count, also where a function written in place makes them. A
 /// field that is null because it has no default is none of them.
