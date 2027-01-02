@@ -604,7 +604,7 @@ fn may_hold_type(
                     Some(Type::List { element, .. }) => Some(&**element),
                     _ => None,
                 };
-                holds(0, resolved_element, &**element)
+                holds(0, resolved_element, element)
             }
             _ => false,
         },
@@ -614,7 +614,7 @@ fn may_hold_type(
                     Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
                     _ => (None, None),
                 };
-                holds(0, resolved_key, &**key) && holds(1, resolved_value, &**value)
+                holds(0, resolved_key, key) && holds(1, resolved_value, value)
             }
             _ => false,
         },
@@ -624,7 +624,7 @@ fn may_hold_type(
                     Some(Type::Set(element)) => Some(&**element),
                     _ => None,
                 };
-                holds(0, resolved_element, &**element)
+                holds(0, resolved_element, element)
             }
             _ => false,
         },

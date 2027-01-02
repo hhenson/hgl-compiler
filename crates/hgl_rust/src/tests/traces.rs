@@ -161,6 +161,42 @@ fn a_recording_is_kept_and_read() {
     );
 }
 
+/// TYPE-9, TYPE-16g, EXPR-2, TST-7: a null keeps its turn among cells that are worked out, and
+/// so does its time.
+#[test]
+fn a_null_keeps_its_turn_among_computed_cells() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn kept(ids: set<i64>?) -> set<i64>? { when { return ids } }
+fn quoted(quote: Quote?) -> Quote? { when { return quote } }
+test nulls {
+    let ids = {1, 2}
+    eval kept(ids: [ids, null, {twice(1), 1}])
+    let opening = @2026-01-05T09:30:00Z
+    let quote = Quote(bid: 1.0, ask: 2.0)
+    eval{start: opening} quoted(quote: [opening: null, opening + 2us: quote])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "(0, ::hgl_engine::collections::NullEdit::Held(\
+             ::hgl_engine::collections::SetEdit::Whole(cell0.into_vec())))",
+            "(1, ::hgl_engine::collections::NullEdit::Null)",
+            "(2, ::hgl_engine::collections::NullEdit::Held(\
+             ::hgl_engine::collections::SetEdit::Whole(vec![cell1, 1])))",
+            "::hgl_test_host::input_times(&[((cell2.micros() - _started), ",
+            "((cell3.micros() - _started), ",
+            "((cell2.micros() - _started), ::hgl_engine::composite::null::<",
+            "((cell3.micros() - _started), ::hgl_engine::composite::present::<",
+        ],
+    );
+}
+
 /// TST-5, TYPE-5, TYPE-10, COLL-1: a whole collection or struct is worked out once. A
 /// member of one that is written out is worked out alone.
 #[test]
@@ -650,6 +686,11 @@ test replayed {{
     let seen = eval kept(ids: [{{1,}}])
     eval kept(ids: seen)
 }}
+fn kept_null(ids: set<i64>?) -> set<i64>? {{ when {{ return ids }} }}
+test replayed_null {{
+    let seen = eval kept_null(ids: [{{1,}}, null])
+    eval kept_null(ids: seen)
+}}
 "
     ));
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
@@ -663,6 +704,10 @@ test replayed {{
             (
                 Some("TRACE_UNWRITTEN"),
                 "14: a trace that is not written out"
+            ),
+            (
+                Some("TRACE_UNWRITTEN"),
+                "19: a trace that is not written out"
             ),
         ]
     );

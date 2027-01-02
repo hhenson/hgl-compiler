@@ -16,10 +16,12 @@ use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
-use super::structs::{holds_window, struct_of};
+use super::structs::{NULL, holds_window, struct_of};
 use super::{Piece, Writer, indent};
-use crate::collections::{Entries, Keyed, listed};
-use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
+use crate::collections::{Changed, Entries, Keyed, PATH as COLLECTIONS, listed};
+use crate::composites::{
+    PATH, Shape, atomic_type, nullable_keyed, nullable_scalar, nullable_shape,
+};
 use crate::names::{self, STARTED};
 use crate::nodes::{Code, Inside, ordinary_type};
 use crate::program::place;
@@ -654,15 +656,21 @@ impl Writer<'_> {
     ) -> HeldTo {
         self.works_at(false, depth);
         let cells = match recorded {
+            Some(ty) if listed(ty).is_some() => self.list_cells(cells, ty, start),
             Some(ty) if let Some(keyed) = Keyed::of(ty) => {
                 self.keyed_cells(cells, (ty, keyed), start)
             }
-            Some(ty) if listed(ty).is_some() => self.list_cells(cells, ty, start),
             Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                 self.expected_entries(cells, ty, start)
             }
             Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
                 self.expected_parts(cells, ty, start)
+            }
+            Some(Type::Nullable(held)) if struct_of(held).is_some() => {
+                self.expected_or_null(cells, held, start)
+            }
+            Some(ty) if let Some(keyed) = nullable_keyed(ty) => {
+                self.nullable_cells(cells, (ty, keyed), start)
             }
             Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
             _ => {
@@ -854,7 +862,9 @@ impl Writer<'_> {
                         connection = "arrivals".into();
                     }
                     let pad = indent(depth + 1);
-                    if Shape::of(self.lowered.program, ty).is_some() {
+                    if Shape::of(self.lowered.program, ty).is_some()
+                        || nullable_shape(self.lowered.program, ty).is_some()
+                    {
                         let apart = super::structs::given_apart(
                             self.lowered,
                             self.names,
@@ -1129,6 +1139,18 @@ impl Writer<'_> {
         {
             return self.atomic_replay(replayed, whole, start);
         }
+        if let Some(keyed) = nullable_keyed(&replayed.ty) {
+            let Trace::Cells(cells) = &replayed.trace else {
+                self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
+                return String::new();
+            };
+            let cells = self.nullable_cells(cells, (&replayed.ty, keyed), start);
+            let (endpoint, edit) = (keyed.endpoint(), keyed.value("Edit"));
+            return format!("wiring.replay_nullable::<{endpoint}, {edit}>(vec![{cells}])");
+        }
+        if let Some(element) = listed(&replayed.ty) {
+            return self.list_replay(replayed, element, start);
+        }
         if let Some(keyed) = Keyed::of(&replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
                 self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
@@ -1136,9 +1158,6 @@ impl Writer<'_> {
             };
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
-        }
-        if let Some(element) = listed(&replayed.ty) {
-            return self.list_replay(replayed, element, start);
         }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
@@ -1350,36 +1369,103 @@ impl Writer<'_> {
     /// a change, to be published or to be compared with what was.
     fn keyed_cells(&mut self, cells: &[Cell], (ty, keyed): (&Type, Keyed), start: i64) -> String {
         let plain = ordinary_type(self.lowered.program, ty);
-        let edit = |writer: &mut Self, mut entries: simple::Entries<'_>, whole: bool| {
-            let removed = writer.removed_before(&mut entries);
-            let given = entries.changed.into_iter().map(|(key, value)| {
-                let key = writer.held_literal(key);
-                match value {
-                    Some(value) => format!("({key}, {})", writer.held_literal(value)),
-                    None => key,
-                }
-            });
-            let given = given.collect::<Vec<_>>();
-            if whole {
-                return whole_edit(keyed, &given);
-            }
-            let given = format!("vec![{}]", given.join(", "));
-            let removed = removed.unwrap_or_else(|| writer.removed_keys(entries.removed));
-            let delta = keyed.delta(&given, &removed);
-            format!("{}({delta})", keyed.made("Edit::Delta"))
+        let edit = |writer: &mut Self, entries: simple::Entries<'_>, whole: bool| {
+            writer.keyed_edit(keyed, entries, whole)
         };
-        // COLL-1, COLL-2. Value code holds an index beside them, and the edit does not.
-        let made = |_: &Self, whole: &str| {
-            Some(format!("{}({whole}.into_vec())", keyed.made("Edit::Whole")))
-        };
+        let made = |_: &Self, whole: &str| Some(made_whole(keyed, whole));
         let written = self.edits((cells, plain.as_deref()), ty, start, edit, made);
         timed(&written)
     }
 
+    /// TYPE-9, TYPE-16g. The cells of a trace of the nullable `ty`, whose V is `keyed`: each
+    /// a null, or one of the V.
+    fn nullable_cells(
+        &mut self,
+        cells: &[Cell],
+        (ty, keyed): (&Type, Keyed),
+        start: i64,
+    ) -> String {
+        let Type::Nullable(held) = ty else {
+            unreachable!("the caller asked what it is the nullable of");
+        };
+        let plain = ordinary_type(self.lowered.program, held);
+        let cells = payloads(cells);
+        let cells = (cells.as_slice(), plain.as_deref());
+        let present = |edit: String| format!("{COLLECTIONS}::NullEdit::Held({edit})");
+        let made = |_: &Self, whole: &str| Some(present(made_whole(keyed, whole)));
+        // EXPR-2, TST-7. A null keeps its turn among the others, whose times and values can
+        // be worked out.
+        let written = if let Keyed::List(_) = keyed {
+            self.each_cell(
+                cells,
+                start,
+                |value| or_null(value, simple::positions),
+                |writer, positions, _| match positions {
+                    Some(positions) => present(writer.list_edit(positions)),
+                    None => NULL.to_owned(),
+                },
+                made,
+            )
+        } else {
+            self.each_cell(
+                cells,
+                start,
+                |value| or_null(value, |value| simple::entries(held, value)),
+                |writer, entries, whole| match entries {
+                    Some(entries) => present(writer.keyed_edit(keyed, entries, whole)),
+                    None => NULL.to_owned(),
+                },
+                made,
+            )
+        };
+        timed(&written)
+    }
+
+    /// What one cell of such a trace publishes that is written out.
+    fn keyed_edit(
+        &mut self,
+        keyed: Keyed,
+        mut entries: simple::Entries<'_>,
+        whole: bool,
+    ) -> String {
+        let removed = self.removed_before(&mut entries);
+        let given = entries.changed.into_iter().map(|(key, value)| {
+            let key = self.held_literal(key);
+            match value {
+                Some(value) => format!("({key}, {})", self.held_literal(value)),
+                None => key,
+            }
+        });
+        let given = given.collect::<Vec<_>>();
+        if whole {
+            return whole_edit(keyed, &given);
+        }
+        let given = format!("vec![{}]", given.join(", "));
+        let removed = removed.unwrap_or_else(|| self.removed_keys(entries.removed));
+        let delta = keyed.delta(Changed {
+            given: &given,
+            removed: &removed,
+            size: "None",
+        });
+        format!("{}({delta})", keyed.made("Edit::Delta"))
+    }
+
     /// FN-3, EXPR-9. The source that publishes once, at the start, the set or the
-    /// dictionary `value` of the type `ty`. `None` where that is not written out.
+    /// dictionary `value` of the type `ty`, or the list that grows. `None` where that is not
+    /// written out.
     pub(super) fn keyed_constant(&mut self, value: &Expr, ty: &Type) -> Option<String> {
         let keyed = Keyed::of(ty)?;
+        if let Keyed::List(element) = keyed {
+            let simple::Positions::Whole(elements) = simple::positions(value)? else {
+                return None;
+            };
+            let elements = elements.into_iter();
+            let elements = elements.map(|element| self.written_literal(element));
+            let edit = whole_edit(keyed, &elements.collect::<Option<Vec<_>>>()?);
+            return Some(format!(
+                "wiring.replay_list::<{element}>(vec![(0, {edit})])"
+            ));
+        }
         let entries = simple::entries(ty, value)?;
         let mut given = Vec::with_capacity(entries.changed.len());
         for (key, value) in entries.changed {
@@ -1524,8 +1610,14 @@ impl Writer<'_> {
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
         }
-        if let Some(element) = listed(ty) {
-            return super::list_traces::record(element);
+        if let Some(keyed) = nullable_keyed(ty) {
+            return format!("{COLLECTIONS}::NullRecord<{}>", keyed.value("Record"));
+        }
+        if let Type::Nullable(held) = ty
+            && let Some(shape) = nullable_shape(self.lowered.program, ty)
+        {
+            let name = self.describe(held);
+            return format!("{PATH}::PartsOrNull<{}, {name}>", shape.places());
         }
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);
@@ -1561,6 +1653,30 @@ fn or_fail(tried: &str) -> String {
     format!(
         "match {tried} {{ Ok(value) => value, Err(fault) => {{ wiring.fail(fault); return; }} }}"
     )
+}
+
+/// The edit that publishes `whole`, the name of an ordinary value of `keyed`.
+fn made_whole(keyed: Keyed, whole: &str) -> String {
+    format!("{}({whole}{})", keyed.made("Edit::Whole"), keyed.sequence())
+}
+
+/// The cells of the trace of a nullable collection, each with what it publishes of the V
+/// (TYPE-16g). One that publishes a null stays as it is.
+fn payloads(cells: &[Cell]) -> Vec<Cell> {
+    let held = |value: &Expr| simple::composite_payload(value).unwrap_or_else(|| value.clone());
+    let cells = cells.iter().map(|cell| Cell {
+        value: cell.value.as_ref().map(held),
+        ..cell.clone()
+    });
+    cells.collect()
+}
+
+/// What `read` makes of `value`, a cell of such a trace, with nothing in it for a null.
+fn or_null<'c, C>(value: &'c Expr, read: impl Fn(&'c Expr) -> Option<C>) -> Option<Option<C>> {
+    if simple::composite_payload(value).is_none() {
+        return Some(None);
+    }
+    read(value).map(Some)
 }
 
 /// The edit that publishes a whole set or dictionary of these members or entries.

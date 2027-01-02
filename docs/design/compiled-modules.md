@@ -61,7 +61,7 @@ The writer destructures `Program` and `Module` with no `..`, as `read_apart` doe
 | Group | Tables | In step 2 |
 | --- | --- | --- |
 | The module | `modules`: all of each `Module` but its `warning_reads` | Written |
-| Facts of one owner that an instance's reading asks for | `deferred_uses`, `deferred_type_fits`, `deferred_list_sizes`, `deferred_keys`, `declared_tests`, `judged_branches`, `skipped_branches`, `callback_phase_bodies`, `graph_sources`, `query_sources`, `generic_field_loops`, `inferred_key_exprs`, `pack_branch_reports`, `requirement_uses`, `reported_parts` | Written with the module of the owner, as the reading of the declaration left them. What the reading of an instance adds depends on who asked for it, and is left out |
+| Facts of one owner that an instance's reading asks for | `deferred_uses`, `deferred_type_fits`, `deferred_list_sizes`, `deferred_keys`, `declared_tests`, `judged_branches`, `skipped_branches`, `callback_phase_bodies`, `graph_sources`, `query_sources`, `bare_defaults`, `generic_field_loops`, `inferred_key_exprs`, `pack_branch_reports`, `requirement_uses`, `reported_parts` | Written with the module of the owner, as the reading of the declaration left them. What the reading of an instance adds depends on who asked for it, and is left out |
 | The store | `body_tree`, `sources` | Written by owner and by file |
 | One module's part of a fact of the program | `has_dependent_type_queries`, `equalities`, `rejected_instances` | See below |
 | Indexes | `module_by_header`, `instance_sites`, `runtime_store_key_owners`, `type_value_storage`, `float_key_storage`, `key_orders`, `layout_queries`, `comparisons`, `struct_constants` | Made again. `comparisons` holds a function pointer, which reading sets as analysis does |

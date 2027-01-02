@@ -1490,9 +1490,9 @@ fn read_struct(
 }
 
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`
-/// (OPS-2), at every depth. It compares an abstract struct by the fields of
-/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
-/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// (OPS-2), at every depth. What a struct with an abstract struct, an `any` or
+/// a `T?` of a struct holds is known only of the value, so its type does not
+/// tell, and the comparison is kept as it is written. TYPE-6: nor is one told
 /// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
 /// which is only rejected later.
 pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
@@ -1540,11 +1540,7 @@ fn compares_parts(
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
                 return false;
             };
-            let concrete = program.modules[of.0].declarations[of.1]
-                .owner
-                .and_then(|owner| super::body_of(program, owner))
-                .is_some_and(|body| !body.declaration.abstract_struct);
-            concrete
+            abstract_struct(program, of) == Some(false)
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
                         compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
@@ -1841,7 +1837,8 @@ fn equal_fields(
         let read = |field: &ConstantValue| {
             opened(field, program, constants).filter(|part| !super::needs_evaluation(part))
         };
-        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
+        let (left, right) = (read(pair[0])?, read(pair[1])?);
+        return Some(ConstantValue::Bool(left.equals(&right)?));
     };
     let of = (*module, *declaration);
     // OPS-14: two of different concrete structs are not equal, and two of one
