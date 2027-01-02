@@ -24,7 +24,7 @@ pub(crate) struct Reader {
 
 const CLI_RUST: &str = "hgl_cli-test-hgl_rust";
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
-const RUST: &str = "hgl_rust-lib-hgl_rust";
+const TARGET: &str = "hgl_rust-lib-hgl_rust";
 
 /// Each such test.
 pub(crate) const READERS: &[Reader] = &[
@@ -54,17 +54,17 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
     },
     Reader {
-        program: RUST,
+        program: TARGET,
         test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
-        inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/hgl/"],
+        inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],
     },
     Reader {
-        program: RUST,
+        program: TARGET,
         test: "tests::whole::the_program_that_prints_once",
         inputs: &["crates/hgl_rust_driver/tests/goldens/printed_once/"],
     },
     Reader {
-        program: RUST,
+        program: TARGET,
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
     },
@@ -146,6 +146,14 @@ mod tests {
             (
                 b"examples/pricing/README.md\0examples/pricing/backtest.hgl\0",
                 &[],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/listed_enums/listed_enums.inc\0",
+                &[records, listed_enums],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
+                &[records, scalar],
             ),
             (b"crates/hgl_rust_driver/tests/goldens.hgl\0", &[]),
             (b"", &[]),

@@ -33,7 +33,11 @@ pub(in crate::test_pack) fn readers(source: &Path, diff: &[u8]) -> Result<Places
     if programs.is_empty() {
         return Ok(places);
     }
-    for krate in fs::read_dir(source.join("crates"))? {
+    let crates = source.join("crates");
+    if !crates.is_dir() {
+        return Ok(places);
+    }
+    for krate in fs::read_dir(crates)? {
         let krate = krate?.path();
         let mut texts = Vec::new();
         for folder in ["src", "tests"].map(|name| krate.join(name)) {

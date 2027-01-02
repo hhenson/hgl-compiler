@@ -78,7 +78,7 @@ name = "check-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
 parallel_safe = true
@@ -95,6 +95,8 @@ needs = ["tool:tar"]
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
 # activation of the recipe that supplies the comparison base.
+# The engine's own tests are named one by one, as in `inert` of recipe.toml: a new one
+# is unknown to the planner and starts every eligible step (#5141).
 [[step]]
 name = "test-changed"
 on = ["workflow-dispatch"]
@@ -205,8 +207,10 @@ needs = ["tool:tar"]
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
 # The launcher unpacks the SDK only where the change leaves a file for the step,
 # which can be a companion with no case.
-# After the fixtures it runs the tests that the change adds or edits in the cheat sheet
-# or an example (#5295).
+# After the fixtures it runs the ignored test of each checked document of which a file
+# changed (document_cases.rs of the harness), those with an edited case first (#5295).
+# The cheat sheet does not fit in the limit: the cases of its changed sources run, and
+# no other (#5379).
 # After ten minutes it stops what runs, starts no other and fails, naming each
 # fixture or document left. A pack with no comparison base fails too (#5599).
 # The rest of `time` is for unpacking.
@@ -216,7 +220,7 @@ name = "run-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
@@ -235,7 +239,7 @@ name = "macos-run-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
@@ -258,7 +262,7 @@ name = "gate-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["linux"]
@@ -277,7 +281,7 @@ name = "macos-gate-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
 platforms = ["macos"]
@@ -983,7 +987,7 @@ name = "pr-check-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request check-fixtures"
 parallel_safe = true
@@ -999,7 +1003,7 @@ name = "pr-run-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
@@ -1018,7 +1022,7 @@ name = "pr-macos-run-changed-fixtures"
 on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
-    "docs/cheat-sheet/**", "examples/*/**",
+    "docs/cheat-sheet/**", "docs/releases/**", "examples/*/**",
 ]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
