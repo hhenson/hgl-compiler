@@ -75,7 +75,7 @@ implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
 cases, their launch and time limit (`launch`), the results file and the
 [record](runner.md#the-record-of-a-run).
 
-The integration test `target_boundary` checks filenames and contents under
+The check `cli_targets` of `hgl_source_checks` reads filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, `hgraph`, `hgl-rust` and `hgl_rust`,
 ignoring case.
 
@@ -308,7 +308,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function for the same parameter than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`

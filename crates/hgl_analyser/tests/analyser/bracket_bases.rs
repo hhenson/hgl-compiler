@@ -633,11 +633,27 @@ fn a_graph_fault_reached_by_two_routes_names_both() {
     }
 }
 
-/// CTRL-6, GEN-7e, GEN-10, GEN-19 (#5809): a call whose own arguments are
-/// settled is checked where the body is declared, whatever else in the body
-/// waits for an instance. It is told once where an instance is made too.
+/// CTRL-6, GEN-7e, GEN-10, GEN-19, ERR-9 (#5809, #6023): a call whose own
+/// arguments are settled is checked where the body is declared, whatever else
+/// in the body waits for an instance. It is told once where an instance is made
+/// too, including two-hop failures inside bodies reread for formatting or
+/// indexing, with or without a type pack.
 #[test]
 fn a_bracket_hides_no_settled_call_of_its_body() {
+    let check_case = |prefix: &str, body: &str, bad: &str, from: &str, to: &str| {
+        let rejected = module(&format!("{prefix}{body}"));
+        let found: Vec<_> = (rejected.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", bad)],
+            "{body}: {}",
+            rejected.report
+        );
+        let valid = module(&format!("{prefix}{}", body.replace(from, to)));
+        assert!(valid.findings.is_empty(), "{}", valid.report);
+    };
     let pick = "const fn pick<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 {\n\
                 switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n\
                 const fn count<...Vs>(vs: ...Vs) -> i64 => 0\n";
@@ -676,20 +692,32 @@ fn a_bracket_hides_no_settled_call_of_its_body() {
             if header != sized && !user.is_empty() {
                 continue;
             }
-            let rejected = module(&format!("{pick}{header} {body}\n{user}"));
-            let found: Vec<_> = (rejected.findings.iter())
-                .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
-                .collect();
-            assert_eq!(
-                found,
-                [("type/switch.duplicate_label", bad)],
-                "{header} {body}: {}",
-                rejected.report
+            check_case(
+                pick,
+                &format!("{header} {body}\n{user}"),
+                bad,
+                "pick<0>",
+                "pick<1>",
             );
-            let valid = body.replace("pick<0>", "pick<1>");
-            let valid = module(&format!("{pick}{header} {valid}\n{user}"));
-            assert!(valid.findings.is_empty(), "{}", valid.report);
         }
+    }
+    let leaf = "const fn leaf<const K: i64>(x: i64) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n";
+    for (body, bad) in [
+        (
+            "const fn mid<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 => leaf<K>(x)\n\
+             const fn outer<const P: str>(x: i64) -> str => format(P, x) + format(\"{}\", mid<0>(x, (1,)))\n\
+             const fn user(x: i64) -> str => outer<\"{}\">(x)\n",
+            "mid<0>(x, (1,))",
+        ),
+        (
+            "const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)\n\
+             const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64 => xs[0] + mid<0>(x)\n\
+             const fn user() -> i64 => outer<2>([1, 2], 0)\n",
+            "mid<0>(x)",
+        ),
+    ] {
+        check_case(leaf, body, bad, "mid<0>", "mid<1>");
     }
 }
 

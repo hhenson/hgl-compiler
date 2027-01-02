@@ -256,6 +256,37 @@ export fn feed(const orders: list<Order>, const every: duration = 1s) -> atomic<
 export fn intake(const orders: list<Order>, const every: duration = 1s) -> str =>
     gated(feed(orders, every))
 
+/** The most lots and the highest price that a desk takes in one order. */
+struct DeskLimit {
+    lots: i64
+    price: f64
+}
+
+/** An order passed under a desk's limit, or under none. */
+struct Passed<const limit: DeskLimit?> { order: Order }
+
+const RETAIL: DeskLimit = DeskLimit(lots: 10, price: 500.0)
+
+/** Checks an order against `RETAIL` before stamping it with that limit. */
+const fn retail(order: Order) -> Passed<RETAIL>? {
+    let count: i64? = checked(order)
+    if count == null { return null }
+    if count > RETAIL.lots || order.limit > RETAIL.price { return null }
+    return Passed<RETAIL>(order: order)
+}
+
+/** Books only what passed the limit written here, which `RETAIL` names. */
+const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str => passed.order.id
+
+test a_named_limit_is_its_value {
+    let order = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let too_big = Order(id: "a2", instrument: "AAPL", quantity: 1100, limit: 2.5)
+    let passed = retail(order)
+    assert passed != null && book_retail(passed) == "a1"
+    assert retail(too_big) == null
+    assert Passed<null>(order: order).order.id == "a1"
+}
+
 test a_refusal_is_a_value {
     let good = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
     let odd = Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5)

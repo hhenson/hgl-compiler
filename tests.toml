@@ -102,8 +102,13 @@ name = "test-changed"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
-    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
-    "examples/pricing/pricing.hgl",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
+    "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
+    "docs/cheat-sheet/return_labels.hgl", "docs/cheat-sheet/tests.hgl",
+    "docs/cheat-sheet/unmatched_switch.hgl",
+    "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/pricing/pricing.hgl", "examples/sized-batches/batch_reports.hgl",
+    "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",
@@ -569,6 +574,36 @@ parser = "cargo"
 needs = ["step:check-lists", "step:gate-core", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
+name = "sdk-remaining-fixtures"
+on = ["main", "workflow-dispatch"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining-fixtures"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_CASE_THREADS = "3", HGL_SDK_NATIVE_JOBS = "8" }
+cargo_group = "sdk-remaining-fixtures"
+parallel_safe = true
+memory_per_job_mib = 426
+job_budget_mib = 10240
+memcap_gb = 12
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "sdk-remaining"
+on = ["main", "workflow-dispatch"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining-tests"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_CASE_THREADS = "3", HGL_SDK_DOCUMENT_THREADS = "1", HGL_SDK_NATIVE_JOBS = "8" }
+cargo_group = "sdk-remaining"
+parallel_safe = true
+memory_per_job_mib = 853
+job_budget_mib = 20480
+memcap_gb = 24
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
 name = "sdk-integration-full"
 on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
@@ -880,8 +915,13 @@ name = "pr-test-changed"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
-    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
-    "examples/pricing/pricing.hgl",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
+    "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
+    "docs/cheat-sheet/return_labels.hgl", "docs/cheat-sheet/tests.hgl",
+    "docs/cheat-sheet/unmatched_switch.hgl",
+    "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/pricing/pricing.hgl", "examples/sized-batches/batch_reports.hgl",
+    "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",

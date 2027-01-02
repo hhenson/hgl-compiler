@@ -72,11 +72,11 @@ fn chained(wiring: &mut Wiring, value: Wire<i64>, length: i64) -> Wire<i64> {
 pub fn chain(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
     let tick = ::bench_common::ticks(wiring, n);
     if wiring.failure().is_some() {
-        return wiring.replay::<i64>(vec![]);
+        return wiring.silent::<i64>();
     }
-    let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(17)) else { return wiring.replay::<i64>(vec![]); }; crate::chained(wiring, tick, length) };
+    let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(17)) else { return wiring.silent::<i64>(); }; crate::chained(wiring, tick, length) };
     if wiring.failure().is_some() {
-        return wiring.replay::<i64>(vec![]);
+        return wiring.silent::<i64>();
     }
     ::bench_common::check(wiring, temp0, tick, n)
 }
@@ -85,11 +85,11 @@ pub fn chain(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
 pub fn chain_out(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
     let temp0 = ::bench_common::ticks(wiring, n);
     if wiring.failure().is_some() {
-        return wiring.replay::<i64>(vec![]);
+        return wiring.silent::<i64>();
     }
-    let made = { let Some(_graph) = wiring.enter_graph(crate::at(20)) else { return wiring.replay::<i64>(vec![]); }; crate::chained(wiring, temp0, length) };
+    let made = { let Some(_graph) = wiring.enter_graph(crate::at(20)) else { return wiring.silent::<i64>(); }; crate::chained(wiring, temp0, length) };
     if wiring.failure().is_some() {
-        return wiring.replay::<i64>(vec![]);
+        return wiring.silent::<i64>();
     }
     made
 }

@@ -15,6 +15,7 @@ use walkdir::WalkDir;
 
 use super::runtime_readers::{READERS, covers, takes_in};
 use crate::test_pack::changed::inputs::{self, Reader};
+use crate::test_pack::selection::known_modules;
 use crate::workspace::Workspace;
 
 mod sources;
@@ -198,10 +199,100 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
     inputs
 }
 
+/// The file that holds the test `test` of `program`, by its name in the pack: a library, a
+/// binary or an integration test. None where no module of the program has a plain test of
+/// that name, as one that is ignored.
+fn file_of_test(tree: &Tree, program: &str, test: &str) -> Option<String> {
+    let (krate, target) = program.split_once('-').unwrap();
+    let (kind, target) = target.split_once('-').unwrap();
+    let krate = match krate {
+        "rust" => "runtime/rust".to_owned(),
+        "io" => "runtime/rust/io".to_owned(),
+        _ => format!("crates/{krate}"),
+    };
+    let root = match kind {
+        "lib" => format!("{krate}/src/lib.rs"),
+        "bin" => format!("{krate}/src/main.rs"),
+        _ => {
+            let manifest = tree.table(&format!("{krate}/Cargo.toml"));
+            let tests = manifest.get("test").and_then(Value::as_array);
+            let given = tests.into_iter().flatten().find_map(|test| {
+                let named = test.get("name")?.as_str()? == target;
+                named.then(|| test.get("path")?.as_str())?
+            });
+            let file = format!("{krate}/tests/{target}.rs");
+            match given {
+                Some(path) => resolve(&krate, path)?,
+                None if tree.exists(&file) => file,
+                None => format!("{krate}/tests/{target}/main.rs"),
+            }
+        }
+    };
+    let (module, name) = test.rsplit_once("::").unwrap_or(("", test));
+    let module: Vec<_> = module.split("::").filter(|part| !part.is_empty()).collect();
+    // A module written out in its parent's file has no file of its own: follow the
+    // remaining segments through its inline `mod` items.
+    let files = known_modules(&tree.0, &tree.0.join(root)).files;
+    files.iter().find_map(|(path, found)| {
+        let prefix: Vec<_> = found.path.iter().map(String::as_str).collect();
+        let tail = module.strip_prefix(prefix.as_slice())?;
+        let file = path.strip_prefix(&tree.0).unwrap().to_str().unwrap();
+        let syntax = syn::parse_file(&tree.text(file)).ok()?;
+        has_plain_test(&syntax.items, tail, name).then(|| file.to_owned())
+    })
+}
+
+/// Whether `items` holds a plain `#[test]` function at inline module path `tail` with `name`.
+fn has_plain_test(items: &[syn::Item], tail: &[&str], name: &str) -> bool {
+    match tail.split_first() {
+        Some((first, rest)) => items.iter().any(|item| {
+            matches!(
+                item,
+                syn::Item::Mod(module)
+                    if module.ident == first
+                        && module
+                            .content
+                            .as_ref()
+                            .is_some_and(|(_, inner)| has_plain_test(inner, rest, name))
+            )
+        }),
+        None => items.iter().any(|item| {
+            matches!(
+                item,
+                syn::Item::Fn(function)
+                    if function.sig.ident == name && is_plain_test(&function.attrs)
+            )
+        }),
+    }
+}
+
+/// Whether `attrs` marks a test that runs without `--include-ignored`.
+fn is_plain_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("test"))
+        && !attrs.iter().any(|attr| meta_ignores(&attr.meta))
+}
+
+/// Whether `meta` is `ignore` or a `cfg_attr` whose attributes include one.
+fn meta_ignores(meta: &syn::Meta) -> bool {
+    if meta.path().is_ident("ignore") {
+        return true;
+    }
+    if meta.path().is_ident("cfg_attr")
+        && let syn::Meta::List(list) = meta
+        && let Ok(args) = list.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        )
+    {
+        // The first entry of `cfg_attr` is its predicate; the rest are attributes.
+        return args.iter().skip(1).any(meta_ignores);
+    }
+    false
+}
+
 /// #5637: each test in `inputs::READERS` is there and needs no Cargo, and `test-changed`
-/// starts for each program that it reads.
+/// starts for each file that it reads, and for each program that a test embeds (#5927).
 #[test]
-fn the_changed_tests_start_for_each_program_they_read() {
+fn the_changed_tests_start_for_each_file_they_read() {
     let tree = Tree::repository();
     let mut inputs = BTreeSet::new();
     for Reader {
@@ -210,26 +301,139 @@ fn the_changed_tests_start_for_each_program_they_read() {
         inputs: read,
     } in inputs::READERS
     {
-        let krate = program.split_once("-lib-").unwrap().1;
-        let (module, name) = test.rsplit_once("::").unwrap();
-        let module = format!("crates/{krate}/src/{}", module.replace("::", "/"));
-        let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
-        let file = files.iter().find(|file| tree.exists(file));
-        let file = file.unwrap_or_else(|| panic!("no file of the module {module}"));
-        let text = tree.text(file);
-        assert!(
-            text.contains(&format!("#[test]\nfn {name}()")),
-            "{file} has no plain test {name}"
-        );
+        let file = file_of_test(&tree, program, test);
+        assert!(file.is_some(), "{program} has no plain test {test}");
         for path in *read {
             let files = tree.files(path.trim_end_matches('/'));
             assert!(!files.is_empty(), "{path}");
             inputs.extend(files);
         }
     }
+    let embeds =
+        Regex::new(r#"\b(include_str|include_bytes|fixture)!\(\s*"([^"]+\.hgl)""#).unwrap();
+    for file in tree.files("crates") {
+        if !file.ends_with(".rs") {
+            continue;
+        }
+        for found in embeds.captures_iter(&tree.text(&file)) {
+            let folder = if &found[1] == "fixture" {
+                ""
+            } else {
+                parent(&file)
+            };
+            // A change of the pinned submodules is planned by their own checks. A text
+            // within a test can name a file that is not there.
+            let path = resolve(folder, &found[2]);
+            inputs.extend(path.filter(|path| !path.starts_with("spec/") && tree.exists(path)));
+        }
+    }
+    assert!(inputs.contains("docs/cheat-sheet/language.hgl"));
     let plan = tree.table("tests.toml");
     let filter = Filter::new(&step(&plan, "test-changed")["paths"]);
     filter.covers("test-changed", &inputs);
+}
+
+/// #5927: a test is found by its name in any program of its crate, and in a `mod.rs`.
+#[test]
+fn a_reader_is_found_in_each_kind_of_program() {
+    let tree = Tree::repository();
+    let (rust, lower, tool) = (
+        "hgl_rust-lib-hgl_rust",
+        "hgl_lower-test-lower",
+        "hgl_build_tool-bin-hgl_build_tool",
+    );
+    for (program, test, file) in [
+        (
+            rust,
+            "tests::the_golden_is_what_is_written_but_for_its_nodes",
+            Some("crates/hgl_rust/src/tests/mod.rs"),
+        ),
+        (
+            rust,
+            "tests::renamed::the_golden_is_what_is_written_but_for_its_nodes",
+            None,
+        ),
+        (
+            rust,
+            "tests::graph_code::the_program_that_cargo_runs_is_written_whole",
+            Some("crates/hgl_rust/src/tests/graph_code.rs"),
+        ),
+        (
+            lower,
+            "services::plans::the_plan_of_wire",
+            Some("crates/hgl_lower/tests/lower/services/plans.rs"),
+        ),
+        (lower, "services::renamed::the_plan_of_wire", None),
+        (
+            "hgl_cli-test-hgl_rust",
+            "a_test_is_not_run_past_a_limit_of_the_command",
+            Some("crates/hgl_cli/tests/hgl_rust.rs"),
+        ),
+        (
+            tool,
+            "test_pack::changed::inputs::tests::a_changed_file_names_the_tests_that_read_it",
+            Some("crates/hgl_build_tool/src/test_pack/changed/inputs.rs"),
+        ),
+        (
+            tool,
+            "test_pack::changed::inputs::other::a_changed_file_names_the_tests_that_read_it",
+            None,
+        ),
+        (
+            "rust-lib-hgl_engine",
+            "memory::tests::unsafe_stays_in_memory_and_stored",
+            Some("runtime/rust/src/memory/tests.rs"),
+        ),
+        (
+            "io-lib-hgl_io",
+            "unsafe_stays_in_kernel",
+            Some("runtime/rust/io/src/lib.rs"),
+        ),
+        (
+            "hgl_rust_driver-lib-hgl_rust_driver",
+            "tests::generated::record_fixtures_match_hgraph",
+            None,
+        ),
+        (
+            "hgl_cli-test-documents",
+            "hgl_test_accepts_the_sources_of_every_document",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            file_of_test(&tree, program, test).as_deref(),
+            file,
+            "{test}"
+        );
+    }
+
+    let sample = syn::parse_file(
+        r#"
+        #[test]
+        #[should_panic]
+        fn panicking() {}
+
+        #[ignore = "slow"]
+        #[test]
+        fn ignored_above() {}
+
+        #[cfg_attr(not(feature = "nightly"), ignore = "nightly")]
+        #[test]
+        fn cfg_ignored_above() {}
+
+        mod inner {
+            #[test]
+            fn nested() {}
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(has_plain_test(&sample.items, &[], "panicking"));
+    assert!(!has_plain_test(&sample.items, &[], "ignored_above"));
+    assert!(!has_plain_test(&sample.items, &[], "cfg_ignored_above"));
+    assert!(has_plain_test(&sample.items, &["inner"], "nested"));
+    assert!(!has_plain_test(&sample.items, &["other"], "nested"));
+    assert!(!has_plain_test(&sample.items, &[], "nested"));
 }
 
 #[test]

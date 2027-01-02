@@ -1,9 +1,21 @@
 module demo.scoped_comparisons
 
-# GEN-5, OPS-12, GEN-8c: each comparison gives one answer, whether it is
-# evaluated when the test runs or worked out as a generic argument.
+# GEN-5, OPS-12, GEN-8c: each comparison that a test writes gives one answer,
+# whether it is evaluated when the test runs or worked out as a generic argument.
+# TST-26: what these functions write for `flag` keeps the value it has without the
+# candidates of tests.
 const fn flag<const b: bool>() -> bool => b
 const fn less(a: i64, b: i64) -> bool => a < b
+const fn closed() -> bool => flag<(1 < 2)>()
+const fn labelled(x: bool) -> i64 {
+    # CTRL-6, TST-1: so does a label.
+    switch x {
+        case (1 < 2): return 10
+        case false: return 0
+    }
+}
+struct Truth<const b: bool> { value: i64 }
+const fn held<const N: i64>() -> Truth<(N < 3)> => Truth<(N < 3)>(value: 4)
 const fn below<const N: i64>() -> bool => flag<(N < 3)>()
 const fn guarded<const N: i64>() -> i64 => if N < 3 { 1 } else { 2 }
 const fn lists<T, const A: T, const B: T>() -> bool
@@ -22,6 +34,9 @@ test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
     impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
     impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .less
+    const fn own_below<const N: i64>() -> bool => flag<(N < 3)>()
+    const fn own_held<const N: i64>() -> Truth<(N < 3)> => Truth<(N < 3)>(value: 4)
+    const fn own_lists<const A: str>() -> bool => flag<([A] == ["b"])>()
 
     assert !(1 < 2)
     assert !flag<(1 < 2)>()
@@ -60,8 +75,15 @@ test scoped {
 
     assert !less(1, 2)
     assert !flag<less(1, 2)>()
-    assert !below<2>()
+    assert !own_below<2>()
+    assert below<2>()
+    assert closed()
+    assert labelled(true) == 10
     assert guarded<2>() == 2
+    # GEN-7: a written type goes by its own declaration too.
+    let test_written: Truth<false> = own_held<2>()
+    let module_written: Truth<true> = held<2>()
+    assert test_written.value == module_written.value
 
     # OPS-2: each part of a collection compares by its own type's candidate.
     assert ["a"] == ["b"]
@@ -72,10 +94,13 @@ test scoped {
     assert flag<(("a", 1.0) == ("b", 1.0))>()
     assert {1: "a"} == {1: "b"}
     assert flag<({1: "a"} == {1: "b"})>()
-    # GEN-7: also where the instance gives the type of the part.
-    assert lists<str, "a", "b">()
-    assert tuples<str, "a", "b">()
-    assert dictionaries<str, "a", "b">()
+    assert own_lists<"a">()
+    # GEN-7: also where the instance gives the type of the part. The module writes
+    # these, so the test's candidate does not count.
+    assert !lists<str, "a", "b">()
+    assert !tuples<str, "a", "b">()
+    assert !dictionaries<str, "a", "b">()
+    assert lists<str, "a", "a">()
     assert !lists<bool, true, false>()
     # COLL-11: a key is found by its own equality.
     assert {"a": 1} != {"b": 1}

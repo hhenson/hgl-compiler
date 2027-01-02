@@ -393,17 +393,17 @@ fn values_may_meet(
     pairs: &Pairs,
 ) -> bool {
     let meet = |left: &ConstantValue, right: &ConstantValue| {
+        if !(worth_keeping(left) && worth_keeping(right)) {
+            return values_may_meet(left, right, facts, pairs);
+        }
         let (one, other) = (std::ptr::from_ref(left), std::ptr::from_ref(right));
         let pair = (one.min(other), one.max(other));
-        let keep = worth_keeping(left) || worth_keeping(right);
-        let said = keep.then(|| pairs.borrow().get(&pair).copied()).flatten();
-        said.unwrap_or_else(|| {
-            let answer = values_may_meet(left, right, facts, pairs);
-            if keep {
-                pairs.borrow_mut().insert(pair, answer);
-            }
-            answer
-        })
+        if let Some(answer) = pairs.borrow().get(&pair).copied() {
+            return answer;
+        }
+        let answer = values_may_meet(left, right, facts, pairs);
+        pairs.borrow_mut().insert(pair, answer);
+        answer
     };
     let types_meet = |left: &Type, right: &Type| descriptors(left, right, facts) != Same::No;
     match (left, right) {

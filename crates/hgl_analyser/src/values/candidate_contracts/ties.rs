@@ -683,17 +683,23 @@ fn add_types(types: &mut Vec<Type>, more: impl IntoIterator<Item = Type>) {
     }
 }
 
-/// The whole types that the `requires` of `declaration` names, without those
-/// that name a generic parameter, in written order.
-fn guard_types(program: &Program, declaration: &Declaration) -> Vec<Type> {
+/// The whole types that the `requires` of `declaration` names, with `given` in
+/// place of its generic parameters and without those that name another, in
+/// written order.
+fn guard_types(
+    program: &Program,
+    declaration: &Declaration,
+    given: &[(Location, &Argument)],
+) -> Vec<Type> {
     let mut types = Vec::new();
     if let Some(condition) = declaration.written_condition(program) {
         for node in condition.operations() {
             if let Some(read) = program.written_of(node.owner, node.used)
-                && whole(&read.ty)
-                && !names_parameter(&read.ty)
+                && let ty = substitute_within(&read.ty, given)
+                && whole(&ty)
+                && !names_parameter(&ty)
             {
-                add_types(&mut types, [read.ty.clone()]);
+                add_types(&mut types, [ty]);
             }
         }
     }
@@ -705,7 +711,7 @@ fn guard_types(program: &Program, declaration: &Declaration) -> Vec<Type> {
 fn witness_types(program: &Program, pair: [Candidate<'_>; 2]) -> Vec<Type> {
     let mut types = WITNESS_SCALARS.map(Type::Scalar).to_vec();
     for (module, index, _) in pair {
-        let named = guard_types(program, &program.modules[module].declarations[index])
+        let named = guard_types(program, &program.modules[module].declarations[index], &[])
             .into_iter()
             .filter(|ty| matches!(ty, Type::Named { .. }));
         add_types(&mut types, named);
@@ -2208,7 +2214,13 @@ fn judge_witness<'t>(
     for said in &writings {
         let repeated = told.probes == 1 && said.iter().all(Option::is_none) && probed.is_some();
         let (selected, unknown) = if repeated {
-            probed.take().expect("the preliminary admission is present")
+            let probe = probed.take().expect("the preliminary admission is present");
+            // Still roll back the outer mark around `argument_output_requested`.
+            let outer_clean = mark.take().is_none_or(|mark| typer.take_back(mark, false));
+            if !probe.clean || !outer_clean {
+                return CachedOutcome::Unknown;
+            }
+            (probe.selected, probe.unknown)
         } else {
             let wanted = trial_request(said, place, among.clone());
             let mark = mark.take().unwrap_or_else(|| typer.mark());
@@ -2262,6 +2274,14 @@ fn trial_request<'w>(
     }
 }
 
+/// The preliminary admission that learns omitted defaults, for a writing that
+/// asks the same call again.
+struct Probed<'t> {
+    selected: Vec<Chosen<'t>>,
+    unknown: bool,
+    clean: bool,
+}
+
 /// What a witness says of the operator's parameters.
 struct Told<'t> {
     /// One list of arguments for each way that the candidates take the call.
@@ -2272,7 +2292,7 @@ struct Told<'t> {
     /// [`MAX_WRITINGS`].
     probes: usize,
     /// The admission made to learn the defaults, for a writing that asks it again.
-    selection: Option<(Vec<Chosen<'t>>, bool)>,
+    selection: Option<Probed<'t>>,
 }
 
 /// GEN-6, GEN-8d: what the witness with the inputs `supplied` says of the
@@ -2303,7 +2323,7 @@ fn told_by_candidate<'t>(
         let mark = typer.mark();
         let (selected, unknown) = admit_for_tie(typer, operator, candidates, given, wanted);
         told.probes += 1;
-        typer.take_back(mark, false);
+        let clean = typer.take_back(mark, false);
         for &(module, index, signature) in candidates {
             let chosen = (selected.iter())
                 .find(|chosen| (chosen.module, chosen.declaration) == (module, index));
@@ -2339,7 +2359,11 @@ fn told_by_candidate<'t>(
                 told.arguments.push(arguments);
             }
         }
-        told.selection = Some((selected, unknown));
+        told.selection = Some(Probed {
+            selected,
+            unknown,
+            clean,
+        });
     }
     if told.arguments.is_empty() {
         told.arguments.push(known);
@@ -2398,10 +2422,15 @@ fn parts_of(types: &[Type]) -> Vec<Type> {
 /// candidates take by its name. The first list has the operator's own, as a
 /// generic caller writes it, which admits the candidates that take every type.
 /// The others have the types that the conditions of the candidates and of the
-/// operator name, and the common scalars: two candidates with
-/// `requires U == F<true>` tie for `pick<F<true>>(1)`. Only a parameter that a
-/// candidate's condition reads takes them. Another keeps the operator's own, so
-/// it uses up none of the [`MAX_WRITINGS`] lists.
+/// operator name, parts of supplied types when the operator's condition reads
+/// a parameter, and the common scalars: two candidates with
+/// `requires U == F<true>` tie for `pick<F<true>>(1)`, and two candidates with
+/// `requires L in {tuple<T, i64>, tuple<str, T>}` tie for `T = str` and `T = i64`.
+/// Only a parameter read by a candidate's or the operator's condition, or left
+/// open by some defaults and settled by others, takes concrete types. Another
+/// keeps the operator's own, so it uses up none of the [`MAX_WRITINGS`] lists.
+/// `told` also completes a type that the operator's condition names: the
+/// `list<T>` of `U in {T, list<T>}` is a `list<i64>` for an `i64`.
 ///
 /// A default can leave a parameter to its name for one candidate, and give it
 /// for another: `U` of `T in {i64, list<U>}`, with an `i64` and a `list<bool>`.
@@ -2410,7 +2439,7 @@ fn parts_of(types: &[Type]) -> Vec<Type> {
 fn witness_writings(
     program: &Program,
     declaration: &Declaration,
-    (public, told): (&Signature, &Told),
+    (public, told): (&Signature, &Told<'_>),
     candidates: &[Candidate<'_>],
 ) -> Vec<Vec<Option<Argument>>> {
     // How many of the lists in `told` leave each parameter to its name.
@@ -2442,17 +2471,43 @@ fn witness_writings(
                 .map(|generic| generic.name.as_str());
             read.extend(named);
         }
-        add_types(&mut types, guard_types(program, candidate));
+        add_types(&mut types, guard_types(program, candidate, &[]));
     }
+    let operator_reads: Vec<_> = declaration
+        .written_condition(program)
+        .map(|condition| condition.generic_reads(program).collect())
+        .unwrap_or_default();
     // Without a condition on it, the operator's own parameter tells all there is.
     let constrained: Vec<_> = (by_name.iter())
-        .filter(|(index, generic)| read.contains(generic.name.as_str()) || for_some(*index))
+        .filter(|(index, generic)| {
+            read.contains(generic.name.as_str())
+                || operator_reads.contains(&generic.at)
+                || for_some(*index)
+        })
         .map(|(index, _)| *index)
         .collect();
     if constrained.is_empty() {
         return vec![symbolic];
     }
-    add_types(&mut types, guard_types(program, declaration));
+    let reads_operator = constrained
+        .iter()
+        .any(|index| operator_reads.contains(&public.generics[*index].at));
+    for known in &told.arguments {
+        let given: Vec<_> = (public.generics.iter().zip(known))
+            .filter_map(|(generic, input)| Some((generic.at, input.as_ref()?)))
+            .collect();
+        add_types(&mut types, guard_types(program, declaration, &given));
+        if reads_operator {
+            let input_types: Vec<_> = known
+                .iter()
+                .filter_map(|argument| match argument.as_ref()? {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect();
+            add_types(&mut types, parts_of(&input_types));
+        }
+    }
     if constrained.iter().any(|index| for_some(*index)) {
         add_types(&mut types, parts_of(&told.omitted));
     }

@@ -817,7 +817,7 @@ impl<'a> Typer<'a> {
             arguments: &arguments,
             type_packs: packs.bindings(),
             present: &[],
-            constants: &self.constants,
+            constants: self.constants_at(node.view()),
         };
         // FN-1, FN-19a.3: follow value calls after the ordinary reader
         // has had a chance to select a conditional with an unread arm.

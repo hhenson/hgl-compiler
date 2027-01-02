@@ -8,9 +8,9 @@
 //! [`comparisons`](super::comparisons).
 
 use super::{
-    At, Scope, Typed, at, combined, compared_in, contains_unknown, different_pack_key_kinds, fit,
-    fits, given_type, is_pack_key, operand, operand_types, read, selected_in, tests_of, unknown,
-    value, waits_for_selection, with_type, worked_out,
+    At, Fault, Scope, Typed, at, combined, compared_in, contains_unknown, different_pack_key_kinds,
+    fit, fits, given_type, is_pack_key, operand, operand_types, read, selected_in, tests_of,
+    unknown, value, waits_for_selection, with_operand_type, worked_out,
 };
 use crate::body::terms::{Head, Operand, Predicate, Primitive};
 use crate::body::{OwnerId, Term, Use, walk};
@@ -131,8 +131,8 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             if waits_for_selection(operator, (&left, &right), scope)
                 && operand_types(operator, &left, &right, scope).is_none() =>
         {
-            let [left, right] = [left, right].map(|read| read.value.compared_operand());
-            let held = combined(operator, &left, &right);
+            let marked = [left, right].map(|read| read.value.compared_operand(None));
+            let held = combined(operator, &marked[0], &marked[1]);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
         Ok((of_left, of_right)) => {
@@ -162,8 +162,8 @@ fn equal_parts(
         .filter(|ty| !unknown(ty))
         .or_else(|| given_type(scope.program, &left.value));
     if let Some([of_left, of_right]) = operand_types(BinaryOperator::Equal, &left, &right, scope) {
-        left.value = with_type(of_left, left.value, tests);
-        right.value = with_type(of_right, right.value, tests);
+        left.value = with_operand_type(of_left, &left, tests);
+        right.value = with_operand_type(of_right, &right, tests);
     }
     let held = combined(BinaryOperator::Equal, &left.value, &right.value);
     if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {
@@ -183,19 +183,36 @@ fn equal_parts(
     }
 }
 
-/// An operand of `==`, and the type that its place expects where it has one.
-pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+/// An operand of `==`, and what it reads as where it has been read already.
+pub(crate) type Compared = ((OwnerId, Use), Option<Typed>);
+
+/// The operand `used` of a comparison read once as a value of `expected`: as
+/// the comparison takes it ([`compared_operands`]), and as [`fit`] does.
+pub(crate) fn compared_as(
+    used: (OwnerId, Use),
+    expected: &Type,
+    scope: &Scope,
+) -> Result<(Typed, Typed), Fault> {
+    let expected = Some(expected);
+    let operand = value(at(scope.program, used)?, expected, scope)?;
+    let placed = selected_in(operand.clone().read_at(expected), scope);
+    Ok((operand, placed))
+}
 
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: Expecting,
-    right: Expecting,
+    left: Compared,
+    right: Compared,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |(used, expected): Expecting| {
+    let read = |(used, read): Compared| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, expected, scope).ok()?))
+        let read = match read {
+            Some(read) => read,
+            None => value(node, None, scope).ok()?,
+        };
+        Some((node, read))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -210,8 +227,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: Expecting,
-    right: Expecting,
+    left: Compared,
+    right: Compared,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;

@@ -68,6 +68,15 @@ const fn rank(b: bool) -> i64 {
 }
 impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
 
+# GEN-6f: `forced` has a default, so a plain `==` calls this `eq_`.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool = true) -> bool => forced
+
+test a_plain_comparison_takes_the_default {
+    assert Ticket(id: 1) == Ticket(id: 2)
+    assert !eq_(Ticket(id: 1), Ticket(id: 1), forced: false)
+}
+
 test in_value_code {
     assert rank(true) == 1
     assert rank(false) == 2

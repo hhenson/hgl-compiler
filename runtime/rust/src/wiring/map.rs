@@ -40,6 +40,8 @@ pub(crate) struct Outer {
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
     pub(super) leads: Leads,
+    /// `Graph::by_reference` of that wiring, for as long.
+    by_reference: Vec<u32>,
     /// Where that wiring is itself inside another, its ports for designations.
     pub(super) names: Names,
     /// The ports. Those of the splits come first.
@@ -345,7 +347,7 @@ impl Map {
             *at
         });
         let mut leaves = Vec::new();
-        V::parts(result, &mut |offset, _| leaves.push(offset));
+        V::parts(result, None, &mut |offset, _| leaves.push(offset));
         let template = Template {
             desc,
             join,
@@ -492,12 +494,7 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let taken: Vec<_> = member.taken().collect();
-        let (mut edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
-        // TIME-2.3, FN-3: the host depends on an argument that no node of a member
-        // reads too. These come last, as the record reads only what is before them.
-        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
-        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        let (edges, uses) = member.argument_edges(split, None, |port| self.is_by_key(port));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -528,6 +525,7 @@ impl Wiring {
                 keys,
                 around: self.layout.id(),
                 leads: std::mem::take(&mut self.graph.refs.leads),
+                by_reference: std::mem::take(&mut self.graph.by_reference),
                 names: std::mem::take(&mut self.graph.refs.names),
                 ports: Vec::new(),
                 key: None,
@@ -542,6 +540,7 @@ impl Wiring {
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.graph.by_reference = std::mem::take(&mut outer.by_reference);
         self.graph.refs.names = std::mem::take(&mut outer.names);
         self.globals = std::mem::take(&mut child.globals);
         if let Some(fault) = &child.fault
@@ -594,6 +593,13 @@ impl Wiring {
             let (source, inside) = led.seen;
             (source, inside, explicit.then_some(outside))
         })
+    }
+
+    /// ERR-8.5. Where those of these `ports` lead that give no reference on.
+    pub(super) fn plain_ports(&self, ports: &[(Source, Tell, Option<Tell>)]) -> Box<[Source]> {
+        let ports = self.ports().iter().zip(ports);
+        let plain = ports.filter(|(port, _)| !self.graph.is_reference(port.node));
+        plain.map(|(_, (source, ..))| *source).collect()
     }
 
     pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
@@ -833,6 +839,10 @@ impl Wiring {
         ports.push(None);
         let wire = self.add(kind, of_kind, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
+            // An entry that a `map` splits is an ordinary argument of the member.
+            if how != Through::Split && outer.by_reference.binary_search(&around).is_ok() {
+                self.graph.mark_reference(wire.node.index);
+            }
             outer.ports.push(Port {
                 node: wire.node.index,
                 around,
@@ -887,6 +897,29 @@ impl Wiring {
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
         self.child_edges(split, None, by_key)
+    }
+
+    /// FN-3 item 5, TIME-2 item 3. Evaluate all supplied arguments outside
+    /// a live map or capture. Only the leading edges bind child ports.
+    pub(super) fn argument_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
+        let taken: Vec<_> = self.taken().collect();
+        let (mut edges, uses) = self.child_edges(split, capture, by_key);
+        Self::keep_arguments(&mut edges, taken);
+        (edges, uses)
+    }
+
+    /// Append missing dependencies without waking the host for them.
+    pub(super) fn keep_arguments(edges: &mut Vec<Edge>, taken: Vec<Edge>) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut seen: HashSet<_> = edges.iter().map(|e| e.node()).collect();
+        edges.extend(taken.into_iter().filter(|edge| seen.insert(edge.node())));
     }
 
     /// ERR-8. A restartable capture reads every supplied argument

@@ -81,7 +81,7 @@ pub(crate) fn measure(
         if def.is_none() {
             problems.push(format!(
                 "counts: `{name}` is not a struct of unit `{unit}`, which `{count}` counts: \
-                 update STATES in tests/layers/measure.rs"
+                 update STATES in crates/hgl_source_checks/src/tests/analyser_layers/measure.rs"
             ));
         }
         let writers = def

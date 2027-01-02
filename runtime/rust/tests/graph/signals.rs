@@ -69,11 +69,12 @@ fn a_loss_ends_the_validity() {
 }
 
 /// TYPE-5, TYPE-12: a struct ticks as any part of it does, once a cycle, and stays valid
-/// while one part is. So do a tuple and a list, of any number of parts.
+/// while one part is. The loss of one is a tick of the whole, and that of the last is none
+/// (END-3, END-4). So do a tuple and a list, of any number of parts.
 #[test]
 fn a_part_ticks_for_the_whole() {
     let rows = ["1 _ 2 _ null", "_ 5 6 _ _ null"];
-    let expected = [(0, 1), (1, 1), (2, 1), (5, 0)];
+    let expected = [(0, 1), (1, 1), (2, 1), (4, 1), (5, 0)];
     let of_struct = heard(|w| {
         let [bid, ask] = rows.map(|cells| row(w, cells));
         let quote = StructWire::new(QUOTE, [("bid", bid.into()), ("ask", ask.into())]);
@@ -97,6 +98,22 @@ fn a_part_ticks_for_the_whole() {
         w.node::<Heard>((), (tick,))
     });
     assert_eq!(of_list, [(0, 1), (1, 1), (2, 1)]);
+}
+
+/// UNIT-8, FN-3: what is left out is one connection of its type, so two equal calls with it
+/// have equal inputs. An input of an `eval` stays apart from it, and from any other.
+#[test]
+fn what_is_left_out_is_one_connection() {
+    let mut wiring = Wiring::new();
+    let first = wiring.silent::<i64>();
+    assert!(wiring.silent::<i64>().node() == first.node());
+    assert!(wiring.silent::<bool>().node() != first.node());
+    let input = wiring.silent_input::<i64>();
+    assert!(input.node() != first.node());
+    assert!(wiring.silent_input::<i64>().node() != input.node());
+    let absent = StructWire::default();
+    let signal = wiring.signal(&absent);
+    assert!(wiring.silent::<Signal>().node() == signal.node());
 }
 
 /// TIME-9a.1: a struct that is not there has no part to tick.
