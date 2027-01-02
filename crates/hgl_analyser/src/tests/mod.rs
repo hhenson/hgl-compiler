@@ -2065,7 +2065,13 @@ fn a_defaulted_tie_witness_is_admitted_once() {
         "impl const fn pick(x: list<bool> = [true]) -> i64 => 1\n",
         "impl const fn pick(x: list<bool> = [false]) -> i64 => 2\n",
     );
-    let (diagnostics, admissions) = analyse_with_core(source, take_admissions, take_admissions);
+    let (diagnostics, admissions) = analyse_with_core(
+        source,
+        || {
+            take_admissions();
+        },
+        take_admissions,
+    );
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let warnings = diagnostics
         .as_slice()
