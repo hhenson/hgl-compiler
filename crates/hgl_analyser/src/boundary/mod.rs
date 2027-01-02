@@ -57,7 +57,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // written unary and binary chains when typing a conditional arm.
     // UNIT-13, TYPE-10, TYPE-14: check the written list lengths of
     // named constants, including present children of a nullable list.
-    ("constant.rs", 53),
+    ("constant.rs", 50),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
@@ -66,6 +66,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // TYPE-9, TYPE-14: a part is found through the written type of its place.
     // EXPR-7, GEN-3: a `requires` reads an entry of a literal written there.
     ("constant/parts.rs", 25),
+    // TYPE-7: a construction of a member is a call with one argument.
+    // FN-8, EXPR-9: brackets with a pair in them are no set of names.
+    ("constant/written_out.rs", 3),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -116,9 +119,9 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("hgl_program/src/declare.rs", 3),
     ("hgl_program/src/error_codes.rs", 1),
     ("hgl_program/src/resolve.rs", 6),
-    ("src/constant.rs", 4),
+    ("src/constant.rs", 3),
     ("src/constant/parts.rs", 1),
-    ("src/constant_terms.rs", 2),
+    ("src/constant/written_out.rs", 1),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),
     ("src/phases.rs", 2),
