@@ -40,6 +40,9 @@ hgraph: partial
   an outside endpoint goes on, and a value of the part's own stays (CTRL-6, #5887).
   The designation of a whole result that a selection in the part gives names the
   endpoint outside itself once the part has ended, also where another node failed.
+  So does an entry `d[key]` that the part selects before a branch returns it (#5921,
+  `demo.captures`). An entry that the part returns directly goes on whatever other
+  keys do (`review.captured_entries`).
   An ordinary argument that the part returns with no selection and no `ref` is not
   observed through a reference, so `.value` keeps its last value (#4492).
 - On restart, the captured part samples its ordinary input bindings with
