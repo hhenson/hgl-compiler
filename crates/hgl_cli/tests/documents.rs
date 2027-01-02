@@ -591,6 +591,32 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     let problems = run_cases(&checked, &copy, &cases);
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
+/// LIB-12, NATIVE-7: an example with `hgl.toml` runs selected cases from its
+/// manifest so that providers beside it are found.
+#[test]
+fn an_example_with_a_manifest_uses_it_for_selected_cases() {
+    let root = scratch("manifest-example");
+    write(&root, "hgl.toml", "source = [\".\"]\n");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module demo.manifest\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "test checks { assert outline<Row>() == \"\" }\n",
+        ),
+    );
+    let cases = written(&root.join("m.hgl"), "m.hgl");
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("manifest-example-run"),
+        &cases,
+    );
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+}
 
 /// LIB-12, #5992: an example with a manifest runs as its project. The target
 /// then refuses this native for where it is declared, and not for want of a
@@ -619,6 +645,94 @@ fn an_example_with_a_manifest_runs_as_its_project() {
     );
     rejects(&problems, "`demo.more::its_own`: it is to pass");
     rejects(&problems, "declared under the manifest's `tests`");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+}
+
+/// SDOC-9, TST-14, LIB-12, #5992: name discovery resolves the manifest's roots
+/// rather than the whole copied directory, so an excluded directory cannot
+/// shift a documentation example's occurrence suffix.
+#[test]
+fn a_manifest_example_ignores_excluded_directories_when_naming_examples() {
+    let root = scratch("excluded-dir-example");
+    write(&root, "hgl.toml", "source = [\"src\"]\n");
+    write(
+        &root,
+        "archived/extra.hgl",
+        concat!(
+            "module demo.more part archived\n",
+            "/**\n",
+            "Archived overload.\n",
+            "\n",
+            "Examples:\n",
+            "    ```hgl\n",
+            "    assert demo(1) == 1\n",
+            "    ```\n",
+            "*/\n",
+            "const fn demo(x: i64) -> i64 => x\n",
+        ),
+    );
+    let file = "src/active.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module demo.more part current\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "/**\n",
+            "Active overload.\n",
+            "\n",
+            "Examples:\n",
+            "    ```hgl\n",
+            "    assert demo() == \"\"\n",
+            "    ```\n",
+            "*/\n",
+            "const fn demo() -> str => outline<Row>()\n",
+        ),
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("excluded-dir-example-run"),
+        &cases,
+    );
+    rejects(&problems, "`demo.more::demo#example-1`: it is to pass");
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+    assert!(!problems[0].contains("demo~2#example-1"), "{problems:?}");
+}
+
+/// TST-14, #5992: name discovery matches cases even when the scratch directory
+/// is reached through a symlinked parent.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_scratch_directory_matches_discovered_cases() {
+    let root = scratch("symlink-example");
+    write(&root, "hgl.toml", "source = [\"src\"]\n");
+    let file = "src/m.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module demo.symlink\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "test checks { assert outline<Row>() == \"\" }\n",
+        ),
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let host = scratch("symlink-example-host");
+    let real = host.join("real");
+    let link = host.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let problems = run_cases(&Checked::example(&root), &link.join("run"), &cases);
+    rejects(&problems, "`demo.symlink::checks`: it is to pass");
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
     assert!(!problems[0].contains("did not run"), "{problems:?}");
 }
 

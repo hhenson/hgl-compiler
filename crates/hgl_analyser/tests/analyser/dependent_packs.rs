@@ -1272,6 +1272,46 @@ export const fn probe<...Us{{{width}}}>(g: const fn(a: f64, ...{{Us}}) -> bool, 
     }
 }
 
+/// FN-8b, GEN-17a (#5994): the first callback alone names the inputs of a pack,
+/// so the names of a second one change no argument's place. Its types still hold.
+#[test]
+fn a_second_callback_does_not_name_the_inputs() {
+    let signature = "rows_of<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>>";
+    for declarations in [
+        format!("const fn {signature} => []"),
+        format!("operator {signature}\nimpl const fn {signature} => []"),
+    ] {
+        for (second, arguments, admitted) in [
+            ("x: str", "label: \"opening\", amount: rest[0]", true),
+            ("x: str", "amount: rest[0], label: \"opening\"", true),
+            // The second names its first input as the call names the tail.
+            ("amount: str", "label: \"opening\", amount: rest[0]", true),
+            ("amount: str", "amount: rest[0], label: \"opening\"", true),
+            ("x: str", "amount: \"opening\", label: rest[0]", false),
+            ("x: i64", "amount: rest[0], label: \"opening\"", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+const fn starts_with_text<...Vs>(rows: list<tuple<str, ...Vs>>) -> bool => true
+export const fn probe<...Us{{1}}>(
+    check: const fn(label: str, ...{{Us}}) -> bool,
+    other: const fn({second}, ...{{Us}}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {{
+    let rows = rows_of(check, other, {arguments})
+    return starts_with_text(rows)
+}}"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{second}; {arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-8b, EXPR-5, GEN-10b.5 (#5830): an `any` binds from the first match in the
 /// order of the callback's inputs, so `.buy` is a `Side` in whatever order the
 /// call writes the names.

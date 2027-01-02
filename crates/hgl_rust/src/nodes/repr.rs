@@ -58,7 +58,7 @@ pub(super) enum Repr {
     Entries(Box<Repr>, Box<Repr>),
     /// The fields of a struct or the positions of a tuple.
     Parts(Vec<Repr>),
-    /// The change of a set or a dictionary (TYPE-16).
+    /// The change of a set, a dictionary or a list that grows (TYPE-16).
     Delta(Keyed),
     /// That of a dictionary whose entries have parts, each a scalar.
     Moves(Entries),
@@ -76,6 +76,16 @@ impl Repr {
         let mut left = PARTS;
         let repr = Self::read(program, ty, &mut left)?;
         (repr.depth() <= DEPTH).then_some(repr)
+    }
+
+    /// That of the whole value of a set, a dictionary or a list.
+    pub(super) fn whole(keyed: Keyed) -> Self {
+        let held = |ty| Box::new(Self::Scalar(ty));
+        match keyed {
+            Keyed::Set(member) => Self::Members(held(member)),
+            Keyed::List(element) => Self::Elements(held(element)),
+            Keyed::Dict(key, value) => Self::Entries(held(key), held(value)),
+        }
     }
 
     fn read(program: &Program, ty: &Type, left: &mut usize) -> Option<Self> {

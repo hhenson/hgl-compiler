@@ -41,6 +41,8 @@ use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
+use hgl_fetch::{Cache, Missing};
+use hgl_manifest::{MANIFEST_FILE, Manifest};
 use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
@@ -1047,7 +1049,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
     let ran = HglTest::of(
-        test_run(scratch, &["."], &["--target=hgraph".to_owned()]),
+        test_run(scratch, Some("."), &["--target=hgraph".to_owned()]),
         scratch,
     );
     let mut problems = ran.problems(checked);
@@ -1067,6 +1069,10 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
 /// natives have their providers (LIB-12, LIB-15).
 pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
+    // LIB-12: an example with a manifest keeps its providers beside `hgl.toml`,
+    // so omit the source root for it. The cheat sheet's manifest is shown only.
+    let manifest = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
+    let root = (!manifest).then_some(".");
     let is = |row: &CaseResult, case: &WrittenCase| {
         row.kind == case.kind && row.site.place == case.place
     };
@@ -1080,7 +1086,10 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     if named.is_empty() {
         arguments.push("--rejections-only".to_owned());
     } else {
-        let names = names_of(&named, scratch);
+        let names = match names_of(&named, scratch, manifest) {
+            Ok(names) => names,
+            Err(problem) => return vec![format!("{}: {problem}", checked.name())],
+        };
         // Without a name, a run would select every test of the files.
         if names.is_empty() {
             let name = checked.name();
@@ -1089,9 +1098,7 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         arguments.extend(names.iter().map(|name| format!("--test={name}")));
     }
     arguments.push("--target=hgraph".to_owned());
-    let project = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
-    let roots: &[&str] = if project { &[] } else { &["."] };
-    let ran = HglTest::of(test_run(scratch, roots, &arguments), scratch);
+    let ran = HglTest::of(test_run(scratch, root, &arguments), scratch);
     let mut problems = ran.problems(checked);
     for case in cases {
         if !ran.rows.iter().any(|row| is(row, case)) {
@@ -1102,29 +1109,110 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     ran.explain(checked, problems)
 }
 
+/// `path` relative to `directory` (or its canonical path, or `.`), stripped of
+/// any leading `.` and written with `/` on every platform.
+fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Option<String> {
+    let strip = |candidate: &Path| {
+        let mut inside = canonical
+            .and_then(|root| candidate.strip_prefix(root).ok())
+            .or_else(|| candidate.strip_prefix(directory).ok())
+            .or_else(|| candidate.strip_prefix(".").ok())?;
+        while let Ok(trimmed) = inside.strip_prefix(".") {
+            inside = trimmed;
+        }
+        Some(slash_path(inside))
+    };
+    strip(path).or_else(|| {
+        let resolved = path
+            .is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()?;
+        strip(&resolved)
+    })
+}
+
+/// The source roots for `copy`: from `hgl.toml` (including `tests` and locked
+/// libraries, LIB-12) when `manifest` is true, or `copy` itself otherwise.
+fn discovery_roots(copy: &Path, manifest: bool) -> Result<Vec<SourcePath>, String> {
+    if !manifest {
+        return Ok(vec![SourcePath::given(copy.to_owned())]);
+    }
+    let directory = copy.canonicalize().unwrap_or_else(|_| copy.to_path_buf());
+    let project = Manifest::read_project(&directory.join(MANIFEST_FILE))
+        .map_err(|error| error.to_string())?
+        .manifest;
+    let source = project
+        .source
+        .as_deref()
+        .ok_or_else(|| format!("{}: missing `source`", project.file.display()))?;
+    let mut roots: Vec<SourcePath> = source
+        .iter()
+        .map(|path| SourcePath::given(project.directory().join(path)))
+        .collect();
+    if let Some(tests) = &project.tests {
+        roots.extend(
+            tests
+                .iter()
+                .map(|path| SourcePath::given(project.directory().join(path))),
+        );
+    }
+    let locked = hgl_fetch::locked(
+        &project,
+        true,
+        Missing::Fetch,
+        Cache::from_environment,
+        &mut |_| {},
+    )?;
+    for held in locked.libraries {
+        let Some(library) = held.manifest else {
+            return Err(format!("library `{}` has no manifest", held.library.name));
+        };
+        let lib_source = library
+            .source
+            .as_deref()
+            .ok_or_else(|| format!("{}: missing `source`", library.file.display()))?;
+        roots.extend(
+            lib_source
+                .iter()
+                .map(|path| SourcePath::given(library.directory().join(path))),
+        );
+    }
+    Ok(roots)
+}
+
 /// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
 /// That of a documentation example counts those of its whole module (SDOC-9), so
-/// every source is parsed. No rejection case is checked for it (#5992).
-fn names_of(cases: &[&WrittenCase], copy: &Path) -> BTreeSet<String> {
-    let roots = [SourcePath::given(copy.to_owned())];
+/// every source of the project is parsed. No rejection case is checked for it
+/// (#5992).
+fn names_of(
+    cases: &[&WrittenCase],
+    copy: &Path,
+    manifest: bool,
+) -> Result<BTreeSet<String>, String> {
+    let roots = discovery_roots(copy, manifest)?;
     let parsed = parse_program_as_written(&roots, Default::default(), true)
-        .expect("the copied sources are read");
-    hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
-        .into_iter()
-        .filter(|(kind, site)| {
-            let Ok(file) = Path::new(&site.place.file).strip_prefix(copy) else {
-                return false;
-            };
-            let place = Place {
-                file: slash_path(file),
-                ..site.place.clone()
-            };
-            cases
-                .iter()
-                .any(|case| case.kind == *kind && case.place == place)
-        })
-        .map(|(_, site)| format!("{}::{}", site.module, site.name))
-        .collect()
+        .map_err(|_| "the copied sources could not be read".to_owned())?;
+    let canonical = copy.canonicalize().ok();
+    Ok(
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
+            .into_iter()
+            .filter(|(kind, site)| {
+                let Some(file) =
+                    relative_in(Path::new(&site.place.file), copy, canonical.as_deref())
+                else {
+                    return false;
+                };
+                let place = Place {
+                    file,
+                    ..site.place.clone()
+                };
+                cases
+                    .iter()
+                    .any(|case| case.kind == *kind && case.place == place)
+            })
+            .map(|(_, site)| format!("{}::{}", site.module, site.name))
+            .collect(),
+    )
 }
 
 /// What one `hgl test` of a copy of a document's sources gave, to be judged by
@@ -1139,20 +1227,19 @@ struct HglTest {
 }
 
 impl HglTest {
-    /// What `run` gave, a [`test_run`] in `copy` of `.` or of the project there.
-    fn of(run: TestRun, copy: &Path) -> HglTest {
+    /// What `run` gave, a [`test_run`] in `directory`, with each file's path
+    /// made relative to `directory`.
+    fn of(run: TestRun, directory: &Path) -> HglTest {
         let TestRun { output, results } = run;
         let mut rows = results.unwrap_or_default();
-        let project = copy.canonicalize().expect("the copy is there");
+        let canonical = directory.canonicalize().ok();
         for row in &mut rows {
+            // `.` is the given root, and a manifest resolves from the canonical
+            // directory (LIB-12).
             let file = &mut row.site.place.file;
-            let path = Path::new(&*file);
-            if let Ok(inside) = path
-                .strip_prefix(".")
-                .or_else(|_| path.strip_prefix(&project))
-                .or_else(|_| path.strip_prefix(copy))
+            if let Some(relative) = relative_in(Path::new(&*file), directory, canonical.as_deref())
             {
-                *file = slash_path(inside);
+                *file = relative;
             }
         }
         let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));

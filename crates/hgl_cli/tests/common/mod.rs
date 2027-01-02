@@ -9,6 +9,8 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
+pub mod heard;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -81,15 +83,15 @@ pub struct TestRun {
     pub results: Result<Vec<CaseResult>, String>,
 }
 
-/// Runs `hgl test` on `roots` with `arguments`, in `directory`. The results
-/// name each file as its root does. With no root it runs the project there
-/// (LIB-12), and they name each file by its whole path, links resolved.
-pub fn test_run(directory: &Path, roots: &[&str], arguments: &[String]) -> TestRun {
+/// Runs `hgl test` on `root` with `arguments`, in `directory`. With `None`,
+/// `hgl` finds `hgl.toml` in `directory` (LIB-12). The results name each file
+/// as `root` or the manifest does.
+pub fn test_run(directory: &Path, root: Option<&str>, arguments: &[String]) -> TestRun {
     let scratch = tempfile::tempdir().expect("a directory for the results");
     let report = scratch.path().join("results.json");
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .arg("test")
-        .args(roots)
+        .args(root)
         .arg("--results-json")
         .arg(&report)
         .args(arguments)
@@ -110,12 +112,17 @@ pub fn test_run(directory: &Path, roots: &[&str], arguments: &[String]) -> TestR
 /// Lists the cases in `files` of the program in `root`, as [`test_run`] gives
 /// them. It names no target, so that nothing is built. A rejection case can
 /// fail the command, and the list is still whole.
-pub fn test_list(directory: &Path, root: &str, files: &[String], integration: bool) -> TestRun {
+pub fn test_list(
+    directory: &Path,
+    root: Option<&str>,
+    files: &[String],
+    integration: bool,
+) -> TestRun {
     let mut arguments = test_paths(files);
     if integration {
         arguments.push("--integration".to_owned());
     }
-    test_run(directory, &[root], &arguments)
+    test_run(directory, root, &arguments)
 }
 
 /// The options that select the cases in `files` (TST-14).

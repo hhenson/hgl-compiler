@@ -1404,3 +1404,167 @@ fn a_tests_candidate_does_not_change_a_struct_default() {
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// GEN-2d.8, TST-1 (#5543): so has one that compares two struct constants,
+/// which are compared once their fields are read, also where another default
+/// names it, before or after it, where the two are parameters that it names,
+/// and within a list, beside a comparison of two scalars too. An argument that
+/// the test writes sees the test's candidate.
+#[test]
+fn a_tests_compare_does_not_change_a_struct_default() {
+    let shared = concat!(
+        "struct T { x: i64 }\n",
+        "const A: T = T(x: 1)\n",
+        "const B: T = T(x: 2)\n",
+        "struct G<const b: bool = (A == B)> { v: i64 }\n",
+        "struct H<const b: bool = (A == B), const c: bool = !b> { v: i64 }\n",
+        "struct W<const b: bool> { v: i64 }\n",
+        "struct R<const c: bool = !b, const b: bool = (A == B)> { v: i64 }\n",
+        "struct X<const x: T = A, const y: T = B, const b: bool = (x == y)> { v: i64 }\n",
+        "struct Y<const x: T = A, const y: T = B, const b: bool = (x == y)> {\n",
+        "    v: i64\n    w: W<b>\n}\n",
+        "struct L<const b: bool = (A == B), const xs: list<bool> = [b]> { v: i64 }\n",
+        "struct M<const xs: list<bool> = [A == B]> { v: i64 }\n",
+        "struct V<const xs: list<bool>> { v: i64 }\n",
+        // GEN-5: what the declaration sees for two scalars is read at once.
+        "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater\n",
+        "struct Mix<const xs: list<bool> = [A == B, 1 < 2]> { v: i64 }\n",
+    );
+    let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
+    for (ty, given, findings) in [
+        ("G", "G<false>(v: 1)", 0),
+        ("G", "G<true>(v: 1)", 1),
+        ("G<false>", "G(v: 1)", 0),
+        ("G<true>", "G(v: 1)", 1),
+        ("H", "H<false, true>(v: 1)", 0),
+        ("H", "H<true, false>(v: 1)", 1),
+        ("H<false, true>", "H(v: 1)", 0),
+        ("H<true, false>", "H(v: 1)", 1),
+        ("R", "R<true, false>(v: 1)", 0),
+        ("R", "R<false, true>(v: 1)", 1),
+        ("R<true, false>", "R(v: 1)", 0),
+        ("R<false, true>", "R(v: 1)", 1),
+        ("X", "X(v: 1)", 0),
+        // The field says what `b` is of the constructed one.
+        ("Y", "Y(v: 1, w: W<false>(v: 1))", 0),
+        ("Y", "Y(v: 1, w: W<true>(v: 1))", 1),
+        ("L", "L<false, [false]>(v: 1)", 0),
+        ("L", "L<true, [true]>(v: 1)", 1),
+        ("L", "L(v: 1)", 0),
+        ("M", "M<[false]>(v: 1)", 0),
+        ("M", "M<[true]>(v: 1)", 1),
+        ("M", "M(v: 1)", 0),
+        ("M<[false]>", "M(v: 1)", 0),
+        ("M<[true]>", "M(v: 1)", 1),
+        ("Mix<[false, false]>", "Mix(v: 1)", 0),
+        ("Mix<[true, false]>", "Mix(v: 1)", 1),
+        ("Mix", "Mix(v: 1)", 0),
+        ("Mix", "Mix<[false, false]>(v: 1)", 0),
+        ("Mix", "Mix<[true, false]>(v: 1)", 1),
+        ("V<[(A == B)]>", "V<[true]>(v: 1)", 0),
+        ("V<[true]>", "V<[(A == B)]>(v: 1)", 0),
+        ("V<[(A == B)]>", "V<[(A == B)]>(v: 1)", 0),
+        ("V<[(A == B)]>", "V<[false]>(v: 1)", 1),
+        ("W<(A == B)>", "W<true>(v: 1)", 0),
+        ("W<(A == B)>", "W<false>(v: 1)", 1),
+    ] {
+        // GEN-2: a place would give a construction its arguments.
+        let checked = module(&format!(
+            "{shared}test t {{\n    {compare}\n    let made = {given}\n    \
+             let x: {ty} = made\n    assert x.v == 1\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary().len(),
+            findings,
+            "{ty} = {given}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TST-1, EXPR-9, ERR-9 (#5543): a generic function's argument has distinct
+/// keys where it is declared, and repeats one with the test's candidate. The
+/// instance that the test makes tells it once, whether or not the argument
+/// names a parameter of the function.
+#[test]
+fn a_tests_compare_repeats_a_key_in_a_called_function() {
+    for entry in ["1", "N"] {
+        for (compare, findings) in [
+            ("", &[][..]),
+            (
+                "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent",
+                &["type/dict.duplicate_key"][..],
+            ),
+        ] {
+            let checked = module(&format!(
+                "struct T {{ x: i64 }}\n\
+                 const A: T = T(x: 1)\n\
+                 const B: T = T(x: 2)\n\
+                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                 const fn relay<const N: i64>() -> i64 => \
+                 N + flags<{{(A == B): {entry}, true: 2}}>()\n\
+                 test t {{\n    {compare}\n    assert relay<1>() == 3\n}}\n"
+            ));
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(codes, findings, "{entry} {compare}\n{}", checked.report);
+        }
+    }
+}
+
+/// EXPR-9, ERR-9, GEN-7p (#5543): one call leads to two instances. Where a key
+/// repeats another one in each, both are told. Where both repeat the same one,
+/// it is told once and names both instances, in a test and outside one.
+#[test]
+fn two_instances_of_one_call_tell_each_repeated_key_once() {
+    let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
+    let told = |(ty, keys, other): (&str, &str, &str), call: &str| {
+        let checked = module(&format!(
+            "struct T {{ x: i64 }}\n\
+             const A: T = T(x: 1)\n\
+             const B: T = T(x: 2)\n\
+             const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+             const fn relay<const N: {ty}>() -> i64 => flags<{{{keys}}}>()\n\
+             const fn both<const X: {ty}>() -> i64 => relay<X>() + relay<({other})>()\n\
+             {call}\n"
+        ));
+        for finding in &checked.findings {
+            assert_eq!(
+                finding.code, "type/dict.duplicate_key",
+                "{}",
+                checked.report
+            );
+        }
+        (checked.findings.len(), checked.report)
+    };
+    let tested = |compare: &str, given: &str| {
+        format!("test t {{\n    {compare}\n    assert both<{given}>() > 0\n}}")
+    };
+    let names = |report: &str, instances: [&str; 2]| {
+        for instance in instances {
+            assert!(report.contains(instance), "{instance}\n{report}");
+        }
+    };
+    // The last key is `N` in one instance and `!N` in the other, whichever of
+    // the two values the comparison has.
+    let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X");
+    let outside = "const fn trigger() -> i64 => both<true>()".to_string();
+    for call in [tested("", "true"), tested(compare, "true"), outside] {
+        let (count, report) = told(apart, &call);
+        assert_eq!(count, 2, "{call}\n{report}");
+        names(&report, ["relay<true>", "relay<false>"]);
+    }
+    let same = ("i64", "(A == B): N, true: 2", "X + 1");
+    let (count, report) = told(same, &tested(compare, "1"));
+    assert_eq!(count, 1, "{report}");
+    names(&report, ["relay<1>", "relay<2>"]);
+    let (count, report) = told(same, &tested("", "1"));
+    assert_eq!(count, 0, "{report}");
+    // No test reads the body again here: the call with the instance's
+    // arguments finds the repeat.
+    let forwarded = ("i64", "(A == B): 1, (N < 0): 2", "X + 1");
+    let (count, report) = told(forwarded, "const fn trigger() -> i64 => both<1>()");
+    assert_eq!(count, 1, "{report}");
+    names(&report, ["relay<1>", "relay<2>"]);
+}
