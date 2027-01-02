@@ -1225,7 +1225,10 @@ const fn bounded_pack<N, ...Ts{0:1}>() -> Held<tuple<str, ...Ts>, N>? => null
 instantiate bounded_pack<("a",)>, bounded_pack<("a", 1)>
 instantiate bounded_pack<("a", 1, 2)> #! type/type.mismatch EXPR-5
 struct Many<...Ts> { items: tuple<...Ts> }
-struct TaggedMany<A, ...Ts> { tag: A, items: tuple<...Ts> }
+struct TaggedMany<A, ...Ts> {
+    tag: A
+    items: tuple<...Ts>
+}
 const MANY_ONE: Many<i64> = Many(items: (1,))
 const MANY_TWO: Many<i64, str> = Many(items: (1, "a"))
 const TAGGED_GOOD: TaggedMany<str, i64> = TaggedMany(tag: "a", items: (1,))
