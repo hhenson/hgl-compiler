@@ -15,8 +15,8 @@ fn observed(select: bool, const input: i64) -> i64 {
     return 0
 }
 
-test only_the_selected_branch_takes_the_fallible_value {
+test a_branch_takes_the_fallible_value_as_the_graph_is_built {
     assert eval observed(select: [true, false], input: 7) == [7, 0]
     assert raises("convert.invalid") { eval observed(select: [true], input: -1) }
-    assert eval observed(select: [false], input: -1) == [0]
+    assert raises("convert.invalid") { eval observed(select: [false], input: -1) }
 }
