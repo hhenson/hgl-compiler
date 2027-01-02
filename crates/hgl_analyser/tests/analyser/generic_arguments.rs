@@ -1162,6 +1162,7 @@ instantiate optional_and_boxed<1>, optional_and_boxed<NONE>
 instantiate optional_and_boxed<null> #! type/type.mismatch EXPR-5
 const fn boxed_optional<N>() -> tuple<Held<any?, N>, Held<i64?, N>>? => null
 instantiate boxed_optional<1>, boxed_optional<null>, boxed_optional<NONE>
+instantiate boxed_optional<BAD_NONE> #! type/type.mismatch EXPR-5
 const fn dict_open_first<M, N>() -> tuple<Held<dict<str, list<i64, M>>, N>, Held<dict<str, list<i64, 2>>, N>>? => null
 const fn dict_fixed_first<M, N>() -> tuple<Held<dict<str, list<i64, 2>>, N>, Held<dict<str, list<i64, M>>, N>>? => null
 instantiate dict_open_first<_, {"a": [1, 2]}>, dict_fixed_first<_, {"a": [1, 2]}>
@@ -1245,7 +1246,15 @@ instantiate last<(1, 7)> #! type/type.mismatch EXPR-5
 instantiate last<(1, 7, "a")>, last<("a",)>
 const fn bound<N, T, ...Ts>() -> Held<tuple<T, ...Ts>, N>? requires T == str => null
 instantiate bound<(7, 1)> #! type/type.mismatch EXPR-5
-instantiate bound<("a", 1)>
+instantiate bound<(7, 1, true)> #! type/type.mismatch EXPR-5
+instantiate bound<("a", 1)>, bound<("a", 1, true)>
+const fn huge_unrelated<N, ...Ts, ...Us{9223372036854775807}>(x: tuple<...Us>) -> Held<tuple<...Ts>, N>? => null
+instantiate huge_unrelated<(1,)>
+const fn empty_list_pack<N, ...Ts>() -> tuple<Held<list<tuple<...Ts>>, N>, Held<list<tuple<i64>>, N>>? => null
+instantiate empty_list_pack<[]>
+const fn two_slots_pack<A, B, ...Ts>() -> tuple<Held<tuple<...Ts>, A>, Held<tuple<...Ts>, B>>? => null
+instantiate two_slots_pack<(1,), (2,)>
+instantiate two_slots_pack<(1,), (1, 2)> #! type/type.mismatch EXPR-5
 "#,
     );
 }

@@ -59,7 +59,6 @@ use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{DeclarationKind, DependentPack, OperatorRef, Program};
-use crate::substitution::Specialization;
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
