@@ -218,6 +218,77 @@ test an_entry_of_the_result {
     assert eval to_entry(id: ["a", "b"], q: [Level(bid: 1, ask: 2), _]) == [{"a": Level(bid: 1, ask: 2)}, _]
 }
 
+# TIME-7g: a delta that only takes a field gives an absent entry nothing. So it adds no
+# key at any depth, and an unset dictionary has no value after it (#5881). Each node makes
+# one write, and the same with a second one in a branch that is not taken.
+struct Holder {
+    main: Level
+    spare: Level?
+}
+fn to_inner(id: str, q: Level) -> dict<str, dict<str, Level>> {
+    inject out
+    when modified(id) && valid(q) { out[id]["k"] = q }
+}
+fn to_inner_held(id: str, q: Level) -> dict<str, dict<str, Level>> {
+    inject out
+    when modified(id) && valid(q) {
+        out[id]["k"] = q
+        if id == "z" { out["y"]["k"] = q }
+    }
+}
+fn to_part(id: str, q: Level) -> dict<str, Holder> {
+    inject out
+    when modified(id) && valid(q) { out[id].main = q }
+}
+fn to_part_held(id: str, q: Level) -> dict<str, Holder> {
+    inject out
+    when modified(id) && valid(q) {
+        out[id].main = q
+        if id == "z" { out[id].spare = q }
+    }
+}
+fn inner_set(id: str, book: dict<str, dict<str, Level>>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn part_set(id: str, book: dict<str, Holder>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn once_inner(id: str, q: Level) -> bool => inner_set(id, to_inner(id, q))
+fn held_inner(id: str, q: Level) -> bool => inner_set(id, to_inner_held(id, q))
+fn once_part(id: str, q: Level) -> bool => part_set(id, to_part(id, q))
+fn held_part(id: str, q: Level) -> bool => part_set(id, to_part_held(id, q))
+test nothing_for_an_absent_entry_below {
+    assert eval to_inner(id: ["a", "b"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) ==
+        [{"a": {"k": Level(bid: 1, ask: 2)}}, _]
+    assert eval to_inner_held(id: ["a", "b"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) ==
+        [{"a": {"k": Level(bid: 1, ask: 2)}}, _]
+    assert eval once_inner(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval held_inner(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval once_part(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval held_part(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+}
+
+# EXPR-3, TIME-7g: an index outside a fixed list fails, also where the delta gives the absent
+# entry nothing. One inside it then writes nothing (#5881).
+fn to_position(id: str, i: i64, q: Level) -> dict<str, list<Level, 2>> {
+    inject out
+    when modified(id) && valid(i, q) { out[id][i] = q }
+}
+fn to_position_held(id: str, i: i64, q: Level) -> dict<str, list<Level, 2>> {
+    inject out
+    when modified(id) && valid(i, q) {
+        out[id][i] = q
+        if id == "z" { out["y"][0] = q }
+    }
+}
+test an_index_in_an_absent_entry {
+    let whole = Level(bid: 1, ask: 2)
+    assert eval to_position(id: [_, "a"], i: [-2], q: [whole, delta<Level>(removed: {"bid",})]) == [_, _]
+    assert eval to_position_held(id: [_, "a"], i: [1], q: [whole, delta<Level>(removed: {"bid",})]) == [_, _]
+    assert raises("value.index_out_of_range") {
+        eval to_position(id: [_, "a"], i: [2], q: [whole, delta<Level>(removed: {"bid",})])
+    }
+    assert raises("value.index_out_of_range") {
+        eval to_position_held(id: [_, "a"], i: [-3], q: [whole, delta<Level>(removed: {"bid",})])
+    }
+}
+
 # TYPE-11: a window in the input gives its arrival.
 struct Recent { prices: rolling_window<i64, 3, 1> }
 struct Kept { recent: Recent }
@@ -262,4 +333,4 @@ test a_delta_after_an_invalidation {
     }
 }
 
-# eval-run: compiler, 24 tests: TIME-7: each form of an input passed on, and its delta (#5233)
+# eval-run: compiler, 26 tests: TIME-7: each form of an input passed on, and its delta (#5233)

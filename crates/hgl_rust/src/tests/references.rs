@@ -357,3 +357,100 @@ fn ordinary(on: bool, a: i64) -> bool {
     let referred = "a `capture` that gives a connection to a `ref` parameter";
     assert_eq!(said, [format!("7: {referred}"), format!("11: {referred}")]);
 }
+
+/// CTRL-13, RED-2. Graphs that call each other and lose a reference for two reasons settle on
+/// one of them. The reasons once took turns for ever (#5965).
+/// The target writes no ordinary `if` in a graph yet, which it says beside that.
+#[test]
+fn graphs_that_call_each_other_settle_on_one_reason() {
+    let (_, said) = module(
+        "module m
+fn sees(ref x: i64) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        return if valid(x) { count } else { -count }
+    }
+}
+fn pick(on: bool) -> i64 => if on { 1 } else { 2 }
+fn a(on: bool, d: dict<str, i64>, const n: i64) -> i64 {
+    if n > 0 { return b(on, d, n - 1) }
+    return pick(on)
+}
+fn b(on: bool, d: dict<str, i64>, const n: i64) -> i64 {
+    if n > 0 { return c(on, d, n - 1) }
+    return reduce(add_, d)
+}
+fn c(on: bool, d: dict<str, i64>, const n: i64) -> i64 => a(on, d, n)
+fn all(on: bool, d: dict<str, i64>) -> i64 => sees(a(on, d, 1))
+",
+    );
+    let reduced = "a `ref` input that is given what a `reduce` gives, or a side of its step";
+    let chosen = "an `if` in a graph";
+    assert_eq!(
+        said,
+        [
+            format!("11: {chosen}"),
+            format!("15: {chosen}"),
+            format!("19: {reduced}"),
+        ]
+    );
+}
+
+/// MAP-5, MAP-8, TIME-10. A member without an entry has no reference, and the engine would give
+/// it one. So an entry that a member can lack is no reference, and one that each has is.
+#[test]
+fn an_entry_that_a_member_can_lack_is_no_reference() {
+    let (_, said) = module(
+        "module m
+fn designations(ref data: i64) -> i64 {
+    state count: i64 = 0
+    when modified(data) && valid([]) {
+        count += 1
+        return count
+    }
+}
+fn both(ref left: i64, right: i64) -> i64 { when modified(left) { return 1 } }
+fn other(left: i64, ref right: i64) -> i64 { when modified(right) { return 1 } }
+fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn by_keys(ks: set<i64>, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(designations, items)
+fn own(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
+fn inner(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .inner}(other, a, b)
+fn outer(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .outer}(both, a, b)
+fn first(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(both, a, b)
+fn second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(other, a, b)
+fn followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(offers, a, b)
+",
+    );
+    let missing = "a `ref` input that is given an entry that a member of a `map` can lack";
+    assert_eq!(
+        said,
+        [12, 15, 17, 18].map(|line| format!("{line}: {missing}"))
+    );
+}
+
+/// FN-16, END-10. The engine copies each part of an entry that a key selects, so a saved
+/// reference to one would move to the next entry. An entry that is a scalar is named itself, and
+/// an ordinary reader takes either.
+#[test]
+fn a_part_of_a_selected_entry_is_no_reference() {
+    let (_, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn follow(x: i64) -> i64 { when { return x } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn offer(take: bool, x: i64) -> ref i64 { when modified(take) { return x } }
+fn first_bid(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(saved(take, book[k].bid))
+fn offered(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(offer(take, book[k].bid))
+fn bid(take: bool, quote: Quote) -> i64 => follow(saved(take, quote.bid))
+fn through(take: bool, k: str, book: dict<str, Quote>) -> i64 => bid(take, book[k])
+fn scalar(take: bool, k: str, book: dict<str, i64>) -> i64 => follow(saved(take, book[k]))
+fn ordinary(k: str, book: dict<str, Quote>) -> i64 => follow(book[k].bid)
+",
+    );
+    let part = "a `ref` input that is given a part of an entry that a key selects";
+    assert_eq!(said, [9, 10, 12].map(|line| format!("{line}: {part}")));
+}
