@@ -1125,7 +1125,7 @@ fn whole_leaves_are_described_independently_of_delta_and_construction() {
         "NominalBundle<\"demo.abstract_boundaries\", \"Link\", false, ::hgraph::BundleParents<::hgl::",
         "NominalBundle<\"demo.abstract_boundaries\", \"Typed\", true, ::hgraph::BundleParents<::hgl::",
         "NominalBundle<\"demo.abstract_boundaries\", \"Stamp\", false, ::hgraph::BundleParents<::hgl::",
-        "NominalBundle<\"demo.abstract_boundaries\", \"Child\", false, ::hgraph::BundleParents<>",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Child\", false, ::hgraph::BundleParents<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Packed_hgl<2, ::hgraph::Int, ::hgraph::Str>>",
         "Field<\"held\", ::hglrt::bundle_value<::std::optional<::hglrt::list<::hgraph::Int>>>>",
     ] {
         assert!(unit.contains(expected), "missing {expected}");

@@ -375,7 +375,12 @@ fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
          const fn b() -> str => outline<Tagged<KEYED>>()\n";
     let (said, output) = written(source, kept());
     assert_eq!(said, [""; 0]);
-    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let unit = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("constinit const ::hglrt::description "))
+        .expect("a unit holds the description");
+    let text = &unit.text;
     for expected in [
         "{\"price\", hgl_described_",
         "{\"note\", ",
