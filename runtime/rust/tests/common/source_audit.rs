@@ -111,8 +111,8 @@ fn comment(text: &str) -> Option<usize> {
     }
     let (mut depth, mut at) = (1, 2);
     while depth > 0 {
-        let pair = text.as_bytes().get(at..at + 2);
-        let (deeper, step) = match pair.expect("a block comment is closed") {
+        let pair = text.as_bytes().get(at..at + 2)?;
+        let (deeper, step) = match pair {
             b"/*" => (1, 2),
             b"*/" => (-1, 2),
             _ => (0, 1),

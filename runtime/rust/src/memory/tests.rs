@@ -1465,6 +1465,7 @@ fn the_keyword_is_found_at_its_line() {
         "fn of<'a>(r: &'a str) {\nunsafe { read(r) } }",
         "fn r#in() {}\n\u{2028}unsafe\u{2028}fn read() {}",
         "#!/bin/echo \"\nfn f() { unsafe { core::ptr::read_volatile(&0); } }",
+        "#! /*\nunsafe fn read() {}",
         "#![allow(unsafe_code)]\nfn f() { call!(unsafe { read() }); }",
         "#! /* of the file */ [allow(unsafe_code)]\nunsafe fn read() {}",
         "\u{feff}#!/bin/echo '\nunsafe fn read() {}",
