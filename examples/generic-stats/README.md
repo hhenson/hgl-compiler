@@ -67,6 +67,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- A struct that selects one column from a type pack by a generic value,
+  `AuditColumn<const at: i64, ...Ts>`, published as a temporal struct
+  ([GEN-10][generics], [GEN-17][generics], [TYPE-9][types]).
 - A carried fill count written before a pack of later counts that is given
   on, `total_fills(carried, ...counts)`, which adds up however many there
   are. An `each` over the caller's own pack states what the called function
@@ -708,6 +711,29 @@ use writes, `AuditRow<str, i64>`, so `row.cells` is a
 
 ```hgl
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+```
+
+`AuditColumn` combines a generic value with a type pack and indexes the
+pack by that value, `Ts[at]` ([GEN-10][generics], [GEN-17][generics]).
+`audit_minor_column` publishes `AuditColumn<1, str, i64>` as a temporal
+struct ([TYPE-9][types]):
+
+```hgl
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
+```
+
+```hgl
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
+}
 ```
 
 `audit_row_names` takes a row of any cells. Its parameter

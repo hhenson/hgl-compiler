@@ -277,6 +277,7 @@ fn struct_field_reference_designations_are_written() {
 #[test]
 fn wide_reference_selector_keeps_field_slots() {
     use hgl_hgraph_plan::references::follow::CANDIDATE_WALKS;
+    use hgl_lower::nodes::OBSERVED_WALKS;
 
     let mut source = String::from("module m\nstruct Row {\n");
     for i in 0..200 {
@@ -288,11 +289,15 @@ fn wide_reference_selector_keeps_field_slots() {
     }
     source.push_str("return input.f0\n}\n}\n");
     CANDIDATE_WALKS.set(0);
+    OBSERVED_WALKS.set(0);
     let unit = super::module(&source);
     // FN-16: lowering walks the body once, and the inputs, the wiring with its
     // split of routes and each return take what it found. Rebuilding at each return used to add
     // another 200 walks of the same body.
     assert_eq!(CANDIDATE_WALKS.get(), 1);
+    // TIME-10: lowering finds the observed inputs once, and the emitter's reader
+    // and split wiring share one more result rather than walking the body twice.
+    assert_eq!(OBSERVED_WALKS.get(), 2);
     let mut lines = unit.lines().map(str::trim);
     let mut slots = 0;
     while let Some(line) = lines.next() {
