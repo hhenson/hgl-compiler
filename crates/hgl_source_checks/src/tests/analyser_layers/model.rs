@@ -617,9 +617,16 @@ impl<'a> Crate<'a> {
     /// one macro that makes a type is named in `GENERATED_TYPES`.
     fn collect_macro(&mut self, module: ModId, m: &'a syn::ItemMacro) {
         if let Some(ident) = &m.ident {
-            let id = self.add_def(module, Kind::Macro, &ident.to_string(), None);
-            self.modules[module].macros.insert(ident.to_string(), id);
-            self.macro_rules.insert(id, m);
+            let name = ident.to_string();
+            let id = self.add_def(module, Kind::Macro, &name, None);
+            // A second `macro_rules!` of the same name in one module shadows the first
+            // only textually after it; drop its arm list so calls fall back to scanning
+            // their arguments instead of trusting the final definition.
+            if let Some(prev) = self.modules[module].macros.insert(name, id) {
+                self.macro_rules.remove(&prev);
+            } else {
+                self.macro_rules.insert(id, m);
+            }
             // The rules are read as tokens where the macro is defined.
             self.macros.push(MacroItem { module, item: m });
             return;

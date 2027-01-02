@@ -17,6 +17,9 @@
 //! makes the counts and `table` compares everything with the table. This file runs
 //! them and tests them on small sources written in the test itself.
 //!
+//! `test_crates` is a guard of its own: it holds the crates that the tests of the
+//! analyser and its neighbours build (#5591).
+//!
 //! To write a table after a change, run
 //! `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`.
 
@@ -24,6 +27,7 @@ mod measure;
 mod model;
 mod resolve;
 mod table;
+mod test_crates;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -626,6 +630,45 @@ fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
             "{other}"
         );
     }
+    // An earlier repetition arm cannot be ruled out by the simple matcher, so the whole
+    // call falls back and counts `top` rather than trusting a later discarding arm.
+    let earlier_rep =
+        "macro_rules! pick { ($($e:expr),+) => {{ $(let _ = $e;)+ }}; ($tag:ident) => { () }; }\n";
+    let found = guarded(earlier_rep, "pick!(top)", 2);
+    assert!(
+        has(&found, "is no door's call: 2 upward uses"),
+        "pick!(top): {found:?}"
+    );
+    // A second `macro_rules!` of the same name in one module shadows the first only
+    // textually after it, so calls before the second definition still scan their arguments.
+    let shadowed_files = cycle_sources(
+        "use crate::high::top;\n\
+         macro_rules! dup { ($e:expr) => {{ let _ = $e; }}; }\n\
+         pub fn up() {\n    dup!(top());\n}\n\
+         macro_rules! dup { ($e:expr) => { () }; }\n",
+    );
+    let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", 1)];
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &counts),
+        "up",
+        "top",
+    );
+    let report = guard(&shadowed_files, &table, &Foreign::default());
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert_eq!(broken(&report), Vec::<String>::new());
+    // Fallback token scanning routes nested `path!` tokens through the macro namespace.
+    let nested_macro = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "pub fn up() { outer!(a => crate::high::helper!()); }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&nested_macro, "low", "high"), 1);
 }
 
 /// The generic arguments of a call among a macro's tokens are uses of their own.
