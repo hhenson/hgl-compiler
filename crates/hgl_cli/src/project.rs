@@ -160,24 +160,33 @@ pub(super) fn cache_directory() -> Option<PathBuf> {
     cache.root().canonicalize().ok()
 }
 
-/// The fetched tree (LIB-11) that `directory` is in, which has its links
-/// resolved. The cache holds it as `NAME/COMMIT` and has an inventory for it,
-/// which a damaged one no longer matches. Any other directory below the cache
-/// is an ordinary one.
-fn fetched_tree(directory: &Path) -> Option<PathBuf> {
-    let root = cache_directory()?;
-    let mut below = directory.strip_prefix(&root).ok()?.iter();
-    let (name, commit) = (below.next()?.to_str()?, below.next()?.to_str()?);
-    Cache::check_name(name).ok()?;
-    let cache = Cache::new(root);
-    cache.placed(name, commit).then(|| cache.tree(name, commit))
+/// Whether `directory`, which has its links resolved, is the root `NAME/COMMIT`
+/// of a fetched tree in the cache (LIB-11). The cache holds an inventory for
+/// it, which a damaged tree no longer matches. Any other directory below the
+/// cache, including a nested directory inside a fetched checkout, is an
+/// ordinary `path` library whose manifest can name local dependencies (LIB-7).
+fn is_fetched_root(directory: &Path) -> bool {
+    let Some(root) = cache_directory() else {
+        return false;
+    };
+    let Ok(relative) = directory.strip_prefix(&root) else {
+        return false;
+    };
+    let mut below = relative.iter();
+    let (Some(name), Some(commit), None) = (below.next(), below.next(), below.next()) else {
+        return false;
+    };
+    let (Some(name), Some(commit)) = (name.to_str(), commit.to_str()) else {
+        return false;
+    };
+    Cache::new(root).placed(name, commit)
 }
 
 /// The directories of the project's `path` libraries, those for its tests and
 /// those that only a library names included (LIB-7, LIB-10). Links are
 /// resolved. No lock is asked for. A directory that is not there is left out.
-/// One with no manifest names no other, and nor does one in a fetched tree,
-/// unless the project is in that tree too. Any other fault of either is
+/// One with no manifest names no other, and nor does the root of a fetched
+/// tree, unless the project is in that tree too. Any other fault of either is
 /// refused, as the libraries it may name are not known.
 pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
     // `chain` goes over both tables. A library's own test table is not read:
@@ -207,9 +216,11 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
         if !found.insert(directory.clone()) {
             continue;
         }
-        // A fetched library names no directory (LIB-7), so its manifest leads
-        // to no other library. The tests of a project may name one in its tree.
-        if fetched_tree(&directory).is_some_and(|tree| !own.starts_with(tree)) {
+        // A fetched library's root names no directory (LIB-7), so its manifest
+        // leads to no other library. The tests of a project may name one in its
+        // tree. A nested directory inside a fetched checkout used by `path` is
+        // an ordinary library and may name local directories.
+        if is_fetched_root(&directory) && !own.starts_with(&directory) {
             continue;
         }
         let Some(file) = manifest_in(&directory).map_err(|error| error.to_string())? else {
