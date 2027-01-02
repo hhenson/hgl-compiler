@@ -1,12 +1,19 @@
 module sheet.limits
 
-# FN-17: `applied` has an instance for `next_lot`, a copy of its body.
+# FN-17: each function below that is given `next_lot` has an instance for it, a
+# copy of its body.
 # `hgl check --instance-size-limit 1` and `hgl check --instance-total-limit 1`
 # make none. `hgl check --instance-depth-limit 512` and
 # `hgl check --instance-growth-limit 64` are the defaults.
+# `hgl check --instance-total-limit 10` has no room for `applied_four_times`, and
+# makes the later `applied`, which still fits.
 const fn next_lot(lots: i64) -> i64 => lots + 1
 const fn applied(f: const fn(i64) -> i64, lots: i64) -> i64 => f(lots)
-test an_instance_for_a_function { assert applied(next_lot, 1) == 2 }
+const fn applied_four_times(f: const fn(i64) -> i64, lots: i64) -> i64 => f(f(f(f(lots))))
+test an_instance_for_a_function {
+    assert applied_four_times(next_lot, 1) == 5
+    assert applied(next_lot, 1) == 2
+}
 
 # CTRL-5: lowering writes out the three passes of this loop.
 # `hgl check --returning-passes-limit 2` has room for two.
