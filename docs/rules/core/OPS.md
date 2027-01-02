@@ -75,8 +75,9 @@ hgraph: partial
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
 - Compares two boxes that a compile-time argument leaves to the run by the box's own
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
-  Declines it for each test or application that sees a declared equality for `any`, or
-  for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+  A comparison that a declared candidate may take, or that holds a struct, does not get
+  here: the analyser reports `generic.argument_constant` (TYPE-8, GEN-8, TST-1, #4510,
+  #4580, #5384).
 - Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
   argument, and the program compares the two by core's equality when it runs (TYPE-8,
   GEN-5l, #5766).
