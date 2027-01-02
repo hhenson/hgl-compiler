@@ -40,7 +40,7 @@ use super::{
     written_type,
 };
 use crate::body::terms::{
-    Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -496,10 +496,9 @@ fn entry_of_literal(
     Ok(of)
 }
 
-/// EXPR-7: the first index in the `requires` written at `used` that is known
-/// and outside the tuple written before it.
-pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
-    let root = super::at(scope.program, used).ok()?;
+/// EXPR-7: each read in the `requires` written at `used` that can take an
+/// element of a tuple written in place, or held in a list written in place.
+fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)> {
     let reads: Vec<_> = walk::written(root.body, [root.used])
         .into_iter()
         .map(|written| {
@@ -518,14 +517,42 @@ pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Opti
         .collect();
     reads
         .into_iter()
-        .filter(|at| !inner.contains(&at.used.at))
-        .filter_map(required_literal)
-        .find_map(|path| {
-            let mut outside = None;
-            // A read that is no constant may hold one that is outside.
-            let _ = entry_of_literal(path, scope, &mut outside);
-            outside
-        })
+        .filter(move |at| !inner.contains(&at.used.at))
+        .filter_map(|at| Some((at, required_literal(at)?)))
+        // The one read of a list takes no element of a tuple.
+        .filter(|(_, (literal, reads))| is_tuple(*literal) || reads.len() > 1)
+}
+
+/// True where `literal` constructs a tuple, and not a list.
+fn is_tuple(literal: At<'_>) -> bool {
+    matches!(
+        literal.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            ..
+        }
+    )
+}
+
+/// The reads that [`outside_literal_tuple`] judges in the `requires` written
+/// at `used`, each with what it reads from.
+pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
+    let Ok(root) = super::at(program, used) else {
+        return Vec::new();
+    };
+    literal_paths(root).map(|(at, _)| at.used).collect()
+}
+
+/// EXPR-7: the first index in the `requires` written at `used` that is known
+/// and outside the tuple written before it.
+pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    literal_paths(root).find_map(|(_, path)| {
+        let mut outside = None;
+        // A read that is no constant may hold one that is outside.
+        let _ = entry_of_literal(path, scope, &mut outside);
+        outside
+    })
 }
 
 /// True where the expression `at` names a parameter or another local.
@@ -792,6 +819,19 @@ pub(super) fn read_out(
     }
 }
 
+/// Whether `value` is a collection or a tuple, which is compared by its parts
+/// (OPS-2).
+fn collection(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(..)
+            | ConstantValue::Dict(..)
+    )
+}
+
 /// OPS-2, OPS-12, GEN-7l: named and inline operands use the same
 /// scoped comparison. Core structural equality can read the fields here.
 fn compare(
@@ -801,15 +841,33 @@ fn compare(
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    // GEN-7, OPS-2: an instance can give two operands that were held as scalars
+    // ([`ConstantValue::compared_operand`]), with no type of their own, a
+    // collection, which has parts.
+    let operands = match operands {
+        [
+            ConstantValue::Compared(left),
+            ConstantValue::Compared(right),
+        ] if equality && collection(left) && collection(right) => {
+            if constants.defer_comparisons || symbolic(left) || symbolic(right) {
+                return None;
+            }
+            [&**left, &**right]
+        }
+        _ if operator != BinaryOperator::Compare
+            && !operands.into_iter().any(super::has_comparison_operand) =>
+        {
+            return None;
+        }
+        operands => operands,
+    };
     if constants.defer_comparisons
         || !operator.is_comparison()
         || operator == BinaryOperator::Membership
-        || operator != BinaryOperator::Compare
-            && !operands.into_iter().any(super::has_comparison_operand)
     {
         return None;
     }
-    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // TYPE-3, OPS-14: the types the operands are declared with select.
     let typed = operands.map(super::typed_operand);
     let plain = operands;
@@ -838,6 +896,26 @@ fn compare(
             matches!(absent, ConstantValue::Null) == (operator == BinaryOperator::Equal),
         ));
     }
+    // GEN-7: a reader can give two operands of a type parameter before it gives
+    // the type. Their values then say it, where they can.
+    if let [Some((of_left, _)), Some((of_right, _))] = typed
+        && super::of_parameter(of_left)
+        && super::of_parameter(of_right)
+    {
+        let marked = operands.map(|operand| operand.clone().compared_operand());
+        let whole = compare(
+            operator,
+            [&marked[0], &marked[1]],
+            program,
+            constants,
+            select,
+        );
+        return whole.or_else(|| {
+            let [left, right] = marked.map(Box::new);
+            let held = ConstantValue::Binary(operator, left, right);
+            compare_scalars(&held, program, constants, select)
+        });
+    }
     let types = [0, 1].map(|side| match typed[side] {
         Some((ty, _)) => Some(ty.clone()),
         None => super::given_type(program, operands[side]),
@@ -845,6 +923,10 @@ fn compare(
     let [Some(left_type), Some(right_type)] = types else {
         return None;
     };
+    // GEN-7: so does one whose type an instance has still to give.
+    if names_parameter(&left_type) || names_parameter(&right_type) {
+        return None;
+    }
     // TYPE-14: a `T` beside a `T?` is compared as one.
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
@@ -858,7 +940,12 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
-        && !super::may_compare(program, equality, [&left_type, &right_type], candidates)
+        && !super::may_compare(
+            program,
+            equality,
+            [&left_type, &right_type],
+            Some(candidates),
+        )
     {
         // OPS-2: core compares two lists of one element type, whatever their
         // sizes. One type is asked for below, so where a program declares a
@@ -932,6 +1019,11 @@ fn compare_scalars(
         super::given_type(program, left),
         super::given_type(program, right),
     ) else {
+        // GEN-5: an empty collection does not say of what it is one, nor then
+        // which candidate takes it.
+        if collection(left) && collection(right) {
+            return None;
+        }
         return core();
     };
     if ty != other {

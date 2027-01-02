@@ -2,6 +2,8 @@
 
 use super::{Bind, Block, Lower, Reads, Returns, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
+use crate::nodes::is_out;
+use crate::references::follow::{self, Designation, Path};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
@@ -83,9 +85,9 @@ impl Lower<'_> {
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
     /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
-    /// a write or an `invalidate` of a part of `out` (TIME-7, END-11), and a `let` of a window
-    /// that is a part of an input (ERR-14). `None` for another assignment of `out` and for a
-    /// binding of another endpoint.
+    /// a write or an `invalidate` of a part of `out` (TIME-7, END-11), what gives a `ref`
+    /// result its designation (FN-16), and a `let` of a window that is a part of an input
+    /// (ERR-14). `None` for another assignment of `out` and for a binding of another endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -101,6 +103,15 @@ impl Lower<'_> {
             ) || hoisted.contains(&local)
         };
         let action = match statement {
+            Stmt::Return {
+                value: Some(value), ..
+            } => self.designate(value, true),
+            Stmt::Assign {
+                local,
+                operator: None,
+                value,
+                ..
+            } if is_out(&self.body.locals, *local) => self.designate(value, false),
             Stmt::Assign {
                 local,
                 operator: Some(_),
@@ -157,6 +168,29 @@ impl Lower<'_> {
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
+    }
+
+    /// FN-16. What gives the `ref` result the designation `value`, and then leaves the hook
+    /// where that is a `return`. `None` for any other result, and for a child that no path
+    /// names.
+    fn designate(&self, value: &Expr, leaves: bool) -> Option<K> {
+        let Designation { local, path, .. } = follow::write(self.signature, self.body, value)?;
+        let selector = |index: &Expr| Box::new(self.values().value(index));
+        Some(K::Designate {
+            local,
+            path: match path {
+                Path::Sample => Path::Sample,
+                Path::Whole => Path::Whole,
+                Path::Position { extent, index } => Path::Position {
+                    extent,
+                    index: selector(index),
+                },
+                Path::Element(index) => Path::Element(selector(index)),
+                Path::Key(key) => Path::Key(selector(key)),
+                Path::Field(members) => Path::Field(members),
+            },
+            leaves,
+        })
     }
 
     /// The plan of an expression that stands as a statement of a hook or a value
