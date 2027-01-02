@@ -100,14 +100,12 @@ pub(crate) fn defer_pack_branch_reports(
     if branches.is_empty() {
         return;
     }
-    let reports = diagnostics.as_slice()[start..].to_vec();
-    diagnostics.truncate(start);
-    for report in reports {
+    let mut sites = Vec::new();
+    let deferred = diagnostics.take_from(start, |_, report| {
         // UNIT-7 excludes formal bindings from every written default
         // arm, even where CTRL-16 defers the arm's type checks.
         if report.code == Code::Catalogued(codes::DEFAULT_FORMAL_ARGUMENT) {
-            diagnostics.emit(report);
-            continue;
+            return false;
         }
         let at = report.primary;
         let branch = branches.get(&at.file).and_then(|branches| {
@@ -117,11 +115,11 @@ pub(crate) fn defer_pack_branch_reports(
                 .min_by_key(|(span, _)| span.end - span.start)
                 .map(|&(_, site)| site)
         });
-        if let Some(site) = branch {
-            program.record_pack_branch_report(site, report);
-        } else {
-            diagnostics.emit(report);
-        }
+        sites.extend(branch);
+        branch.is_some()
+    });
+    for (site, report) in sites.into_iter().zip(deferred) {
+        program.record_pack_branch_report(site, report);
     }
 }
 

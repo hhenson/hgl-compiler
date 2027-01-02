@@ -623,7 +623,8 @@ struct LoweringArgs {
     instance_depth_limit: usize,
 
     /// Make no such instance where more than this many earlier calls of its
-    /// chain ask for the same function, each given a shallower function.
+    /// chain ask for the same function, each given a shallower function for the
+    /// same parameter.
     #[arg(long, value_name = "REQUESTS", default_value_t = hgl_lower::Limits::default().callable.growth)]
     instance_growth_limit: usize,
 
@@ -1240,23 +1241,9 @@ impl DumpArgs {
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     let limits = arguments.limits.lowering.limits();
     arguments.with_program(|program, diagnostics| {
-        // Lowering can refuse one application. The next is still lowered, as
-        // `check` lowers it.
-        let lowers = !diagnostics.has_errors();
-        // UNIT-14: a concrete instance uses the module indices of the
-        // typed program that produced it, including in the dump.
-        let mut dump = |view: &Program| {
-            out!("{}", hgl_analyser::dump_typed_bodies(view));
-            if lowers {
-                out!("{}", concrete_instances(view, &limits, diagnostics));
-            }
-        };
-        if program.application_views.is_empty() {
-            dump(program);
-        } else {
-            for view in &program.application_views {
-                dump(view);
-            }
+        out!("{}", hgl_analyser::dump_typed_bodies(program));
+        if !diagnostics.has_errors() {
+            out!("{}", concrete_instances(program, &limits, diagnostics));
         }
     })
 }
@@ -1309,9 +1296,7 @@ fn concrete_instances(
     limits: &hgl_lower::Limits,
     diagnostics: &mut Diagnostics,
 ) -> String {
-    // UNIT-14, ERR-9: applications can share a module, whose report is given once.
-    let mut reports = Diagnostics::new();
-    let lowered = Lowered::of(program, limits, &mut reports);
+    let lowered = Lowered::of(program, limits, diagnostics);
     let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
@@ -1346,7 +1331,6 @@ fn concrete_instances(
             }
         }
     }
-    diagnostics.extend(reports.as_slice().iter().cloned());
     out
 }
 

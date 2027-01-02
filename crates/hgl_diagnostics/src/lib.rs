@@ -486,6 +486,11 @@ impl Numbers {
     fn push(&mut self) {
         let id = ReportId(self.next);
         self.next += 1;
+        self.push_back(id);
+    }
+
+    /// Gives a new last report the number `id`, which it had before.
+    fn push_back(&mut self, id: ReportId) {
         self.places.insert(id, self.given.len());
         self.given.push(id);
     }
@@ -581,6 +586,19 @@ impl Diagnostics {
     /// field, its message and related places too (ERR-9). False where one
     /// is, and then [`Diagnostics::len`] stays as it was.
     pub fn emit(&mut self, diagnostic: Diagnostic) -> bool {
+        self.take_in(diagnostic).1
+    }
+
+    /// Appends a diagnostic as [`Diagnostics::emit`] does, and gives the number
+    /// of the report that then says it: the equal one, where one was there. For
+    /// a stage that changes its report later ([`Diagnostics::index_of`]).
+    pub fn emit_numbered(&mut self, diagnostic: Diagnostic) -> ReportId {
+        let (index, _) = self.take_in(diagnostic);
+        self.numbers.given[index]
+    }
+
+    /// Where the report that says `diagnostic` is, and whether it is new.
+    fn take_in(&mut self, diagnostic: Diagnostic) -> (usize, bool) {
         let alike = self
             .said
             .entry((diagnostic.primary, diagnostic.code.clone()))
@@ -596,13 +614,14 @@ impl Diagnostics {
         if let Some(at) = equal {
             let index = alike[at];
             self.note(index);
-            return false;
+            return (index, false);
         }
-        alike.push(self.items.len());
+        let index = self.items.len();
+        alike.push(index);
         self.items.push(diagnostic);
         self.numbers.push();
-        self.note(self.items.len() - 1);
-        true
+        self.note(index);
+        (index, true)
     }
 
     /// Notes each report told from here on, until [`Diagnostics::noted`]: one
@@ -675,6 +694,14 @@ impl Diagnostics {
         self.said
             .get(&(diagnostic.primary, diagnostic.code.clone()))
             .is_some_and(|alike| alike.iter().any(|&index| self.items[index] == *diagnostic))
+    }
+
+    /// Where the report is that says the same as `diagnostic`, as
+    /// [`Diagnostics::emit`] has it. It looks at the reports of that place and
+    /// code alone.
+    pub fn position(&self, diagnostic: &Diagnostic) -> Option<usize> {
+        let alike = (self.said).get(&(diagnostic.primary, diagnostic.code.clone()))?;
+        (alike.iter().copied()).find(|&index| self.items[index].same_report(diagnostic))
     }
 
     /// Appends each of `reports` as [`Diagnostics::emit`] does.
@@ -751,6 +778,33 @@ impl Diagnostics {
             self.numbers.remove(self.items.len());
             self.forget(&dropped, self.items.len());
         }
+    }
+
+    /// Removes and returns, in their order, the diagnostics from `start` on
+    /// that `taken` picks by place and report. The others keep their order and
+    /// their numbers ([`ReportId`]).
+    pub fn take_from(
+        &mut self,
+        start: usize,
+        mut taken: impl FnMut(usize, &Diagnostic) -> bool,
+    ) -> Vec<Diagnostic> {
+        let later = self.items[start..].to_vec();
+        let given = self.numbers.given[start..].to_vec();
+        self.truncate(start);
+        let mut removed = Vec::new();
+        for (at, (report, id)) in later.into_iter().zip(given).enumerate() {
+            if taken(start + at, &report) {
+                removed.push(report);
+                continue;
+            }
+            self.said
+                .entry((report.primary, report.code.clone()))
+                .or_default()
+                .push(self.items.len());
+            self.items.push(report);
+            self.numbers.push_back(id);
+        }
+        removed
     }
 
     /// Removes and returns the diagnostic at `index`, shifting every
@@ -920,6 +974,32 @@ mod tests {
         assert_eq!(sink.index_of(fifth), None);
         // Nothing is noted unless it is asked for.
         assert!(sink.noted().is_empty());
+    }
+
+    /// ERR-9: a report emitted for its number has that of an equal one before
+    /// it, and keeps it where others are taken from around it.
+    #[test]
+    fn a_report_keeps_its_number_where_others_are_taken() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "0123456789").unwrap();
+        let at = |start| sample(file, start, Severity::Error);
+        let mut sink = Diagnostics::new();
+        let ids = [1, 2, 3, 4].map(|start| sink.emit_numbered(at(start)));
+        assert_eq!(sink.emit_numbered(at(3)), ids[2]);
+        assert_eq!(sink.len(), 4);
+        let taken = sink.take_from(1, |place, report| place == 1 || *report == at(4));
+        assert_eq!(taken, [at(2), at(4)]);
+        assert_eq!(sink.as_slice(), [at(1), at(3)]);
+        assert_eq!(
+            ids.map(|id| sink.index_of(id)),
+            [Some(0), None, Some(1), None]
+        );
+        assert_eq!(sink.position(&at(3)), Some(1));
+        assert_eq!(sink.position(&at(4)), None);
+        // One told again is another report.
+        let again = sink.emit_numbered(at(4));
+        assert!(!ids.contains(&again));
+        assert!(!sink.emit(at(3)));
     }
 
     /// ERR-9: a change that panics leaves the report as it was, and an equal

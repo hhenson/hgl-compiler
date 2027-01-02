@@ -481,7 +481,8 @@ test boxes {{
 
 /// GEN-5, GEN-8c, EXPR-9: a comparison of constants that its candidate settles is
 /// a constant member, so both spellings of the block have the hint, and the set
-/// with the comma is accepted (#5904).
+/// with the comma is accepted (#5904). An arm that a test of a type selects
+/// (CTRL-16) leaves the reports outside it as they are.
 #[test]
 fn a_block_of_a_settled_comparison_is_told_how_to_be_a_set() {
     let called = |call: &str| {
@@ -489,6 +490,7 @@ fn a_block_of_a_settled_comparison_is_told_how_to_be_a_set() {
             "struct Lot {{ size: i64 }}\n\
              const FIRST: Lot = Lot(size: 1)\n\
              const SECOND: Lot = Lot(size: 2)\n\
+             const fn chosen<T>(x: T) -> i64 {{\n    if T is i64 {{ return 0 }}\n    return 1\n}}\n\
              const fn sized<const S: set<bool>>() -> i64 => len(S)\n\
              const fn through() -> i64 => {call}\n"
         ))

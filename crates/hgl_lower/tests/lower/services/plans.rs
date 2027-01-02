@@ -7,7 +7,7 @@ use hgl_analyser::ServiceInstances;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
 use hgl_analyser::{Detail, Program};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::SourceMap;
 
 use crate::support::names::name_core_declarations;
@@ -692,6 +692,19 @@ fn a_client_in_a_graph_past_the_limits_fails() {
     );
 }
 
+/// Admits `program` under `limits`, which refuse one call with `note` alone.
+/// Gives the place of the report.
+fn refused_past(program: &Program, limits: CallableLimits, note: &str) -> Location {
+    let mut diagnostics = Diagnostics::new();
+    hgl_lower::admit(program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{note}: {diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    assert_eq!(report.notes, [note]);
+    report.primary
+}
+
 /// FN-17, SVC-11 item 7: an earlier instance spends the budget. The
 /// service report names the crossing call and the pass-wide limit.
 #[test]
@@ -702,19 +715,12 @@ fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
          test t {{ let seen = eval entry([\"x\"]) }}\n"
     );
     let (sources, program) = analysed(&[("m.hgl", &text)]);
-    let mut diagnostics = Diagnostics::new();
-    let limits = CallableLimits { total: 7, ..LIMITS };
-    hgl_lower::admit(&program, limits, &mut diagnostics);
-    let [report] = diagnostics.as_slice() else {
-        panic!("{diagnostics:?}");
-    };
-    assert_eq!(report.code.as_str(), "admission.graph_unmade");
-    let at = report.primary;
-    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
-    assert_eq!(
-        report.notes,
-        ["specializing this call would take the total above 7 copied nodes"]
+    let at = refused_past(
+        &program,
+        CallableLimits { total: 7, ..LIMITS },
+        "specializing this call would take the total above 7 copied nodes",
     );
+    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
 }
 
 /// FN-17, SVC-11 item 7: the note names the limit that the caller gave, and
@@ -736,18 +742,13 @@ fn a_service_call_past_a_limit_names_the_limit() {
             "specializing this call would nest deeper than 1 levels",
         ),
     ] {
-        let mut diagnostics = Diagnostics::new();
-        hgl_lower::admit(&program, limits, &mut diagnostics);
-        let [report] = diagnostics.as_slice() else {
-            panic!("{note}: {diagnostics:?}");
-        };
-        assert_eq!(report.code.as_str(), "admission.graph_unmade");
-        assert_eq!(report.notes, [note]);
+        refused_past(&program, limits, note);
     }
 }
 
 /// FN-17, SVC-11 item 7: the growth limit counts the earlier requests for the
-/// same function that are given a shallower one than the refused request is.
+/// same function that are given a shallower one for the same parameter than the
+/// refused request is.
 #[test]
 fn a_service_call_past_the_growth_limit_names_the_comparison() {
     let text = format!(
@@ -762,18 +763,11 @@ fn a_service_call_past_the_growth_limit_names_the_comparison() {
         growth: 0,
         ..LIMITS
     };
-    let mut diagnostics = Diagnostics::new();
-    hgl_lower::admit(&program, limits, &mut diagnostics);
-    let [report] = diagnostics.as_slice() else {
-        panic!("{diagnostics:?}");
-    };
-    assert_eq!(report.code.as_str(), "admission.graph_unmade");
-    assert_eq!(
-        report.notes,
-        [
-            "more than 0 earlier calls of this chain ask for the same function, each given a \
-             shallower function than this call gives"
-        ]
+    refused_past(
+        &program,
+        limits,
+        "more than 0 earlier calls of this chain ask for the same function, each given a \
+         shallower function for the same parameter than this call gives",
     );
 }
 

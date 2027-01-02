@@ -106,8 +106,7 @@ fn an_application_is_lowered_after_one_that_is_refused() {
         "z.hgl",
         concat!(
             "module z\n",
-            "export operator o(x: i64) -> i64\n",
-            "export const base: i64 = o(3)\n",
+            "export const base: i64 = 3\n",
             "export subscribe quotes(symbol: str) -> f64\n",
             "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
             "export adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
@@ -118,8 +117,7 @@ fn an_application_is_lowered_after_one_that_is_refused() {
         "p.hgl",
         concat!(
             "application p\n",
-            "use z::{o, quotes, fix}\n",
-            "impl const fn o(x: i64) -> i64 => x\n",
+            "use z::{quotes, fix}\n",
             "fn plain(s: str) -> f64 => 1.0\n",
             "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
             "fn entry() -> f64 => beside(plain, \"x\")\n",
@@ -132,8 +130,7 @@ fn an_application_is_lowered_after_one_that_is_refused() {
         "q.hgl",
         concat!(
             "application q\n",
-            "use z::{o, base}\n",
-            "impl const fn o(x: i64) -> i64 => x * 7\n",
+            "use z::{base}\n",
             "const fn id_q<T>(x: T) -> T => x\n",
             "fn g() -> i64 => id_q(base)\n",
             "eval g()\n",
@@ -271,21 +268,17 @@ fn a_production_dump_skips_the_documentation_examples() {
     }
 }
 
-/// UNIT-14, GEN-2: each instance is labelled with the module in its view.
+/// UNIT-14, GEN-2: each instance is labelled with its own application.
 #[test]
 fn concrete_instances_in_the_second_application() {
     let root = scratch("dump-applications");
-    write(
-        &root,
-        "z.hgl",
-        "module z\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n",
-    );
-    for (name, by) in [("p", 1), ("q", 7)] {
+    write(&root, "z.hgl", "module z\nexport const base: i64 = 3\n");
+    for name in ["p", "q"] {
         write(
             &root,
             &format!("{name}.hgl"),
             &format!(
-                "application {name}\nuse z::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
+                "application {name}\nuse z::{{base}}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
             ),
         );
     }

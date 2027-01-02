@@ -1146,12 +1146,12 @@ pub(crate) fn hint_set_blocks(
     diagnostics: &mut Diagnostics,
 ) {
     for block in blocks {
-        let told = |report: &Diagnostic| {
-            report.primary == block.at && report.code.as_str() == codes::GENERIC_ARGUMENT_CONSTANT
-        };
-        let Some(index) = diagnostics.as_slice().iter().position(told) else {
+        let index =
+            (diagnostics.index_of(block.report)).or_else(|| diagnostics.position(&block.told));
+        let Some(index) = index else {
             continue;
         };
+        let at = block.told.primary;
         if !whole(&block.member) || names_parameter(&block.member) {
             continue;
         }
@@ -1175,7 +1175,7 @@ pub(crate) fn hint_set_blocks(
         };
         let scope = Scope {
             program,
-            file: block.at.file,
+            file: at.file,
             parameter: &parameter,
             arguments: &[],
             type_packs: &[],
@@ -1184,7 +1184,7 @@ pub(crate) fn hint_set_blocks(
         };
         if crate::constant::constant_member(sole, Some(member), &scope) {
             let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
-            let message = hint.report(block.at, &block.place).message;
+            let message = hint.report(at, &block.place).message;
             diagnostics.amend(index, |mut report| {
                 report.message = message;
                 report

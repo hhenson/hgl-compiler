@@ -300,20 +300,23 @@ test direct { assert eval name(what: [Share(id: "a")]) == ["a"] }
 /// GEN-39e.7, TST-14: only the test's definition mentions its local leaf.
 #[test]
 fn a_production_caller_does_not_reach_test_types() {
-    let source = r#"application m
+    let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 dispatch fee(what: atomic<Instrument>) -> i64 => 1
 fn charged(what: atomic<Instrument>) -> i64 => fee(what)
 fn book(what: atomic<Instrument>) -> i64 => charged(what)
-fn launch() -> i64 => book(Share(id: "a"))
+export fn launch() -> i64 => book(Share(id: "a"))
 test more {
     struct Swap : Instrument {}
     assert eval book(what: [Swap(id: "a")]) == [1]
 }
-eval launch()
 "#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    let application = "application p\nuse m::{launch}\neval launch()\n";
+    let emitted = emit_with(
+        &[("m.hgl", source), ("p.hgl", application)],
+        &hgl_hgraph::runtime::provides,
+    );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     let code = emitted.module_cpp("m");
     assert!(code.contains("::hglrt::switch_<"));

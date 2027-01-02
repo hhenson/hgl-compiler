@@ -33,7 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, ReportId};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
@@ -216,10 +216,15 @@ pub(crate) struct Left {
 /// expected. Its report gets the hint of the comma where `{a,}` is a constant,
 /// which a comparison in it says only once its candidate is selected (GEN-5).
 pub(crate) struct SetBlock {
+    /// The owner whose text holds the block.
     pub(crate) owner: OwnerId,
+    /// The block, in `owner`.
     pub(crate) used: Use,
-    /// Where it is reported.
-    pub(crate) at: Location,
+    /// The number of its report.
+    pub(crate) report: ReportId,
+    /// That report as it was told. An arm that CTRL-16 selects tells it again,
+    /// by another number.
+    pub(crate) told: Diagnostic,
     /// What the report calls its place: `` `n` ``.
     pub(crate) place: String,
     /// The type of the set's members.

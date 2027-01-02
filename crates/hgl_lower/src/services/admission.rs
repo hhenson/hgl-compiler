@@ -377,7 +377,8 @@ impl Step<'_, '_, '_> {
                     ),
                     CallableLimit::Growth => format!(
                         "more than {} earlier calls of this chain ask for the same function, \
-                         each given a shallower function than this call gives",
+                         each given a shallower function for the same parameter than this call \
+                         gives",
                         limits.growth
                     ),
                 });
