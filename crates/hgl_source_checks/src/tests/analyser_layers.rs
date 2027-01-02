@@ -17,6 +17,9 @@
 //! makes the counts and `table` compares everything with the table. This file runs
 //! them and tests them on small sources written in the test itself.
 //!
+//! `test_crates` is a guard of its own: it holds the crates that the tests of the
+//! analyser and its neighbours build (#5591).
+//!
 //! To write a table after a change, run
 //! `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`.
 
@@ -24,6 +27,7 @@ mod measure;
 mod model;
 mod resolve;
 mod table;
+mod test_crates;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};

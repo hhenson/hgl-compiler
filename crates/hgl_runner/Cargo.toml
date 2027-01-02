@@ -22,7 +22,7 @@ hgl_analyser.workspace = true
 [dev-dependencies]
 hgl_test_paths.workspace = true
 # Reads a source tree and supplies core as the compiler commands do.
-hgl_driver.workspace = true
+hgl_inputs.workspace = true
 
 [lints]
 workspace = true

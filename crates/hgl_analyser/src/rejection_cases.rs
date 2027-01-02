@@ -448,7 +448,7 @@ fn written_at(program: &Program, owner: OwnerId) -> Location {
 #[cfg(test)]
 mod tests {
     use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     use crate::values::BODY_READS;
 
