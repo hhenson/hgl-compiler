@@ -1,8 +1,6 @@
 //! Integration tests for generics in the analyser.
 
-use hgl_analyser::{Detail, GenericKind, Type, analyse};
-use hgl_diagnostics::Diagnostics;
-use hgl_source::SourceMap;
+use hgl_analyser::{Detail, GenericKind, Type};
 
 use common::module;
 
@@ -586,21 +584,12 @@ fn a_rejected_application_supplies_no_type_each_time_it_is_read() {
         let text = format!(
             "module m\nstruct Box<T> {{ item: T }}\nconst fn f(x: {written}) -> i64 => 0\n"
         );
-        let mut diagnostics = Diagnostics::new();
-        let parsed = common::with_core(&mut SourceMap::new(), &text, &mut diagnostics);
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        for read in 1..=2 {
-            let program = analyse(&parsed, &mut diagnostics);
-            let codes: Vec<&str> = (diagnostics.as_slice().iter())
-                .map(|report| report.code.as_str())
-                .collect();
-            assert_eq!(codes, ["generic.argument_count"], "{written}, read {read}");
-            let module = program.module("m").expect("the module exists");
+        common::read_twice(&text, "generic.argument_count", |module, read| {
             let Detail::Callable(signature) = &module.details[1] else {
                 panic!("f is {:?}", module.details[1]);
             };
             let ty = &signature.parameters[0].ty;
             assert_eq!(*ty, Type::Unknown, "{written}, read {read}");
-        }
+        });
     }
 }

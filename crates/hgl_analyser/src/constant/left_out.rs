@@ -16,7 +16,7 @@
 //! [`operator_calls`]: super::operator_calls
 //! [`ConstantValue::Named`]: crate::types::ConstantValue::Named
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::operator_calls::{Candidates, of_symbol, selectable};
@@ -40,6 +40,9 @@ pub(super) struct Followed {
     answers: RefCell<HashMap<(usize, usize), bool>>,
     /// The candidates of the program's operators.
     candidates: Candidates,
+    /// What is known of the modules' constants, for a reader in another view
+    /// ([`Followed::released`]).
+    released: OnceCell<Box<Followed>>,
 }
 
 /// An expression to look through, and the structs a `{field: value}` in
@@ -125,6 +128,12 @@ pub(super) fn reads_left_out_offset(
                 continue;
             }
             for target in named_by(program, (owner, used), &followed.candidates) {
+                if let Some(released) = followed.released(program, target) {
+                    if constant_reads_one(program, target, released) {
+                        return true;
+                    }
+                    continue;
+                }
                 match followed.answers.borrow().get(&target) {
                     Some(true) => return true,
                     Some(false) => continue,
@@ -142,7 +151,32 @@ pub(super) fn reads_left_out_offset(
     false
 }
 
+/// [`reads_left_out_offset`] of what the constant `target` is declared with.
+fn constant_reads_one(program: &Program, target: (usize, usize), followed: &Followed) -> bool {
+    let known = followed.answers.borrow().get(&target).copied();
+    known.unwrap_or_else(|| {
+        let reads = evaluated(program, target)
+            .into_iter()
+            .any(|one| reads_left_out_offset(program, (one.owner, one.root), &[], followed));
+        followed.keep(target, reads);
+        reads
+    })
+}
+
 impl Followed {
+    /// UNIT-13, TST-1: what follows `target`, a constant of a module, for a
+    /// reader in the view of a test or of an application: no candidate of a test
+    /// changes the constant. `None` where this reader follows it itself.
+    fn released(&self, program: &Program, (module, declaration): (usize, usize)) -> Option<&Self> {
+        self.view()?;
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        if unit.application || declared.test_only || declared.kind != DeclarationKind::Constant {
+            return None;
+        }
+        Some(self.released.get_or_init(Box::default))
+    }
+
     /// Nothing followed yet, for a reader that sees the candidates of `view`
     /// (TST-1, UNIT-14).
     pub(super) fn in_view(view: Option<TestCandidateScope>) -> Self {
