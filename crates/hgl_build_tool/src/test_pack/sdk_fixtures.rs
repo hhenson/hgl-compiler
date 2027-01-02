@@ -91,16 +91,17 @@ fn document(path: &Path) -> Option<&'static Document> {
 impl Document {
     /// Whether the case reads `path`. The cheat sheet's pages lie beside its
     /// sources, and its case runs the sources alone.
-    fn reads(&self, path: &str) -> bool {
+    pub(crate) fn reads(&self, path: &str) -> bool {
         let page = self.is_cheat_sheet() && path.ends_with(".md");
         !page && self.reads.iter().any(|file| covers(file, path))
     }
 
     /// Whether a change of `path` runs all of the document. The whole cheat sheet
-    /// does not fit in a Ready run's limit on Linux, so a change of a source of it
-    /// runs the cases that the packer chose.
-    fn runs_whole_for(&self, path: &str) -> bool {
-        let by_cases = self.is_cheat_sheet() && path.ends_with(".hgl");
+    /// does not fit in a Ready run's limit on Linux, so a surviving source of it
+    /// runs the cases that the packer chose instead. A removed source runs the
+    /// document whole, since surviving sources may import it.
+    fn runs_whole_for(&self, path: &str, present: bool) -> bool {
+        let by_cases = present && self.is_cheat_sheet() && path.ends_with(".hgl");
         !by_cases && self.reads(path)
     }
 
@@ -120,33 +121,43 @@ struct Selected {
     /// By their paths in [`FIXTURES`].
     fixtures: BTreeSet<PathBuf>,
     /// The cases that the packer chose of each document (#5295). They do not run
-    /// by themselves where the document is in `whole`.
+    /// by themselves where the document is in `whole`, except edited integration
+    /// cases of the cheat sheet (which a whole `run_sources` omits, TST-17).
     cases: Documents,
     /// The documents that run whole.
     whole: BTreeSet<&'static Document>,
 }
 
 /// The documents that run whole for a changed file, also for one that is gone.
-fn changed_documents(diff: &[u8]) -> BTreeSet<&'static Document> {
-    let changed: Vec<_> = diff
+fn changed_documents(diff: &changed::ChangedPaths) -> BTreeSet<&'static Document> {
+    let present: BTreeSet<_> = diff
+        .present
+        .split(|&byte| byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .collect();
+    let all: Vec<_> = diff
+        .all
         .split(|&byte| byte == 0)
         .filter_map(|path| std::str::from_utf8(path).ok())
         .collect();
     DOCUMENTS
         .iter()
-        .filter(|document| changed.iter().any(|path| document.runs_whole_for(path)))
+        .filter(|document| {
+            all.iter()
+                .any(|path| document.runs_whole_for(path, present.contains(path)))
+        })
         .collect()
 }
 
 /// The harness's test for one fixture or document.
 #[derive(Debug, PartialEq, Eq)]
-struct Case<'a> {
+struct Case {
     test: String,
     /// The fixture's path in its suite's folder. None where the test has
     /// that one fixture only, or is a document's.
     file: Option<PathBuf>,
     /// The cases to run of a document. None where it runs whole, and for a fixture.
-    cases: Option<&'a [WrittenCase]>,
+    cases: Option<Vec<WrittenCase>>,
 }
 
 /// The changed fixtures that the tree still has, by their paths in [`FIXTURES`].
@@ -161,7 +172,7 @@ fn changed_fixtures(tree: &Path, diff: &[u8]) -> BTreeSet<PathBuf> {
 
 /// The nearest folder above `fixture` that is a suite runs it. A suite's
 /// test is named by its folder, with `_` for `/`.
-fn suite_case(fixture: &Path, tests: &BTreeSet<String>) -> Option<Case<'static>> {
+fn suite_case(fixture: &Path, tests: &BTreeSet<String>) -> Option<Case> {
     if fixture == Path::new(ALONE.0) {
         return tests.contains(ALONE.1).then(|| Case {
             test: ALONE.1.to_owned(),
@@ -284,7 +295,7 @@ fn selected(tree: &Path, landing: bool) -> Result<Selected> {
     let mut selected = Selected {
         fixtures: changed_fixtures(tree, &diff.present),
         cases: changed_cases(tree, landing)?,
-        whole: changed_documents(&diff.all),
+        whole: changed_documents(&diff),
     };
     if landing {
         let gate = gate_tests(tree)?;
@@ -367,7 +378,7 @@ fn run_fixtures(
             let selection = tempfile::tempdir()?;
             let isolated = selection.path().join("isolated.json");
             let document_cases = selection.path().join("cases.json");
-            if let Some(cases) = case.cases {
+            if let Some(cases) = &case.cases {
                 fs::write(&document_cases, serde_json::to_vec(cases)?)?;
             }
             let harness = Harness::start(tree, program, Some(&case.test), |command| {
@@ -462,25 +473,25 @@ struct FixtureRun {
 
 /// The runs of the documents, those with changed cases first, one for each. An
 /// example's commands print each of its tests, so it runs whole in place of a run
-/// of those cases. A document for which the harness has no test is a failure: an
-/// exact filter that names no test would pass.
-fn document_cases<'a>(
-    selected: &'a Selected,
+/// of those cases. A whole run of the cheat sheet omits integration tests (TST-17),
+/// so any edited integration cases of it run first. A document for which the
+/// harness has no test is a failure: an exact filter that names no test would pass.
+fn document_cases(
+    selected: &Selected,
     tests: Option<&BTreeSet<String>>,
     failed: &mut Vec<String>,
-) -> VecDeque<(Vec<PathBuf>, Vec<Case<'a>>)> {
+) -> VecDeque<(Vec<PathBuf>, Vec<Case>)> {
     let Selected { cases, whole, .. } = selected;
-    let changed = cases.iter().map(|(path, cases)| {
-        let row = document(path);
-        let all = row.is_some_and(|row| whole.contains(row));
-        (path.as_path(), row, (!all).then_some(cases.as_slice()))
-    });
+    let changed = cases
+        .iter()
+        .map(|(path, cases)| (path.as_path(), document(path), Some(cases.as_slice())));
     let others = whole
         .iter()
         .map(|&row| (Path::new(row.path), Some(row), None))
         .filter(|(path, ..)| !cases.contains_key(*path));
     let mut runs = VecDeque::new();
-    for (path, row, cases) in changed.chain(others) {
+    let integration = CaseSelection::Named { integration: true };
+    for (path, row, chosen) in changed.chain(others) {
         let listed = |test: &str| tests.is_none_or(|tests| tests.contains(test));
         let Some(row) = row.filter(|row| listed(row.test)) else {
             failed.push(format!(
@@ -489,12 +500,31 @@ fn document_cases<'a>(
             ));
             continue;
         };
-        let case = Case {
-            test: row.test.to_owned(),
-            file: None,
-            cases,
+        let mut push = |cases: Option<Vec<WrittenCase>>| {
+            let case = Case {
+                test: row.test.to_owned(),
+                file: None,
+                cases,
+            };
+            runs.push_back((vec![path.to_owned()], vec![case]));
         };
-        runs.push_back((vec![path.to_owned()], vec![case]));
+        if whole.contains(row) {
+            if row.is_cheat_sheet()
+                && let Some(chosen) = chosen
+            {
+                let live: Vec<_> = chosen
+                    .iter()
+                    .filter(|case| case.selection == integration)
+                    .cloned()
+                    .collect();
+                if !live.is_empty() {
+                    push(Some(live));
+                }
+            }
+            push(None);
+        } else {
+            push(chosen.map(ToOwned::to_owned));
+        }
     }
     runs
 }
@@ -1143,25 +1173,35 @@ esac
     /// and no other. The landing step leaves out those of the gate's lists.
     #[test]
     fn a_changed_document_runs_its_own_case() -> Result<()> {
-        let names = |diff: &[u8]| -> Vec<_> {
-            let documents = changed_documents(diff).into_iter();
+        let names = |present: &[u8], all: &[u8]| -> Vec<_> {
+            let diff = changed::ChangedPaths {
+                present: present.to_vec(),
+                all: all.to_vec(),
+            };
+            let documents = changed_documents(&diff).into_iter();
             documents.map(|document| document.path).collect()
         };
+        let same = |diff: &[u8]| names(diff, diff);
         assert_eq!(
-            names(b"examples/pricing/gone.hgl\0README.md\0examples/README.md\0docs/rules.md\0"),
+            same(b"examples/pricing/gone.hgl\0README.md\0examples/README.md\0docs/rules.md\0"),
             ["examples/pricing/README.md"]
         );
         assert_eq!(
-            names(b"docs/releases/2026.12.1/demo.hgl\0docs/cheat-sheet/hgl.toml\0"),
+            same(b"docs/releases/2026.12.1/demo.hgl\0docs/cheat-sheet/hgl.toml\0"),
             ["docs/releases/2026.12.1.md", "docs/cheat-sheet.md"]
         );
-        // A source of the cheat sheet runs its cases, and a page runs nothing.
+        // A surviving source of the cheat sheet runs its cases, and a page runs nothing.
         for path in ["docs/cheat-sheet/loops.hgl", "docs/cheat-sheet/loops.md"] {
-            assert!(names(path.as_bytes()).is_empty(), "{path}");
+            assert!(same(path.as_bytes()).is_empty(), "{path}");
             assert_eq!(is_read_by_a_document(path), path.ends_with(".hgl"));
         }
+        // A removed source of the cheat sheet runs the cheat sheet whole.
         assert_eq!(
-            names(b"docs/releases/2026.12.1.md\0"),
+            names(b"", b"docs/cheat-sheet/test_imports.hgl\0"),
+            ["docs/cheat-sheet.md"]
+        );
+        assert_eq!(
+            same(b"docs/releases/2026.12.1.md\0"),
             ["docs/releases/2026.12.1.md"]
         );
 
@@ -1202,8 +1242,12 @@ esac
         }
 
         // One that the harness does not have fails, and does not pass unseen.
+        let venue = b"examples/venue-link/README.md\0";
         let chosen = Selected {
-            whole: changed_documents(b"examples/venue-link/README.md\0"),
+            whole: changed_documents(&changed::ChangedPaths {
+                present: venue.to_vec(),
+                all: venue.to_vec(),
+            }),
             ..Selected::default()
         };
         let out = &mut Vec::new();

@@ -767,7 +767,7 @@ pub(super) struct ChangedPaths {
 }
 
 /// The paths of a raw diff, without those whose mode alone changed.
-fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
+pub(super) fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
     let mut paths = ChangedPaths::default();
     let mut fields = raw
         .split(|&byte| byte == 0)

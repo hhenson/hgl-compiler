@@ -8,33 +8,46 @@ use crate::executable::publish_executable;
 
 const SHEET: &str = "docs/cheat-sheet.md";
 
-/// A pack of a change that gave the file at `path` the text `source` by
-/// `patch`. The gate runs the pricing example's commands.
-fn packed(path: &str, source: &str, patch: &str) -> Result<tempfile::TempDir> {
+/// Write a packed test tree with `files`, `diff`, and per-path `patch`.
+/// The gate runs the pricing example's commands.
+fn pack_with(
+    diff: &changed::ChangedPaths,
+    files: &[(&str, &str)],
+    patch: impl FnMut(&Path) -> Result<Vec<u8>>,
+) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     let tree = root.path();
-    let write = |path: &str, text: &str| {
+    let write = |path: &str, text: &[u8]| {
         let path = tree.join(path);
         fs::create_dir_all(path.parent().expect("a folder"))?;
         fs::write(path, text)
     };
-    write(path, source)?;
+    for (path, text) in files {
+        write(path, text.as_bytes())?;
+    }
     write(
         &format!("{HARNESS}/gate.txt"),
-        "documents::the_pricing_example_runs_as_shown\n",
+        b"documents::the_pricing_example_runs_as_shown\n",
     )?;
-    write(&format!("{HARNESS}/integration.txt"), "")?;
+    write(&format!("{HARNESS}/integration.txt"), b"")?;
     write(
         "target/debug/changed-test-cases.json",
-        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
+        br#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":[]}}"#,
     )?;
-    for list in ["changed-test-paths", "changed-and-removed-paths"] {
-        write(&format!("target/debug/{list}"), path)?;
-    }
-    documents::pack(tree, tree, path.as_bytes(), |_| {
-        Ok(patch.as_bytes().to_vec())
-    })?;
+    write("target/debug/changed-test-paths", &diff.present)?;
+    write("target/debug/changed-and-removed-paths", &diff.all)?;
+    documents::pack(tree, tree, &diff.present, patch)?;
     Ok(root)
+}
+
+/// A pack of a change that gave the file at `path` the text `source` by
+/// `patch`. The gate runs the pricing example's commands.
+fn packed(path: &str, source: &str, patch: &str) -> Result<tempfile::TempDir> {
+    let diff = changed::ChangedPaths {
+        present: path.as_bytes().to_vec(),
+        all: path.as_bytes().to_vec(),
+    };
+    pack_with(&diff, &[(path, source)], |_| Ok(patch.as_bytes().to_vec()))
 }
 
 /// The documents of which `selected` has cases.
@@ -161,5 +174,161 @@ fn the_landing_step_keeps_an_edited_integration_test_of_pricing() -> Result<()> 
         assert_eq!(with_cases(&chosen).contains(&pricing), kept, "{keyword}");
         assert!(chosen.whole.is_empty(), "{keyword}");
     }
+    Ok(())
+}
+
+/// Build a pack from a raw `git diff --raw --no-abbrev -z --no-renames` output,
+/// surviving `files` and per-path patches, with a stand-in harness that records
+/// each run and any JSON cases payload.
+fn packed_raw(
+    raw: &[u8],
+    files: &[(&str, &str)],
+    patch: impl FnMut(&Path) -> Result<Vec<u8>>,
+) -> Result<(tempfile::TempDir, Program)> {
+    let diff = changed::content_paths(raw)?;
+    let root = pack_with(&diff, files, patch)?;
+    let tree = root.path();
+    let path = PathBuf::from("target/debug/tests/hgl_cli-test-hgraph");
+    publish_executable(
+        &tree.join(&path),
+        br#"#!/bin/sh
+if [ "$1" = --list ]; then
+    echo 'documents::the_cheat_sheet_runs_as_shown: test'
+    exit 0
+fi
+if [ -n "$HGL_DOCUMENT_CASES" ]; then
+    printf '%s cases=%s\n' "$5" "$(cat "$HGL_DOCUMENT_CASES")" >> "$HGL_TEST_ROOT/ran"
+else
+    printf '%s whole\n' "$5" >> "$HGL_TEST_ROOT/ran"
+fi
+"#
+        .as_slice(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let program = Program {
+        crate_dir: "crates/hgl_cli".into(),
+        kind: "test".into(),
+        label: "tests/hgraph.rs".into(),
+        path,
+    };
+    Ok((root, program))
+}
+
+/// #5379: deleting a cheat-sheet source or moving it out of the sheet still
+/// runs the cheat sheet's SDK case, even though `documents::pack` sees only
+/// surviving files.
+#[test]
+fn a_removed_or_moved_cheat_sheet_source_runs_the_cheat_sheet() -> Result<()> {
+    let old = "1111111111111111111111111111111111111111";
+    let zero = "0000000000000000000000000000000000000000";
+    let deleted = format!(":100644 000000 {old} {zero} D\0docs/cheat-sheet/test_imports.hgl\0");
+    let moved = format!("{deleted}:000000 100644 {zero} {old} A\0docs/moved.hgl\0");
+    for (name, raw, files) in [
+        ("deleted", deleted, &[][..]),
+        (
+            "moved",
+            moved,
+            &[("docs/moved.hgl", "module m\ntest ok { assert true }\n")][..],
+        ),
+    ] {
+        let (root, program) = packed_raw(raw.as_bytes(), files, |_| Ok(Vec::new()))?;
+        let tree = root.path();
+        for landing in [false, true] {
+            let chosen = selected(tree, landing)?;
+            assert!(chosen.cases.is_empty(), "{name} landing={landing}");
+            assert_eq!(
+                chosen.whole.iter().map(|doc| doc.path).collect::<Vec<_>>(),
+                [SHEET],
+                "{name} landing={landing}"
+            );
+            let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+            assert_eq!(code, 0, "{name} landing={landing}");
+            assert_eq!(
+                fs::read_to_string(tree.join("ran"))?,
+                "documents::the_cheat_sheet_runs_as_shown whole\n",
+                "{name} landing={landing}"
+            );
+            fs::remove_file(tree.join("ran"))?;
+        }
+    }
+    Ok(())
+}
+
+/// #5379, TST-17: when a change triggers a whole cheat-sheet run (`run_sources`,
+/// which omits integration tests) and also edits a cheat-sheet integration test,
+/// the edited integration test runs first instead of being dropped. Ordinary
+/// tests are not repeated.
+#[test]
+fn a_whole_cheat_sheet_run_still_runs_edited_integration_tests() -> Result<()> {
+    let old = "1111111111111111111111111111111111111111";
+    let new = "2222222222222222222222222222222222222222";
+    let raw = format!(
+        ":100644 100644 {old} {new} M\0docs/cheat-sheet/hgl.toml\0\
+         :100644 100644 {old} {new} M\0docs/cheat-sheet/live.hgl\0"
+    );
+    let source = "\
+module m
+test unit { assert true }
+integration_test live { assert true }
+";
+    let files = [
+        ("docs/cheat-sheet/hgl.toml", "source = [\".\"]\n"),
+        ("docs/cheat-sheet/live.hgl", source),
+    ];
+    let both_patch = "\
+@@ -2 +2 @@
+-test unit { assert 1 == 1 }
++test unit { assert true }
+@@ -3 +3 @@
+-integration_test live { assert 1 == 1 }
++integration_test live { assert true }
+";
+    let (root, program) = packed_raw(raw.as_bytes(), &files, |path| {
+        Ok(if path.ends_with("live.hgl") {
+            both_patch.as_bytes().to_vec()
+        } else {
+            Vec::new()
+        })
+    })?;
+    let tree = root.path();
+    for landing in [false, true] {
+        let chosen = selected(tree, landing)?;
+        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+        assert_eq!(code, 0, "landing={landing}");
+        let log = fs::read_to_string(tree.join("ran"))?;
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        let payload = lines[0]
+            .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
+            .expect("targeted integration run first");
+        let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
+        assert_eq!(ran_cases.len(), 1, "{ran_cases:?}");
+        assert_eq!(
+            ran_cases[0].selection,
+            CaseSelection::Named { integration: true }
+        );
+        assert_eq!(ran_cases[0].place.file, "live.hgl");
+        assert_eq!(ran_cases[0].place.line, 3);
+        assert_eq!(lines[1], "documents::the_cheat_sheet_runs_as_shown whole");
+        fs::remove_file(tree.join("ran"))?;
+    }
+
+    // Without an edited integration test, the whole run alone suffices.
+    let unit_only = "@@ -2 +2 @@\n-test unit { assert 1 == 1 }\n+test unit { assert true }\n";
+    let (root, program) = packed_raw(raw.as_bytes(), &files, |path| {
+        Ok(if path.ends_with("live.hgl") {
+            unit_only.as_bytes().to_vec()
+        } else {
+            Vec::new()
+        })
+    })?;
+    let tree = root.path();
+    let chosen = selected(tree, false)?;
+    let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+    assert_eq!(code, 0);
+    assert_eq!(
+        fs::read_to_string(tree.join("ran"))?,
+        "documents::the_cheat_sheet_runs_as_shown whole\n"
+    );
     Ok(())
 }

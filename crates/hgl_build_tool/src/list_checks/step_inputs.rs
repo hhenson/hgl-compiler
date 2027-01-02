@@ -569,10 +569,20 @@ fn the_document_steps_start_for_each_file_a_case_reads() {
     let tests = Tree::repository().table("tests.toml");
     let documents = crate::test_pack::DOCUMENTS.iter();
     let read: BTreeSet<_> = documents
-        .flat_map(|document| document.reads)
-        // Any file of a folder, also in a folder of its own.
-        .flat_map(|file| ["new.hgl", "a/b"].map(|new| file.replace("**", new)))
+        .flat_map(|document| {
+            document
+                .reads
+                .iter()
+                // Any file of a folder, also in a folder of its own, filtered by
+                // the effective selection predicate (`Document::reads`).
+                .flat_map(|file| ["new.hgl", "a/b", "page.md"].map(|new| file.replace("**", new)))
+                .filter(move |path| document.reads(path))
+        })
         .collect();
+    assert!(!read.contains("docs/cheat-sheet/page.md"));
+    assert!(read.contains("docs/cheat-sheet/new.hgl"));
+    assert!(read.contains("docs/cheat-sheet/a/b"));
+    assert!(read.contains("examples/pricing/page.md"));
     for name in [
         "check-changed-fixtures",
         "run-changed-fixtures",
