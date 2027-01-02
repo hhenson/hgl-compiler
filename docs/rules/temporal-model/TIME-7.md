@@ -80,9 +80,9 @@ hgraph: partial
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
   An entry's delta that sets no part, as `delta<Quote>()`, adds no absent key in a dictionary's delta, and makes an
   unset dictionary valid and empty (TIME-7g, #4380). Tests: `structs_nullable_tests.cpp`.
-  An assignment to an entry or a part of one, `out[key] = quote` of an input passed on or
-  `out[key] = delta<list<i64, 2>>()`, writes nothing where its delta gives an absent entry no value: no key is
-  added and an unset dictionary stays unset, whether the evaluation holds its writes or not (TIME-7g, #5881).
+  An input passed on to an entry or a part of one, `out[key] = quote`, writes nothing where its delta gives an
+  absent entry no value: no key is added and an unset dictionary stays unset, whether the evaluation holds its
+  writes or not (TIME-7e, TIME-7g, #5881). An index outside a fixed list there fails all the same (EXPR-3).
   Tests: `structs_nullable_tests.cpp`, `demo.composite_deltas`, `demo.passed_on`.
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest

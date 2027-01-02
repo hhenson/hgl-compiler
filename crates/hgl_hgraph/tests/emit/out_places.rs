@@ -287,12 +287,7 @@ fn a_delta_for_an_entry_is_asked_before_the_key_is_added() {
         ("dict<str, Row>", "out[id]", "q", true),
         ("dict<str, dict<str, Row>>", "out[id][id]", "q", true),
         ("dict<str, Desk>", "out[id].row", "q", true),
-        (
-            "dict<str, list<i64, 2>>",
-            "out[id]",
-            "delta<list<i64, 2>>()",
-            true,
-        ),
+        ("dict<str, list<Row, 2>>", "out[id][1]", "q", true),
         ("dict<str, list<Row>>", "out[id][5]", "q", false),
         ("list<Row, 2>", "out[1]", "q", false),
         ("dict<str, Row>", "out[id]", "Row(a: 1, b: 2)", false),
@@ -309,6 +304,33 @@ fn a_delta_for_an_entry_is_asked_before_the_key_is_added() {
         assert_eq!(guard.is_some(), asked, "{place} = {value}:\n{unit}");
         if asked {
             assert!(guard < unit.find("auto place_"), "{place}:\n{unit}");
+        }
+    }
+}
+
+/// EXPR-3 (#5881): a position of a fixed list in an entry is checked before the entry is
+/// asked, as a write that gives nothing does not look it up. One that the program shows
+/// to be there needs no check.
+#[test]
+fn a_position_in_an_entry_is_checked_before_the_entry_is_asked() {
+    for (result, place, checks) in [
+        ("dict<str, list<Row, 2>>", "out[id][n]", 1),
+        ("dict<str, list<list<Row, 2>, 3>>", "out[id][n][n]", 2),
+        ("dict<str, list<Row, 2>>", "out[id][1]", 0),
+        ("dict<str, list<Row, 2>>", "out[id][-1]", 0),
+        ("dict<str, Row>", "out[id]", 0),
+    ] {
+        let unit = unit(&format!(
+            "module m\n\
+             struct Row {{ a: i64\n    b: i64 }}\n\
+             export fn f(id: str, n: i64, q: Row) -> {result} {{\n    inject out\n    \
+             when {{ {place} = q }}\n}}\n"
+        ));
+        let check = "::hglrt::check_position<decltype(";
+        assert_eq!(unit.matches(check).count(), checks, "{place}:\n{unit}");
+        if checks > 0 {
+            let guard = unit.find("if (::hglrt::entry_takes<decltype(");
+            assert!(unit.rfind(check) < guard, "{place}:\n{unit}");
         }
     }
 }

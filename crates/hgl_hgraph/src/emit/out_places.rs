@@ -9,7 +9,7 @@
 //! | An index or a key on the path (EXPR-2, EXPR-3) | held once, in written order, before the value |
 //! | A position of a list, `out[i]` | `::hglrt::out_position(view, i)`: counted from the end when negative, and one past the end of a list that grows extends it, as a delta that sets it does (TYPE-16) |
 //! | An entry of a dictionary, `out[key]` | `::hglrt::out_entry(view, key)`, added where the dictionary has not the key |
-//! | A delta for an entry or a part of one (TIME-7g) | the write inside `if (::hglrt::entry_takes<place>(entry, given, where))`: one that gives an absent entry nothing adds no key |
+//! | A delta for an entry or a part of one (TIME-7g) | the write inside `if (::hglrt::entry_takes<place>(entry, given, where))`: one that gives an absent entry nothing adds no key. `::hglrt::check_position` before it fails for a position outside a fixed list |
 //! | The value, a whole one or a delta (TIME-7) | the publication the part's own form writes (`forms`) |
 //! | A null for a field that may be left out (TYPE-14) | `::hglrt::withdraw_part`, from `out` or from the entry that holds the field, where the field has a value: no list is extended and no entry added for it |
 //! | An input passed on (TIME-7) | the same inside `::hglrt::passed_on` (`passed`), which runs it where the input has a delta |
@@ -59,7 +59,17 @@ struct Part {
     /// The same of the innermost dictionary entry on the path. `None` where there
     /// is none, or where the path goes on to a position of a list that grows: the
     /// write gives that list a length, and so the entry something (TYPE-16).
-    entry: Option<String>,
+    entry: Option<Entry>,
+}
+
+/// The innermost dictionary entry on the path of a part.
+struct Entry {
+    /// Its non-mutating C++ view.
+    seen: String,
+    /// The C++ statements that check each position below it in a fixed list which the
+    /// program does not show to be there (EXPR-3). A write that gives the entry nothing
+    /// does not reach `out_position`, which looks the position up.
+    checks: Vec<String>,
 }
 
 /// One step of a path in `out`.
@@ -281,6 +291,19 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     let step = known_position(emitter, index, size);
                     let at = emitter.source_location(index.at);
                     let index = held(emitter, scope, "index", index);
+                    let entry = entry.filter(|_| size.is_some()).map(|mut entry| {
+                        let there = matches!(
+                            (step, size),
+                            (Some(step), Some(ConstantValue::Int(size)))
+                                if i64::try_from(step).is_ok_and(|step| step < *size)
+                        );
+                        if !there {
+                            entry.checks.push(format!(
+                                "::{lib}::check_position<decltype({view})>({index}, {at});"
+                            ));
+                        }
+                        entry
+                    });
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
                     let reach = reach.list(step, size.is_none(), &index, &at, lib);
                     let seen = format!("::{lib}::child({seen}, {index}, {at})");
@@ -291,7 +314,7 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                         nullables,
                         from,
                         seen,
-                        entry: entry.filter(|_| size.is_some()),
+                        entry,
                     })
                 }
                 Type::Dict { .. } => {
@@ -305,7 +328,10 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                         reach,
                         nullables,
                         from,
-                        entry: Some(seen.clone()),
+                        entry: Some(Entry {
+                            seen: seen.clone(),
+                            checks: Vec::new(),
+                        }),
                         seen,
                     })
                 }
@@ -394,14 +420,18 @@ pub(super) fn assignment(
     // TIME-7g: a delta that gives an absent entry nothing is no write. Asked before the
     // entry is added, and before an `invalidate` is held against the write.
     let changes = passed.is_some() || matches!(value.ty, Type::Delta(_));
-    let asked = entry.filter(|_| changes).map(|entry| {
+    let asked = entry.filter(|_| changes);
+    let around = INDENT.repeat(depth);
+    if let Some(Entry { seen, checks }) = &asked {
+        // EXPR-3: a position outside a list fails, also where nothing would be written.
+        for check in checks {
+            text.push_str(&format!("{around}{check}\n"));
+        }
         let at = emitter.source_location(at);
         let lib = runtime::NAMESPACE;
-        format!("::{lib}::entry_takes<decltype({view})>({entry}, {given}, {at})")
-    });
-    let around = INDENT.repeat(depth);
-    if let Some(asked) = &asked {
-        text.push_str(&format!("{around}if ({asked}) {{\n"));
+        text.push_str(&format!(
+            "{around}if (::{lib}::entry_takes<decltype({view})>({seen}, {given}, {at})) {{\n"
+        ));
         depth += 1;
     }
     let target = names::temporary("place", emitter.temporary());

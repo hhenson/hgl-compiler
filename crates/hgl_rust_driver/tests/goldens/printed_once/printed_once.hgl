@@ -1,4 +1,4 @@
-module printed_once
+module printed
 
 # CTRL-5, FN-3, DBG-2: both branches go on to what follows the early `return`, and the second
 # has work of its own before that. `printed_once.inc` is what hgl-rust writes for it.

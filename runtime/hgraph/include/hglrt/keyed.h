@@ -2302,6 +2302,15 @@ auto keyed_child(const keyed_detail::KeyedEntry<S, H>& parent, const K& key) {
     return keyed_detail::staged_entry(parent.writes(), keyed_child(parent.held(), key), wanted, parent.gone());
 }
 
+/// Fails with `value.index_out_of_range` where `index` names no position of `Place`, a
+/// fixed list in an entry of a dictionary (EXPR-3, EXPR-7). It needs no list, so a node
+/// asks this before `entry_takes`, and no key is added for it.
+template <class Place>
+    requires(detail::list_schema<schema_of<Place>>::value && !detail::list_schema<schema_of<Place>>::growing)
+void check_position(i64 index, std::source_location where = std::source_location::current()) {
+    static_cast<void>(detail::list_position(index, detail::list_schema<schema_of<Place>>::size, where));
+}
+
 /// Whether an assignment of `value` to `Place`, an entry of a dictionary or a part of
 /// one, writes anything (TIME-7g). `entry` is that entry as `keyed_child` reads it, which
 /// adds no key. A delta that gives a part no value adds no entry for it, so a node asks

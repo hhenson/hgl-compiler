@@ -400,14 +400,18 @@ impl Reader<'_> {
 
         // FN-4, GEN-8: each role of a pair may declare its own generic
         // parameter list. Probe each role against the written request without
-        // duplicating recorded types or diagnostics.
+        // duplicating recorded types or diagnostics. The probes report into a
+        // sink of their own, which shows each fault: the reader's does not
+        // grow by a report that it has already (ERR-9). `mem::take` leaves an
+        // empty sink in its place and gives the reader's back, to be restored.
+        let reported = std::mem::take(self.diagnostics);
         let snapshot = self.snapshot_instantiation();
         let mut probed = Vec::with_capacity(targets.len());
         for &callee in &targets {
             self.restore_instantiation(&snapshot);
-            let diag_before = self.diagnostics.len();
             let arguments = self.check_instantiation_target(&list, at, callee);
-            let emitted = self.diagnostics.as_slice()[diag_before..].to_vec();
+            let emitted = std::mem::take(self.diagnostics);
+            let emitted = emitted.as_slice();
             let signature_errors = emitted
                 .iter()
                 .filter(|report| is_instantiation_signature_error(report))
@@ -426,6 +430,9 @@ impl Reader<'_> {
                 fixed_limit,
             ));
         }
+        // What is committed below is reported to the reader's own sink.
+        self.restore_instantiation(&snapshot);
+        *self.diagnostics = reported;
 
         let admitting: Vec<(Id, Vec<Argument>, bool)> = probed
             .iter()
@@ -441,7 +448,6 @@ impl Reader<'_> {
                 .find(|(_, _, clean)| *clean)
                 .map(|(callee, _, _)| *callee)
                 .unwrap_or(admitting[0].0);
-            self.restore_instantiation(&snapshot);
             self.check_instantiation_target(&list, at, chosen);
             for (callee, arguments, _) in admitting {
                 self.instantiation_checks.push(InstantiationCheck {
@@ -472,7 +478,6 @@ impl Reader<'_> {
                 .map(|(callee, ..)| *callee)
                 .unwrap_or(targets[0])
         };
-        self.restore_instantiation(&snapshot);
         self.check_instantiation_target(&list, at, chosen);
     }
 
@@ -610,7 +615,6 @@ impl Reader<'_> {
 
     fn snapshot_instantiation(&self) -> InstantiationSnapshot {
         InstantiationSnapshot {
-            diagnostics: self.diagnostics.len(),
             written_len: self.written.len(),
             delta_inputs: self.delta_inputs.len(),
             key_type_inputs: self.key_type_inputs.len(),
@@ -621,7 +625,6 @@ impl Reader<'_> {
     }
 
     fn restore_instantiation(&mut self, snapshot: &InstantiationSnapshot) {
-        self.diagnostics.truncate(snapshot.diagnostics);
         self.written.truncate(snapshot.written_len);
         self.delta_inputs.truncate(snapshot.delta_inputs);
         self.key_type_inputs.truncate(snapshot.key_type_inputs);
@@ -645,14 +648,9 @@ impl Reader<'_> {
             .iter()
             .copied()
             .filter(|&index| {
-                matches!(
-                    self.program.modules[*module].declarations[index].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                )
+                self.program.modules[*module].declarations[index]
+                    .kind
+                    .instantiates()
             })
             .map(|index| (*module, index))
             .collect()
@@ -1052,7 +1050,6 @@ impl Reader<'_> {
 /// Snapshot of reader buffers used while probing the two roles of a paired
 /// callable for an `instantiate` request (FN-4, GEN-8).
 struct InstantiationSnapshot {
-    diagnostics: usize,
     written_len: usize,
     delta_inputs: usize,
     key_type_inputs: usize,
