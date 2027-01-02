@@ -20,7 +20,6 @@ hgl_lower.workspace = true
 hgl_parser.workspace = true
 hgl_runner.workspace = true
 hgl_source.workspace = true
-hgl_stamp_and_path.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shared_child.workspace = true

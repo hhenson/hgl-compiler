@@ -16,6 +16,7 @@ hgl_diagnostics.workspace = true
 hgl_parser.workspace = true
 hgl_runner.workspace = true
 hgl_source.workspace = true
+hgl_stamp_and_path.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

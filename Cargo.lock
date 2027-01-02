@@ -502,7 +502,6 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
- "hgl_stamp_and_path",
  "hgl_test_paths",
  "nix",
  "same-file",
@@ -607,6 +606,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "hgl_stamp_and_path",
  "tempfile",
  "walkdir",
 ]
@@ -796,7 +796,6 @@ dependencies = [
  "clap",
  "hgl_driver",
  "hgl_hgraph_driver",
- "hgl_lower",
  "hgl_rust_driver",
 ]
 
