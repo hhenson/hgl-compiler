@@ -1253,16 +1253,15 @@ impl<'a> Typer<'a> {
                     .then(|| INTEGER.clone())
             })
         };
-        let arguments: Vec<_> = self
-            .flow
-            .field_passes()
-            .iter()
-            .chain(self.flow.bound())
-            .chain(self.env.instance())
-            .map(|(at, value)| (*at, value))
-            .collect();
-        self.in_constant_scope(written, &parameter, &arguments, |scope| {
-            crate::constant::checked((written.owner, written.used), Some(INTEGER), scope)
+        self.value_scope(written, |used, scope| {
+            crate::constant::checked(
+                used,
+                Some(INTEGER),
+                &Scope {
+                    parameter: &parameter,
+                    ..*scope
+                },
+            )
         })
         .is_ok_and(|value| crate::constant::worked_out(&value))
     }

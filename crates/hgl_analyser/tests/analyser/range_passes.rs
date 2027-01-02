@@ -901,6 +901,20 @@ fn a_size_the_name_gives_in_a_test_is_refused_as_a_size() {
 /// mark the inner loop's binding as a constant pass name.
 #[test]
 fn a_range_bound_mixing_a_range_name_with_non_constants_is_not_constant() {
+    let runtime = module(concat!(
+        "native const fn runtime_count() -> i64\n",
+        "fn nested(x: i64) -> i64 {\n",
+        "    for i in 0..<3 {\n",
+        "        let _a = [for j in 0..<(i + runtime_count()): x]\n",
+        "        for j in 0..<(i + runtime_count()) {\n",
+        "            let _b = [for k in 0..<j: x]\n",
+        "        }\n",
+        "    }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert!(runtime.findings.is_empty(), "{}", runtime.report);
+
     let live = module(concat!(
         "fn live() -> i64 => 1\n",
         "fn nested(x: i64) -> i64 {\n",
@@ -913,7 +927,16 @@ fn a_range_bound_mixing_a_range_name_with_non_constants_is_not_constant() {
         "    return x\n",
         "}\n",
     ));
-    assert!(live.findings.is_empty(), "{}", live.report);
+    let live_codes: Vec<_> = live.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        live_codes,
+        [
+            "phase/connection.as_constant",
+            "phase/connection.as_constant"
+        ],
+        "{}",
+        live.report
+    );
 
     let unknown = module(concat!(
         "fn nested(x: i64) -> i64 {\n",
