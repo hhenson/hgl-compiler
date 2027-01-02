@@ -555,6 +555,165 @@ fn a_tuple_read_is_not_tried_with_each_key_of_its_elements() {
     }
 }
 
+/// EXPR-7, GEN-10a: a nested literal read inside a tuple index selects its
+/// element without enumerating unused quantifier keys from unselected elements,
+/// while still reporting `type/tuple.index` for a reachable out-of-range
+/// combination (#6077, #6088).
+#[test]
+fn a_nested_tuple_index_does_not_enumerate_unused_keys() {
+    for (read, arguments, expected) in [
+        (
+            "(7, 9)[(0, p0, p1, p2, p3, p4, p5, p6, p7)[0]] == 7",
+            20,
+            vec![],
+        ),
+        (
+            "(7, 9)[(2, p0, p1, p2, p3, p4, p5, p6, p7)[0]] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "(7, 9)[(0, 2, p1, p2, p3, p4, p5, p6, p7)[p0]] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        ("(7, 9)[((0, p0, p1), (1, p2, p3))[0][0]] == 7", 20, vec![]),
+        (
+            "(7, 9)[(0, p0, p1, p2, p3)[0] + (0, p4, p5, p6, p7)[0]] == 7",
+            20,
+            vec![],
+        ),
+        (
+            "(7, 9)[[0, p0, p1, p2, p3, p4, p5, p6, p7][0]] == 7",
+            20,
+            vec![],
+        ),
+        (
+            "(7, 9)[[2, p0, p1, p2, p3, p4, p5, p6, p7][0]] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        ("(7, 9)[[2, -1.5, p0][0]] == 7", 20, vec![]),
+        ("(7, 9)[[2, 1 // 0, p0][0]] == 7", 20, vec![]),
+        ("(7, 9)[[[2], [\"a\"], [p0]][0][0]] == 7", 20, vec![]),
+        ("(7, 9)[(1s, p0)[0] // 1s] == 7", 20, vec![]),
+        (
+            "(7, 9)[(2s, p0)[0] // 1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "(7, 9)[((1s, p0)[0] + 1s) // 1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "(7, 9)[(-(2s, p0)[0]) // -1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "((7, 9), (8, 10))[((0, 0), (0, 0))[p0 - p0][0]][p0] == 7",
+            3,
+            vec!["type/tuple.index"],
+        ),
+    ] {
+        let nested = (0..8)
+            .rev()
+            .fold(format!("p0 == p0 || {read}"), |body, depth| {
+                format!("any p{depth} in arg_keys(Ts) {{ {body} }}")
+            });
+        let source = format!(
+            "const fn f<...Ts>(xs: ...Ts) -> i64 requires {nested} => 1\n\
+             const fn e() -> i64 => f({})\n",
+            vec!["1"; arguments].join(", ")
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let text = source.clone();
+        std::thread::spawn(move || send.send(reported(&text)));
+        let (codes, report) = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|stopped| panic!("{stopped}: {source}"));
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+
+    // EXPR-7: a multi-step read through a symbolic generic value parameter
+    // still projects its tuple type and reports `type/tuple.index` (#6088).
+    let symbolic_base = "const fn f<const pair: tuple<tuple<i64, i64>, i64>, ...Ts>(xs: ...Ts) -> i64 \
+         requires each p in arg_keys(Ts) { p == p || (pair, pair)[0][0][p] == 0 } => 1\n";
+    for (arguments, expected) in [("1, 2", vec![]), ("1, 2, 3", vec!["type/tuple.index"])] {
+        let source = format!(
+            "{symbolic_base}\
+             const fn g<const pair: tuple<tuple<i64, i64>, i64>>() -> i64 => f<pair>({arguments})\n"
+        );
+        let (codes, report) = reported(&source);
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+}
+
+/// EXPR-7, GEN-10a, GEN-13: a computed tuple index naming many quantifier keys
+/// bounds its combination search and reports `type/generic.instance_limit`
+/// when exhausted, finishes cleanly when within the limit or unvisited, and
+/// still reports `type/tuple.index` for a reachable bad combination (#5998,
+/// #6088).
+#[test]
+fn a_computed_tuple_index_bounds_its_key_combinations() {
+    for (read, depth_count, arguments, expected) in [
+        (
+            "(1, 2)[(p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7) * 0] == 1",
+            8,
+            20,
+            vec!["type/generic.instance_limit"],
+        ),
+        (
+            "(1, 2)[(p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7) * 0] == 1",
+            8,
+            2,
+            vec![],
+        ),
+        (
+            "(1, 2)[p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7] == 1",
+            8,
+            20,
+            vec!["type/tuple.index"],
+        ),
+        ("(1, 2)[p0 + p1] == 1", 2, 2, vec!["type/tuple.index"]),
+    ] {
+        let nested = (0..depth_count)
+            .rev()
+            .fold(format!("p0 == p0 || {read}"), |body, depth| {
+                format!("any p{depth} in arg_keys(Ts) {{ {body} }}")
+            });
+        let source = format!(
+            "const fn f<...Ts>(xs: ...Ts) -> i64 requires {nested} => 1\n\
+             const fn e() -> i64 => f({})\n",
+            vec!["1"; arguments].join(", ")
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let text = source.clone();
+        std::thread::spawn(move || send.send(reported(&text)));
+        let (codes, report) = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|stopped| panic!("{stopped}: {source}"));
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+
+    // Inside an empty quantifier the read is unvisited, so it reports neither
+    // `type/tuple.index` nor `type/generic.instance_limit`.
+    let inner = (0..8).rev().fold(
+        "p0 == p0 || (1, 2)[(p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7) * 0] == 1".to_string(),
+        |body, depth| format!("any p{depth} in arg_keys(Ts) {{ {body} }}"),
+    );
+    let source = format!(
+        "const fn f<...As, ...Ts>(a: tuple<...As>, xs: ...Ts) -> i64 \
+         requires each q in arg_keys(As) {{ {inner} }} => 1\n\
+         const fn e() -> i64 => f((), {})\n",
+        vec!["1"; 20].join(", ")
+    );
+    let (codes, report) = reported(&source);
+    assert!(codes.is_empty(), "{source}: {report}");
+}
+
 /// EXPR-7, GEN-7p, GEN-10d: a construction whose index waits for the instance
 /// reports it there, with two packs that are bound separately too, as one with
 /// the index known does (#5981).
