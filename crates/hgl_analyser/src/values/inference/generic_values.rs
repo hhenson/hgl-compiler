@@ -71,7 +71,7 @@ fn place_reported(
 
 /// GEN-10, GEN-30: whether `ty` spreads the pack declared at `pack`, and does
 /// not only name a member of it.
-fn spreads(ty: &Type, pack: Location) -> bool {
+pub(in crate::values) fn spreads(ty: &Type, pack: Location) -> bool {
     ty.any_part(
         &|part| {
             matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }

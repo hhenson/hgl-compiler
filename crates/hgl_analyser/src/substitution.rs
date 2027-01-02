@@ -2630,6 +2630,83 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
     }
 }
 
+/// Calls `change` with `ty` and then with each type at any depth in it, also
+/// those that its constants hold. A type is changed before its parts are met.
+pub(crate) fn change_types(ty: &mut Type, change: &mut dyn FnMut(&mut Type)) {
+    change(ty);
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(part) | TypePart::Key(part) => change_types(part, change),
+        TypePart::Constant(constant) => change_held_types(&mut constant.value, change),
+    });
+}
+
+/// [`change_types`] of each type that `value` holds. Nothing is evaluated:
+/// `value` keeps its form.
+pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMut(&mut Type)) {
+    use ConstantValue as V;
+    match value {
+        V::Type(ty) => change_types(ty, change),
+        V::Boxed(ty, value, _) => {
+            change_types(ty, change);
+            change_held_types(value, change);
+        }
+        V::Struct(ty, fields) => {
+            change_types(ty, change);
+            for (_, value) in fields {
+                change_held_types(value, change);
+            }
+        }
+        V::InstanceTypeQuery { bindings, .. } => {
+            for (_, argument) in bindings {
+                match argument {
+                    Argument::Type(ty) => change_types(ty, change),
+                    Argument::Constant(constant) => change_held_types(&mut constant.value, change),
+                    Argument::NoResult => {}
+                }
+            }
+        }
+        V::BoxRead(_, operand)
+        | V::Compared(operand, _)
+        | V::Unary(_, operand)
+        | V::Field(operand, _, _)
+        | V::PackKeyMembership { key: operand, .. }
+        | V::Octets { read: operand, .. }
+        | V::Constructed { from: operand, .. } => change_held_types(operand, change),
+        V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+            change_held_types(left, change);
+            change_held_types(right, change);
+        }
+        V::Choice(parts) => {
+            for value in parts.iter_mut() {
+                change_held_types(value, change);
+            }
+        }
+        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+            for value in values {
+                change_held_types(value, change);
+            }
+        }
+        // These hold no type.
+        V::Int(_)
+        | V::Float(_)
+        | V::Bool(_)
+        | V::Str(_)
+        | V::Null
+        | V::Duration(_)
+        | V::Tenor(_)
+        | V::Temporal(_)
+        | V::Member(_)
+        | V::StringSet(_)
+        | V::Unbounded
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::DeferredTypeQuery(_)
+        | V::DeferredDefaultQuery(_)
+        | V::Unevaluated
+        | V::Unknown => {}
+    }
+}
+
 /// What a match may bind of the generic parameters it meets (GEN-2b). The
 /// default lets it bind each.
 #[derive(Clone, Copy, Default)]

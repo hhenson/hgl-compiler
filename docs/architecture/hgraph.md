@@ -556,7 +556,8 @@ no cycle fixes that arrival (CSVC-20). Under `conflate` all merge into the one
 pending (CSVC-11). No value is held there, so one delta cannot always say what
 they come to: a key removed and set again with fewer fields has lost some. The
 arrival is then two deltas, what was removed and what is set, which the call
-publishes in one evaluation. The form of the result type says what a delta's
+publishes in one evaluation. A third between them adds a dictionary's key whose
+entry was set and then lost its last part (TIME-7). The form of the result type says what a delta's
 parts are, as its C++ type does not: `Adaptors::bind` is given it.
 
 A provider's header declares the structs and enums it names again
@@ -1260,7 +1261,8 @@ Without the directory each unit is compiled.
 - The key covers the command, the generated text, the compiler with `cc1plus`
   and the assembler, and the contents of every directory the compiler
   searches. The step's folders have fixed names in it. The precompiled
-  header is covered by what it is made of. The directories have the digest
+  header is covered by what it is made of, which `-fpch-deps` adds to the
+  unit's dependency file. The directories have the digest
   of the kept runtime libraries (`crates/hgl_driver/src/digest.rs`).
 - Both gates give their sources by relative paths, as `#line` repeats them in
   the generated text. Programs that a test writes to a scratch folder have
@@ -1268,7 +1270,12 @@ Without the directory each unit is compiled.
 - An object with a piece of a step folder's path in it is not kept. The
   dependency file is kept with the fixed names and gets the folders of the
   step that takes it. A damaged file or list is a miss.
-- A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps.
+- An object is kept only where every file that its dependency file names is in
+  a directory that the key covers, or is generated text (#5860). A header that
+  includes `"../config.h"` from outside them would change unseen. No path with a
+  `..` counts as covered: it can pass through a link that is in no key.
+- A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps. Nor does
+  a gate whose folders have a colon in their path, and its log says so.
 
 The line `SDK objects of earlier runs` at the start of the log gives the
 entries and bytes received. `SDK units compiled: N, restored: M` counts the

@@ -860,20 +860,24 @@ impl Type {
     /// stays as written, and is formed again, here, when the parameter is
     /// replaced.
     pub fn atomic(payload: Type) -> Type {
-        let whole = match &payload {
+        if payload.is_own_atomic() {
+            payload
+        } else {
+            Type::Atomic(Box::new(payload))
+        }
+    }
+
+    /// TYPE-9: whether `atomic` of this type is this type ([`Type::atomic`]).
+    pub(crate) fn is_own_atomic(&self) -> bool {
+        match self {
             Type::Scalar(_) | Type::Error | Type::Result { .. } | Type::Atomic(_) => true,
             Type::Named {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
             } => true,
             Type::Delta(of) => is_settled_own_delta(of),
-            Type::Nullable(inner) => !matches!(Type::atomic((**inner).clone()), Type::Atomic(_)),
+            Type::Nullable(inner) => !matches!(**inner, Type::Atomic(_)) && inner.is_own_atomic(),
             _ => false,
-        };
-        if whole {
-            payload
-        } else {
-            Type::Atomic(Box::new(payload))
         }
     }
 
@@ -909,34 +913,50 @@ impl Type {
     /// is known", and it is formed again, here, when the parameter is
     /// replaced.
     pub fn delta(of: Type) -> Type {
-        match of {
+        of.formed_delta()
+            .unwrap_or_else(|| Type::Delta(Box::new(of)))
+    }
+
+    /// The type that `delta` of this type is ([`Type::delta`]), and `None`
+    /// where that is a type of its own or waits for a parameter. What it gives
+    /// for a `Type::Delta(of)` has fewer parts than that, so a walk that forms
+    /// it again ends, also where a part is not known and so is not equal to
+    /// itself (ERR-9).
+    pub(crate) fn formed_delta(&self) -> Option<Type> {
+        match self {
             // "A scalar, an enum, a `result`, an `error`, a native type,
             // a delta that is a type of its own: T itself".
-            Type::Scalar(_) | Type::Error | Type::ErrorContext | Type::Result { .. } => of,
+            Type::Scalar(_) | Type::Error | Type::ErrorContext | Type::Result { .. } => {
+                Some(self.clone())
+            }
             Type::Named {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
-            } => of,
-            Type::Delta(ref inner) if is_settled_own_delta(inner) => of,
+            } => Some(self.clone()),
+            // One held as it was written is formed first.
+            Type::Delta(inner) => match inner.formed_delta() {
+                Some(formed) => Some(Type::delta(formed)),
+                None => is_settled_own_delta(inner).then(|| self.clone()),
+            },
             // "`atomic<V>`, V not nullable: V: an atomic publishes whole";
             // "`atomic<W?>`, W an ordinary value type: a type of its own,
             // an optional, with the property `value`, a `W?`".
-            Type::Atomic(value) => match value.as_ref() {
+            Type::Atomic(value) => match **value {
                 Type::Nullable(_)
                 | Type::Parameter { .. }
                 | Type::PackMember { .. }
                 | Type::Unknown
-                | Type::Hole => Type::Delta(Box::new(Type::Atomic(value))),
-                _ => *value,
+                | Type::Hole => None,
+                _ => Some((**value).clone()),
             },
             // "`rolling_window<V, Max, Min>`: V: the value that arrived;
             // for a nullable V, `delta<atomic<V>>`, the optional of the
             // row for `atomic<W?>` (`delta<V>` for a scalar V, by TYPE-9),
             // so that a null that arrives is told from no change (TYPE-11)".
             // For every V (concrete or generic), that is `delta<atomic<V>>`.
-            Type::RollingWindow { value, .. } => Type::delta(Type::atomic(*value)),
+            Type::RollingWindow { value, .. } => Some(Type::delta(Type::atomic((**value).clone()))),
             // `delta<tuple<>>` is `tuple<>` itself: no position can change.
-            Type::Tuple(ref elements) if elements.is_empty() => of,
+            Type::Tuple(elements) if elements.is_empty() => Some(self.clone()),
             // "`V?`, V an ordinary value type: a type of its own, an
             // optional, with the property `value`, a `delta<V>?`: null
             // for a published null"; where V is none, "the `?` marks an
@@ -945,11 +965,11 @@ impl Type {
             // An `atomic<T>` waits for its T, which can make it an ordinary
             // value (TYPE-9). A wrapper deeper in V is not looked for here: an
             // input's own delta asks the analyser (`values::omission_removed`).
-            Type::Nullable(ref inner) => match of.omission_removed() {
+            Type::Nullable(_) => match self.omission_removed() {
                 published @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
-                    Type::delta(published.clone())
+                    Some(Type::delta(published.clone()))
                 }
-                _ => Type::Delta(Box::new(Type::Nullable(inner.clone()))),
+                _ => None,
             },
             // A type of its own; one not yet known; and one that has no
             // delta, a `signal`, which is reported where it is written
@@ -963,7 +983,6 @@ impl Type {
                 kind: NamedKind::Struct,
                 ..
             }
-            | Type::Delta(_)
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::Signal
@@ -974,7 +993,7 @@ impl Type {
             | Type::StripNull(_)
             | Type::Expansion { .. }
             | Type::Unknown
-            | Type::Hole => Type::Delta(Box::new(of)),
+            | Type::Hole => None,
         }
     }
 

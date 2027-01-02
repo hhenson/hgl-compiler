@@ -2076,6 +2076,12 @@ impl DeclarationKind {
         )
     }
 
+    /// True for what an `instantiate` item can name (GEN-8): an operator, or a
+    /// function that binds its name. An interface has no candidates.
+    pub fn instantiates(self) -> bool {
+        self == Self::Operator || self.binding_role().is_some() && self.interface().is_none()
+    }
+
     /// The declaration's role, when it is a function that binds its
     /// name, or an interface, which is called as a temporal function
     /// (SVC-3).
