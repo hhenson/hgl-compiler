@@ -1940,6 +1940,38 @@ fn a_generic_reduction_can_use_its_stated_nonempty_size() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// GEN-3c, GEN-7b, GEN-10b, RED-3, TST-13: leaving out an unrelated rejection
+/// owner does not change the proofs of the surviving pack-key and reduction calls.
+#[test]
+fn requirement_proofs_survive_an_unrelated_rejection_owner() {
+    let source = concat!(
+        "module m\n",
+        "# expect-error(type, \"type.mismatch\")\n",
+        "const fn rejected() -> i64 => \"wrong\"\n",
+        "const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64\n",
+        "    requires any p in arg_keys(Ts) { n == p } && n != 0 => n\n",
+        "fn added<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => reduce(add_, items)\n",
+        "fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(add_, items)\n",
+        "fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)\n",
+        "fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)\n",
+        "test surviving {\n",
+        "    assert first_data_key(\"header\", 7, 8) == 1\n",
+        "    assert eval added<3>(items: [[1, 2, 3]]) == [6]\n",
+        "    assert eval stated(items: [[1, 2, 3]]) == [6]\n",
+        "    assert eval of_none(items: [[]]) == [_]\n",
+        "    assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]\n",
+        "}\n",
+    );
+    let checked = common::check_broken_isolated(&[("m.hgl", source)], &[]);
+    let unexpected: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code != "type/type.mismatch")
+        .collect();
+    assert!(unexpected.is_empty(), "{}", checked.report);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+}
+
 /// FMT-3, EXPR-10: the configured addition returns the right operand.
 /// Its option is never a piece of the pattern.
 #[test]
