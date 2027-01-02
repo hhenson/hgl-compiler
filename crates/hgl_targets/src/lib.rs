@@ -32,27 +32,3 @@ impl Target {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// FN-17, CTRL-5: the limits that each driver names, `callable_limits` and
-    /// `returning_passes`, are lowering's defaults. No command reads them: each
-    /// lowers under the limits of its own options.
-    #[test]
-    fn every_target_has_the_same_limits() {
-        let default = hgl_lower::Limits::default();
-        let expected = default.callable;
-        for target in Target::value_variants() {
-            let driver = target.driver();
-            let limits = driver.callable_limits();
-            assert_eq!(limits.size, expected.size);
-            assert_eq!(limits.total, 2_000_000);
-            assert_eq!(limits.total, expected.total);
-            assert_eq!(limits.depth, expected.depth);
-            assert_eq!(limits.growth, expected.growth);
-            assert_eq!(driver.returning_passes(), default.returning_passes);
-        }
-    }
-}

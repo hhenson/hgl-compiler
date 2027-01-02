@@ -1,5 +1,6 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
+use hgl_analyser::ConstantTypes;
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::resolve_index;
@@ -77,7 +78,10 @@ type ApplicationEntry<T> = (Vec<GenericArgument>, T);
 pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) -> Option<String> {
     ancestors(program, owner).iter().find_map(|pattern| {
         let leaf = hgl_analyser::infer_struct_from_parent(program, owner, pattern, parent)?;
-        cpp_type(program, &leaf)
+        let leaf = cpp_type(program, &leaf);
+        #[cfg(test)]
+        tests::INFERRED.with_borrow_mut(|inferred| inferred.extend(leaf.clone()));
+        leaf
     })
 }
 
@@ -307,7 +311,7 @@ fn template_arguments(
     if read.generics.is_empty() {
         return Some(String::new());
     }
-    let shape = pack_shape(read);
+    let shape = pack_shape(program, read);
     // GEN-10c: Pair<...Ts> can name a fixed-arity field inside a
     // variadic template. The analyser checks the width at application,
     // where template_keeps also sees each argument of the nested field.
@@ -360,6 +364,12 @@ fn template_arguments(
                     let ty = program.checked_layout_type(ty, &bindings);
                     dependent_argument(program, &constant.value, ty, queries)
                 }
+                GenericKind::Value(ty) => {
+                    let ty = program
+                        .checked_struct_type(read, arguments, ty)
+                        .unwrap_or_else(|| program.checked_layout_type(ty, &bindings));
+                    constant_argument(program, &constant.value, &GenericKind::Value(ty), queries)
+                }
                 kind => constant_argument(program, &constant.value, kind, queries),
             },
         })
@@ -394,7 +404,7 @@ fn type_argument(
     keeps: &mut Keeps,
 ) -> Option<String> {
     if within.is_some()
-        && let Some(given) = template_argument(ty)
+        && let Some(given) = template_argument(program, ty)
     {
         return Some(given);
     }
@@ -570,6 +580,7 @@ fn template_keeps_body(
     // The arguments that `part` of a field stands for: those the parameter
     // it is takes, a pack's each, or the one that a pack's member `Ts[0]`
     // names. None for any other type.
+    let bindings = read.single_arguments(arguments);
     let none: &[GenericArgument] = &[];
     let given_to = |part: &Type| {
         let (at, member) = match part {
@@ -584,9 +595,11 @@ fn template_keeps_body(
             .map_or(none, |slot| &arguments[read.taken(slot, arguments.len())]);
         match member {
             None => given,
-            Some(ConstantValue::Int(key)) => resolve_index(*key, given.len())
-                .map_or(none, |position| &given[position..=position]),
-            Some(_) => none,
+            Some(key) => match program.checked_layout_query(key, &bindings) {
+                ConstantValue::Int(key) => resolve_index(key, given.len())
+                    .map_or(none, |position| &given[position..=position]),
+                _ => none,
+            },
         }
     };
     /// The generic parameters `ty` writes `T?` of, at any depth, and each
@@ -594,15 +607,15 @@ fn template_keeps_body(
     /// (TYPE-14), and one given `atomic<T>` has the atomic's optional
     /// delta (TYPE-16), where the template would hold an optional of an
     /// optional.
-    fn made_nullable(ty: &Type, found: &mut Vec<Type>) {
+    fn made_nullable(program: &Program, ty: &Type, found: &mut Vec<Type>) {
         walk_types(ty, &mut |part| match part {
             Type::Nullable(inner) => {
-                if template_argument(inner).is_some() {
+                if template_argument(program, inner).is_some() {
                     found.push((**inner).clone());
                 }
             }
             Type::Atomic(inner) => walk_types(inner, &mut |part| {
-                if template_argument(part).is_some() {
+                if template_argument(program, part).is_some() {
                     found.push(part.clone());
                 }
             }),
@@ -617,7 +630,7 @@ fn template_keeps_body(
                 .iter()
                 .map(|member| &member.ty)
                 .chain(&read.parents)
-                .all(|ty| keeps_windows(ty, true, &given_to)))
+                .all(|ty| keeps_windows(program, ty, true, &given_to)))
     {
         return false;
     }
@@ -686,7 +699,7 @@ fn template_keeps_body(
     // Base<T?>` converts to `Base<T?>`.
     let mut nullable_of = Vec::new();
     for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
-        made_nullable(ty, &mut nullable_of);
+        made_nullable(program, ty, &mut nullable_of);
     }
     let flattened = nullable_of.iter().any(|part| {
         given_to(part).iter().any(|argument| match argument {
@@ -741,9 +754,14 @@ fn template_keeps_body(
                         .checked_struct_type(read, arguments, ty)
                         .map(GenericArgument::Type),
                 ],
-                GenericArgument::Constant(_) | GenericArgument::NoResult => {
-                    vec![Some(argument.clone())]
+                GenericArgument::Constant(constant) => {
+                    let value = program.checked_layout_query(&constant.value, &bindings);
+                    vec![Some(GenericArgument::Constant(hgl_analyser::Constant {
+                        text: constant.text.clone(),
+                        value,
+                    }))]
                 }
+                GenericArgument::NoResult => vec![Some(argument.clone())],
             })
             .collect();
         given.is_some_and(|given| template_keeps(program, of, &given, keeps))
@@ -771,12 +789,14 @@ pub(in crate::emit) fn takes_windows(program: &Program, owner: Decl) -> bool {
         {
             walk_types(ty, &mut |part| {
                 if let Type::Delta(of) = part {
-                    walk_types(of, &mut |inner| found |= template_argument(inner).is_some());
+                    walk_types(of, &mut |inner| {
+                        found |= template_argument(program, inner).is_some()
+                    });
                 }
             });
             visit_structs(ty, &mut |of, given| {
                 let passes_on = given.iter().any(|argument| {
-                    matches!(argument, GenericArgument::Type(ty) if template_argument(ty).is_some())
+                    matches!(argument, GenericArgument::Type(ty) if template_argument(program, ty).is_some())
                 });
                 if passes_on && !seen.contains(&of) {
                     seen.push(of);
@@ -803,6 +823,7 @@ pub(in crate::emit) fn takes_windows(program: &Program, owner: Decl) -> bool {
 ///
 /// A parameter in any other place, `list<T>` or `delta<list<T>>`, is declined.
 fn keeps_windows<'a>(
+    program: &Program,
     ty: &Type,
     whole: bool,
     given_to: &dyn Fn(&Type) -> &'a [GenericArgument],
@@ -821,14 +842,14 @@ fn keeps_windows<'a>(
         walk_types(ty, &mut |part| free &= windows(part).is_empty());
         free
     };
-    let inside = |ty: &Type| keeps_windows(ty, false, given_to);
+    let inside = |ty: &Type| keeps_windows(program, ty, false, given_to);
     match ty {
         Type::Parameter { .. } | Type::PackMember { .. } => whole || windows(ty).is_empty(),
-        Type::Delta(of) if template_argument(of).is_some() => windows(of)
+        Type::Delta(of) if template_argument(program, of).is_some() => windows(of)
             .into_iter()
             .all(|given| !changes_whole(&Type::delta(given.clone()))),
         Type::Named { arguments, .. } => arguments.iter().all(|argument| match argument {
-            GenericArgument::Type(ty) => template_argument(ty).is_some() || free(ty),
+            GenericArgument::Type(ty) => template_argument(program, ty).is_some() || free(ty),
             GenericArgument::Constant(_) | GenericArgument::NoResult => true,
         }),
         Type::Nullable(inner) | Type::List { element: inner, .. } | Type::Set(inner) => {
@@ -844,9 +865,9 @@ fn keeps_windows<'a>(
 /// argument: an integer, a `bool`, an enum's member, an `f64` (C++ tells
 /// `-0.0` from `0.0` as a template argument, as TYPE-3 does an argument
 /// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), the tag of
-/// a `str`, a `duration` or a struct (`value_tag`), or a generic value parameter of the struct being declared or an `i64` worked
-/// out from one. `kind` is of the parameter that takes it. `None` for any
-/// other.
+/// a `str`, a `duration`, a struct or a collection (`value_tag`), or a generic
+/// value parameter of the struct being declared or an `i64` worked out from
+/// one. `kind` is of the parameter that takes it. `None` for any other.
 fn constant_argument(
     program: &Program,
     value: &ConstantValue,
@@ -854,6 +875,13 @@ fn constant_argument(
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
     let deduced = matches!(kind, GenericKind::Value(Type::Unknown | Type::Hole));
+    // UNIT-13, GEN-13: the name would give another tag than the fields.
+    if let GenericKind::Value(slot) = kind {
+        assert!(
+            !value.names_a_read_struct(program, slot),
+            "internal error: the analyser left a struct constant by its name in a `{slot}`"
+        );
+    }
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);
@@ -877,22 +905,28 @@ fn constant_argument(
         | ConstantValue::Boxed(..)
         | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
         // UNIT-13, GEN-13: a struct constant named in a type is its fields
-        // here, so the name and the fields written out give one tag.
-        ConstantValue::Str(_) | ConstantValue::Duration(_) | ConstantValue::Struct(..) => {
-            value_tag(program, value)
-        }
+        // here, so the name and the fields written out give one tag, in a
+        // collection too.
+        ConstantValue::Str(_)
+        | ConstantValue::Duration(_)
+        | ConstantValue::Struct(..)
+        | ConstantValue::List(_)
+        | ConstantValue::Tuple(_)
+        | ConstantValue::Set(..)
+        | ConstantValue::StringSet(_)
+        | ConstantValue::Dict(..) => value_tag(program, value),
         // EXPR-7, GEN-5k: a field or entry declared as any already
         // supplies a box. Its index may depend on the enclosing layout.
         value if value.is_box_projection() => type_tag(program, value, queries),
         // UNIT-13: a call returning any already supplies a box.
-        // One of a struct whose fields are not all known is its name, by
-        // which the analyser tells it from another.
-        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box() || is_struct(ty)) => {
+        // One of a struct or a collection that is not all known is its name,
+        // by which the analyser tells it from another.
+        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box() || is_tagged(ty)) => {
             value_tag(program, value)
         }
         ConstantValue::Null
             if matches!(kind, GenericKind::Value(ty)
-                if is_nullable(ty) && (is_nullable_any(ty) || is_struct(ty))) =>
+                if is_nullable(ty) && (is_nullable_any(ty) || is_tagged(ty))) =>
         {
             value_tag(program, value)
         }
@@ -931,7 +965,7 @@ fn dependent_argument(
         ty => ty,
     };
     let real = *payload == Type::Scalar(hgl_analyser::Scalar::F64);
-    let open = template_argument(payload).is_some();
+    let open = template_argument(program, payload).is_some();
     match value {
         ConstantValue::Parameter { name, at } if queries.is_some() => {
             let parameter = names::template_parameter(name);
@@ -956,8 +990,9 @@ fn dependent_argument(
     }
 }
 
-/// True where `ty` is a struct or the nullable of one.
-fn is_struct(ty: &Type) -> bool {
+/// True where a value of `ty` is written as a tag (`value_tag`): `ty` is a
+/// struct, a list, a tuple, a set or a dictionary, or the nullable of one.
+fn is_tagged(ty: &Type) -> bool {
     let ty: &Type = match ty {
         Type::Nullable(payload) => payload,
         ty => ty,
@@ -967,7 +1002,10 @@ fn is_struct(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct,
             ..
-        }
+        } | Type::List { .. }
+            | Type::Tuple(_)
+            | Type::Set(_)
+            | Type::Dict { .. }
     )
 }
 
@@ -1102,9 +1140,9 @@ fn type_tag(
     Some(query_parameter(index))
 }
 
-/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str`, `duration` or struct argument has no C++
-/// template parameter type of its own, so it is carried as the same
-/// structural tag a `Type` is: its identity, `canonical_value`, which
+/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str`, `duration`, struct or
+/// collection argument has no C++ template parameter type of its own, so it is
+/// carried as the same structural tag a `Type` is: its identity, `canonical_value`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
 /// text, `Two<"x, y", "z">`, `Timed<5m>` and `Kept<Pair(a: 1, b: 2.0)>`.
 ///
@@ -1212,7 +1250,7 @@ enum PackShape {
 }
 
 /// The [`PackShape`] of the struct `read`.
-fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
+fn pack_shape(program: &Program, read: &hgl_analyser::StructType) -> PackShape {
     let packs: Vec<_> = read
         .generics
         .iter()
@@ -1225,21 +1263,26 @@ fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
         matches!(parent, Type::Named { arguments, .. } if arguments.iter().all(|argument| {
             match argument {
                 GenericArgument::Type(ty) => {
-                    matches!(ty, Type::Parameter { .. }) || pack_only_in_tuples(ty, pack.at)
+                    matches!(ty, Type::Parameter { .. }) || pack_only_in_tuples(program, ty, pack.at)
                 }
                 GenericArgument::Constant(_) | GenericArgument::NoResult => true,
             }
         }))
     };
-    // GEN-10c: a field can forward the entire pack as its argument list.
+    // GEN-10c: a field can forward the pack directly as arguments of a struct.
     let field = |ty: &Type| {
         if let Type::Named { arguments, .. } = ty
-            && let [GenericArgument::Type(Type::Parameter { at, .. })] = arguments.as_slice()
-            && *at == pack.at
+            && arguments.iter().all(|argument| match argument {
+                GenericArgument::Type(inner) => {
+                    matches!(inner, Type::Parameter { at, .. } if *at == pack.at)
+                        || !names_open_pack(program, inner, pack.at)
+                }
+                GenericArgument::Constant(_) | GenericArgument::NoResult => true,
+            })
         {
             return true;
         }
-        pack_only_in_tuples(ty, pack.at)
+        pack_only_in_tuples(program, ty, pack.at)
     };
     if packs.len() > 1
         || !read.parents.iter().all(passed_on)
@@ -1263,14 +1306,18 @@ fn template_order(generics: &[GenericParameter]) -> impl Iterator<Item = usize> 
 }
 
 /// True where `ty` names the pack declared at `at`, itself or inside it,
-/// other than as one member at a known position, `Ts[0]` (GEN-17).
-fn names_open_pack(ty: &Type, at: Location) -> bool {
+/// other than as one member at a known position or integer expression,
+/// `Ts[0]` or `Ts[k]` (GEN-17).
+fn names_open_pack(program: &Program, ty: &Type, at: Location) -> bool {
     let mut found = false;
     walk_types(ty, &mut |part| {
         found |= match part {
             Type::Parameter { at: own, .. } => *own == at,
-            // GEN-17: a key that the application decides has no spelling.
-            Type::PackMember { pack, .. } => *pack == at && template_argument(part).is_none(),
+            // GEN-17: a key that the template cannot spell as an integer
+            // constant expression has no C++ spelling here.
+            Type::PackMember { pack, .. } => {
+                *pack == at && template_argument(program, part).is_none()
+            }
             _ => false,
         };
     });
@@ -1279,33 +1326,33 @@ fn names_open_pack(ty: &Type, at: Location) -> bool {
 
 /// True where `ty` names the pack declared at `at` only as a position of a
 /// tuple, where a pack expands (`substitute` of the analyser), or as one
-/// member at a known position, and nowhere the pack would stand for a single
+/// member at a supported position, and nowhere the pack would stand for a single
 /// type.
-fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
+fn pack_only_in_tuples(program: &Program, ty: &Type, at: Location) -> bool {
     match ty {
         Type::Parameter { at: own, .. } => *own != at,
         Type::Tuple(positions) => positions.iter().all(|position| {
             matches!(position, Type::Parameter { at: own, .. } if *own == at)
-                || pack_only_in_tuples(position, at)
+                || pack_only_in_tuples(program, position, at)
         }),
         Type::Named { arguments, .. } => arguments.iter().all(|argument| match argument {
-            GenericArgument::Type(inner) => !names_open_pack(inner, at),
+            GenericArgument::Type(inner) => !names_open_pack(program, inner, at),
             _ => true,
         }),
         Type::Nullable(inner)
         | Type::List { element: inner, .. }
         | Type::Set(inner)
         | Type::Delta(inner)
-        | Type::Atomic(inner) => pack_only_in_tuples(inner, at),
+        | Type::Atomic(inner) => pack_only_in_tuples(program, inner, at),
         Type::Dict { key, value }
         | Type::Result {
             value: key,
             error: value,
-        } => pack_only_in_tuples(key, at) && pack_only_in_tuples(value, at),
-        Type::RollingWindow { value, .. } => pack_only_in_tuples(value, at),
+        } => pack_only_in_tuples(program, key, at) && pack_only_in_tuples(program, value, at),
+        Type::RollingWindow { value, .. } => pack_only_in_tuples(program, value, at),
         // `Ts[key]` (GEN-17) reads one of the pack's types, which
-        // `hglrt::member_t` does for a key that is a known position.
-        Type::PackMember { .. } => !names_open_pack(ty, at),
+        // `hglrt::member_t` does for a literal or integer parameter expression.
+        Type::PackMember { .. } => !names_open_pack(program, ty, at),
         Type::Scalar(_)
         | Type::TypeValue
         | Type::Signal
@@ -1367,7 +1414,8 @@ fn template_head(
             // A value written with no type is a size, or has its kind once
             // resolved (GEN-13): the template takes it as it comes. A `Type`
             // parameter receives a structural `hglrt::type_tag<N>` (TYPE-18),
-            // as a `str`, a `duration` or a struct one does (`value_tag`).
+            // as a `str`, a `duration`, a struct or a collection one does
+            // (`value_tag`).
             // One of another parameter's type has the type of its argument
             // (GEN-13a, `dependent_argument`).
             GenericKind::Value(
@@ -1380,7 +1428,7 @@ fn template_head(
                     | hgl_analyser::Scalar::Duration,
                 ),
             ) => format!("auto {name}"),
-            GenericKind::Value(ty) if is_nullable_any(ty) || is_struct(ty) => {
+            GenericKind::Value(ty) if is_nullable_any(ty) || is_tagged(ty) => {
                 format!("auto {name}")
             }
             GenericKind::Value(
@@ -1457,17 +1505,17 @@ impl Emitter<'_> {
         let queries = layout_queries(program, (self.module, index));
         let Some((template, arguments, parameters)) =
             template_head(program, &read.generics, &queries)
-                .filter(|_| pack_shape(read) != PackShape::Unsupported)
+                .filter(|_| pack_shape(program, read) != PackShape::Unsupported)
         else {
             self.refuse(at, &reasons::STRUCT_GENERIC_PARAMETER);
             return;
         };
         // A generic value parameter's type, an enum of another module's
-        // among them, is named where the struct is declared. A struct's is
-        // not: its value is a tag (`value_tag`).
+        // among them, is named where the struct is declared. A struct's or a
+        // collection's is not: its value is a tag (`value_tag`).
         for generic in &read.generics {
             if let GenericKind::Value(ty) = &generic.kind
-                && !is_struct(ty)
+                && !is_tagged(ty)
             {
                 self.note_types(ty);
             }
@@ -1846,10 +1894,47 @@ fn abstract_class(
 
 #[cfg(test)]
 mod tests {
-    use hgl_analyser::{Argument, Detail, Scalar, Type};
+    use hgl_analyser::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+    use hgl_diagnostics::Diagnostics;
 
     use super::{Keeps, cpp_type, template_keeps};
     use crate::emit::analysed;
+
+    thread_local! {
+        /// The C++ type of each leaf inferred from a parent, in order.
+        pub(super) static INFERRED: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// TYPE-3, TYPE-14: a layout that its module defines and another of its
+    /// layouts reaches is read once for the leaves to register.
+    #[test]
+    fn a_layout_reached_twice_infers_its_leaf_once() {
+        let program = analysed(
+            "module m\n\
+             export abstract struct GenericParent<T> { id: T }\n\
+             export struct Absent<T> : GenericParent<T> {}\n\
+             export struct GenericBox { shape: GenericParent<i64>? = null }\n\
+             export struct Mid { box: GenericBox }\n",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
+        INFERRED.set(Vec::new());
+        let output = crate::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let leaf = "Absent_hgl<::hgraph::Int>";
+        let registered = format!("{leaf}>::value_meta()");
+        assert!(
+            output
+                .files
+                .iter()
+                .any(|file| file.text.contains(&registered))
+        );
+        let inferred = INFERRED.take();
+        let read = inferred.iter().filter(|name| name.contains(leaf)).count();
+        assert_eq!(read, 1, "{inferred:?}");
+    }
 
     /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
     /// omission, which the template's delta property cannot leave out. A
@@ -1972,5 +2057,99 @@ mod tests {
         assert!(template_keeps(&program, top, &args, &mut keeps));
         assert!(keeps.tentative_stack.is_empty());
         assert_eq!(keeps.results.len(), depth + 1);
+    }
+
+    /// UNIT-13, GEN-13 (#5962): a retained struct-constant name in a nested
+    /// dependent value slot (`list<T>` with `T = Pair`) must trip the writer's
+    /// internal-error guard once the slot is substituted.
+    #[test]
+    #[should_panic(expected = "internal error: the analyser left a struct constant by its name")]
+    fn a_retained_read_struct_name_in_a_nested_dependent_slot_is_an_internal_error() {
+        let program = analysed(concat!(
+            "module m\n",
+            "struct Pair {\n",
+            "    a: i64\n",
+            "    b: f64\n",
+            "}\n",
+            "struct Listed<T, const s: list<T>> { q: i64 }\n",
+            "const C: Pair = Pair(a: 1, b: 2.0)\n",
+            "const PAIRS: list<Pair> = [C]\n",
+            "const fn keep(x: Listed<Pair, PAIRS>) -> i64 => x.q\n",
+        ));
+        let module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("module m");
+        let decl = |name: &str| {
+            program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == name)
+                .expect(name)
+        };
+        let listed = decl("Listed");
+        let pair = decl("Pair");
+        let pairs = decl("PAIRS");
+        assert!(program.read_struct_constants.contains_key(&(module, pairs)));
+        let unfolded = Type::Named {
+            widths: None,
+            name: "Listed".to_string(),
+            module,
+            declaration: listed,
+            arguments: vec![
+                Argument::Type(Type::Named {
+                    widths: None,
+                    name: "Pair".to_string(),
+                    module,
+                    declaration: pair,
+                    arguments: Vec::new(),
+                    kind: NamedKind::Struct,
+                }),
+                Argument::Constant(Constant {
+                    text: "PAIRS".to_string(),
+                    value: ConstantValue::Named {
+                        module,
+                        declaration: pairs,
+                        offset_left_out: false,
+                        shape: None,
+                        nullable: false,
+                        alias: None,
+                    },
+                }),
+            ],
+            kind: NamedKind::Struct,
+        };
+        let _ = cpp_type(&program, &unfolded);
+    }
+
+    /// UNIT-13 (#5962): an argument whose repeated references exceed the
+    /// per-argument materialization bound retains its names without tripping
+    /// the writer's internal-error guard.
+    #[test]
+    fn an_over_budget_collection_of_read_struct_names_is_not_an_internal_error() {
+        let text = "a".repeat(2500);
+        let source = format!(
+            "module m\n\
+             struct Tag {{ text: str }}\n\
+             struct Listed<const xs: list<Tag>> {{ q: i64 }}\n\
+             const BIG: Tag = Tag(text: \"{text}\")\n\
+             struct Uses {{ xs: Listed<[BIG, BIG]> }}\n"
+        );
+        let program = analysed(&source);
+        let module = program
+            .modules
+            .iter()
+            .find(|module| module.path == "m")
+            .expect("module m");
+        let uses = module
+            .declarations
+            .iter()
+            .position(|decl| decl.name == "Uses")
+            .expect("Uses");
+        let Detail::Struct(uses) = &module.details[uses] else {
+            panic!("a struct");
+        };
+        assert!(cpp_type(&program, &uses.members[0].ty).is_some());
     }
 }

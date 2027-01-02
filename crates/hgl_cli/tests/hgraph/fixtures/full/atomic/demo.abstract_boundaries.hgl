@@ -76,7 +76,8 @@ test multiple_parents_and_indirect_fields {
         b, Chain<i64>(id: 2, value: 2, next: Chain<i64>(id: 0, value: 8))]
 }
 
-# GEN-10, TYPE-9: a value parameter beside a pack has no nominal schema.
+# GEN-10, TYPE-9: a concrete child inherits from an abstract parent with a
+# value parameter beside a pack, whose nominal schema encodes both.
 abstract struct Packed<const N: i64, ...Ts> {
     cells: tuple<...Ts>
     sizes: list<i64, N>

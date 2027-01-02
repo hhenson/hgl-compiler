@@ -291,6 +291,8 @@ pub(crate) struct Writer<'a> {
     unknown_start: bool,
     /// What the trace at hand needs that the test works out (TST-5, TST-7).
     computed: test_body::Computed,
+    /// The statement of a test that is being written. None outside a test.
+    standing: Option<test_body::Standing>,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -332,6 +334,7 @@ impl<'a> Writer<'a> {
             ahead_count: 0,
             unknown_start: false,
             computed: test_body::Computed::default(),
+            standing: None,
             nodes: String::new(),
             node_count: 0,
             member_count: 0,

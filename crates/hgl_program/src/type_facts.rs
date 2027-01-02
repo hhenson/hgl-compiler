@@ -159,18 +159,28 @@ fn in_a_delta(program: &Program, asked: (StructId, usize)) -> bool {
     }
 }
 
+/// How [`held_value_as`] handles a struct's own type arguments (TYPE-3, TYPE-9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StructArguments {
+    /// Replace each `atomic<V>` inside a struct's type arguments with `V`.
+    UnwrapAll,
+    /// Unwrap `atomic<V>` except in arguments that a field places inside a `delta`.
+    KeepDelta,
+    /// Keep a struct's type arguments as written, preserving its nominal identity.
+    KeepAll,
+}
+
 /// TYPE-9: `ty` as the ordinary value held: each `atomic<V>` in it is its V,
-/// in a collection and in a struct's type argument too. A key and a set's
-/// member are ordinary already (TYPE-12), and a `delta` is the type it is
-/// written as. With `deltas`, a struct keeps the argument that its fields have
-/// inside a `delta`. `window` gives what a window is taken as (TYPE-11).
-pub fn held_value(
+/// in a collection and, as `structs` says, in a struct's type argument too. A
+/// key and a set's member are ordinary already (TYPE-12), and a `delta` is the
+/// type it is written as. `window` gives what a window is taken as (TYPE-11).
+pub fn held_value_as(
     program: &Program,
     ty: &Type,
-    deltas: bool,
+    structs: StructArguments,
     window: &dyn Fn(&Type) -> Type,
 ) -> Type {
-    let value = |part: &Type| held_value(program, part, deltas, window);
+    let value = |part: &Type| held_value_as(program, part, structs, window);
     match ty {
         Type::Atomic(payload) => payload.as_ref().clone(),
         Type::RollingWindow { .. } => window(ty),
@@ -187,11 +197,12 @@ pub fn held_value(
             key: key.clone(),
             value: Box::new(value(of)),
         },
-        Type::Named { .. } => {
+        Type::Named { .. } if structs != StructArguments::KeepAll => {
             let mut ty = ty.clone();
             let Some((id, read)) = declared_struct(program, &ty) else {
                 return ty;
             };
+            let deltas = structs == StructArguments::KeepDelta;
             if let Type::Named {
                 arguments, widths, ..
             } = &mut ty
@@ -214,6 +225,22 @@ pub fn held_value(
         }
         other => other.clone(),
     }
+}
+
+/// [`held_value_as`] with [`StructArguments::KeepDelta`] where `deltas`, and
+/// [`StructArguments::UnwrapAll`] otherwise.
+pub fn held_value(
+    program: &Program,
+    ty: &Type,
+    deltas: bool,
+    window: &dyn Fn(&Type) -> Type,
+) -> Type {
+    let structs = if deltas {
+        StructArguments::KeepDelta
+    } else {
+        StructArguments::UnwrapAll
+    };
+    held_value_as(program, ty, structs, window)
 }
 
 // ---- Queries ----
@@ -288,7 +315,7 @@ fn contains_leaf(
         }
         ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -343,7 +370,7 @@ impl ConstantValue {
             | V::Unevaluated
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_) => true,
+            | V::DeferredDefaultQuery { .. } => true,
             other => other.symbolic_form(),
         }
     }
@@ -458,12 +485,18 @@ impl ConstantValue {
             (V::Octets { read, .. }, other) => read.compared(other, floats),
             (_, V::Octets { read, .. }) => self.compared(read, floats),
             (
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
                 _,
             )
             | (
                 _,
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
             ) => None,
             (
                 V::InstanceTypeQuery { at, bindings },
@@ -507,7 +540,9 @@ impl ConstantValue {
             (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
                 alike(left.compared(right, floats))
             }
-            (V::Compared(operand), V::Compared(other)) => alike(operand.compared(other, floats)),
+            (V::Compared(operand, of), V::Compared(other, of_other)) if of == of_other => {
+                alike(operand.compared(other, floats))
+            }
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -625,9 +660,7 @@ impl ConstantValue {
             }
             (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
             (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
-                all(left, right)
-                    .filter(|same| *same)
-                    .or_else(|| unordered(left, right, floats))
+                unordered(left, right, floats)
             }
             // Values of two types: no one place holds both.
             _ => Some(false),
@@ -676,30 +709,46 @@ fn source_entries<'a>(
 /// members, and one that waits for a parameter may stand elsewhere in the
 /// other. Members that `floats` makes one count once: `{-0.0, 0.0}` holds one
 /// number, and is no `{0.0, 1.0}` (NUM-5).
+///
+/// No member of `left` is compared with one of `right` twice: each level of
+/// nested collections would double the work.
 fn unordered(
     left: &[ConstantValue],
     right: &[ConstantValue],
     floats: &dyn Fn(f64, f64) -> bool,
 ) -> Option<bool> {
-    let distinct = |values: &'_ [ConstantValue]| {
-        let mut kept: Vec<ConstantValue> = Vec::new();
-        for value in values {
-            if !(kept.iter()).any(|kept| kept.compared(value, floats) == Some(true)) {
-                kept.push(value.clone());
+    // Most are in one order, so each is first compared with the one at its place.
+    let in_place: Vec<Option<bool>> = if left.len() == right.len() {
+        (left.iter().zip(right))
+            .map(|(value, other)| value.compared(other, floats))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if left.len() == right.len() && in_place.iter().all(|answer| *answer == Some(true)) {
+        return Some(true);
+    }
+    let answer = |index: usize, other: usize| match in_place.get(index) {
+        Some(answer) if index == other => *answer,
+        _ => left[index].compared(&right[other], floats),
+    };
+    // The positions of the members that are not one with an earlier one.
+    let distinct = |values: &[ConstantValue]| {
+        let mut kept: Vec<usize> = Vec::new();
+        for (index, value) in values.iter().enumerate() {
+            if !(kept.iter()).any(|&kept| values[kept].compared(value, floats) == Some(true)) {
+                kept.push(index);
             }
         }
         kept
     };
-    let (left, right) = (distinct(left), distinct(right));
-    if left.len() != right.len() {
+    let (ones, others) = (distinct(left), distinct(right));
+    if ones.len() != others.len() {
         return Some(false);
     }
     let mut told = true;
-    for value in &left {
-        let answers: Vec<Option<bool>> = right
-            .iter()
-            .map(|other| value.compared(other, floats))
-            .collect();
+    for &index in &ones {
+        let answers: Vec<Option<bool>> = others.iter().map(|&other| answer(index, other)).collect();
         if answers.iter().all(|answer| *answer == Some(false)) {
             return Some(false);
         }
@@ -720,7 +769,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -1022,7 +1071,7 @@ impl ConstantValue {
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_)
+            | V::DeferredDefaultQuery { .. }
             | V::Unevaluated
             | V::Unknown => return None,
         })
@@ -1197,7 +1246,7 @@ impl ConstantValue {
                 })
             }
             ConstantValue::BoxRead(_, operand)
-            | ConstantValue::Compared(operand)
+            | ConstantValue::Compared(operand, _)
             | ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
@@ -1561,22 +1610,15 @@ impl Type {
             {
                 keyed(base, parts, "atomic<", "?>")
             }
-            Type::Atomic(payload) => {
-                let normalized = Type::atomic((**payload).clone());
-                if &normalized != self {
-                    one(&normalized)
-                } else {
-                    format!("atomic<{}>", one(payload))
-                }
-            }
-            Type::Delta(payload) => {
-                let normalized = Type::delta((**payload).clone());
-                if &normalized != self {
-                    one(&normalized)
-                } else {
-                    format!("delta<{}>", one(payload))
-                }
-            }
+            // TYPE-9, TYPE-16: each is written as what it is formed as. Forms
+            // are not compared with `self`, which is not equal to itself
+            // where a part is not known (ERR-9).
+            Type::Atomic(payload) if payload.is_own_atomic() => one(payload),
+            Type::Atomic(payload) => format!("atomic<{}>", one(payload)),
+            Type::Delta(payload) => match payload.formed_delta() {
+                Some(formed) => one(&formed),
+                None => format!("delta<{}>", one(payload)),
+            },
             Type::Nullable(payload) => match **payload {
                 Type::Nullable(_) => one(payload),
                 _ => format!("{}?", one(payload)),
@@ -1643,19 +1685,13 @@ impl Type {
                     .map_or_else(|| Some(maximum.clone()), |v| v.value.key())?;
                 format!("rolling_window<{},{maximum},{minimum}>", one(value)?)
             }
-            // The form is not compared with `self`: a type with a part that is
-            // not known is not equal to itself (ERR-9).
-            Type::Atomic(payload) => {
-                let own = one(payload)?;
-                let wraps = !matches!(**payload, Type::Atomic(_))
-                    && matches!(Type::atomic((**payload).clone()), Type::Atomic(_));
-                // TYPE-9: it is its payload, or an atomic of it.
-                if wraps { format!("atomic<{own}>") } else { own }
-            }
-            Type::Delta(payload) => match Type::delta((**payload).clone()) {
-                // TYPE-16: what `Type::delta` gives is not formed again.
-                Type::Delta(of) => format!("delta<{}>", one(&of)?),
-                normalized => return one(&normalized),
+            // TYPE-9, TYPE-16: each has the identity of what it is formed as,
+            // as in `Type::spelling`.
+            Type::Atomic(payload) if payload.is_own_atomic() => one(payload)?,
+            Type::Atomic(payload) => format!("atomic<{}>", one(payload)?),
+            Type::Delta(payload) => match payload.formed_delta() {
+                Some(formed) => one(&formed)?,
+                None => format!("delta<{}>", one(payload)?),
             },
             Type::Nullable(payload) => format!("{}?", one(payload)?),
             Type::Endpoint(payload) => format!("endpoint<{}>", one(payload)?),
@@ -1695,21 +1731,36 @@ impl Type {
 mod tests {
     use super::*;
 
+    fn int() -> Type {
+        Type::Scalar(Scalar::I64)
+    }
+
+    /// An atomic as it is written, not formed.
+    fn atomic(of: Type) -> Type {
+        Type::Atomic(Box::new(of))
+    }
+
+    /// A delta as it is written, not formed.
+    fn delta(of: Type) -> Type {
+        Type::Delta(Box::new(of))
+    }
+
+    /// `value`, written as `N`.
+    fn constant(value: ConstantValue) -> Constant {
+        let text = "N".to_string();
+        Constant { text, value }
+    }
+
+    /// `list<i64, N>`.
+    fn list(size: ConstantValue) -> Type {
+        Type::list(int(), Some(constant(size)))
+    }
+
     /// ERR-9, TYPE-9, TYPE-16: an atomic or a delta has the identity of what it
     /// is formed as, and none where a part is not known. Such a part is not
     /// equal to itself, so the two forms are not compared to tell this.
     #[test]
     fn the_identity_of_an_atomic_or_a_delta_ends() {
-        let constant = |value| Constant {
-            text: "N".to_string(),
-            value,
-        };
-        let int = || Type::Scalar(Scalar::I64);
-        let (atomic, delta) = (
-            |of| Type::Atomic(Box::new(of)),
-            |of| Type::Delta(Box::new(of)),
-        );
-        let list = |size| Type::list(int(), Some(constant(size)));
         let three = || list(ConstantValue::Int(3));
         let window = |maximum| Type::RollingWindow {
             value: Box::new(int()),
@@ -1724,6 +1775,9 @@ mod tests {
             (delta(int()), Some("i64")),
             (delta(three()), Some("delta<list<i64,3>>")),
             (delta(delta(three())), Some("delta<list<i64,3>>")),
+            (delta(delta(int())), Some("i64")),
+            (delta(delta(delta(int()))), Some("i64")),
+            (delta(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(atomic(three())), Some("list<i64,3>")),
             (delta(window(ConstantValue::Int(3))), Some("i64")),
             (delta(window(ConstantValue::Unknown)), Some("i64")),
@@ -1732,6 +1786,52 @@ mod tests {
             (delta(atomic(window(ConstantValue::Unknown))), None),
         ] {
             assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
+        }
+    }
+
+    /// TYPE-18, ERR-9: the text of an atomic or a delta ends where a part is not
+    /// known, and is that of what it is formed as.
+    #[test]
+    fn the_spelling_of_an_atomic_or_a_delta_ends() {
+        let list = || list(ConstantValue::Unknown);
+        let program = Program::default();
+        for (ty, text) in [
+            (atomic(list()), "atomic<list<i64, N>>"),
+            (atomic(atomic(list())), "atomic<list<i64, N>>"),
+            (delta(list()), "delta<list<i64, N>>"),
+            (delta(delta(list())), "delta<list<i64, N>>"),
+            (delta(atomic(list())), "list<i64, N>"),
+            (atomic(delta(list())), "delta<list<i64, N>>"),
+            (atomic(int()), "i64"),
+            (delta(delta(int())), "i64"),
+        ] {
+            assert_eq!(ty.canonical_spelling(), text, "{ty:?}");
+            assert_eq!(ty.reflected_spelling(&program), text, "{ty:?}");
+        }
+    }
+
+    /// EXPR-9, UNIT-13: two nested collections are compared in a time that
+    /// does not double with each level.
+    #[test]
+    fn nested_collections_are_compared_once() {
+        let nested = |inner: ConstantValue, braces: fn(ConstantValue) -> ConstantValue| {
+            (0..64).fold(inner, |value, _| braces(value))
+        };
+        let braces: [fn(ConstantValue) -> ConstantValue; 2] = [
+            |value| ConstantValue::Set(vec![value], Vec::new()),
+            |value| {
+                let entry = ConstantValue::Tuple(vec![ConstantValue::Int(1), value]);
+                ConstantValue::Dict(vec![entry], Vec::new())
+            },
+        ];
+        for braces in braces {
+            let three = nested(ConstantValue::Int(3), braces);
+            let four = nested(ConstantValue::Int(4), braces);
+            let open = nested(ConstantValue::Unknown, braces);
+            assert_eq!(three.same(&three), Some(true));
+            assert_eq!(three.same(&four), Some(false));
+            assert_eq!(three.same(&open), None);
+            assert_eq!(open.same(&open), None);
         }
     }
 

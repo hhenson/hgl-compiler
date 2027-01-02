@@ -9,11 +9,13 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
-use super::{Changes, Value, Values};
+use super::collection::grows;
+use super::{Changes, Endless, Source, Value, Values};
+use crate::calls::{applied_field_default, field_default};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
-use crate::types::{fields_of, fixed_list_size};
-use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
+use crate::types::{fields_of, fixed_list_size, is_nullable};
+use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, Raise};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -29,12 +31,22 @@ pub struct Part {
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
+    /// Whether `root` is a nullable, whose V the path starts in (TYPE-9). A read fails with
+    /// `value.null` before it evaluates any step, where `root` holds a null (TIME-9). A
+    /// question asks the child, which has no value then.
+    pub nullable: bool,
+    /// Whether an optional part that is not valid can be read as null (TIME-9). It is false
+    /// for a read that is checked as it runs and that no guard on `all_valid` of the parent
+    /// admits (TIME-1): that read fails, whatever the siblings of the part hold.
+    pub admitted: bool,
 }
 
 /// One step into a composite.
 #[derive(Debug, Clone)]
 pub enum Step {
-    /// A field of a struct or a position of a tuple, by its place in the type.
+    /// A field of a struct or a position of a tuple, by its place in the type. In a
+    /// [`Member`] also a property of a scalar, by its place in
+    /// [`Type::scalar_properties`].
     Member(usize),
     /// An element of a list. An index below zero counts from the end (EXPR-7).
     /// An [`Element`](super::Element) in the same expression shares it.
@@ -51,7 +63,7 @@ pub enum Step {
 /// A part of an ordinary value: a field of a struct, a position of a tuple, the
 /// value that a dictionary has for a key (EXPR-7) or a property of a change (TYPE-16c). An element of a list is an
 /// [`Element`](super::Element).
-/// A property of a capability is one too (CAP-8).
+/// A property of a capability is one too (CAP-8), and one of a scalar (IDX-8, TYPE-24).
 #[derive(Debug, Clone)]
 pub struct Member {
     /// The value that the part is read from.
@@ -79,9 +91,26 @@ pub struct Compare {
 /// The parts of a value that is put together.
 #[derive(Debug, Clone)]
 pub struct Make {
-    /// Each part with its place in the type, in the order of evaluation
+    /// Each part that is written, with its place in the type, in the order of evaluation
     /// (EXPR-2).
     pub parts: Vec<(usize, Value)>,
+    /// TYPE-5. The fields that a construction leaves out, in the order of the fields. They
+    /// are evaluated after `parts`. Only a struct has some: what the change of one leaves
+    /// out is no update.
+    pub left_out: Vec<Omitted>,
+}
+
+/// A field that a construction leaves out (TYPE-5).
+#[derive(Debug, Clone)]
+pub struct Omitted {
+    /// Its place in the struct.
+    pub place: usize,
+    /// Its default or null. The locals of a default are those of its `source`.
+    pub value: Value,
+    /// Where the value comes from: a [`Source::Default`] or [`Source::Null`].
+    pub source: Source,
+    /// Why the value is not lowered, where it is not. A target refuses it.
+    pub endless: Option<Endless>,
 }
 
 /// The indexes and keys lowered for the expression at hand.
@@ -140,7 +169,8 @@ impl Values<'_> {
     /// The part of an input that `whole` reads or asks. `None` for any other
     /// expression, and where an index or a key is evaluated before what it
     /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
-    /// too, and it alone is asked when it was last published (END-6).
+    /// too. It alone is asked when it was last published, or a position of a list that
+    /// grows (END-6).
     pub(super) fn part(&self, whole: &Expr) -> Option<Part> {
         let (child, asks) = match &whole.kind {
             ExprKind::Field { .. } | ExprKind::Index { .. } => (whole, None),
@@ -165,30 +195,64 @@ impl Values<'_> {
             ExprKind::BoundChild(_) => (whole, None),
             _ => return None,
         };
+        let admitted = !matches!(
+            whole.kind,
+            ExprKind::CheckedChild {
+                admitted: false,
+                ..
+            }
+        );
         let path = read_path(child)?;
         let root = match path.root {
             Root::Local(root) => root,
             Root::Bound(root) if path.steps.is_empty() && self.holds_window(root) => {
                 let path = Vec::new();
                 let asked = asks != Some(EndpointOperation::LastModified);
-                return asked.then_some(Part { root, path, asks });
+                return asked.then_some(Part {
+                    root,
+                    path,
+                    asks,
+                    nullable: false,
+                    admitted,
+                });
             }
             Root::Bound(_) => return None,
         };
         let read = self.reads.input(root)
             || is_out(self.locals, root)
             || (asks.is_none() && self.holds_parts(root));
-        if !read || path.steps.is_empty() {
+        // TYPE-9. The V of a nullable endpoint has the children of that.
+        let nullable = match path.steps.first()?.selector {
+            // No hook gives a null on as its failure.
+            Selector::Payload(Some(Raise::Return)) => return None,
+            Selector::Payload(_) => true,
+            _ => false,
+        };
+        if !read || path.steps.len() == usize::from(nullable) {
             return None;
         }
-        let steps = path.steps.into_iter().map(|step| self.step(step));
+        let steps = path.steps.into_iter().skip(usize::from(nullable));
+        let steps = steps.map(|step| self.step(step));
         let path: Vec<_> = steps.collect::<Option<_>>()?;
-        if asks == Some(EndpointOperation::LastModified)
-            && !matches!(path.as_slice(), [Step::Key(_)])
-        {
+        // An entry, or a position of a list that grows, has a stamp of its own.
+        let stamped = match path.as_slice() {
+            [Step::Key(_)] => true,
+            [Step::Position(_)] => match &self.locals[root].ty {
+                Type::Nullable(held) if nullable => grows(held),
+                ty => grows(ty),
+            },
+            _ => false,
+        };
+        if asks == Some(EndpointOperation::LastModified) && !stamped {
             return None;
         }
-        Some(Part { root, path, asks })
+        Some(Part {
+            root,
+            path,
+            asks,
+            nullable,
+            admitted,
+        })
     }
 
     /// The part of an ordinary value that `whole` reads. `None` for any other
@@ -200,6 +264,16 @@ impl Values<'_> {
             ExprKind::Index { base, index } => (&**base, Selector::Index(index)),
             _ => return None,
         };
+        // IDX-8, TYPE-24. A scalar has no parts of its own to read through an endpoint: it
+        // is read whole, and then its property, by its place among those of the type.
+        if let Selector::Field(property) = selector
+            && !base.ty.scalar_properties().is_empty()
+        {
+            return Some(Member {
+                of: self.apart(base),
+                step: Step::Member(property),
+            });
+        }
         // TIME-1. A part of an endpoint is read through the endpoint.
         let endpoint = match endpoints::path(whole).map(|path| path.root) {
             Some(Root::Bound(_)) => true,
@@ -241,7 +315,7 @@ impl Values<'_> {
 
     /// TYPE-16c: the property `nth` of the change of an `of`, in the order that the type
     /// has them. A struct has one for each field, and after them what lost its value,
-    /// which a field named `removed` hides (TYPE-16i). `None` for `size_modified`.
+    /// which a field named `removed` hides (TYPE-16i). A list has its size last.
     fn property(&self, of: &Type, nth: usize) -> Option<Step> {
         let nth = match of {
             Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
@@ -257,6 +331,7 @@ impl Values<'_> {
         match nth {
             0 => Some(Step::Property(Changes::Given)),
             1 => Some(Step::Property(Changes::Removed)),
+            2 if matches!(of, Type::List { .. }) => Some(Step::Property(Changes::Size)),
             _ => None,
         }
     }
@@ -341,24 +416,25 @@ impl Values<'_> {
             root,
             path,
             asks: None,
+            nullable: false,
+            admitted: true,
         })
     }
 
-    /// What `whole` is made of, where it is a struct, a tuple or a list with
-    /// every part written, or the change of a struct or a tuple with the parts
-    /// that it sets, each null where it has no update (TYPE-16c). `None` where a
-    /// field takes its default, whose value has a scope of its own (TYPE-5), and for a
+    /// What `whole` is made of, where it is a struct, with the fields that it leaves out
+    /// (TYPE-5), a tuple or a list, or the change of a struct or a tuple with the parts
+    /// that it sets, each null where it has no update (TYPE-16c). `None` for a
     /// change that names what it removes, which is a [`Moves`](super::Collection::Moves).
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
+        let mut left_out = Vec::new();
         let parts = match (&whole.kind, &whole.ty) {
-            (ExprKind::Construct { arguments, .. }, ty) => {
-                if arguments.len() != fields_of(self.program, ty)?.len() {
-                    return None;
-                }
+            (ExprKind::Construct { arguments, .. }, _) => {
                 let part = |argument: &hgl_analyser::hir::Argument| {
                     Some((argument.parameter?, self.apart(&argument.value)))
                 };
-                arguments.iter().map(part).collect::<Option<_>>()?
+                let parts: Vec<_> = arguments.iter().map(part).collect::<Option<_>>()?;
+                left_out = self.omitted(whole, &parts)?;
+                parts
             }
             (ExprKind::Delta { arguments }, Type::Delta(of)) if is_struct(of) => {
                 let fields = fields_of(self.program, of)?.len();
@@ -384,7 +460,61 @@ impl Values<'_> {
             (ExprKind::Sequence(entries), Type::List { .. }) => self.entries(entries),
             _ => return None,
         };
-        Some(Make { parts })
+        Some(Make { parts, left_out })
+    }
+
+    /// TYPE-5. What the construction `whole` gives each field that is not among the
+    /// `written` ones: its default, or null for an optional field with none. `None` where
+    /// a field has neither, or where its default has no value at this type.
+    fn omitted(&self, whole: &Expr, written: &[(usize, Value)]) -> Option<Vec<Omitted>> {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = &whole.ty
+        else {
+            return None;
+        };
+        let mut omitted = Vec::new();
+        let fields = fields_of(self.program, &whole.ty)?.into_iter();
+        for (place, (field, ty)) in fields.enumerate() {
+            if written.iter().any(|(given, _)| *given == place) {
+                continue;
+            }
+            let declared = field
+                .default
+                .filter(|declared| field_default(self.program, *declared).is_some());
+            let Some(declared) = declared else {
+                // TYPE-9. As a value, the field of an `atomic<T?>` is a `T?`.
+                let payload = match &ty {
+                    Type::Atomic(payload) => &**payload,
+                    ty => ty,
+                };
+                if !is_nullable(payload) {
+                    return None;
+                }
+                omitted.push(Omitted {
+                    place,
+                    value: Value::null(whole.at, payload.clone()),
+                    source: Source::Null,
+                    endless: None,
+                });
+                continue;
+            };
+            let default =
+                applied_field_default(self.program, declared, &whole.ty, &ty)?.of_field(&ty);
+            // A parameter of the declaration has its own place, and a field one from the
+            // end, as in the C++ target.
+            let of = (*module, *declaration, usize::MAX - place);
+            let (value, scope, endless) = self.field_scoped(&default, of);
+            omitted.push(Omitted {
+                place,
+                value,
+                source: Source::Default(Box::new(scope)),
+                endless,
+            });
+        }
+        Some(omitted)
     }
 
     fn entries(&self, entries: &[Expr]) -> Vec<(usize, Value)> {
@@ -394,15 +524,20 @@ impl Values<'_> {
             .collect()
     }
 
-    /// The value of `expr` in a plan. The pending choices are for the first call
-    /// that the target itself lowers, and no call inside a plan is that.
+    /// The value of `expr` in a plan.
     pub(super) fn apart(&self, expr: &Expr) -> Value {
+        self.aside(|| self.value(expr))
+    }
+
+    /// What `lower` gives for a plan. The pending choices are for the first call
+    /// that the target itself lowers, and no call inside a plan is that.
+    pub(super) fn aside<T>(&self, lower: impl FnOnce() -> T) -> T {
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
-        let value = self.value(expr);
+        let lowered = lower();
         pending.selected.set(selected);
         pending.updating.set(updating);
-        value
+        lowered
     }
 }
 

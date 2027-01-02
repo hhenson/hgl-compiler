@@ -47,24 +47,16 @@ pub enum Path<S = ()> {
 
 #[cfg(feature = "test_hooks")]
 thread_local! {
-    /// FN-16: body walks to collect follower candidates on this test thread.
+    /// FN-16: walks of a body for its designations on this test thread, whoever asks
+    /// ([`designations`]).
     pub static CANDIDATE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// FN-16: distinct paths in first-use order across both `out =` and
-/// `return`. Reusing a path never moves it or fixes its selector.
-pub fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
-    if !signature.reference {
-        return Vec::new();
-    }
-    #[cfg(feature = "test_hooks")]
-    CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
-    listed(signature, body)
-}
-
-/// The same for the [node](crate::nodes::Node) that is lowered, whose target reads no
-/// typed body. None for a result that is no `ref`.
-pub(crate) fn listed(signature: &Signature, body: &Body) -> Vec<Designation> {
+/// `return`. Reusing a path never moves it or fixes its selector. None for
+/// a result that is no `ref`. A target takes them from
+/// [`Node::designates`](crate::nodes::Node::designates).
+pub(crate) fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
     if !signature.reference {
         return Vec::new();
     }

@@ -95,11 +95,13 @@ pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
-    emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
-    past_the_limit, rejected_instance, report_instance_result_uses, unmet_within,
+    emit_instance_report, emit_omission_report, extend_with_omissions, made_forwarded_callee,
+    naming_instances, passes_value_on, past_pack_growth_limit, rejected_instance,
+    report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+    past_the_limit,
 };
 use instances::{
     fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
@@ -130,7 +132,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::{equal_operands, outside_tuple, requirement_tuple_index};
+use super::constants::{TupleCheck, equal_operands, outside_tuple, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::inference::{fixed, mentions, unsaid};
@@ -142,8 +144,8 @@ use super::requests::{Requested, from_place};
 use crate::constant::{OutsideTuple, requirement_connective};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
+use crate::instance_set::InstanceKey;
 pub(super) use crate::instance_set::bounded_instance_key;
-use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
@@ -452,6 +454,7 @@ impl<'a> Typer<'a> {
         check_requires: bool,
     ) {
         for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
+            self.check_struct_argument_repeats(*struct_, arguments, widths.as_deref());
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -989,10 +992,11 @@ impl<'a> Typer<'a> {
             {
                 OutsideIndex::Visited(found) => found,
                 OutsideIndex::PastLimit(found) => {
-                    return Some(Some(past_field_types(at, &found)));
+                    return Some(Some(past_field_types(program, at, &found)));
                 }
             };
-        let as_written = requirement_tuple_index(&condition, generics, &[], constants);
+        let as_written =
+            requirement_tuple_index(&condition, generics, &[], constants, TupleCheck::Condition);
         Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
@@ -1354,8 +1358,7 @@ impl<'a> Typer<'a> {
             // A repeat is not reported, but is rejected all the same.
             self.record_rejected(at, callee, &generics, type_packs);
         } else {
-            let report = unmet(self.env.program, callee, at, &condition);
-            self.reject(report, callee, &generics, type_packs);
+            self.reject_unmet(at, callee, (&generics, type_packs), &condition);
         }
         true
     }
@@ -1754,9 +1757,13 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             let file = module.files[declaration.file].file;
             // EXPR-7: an index that names no parameter is judged here.
             let constants = crate::constant::Constants::default();
-            if let Some(found) =
-                requirement_tuple_index(&clause, generics, &[], (program, &constants))
-            {
+            if let Some(found) = requirement_tuple_index(
+                &clause,
+                generics,
+                &[],
+                (program, &constants),
+                TupleCheck::Condition,
+            ) {
                 diagnostics.emit(outside_tuple(found.at, Some(found.length)));
             }
             let uncallable = |name: &TokenSite, rule| {
@@ -1976,7 +1983,7 @@ pub(super) const TRIAL_LIMIT: &str =
 /// GEN-13: the rejection of a call or an application at `at` that puts an
 /// index outside its tuple, `found`, where whether the quantifiers around it
 /// make a pass is past a limit.
-fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
+fn past_field_types(program: &Program, at: Location, found: &OutsideTuple) -> Diagnostic {
     error(
         Category::Type,
         codes::INSTANCE_LIMIT,
@@ -1984,7 +1991,7 @@ fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
         format!(
             "finding the struct fields that the quantifiers of this `requires` visit takes more \
              than {} instances of one struct, or one past the compiler's type-size bound",
-            crate::INSTANCES
+            program.limits.value(crate::limits::Limit::Instances)
         ),
         "GEN-13",
     )

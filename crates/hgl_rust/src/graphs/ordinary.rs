@@ -16,6 +16,7 @@
 
 use std::fmt::Write as _;
 
+use hgl_analyser::hir::Expr;
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Block, StatementKind, Value};
@@ -26,6 +27,7 @@ use hgl_lower::statement::{Evaluate, Ordinary};
 use hgl_lower::wire::{Input, Operand};
 
 use super::operands::{Taken, taken};
+use super::test_body::Stands;
 use super::{Writer, indent};
 use crate::names;
 use crate::nodes;
@@ -75,7 +77,7 @@ impl Writer<'_> {
             return String::new();
         };
         let value = match value {
-            Some(value) => self.computed((locals, value), &ty),
+            Some(value) => self.computed(None, (locals, value), &ty),
             // The analyser finds a read before the first assignment. Rust refuses that
             // assignment in the closure of a statement.
             None => "::std::default::Default::default()".to_owned(),
@@ -106,15 +108,30 @@ impl Writer<'_> {
 
     /// The value of ordinary code as one of the type `ty` (TYPE-14, EXPR-5), or the end of
     /// the construction where it fails. It is a block, for a `let` or the head of a loop:
-    /// Rust has no call of a method of `wiring` with it as an argument.
-    fn computed(&mut self, (locals, value): (&[Local], &Value), ty: &Type) -> String {
+    /// Rust has no call of a method of `wiring` with it as an argument. `source` is the value
+    /// as written, where an input of a test's run can be it.
+    fn computed(
+        &mut self,
+        source: Option<&Expr>,
+        (locals, value): (&[Local], &Value),
+        ty: &Type,
+    ) -> String {
         let Some(rust) = nodes::ordinary_type(self.lowered.program, ty) else {
             self.decline(value.at, format!("an ordinary value of the type `{ty}`"));
             return String::new();
         };
-        let scope = (self.module, locals);
-        let made = nodes::in_graph(self.lowered, self.names, scope, value, ty);
-        let made = self.piece.expression(made);
+        let compared = source.and_then(|source| {
+            let stands = Stands::Wiring { graph: true };
+            self.comparing(source, (locals, value), ty, stands, 2)
+        });
+        let made = match compared {
+            Some((made, _)) => made,
+            None => {
+                let scope = (self.module, locals);
+                let made = nodes::in_graph(self.lowered, self.names, scope, value, ty);
+                self.piece.expression(made)
+            }
+        };
         format!(
             "{{ {LINTS} let made = (|| -> ::std::result::Result<{rust}, ::hgl_engine::Fault> \
              {{ Ok({made}) }})(); \
@@ -142,7 +159,7 @@ impl Writer<'_> {
         }
         let (locals, lowered) = value.lowered(self.lowered, &self.bindings)?;
         let ty = ty.unwrap_or(&expression.ty);
-        Some(self.computed((&locals, &lowered), ty))
+        Some(self.computed(Some(expression), (&locals, &lowered), ty))
     }
 
     /// EXPR-5. Whether `value` is an integer literal that an `f64` is made of.
@@ -258,7 +275,7 @@ impl Writer<'_> {
                     self.decline_for(read.at, &reasons::RAISING_DEFAULT, None);
                     return Some(String::new());
                 }
-                Some(self.computed((&locals, &value), ty))
+                Some(self.computed(None, (&locals, &value), ty))
             }
             _ => None,
         }

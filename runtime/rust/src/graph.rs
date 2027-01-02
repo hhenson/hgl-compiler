@@ -198,6 +198,24 @@ fn walk_by<'p, 'r>(
     walked.unwrap_or_else(|said| Err(panicked(plan, said, cx.node, Phase::Run)))
 }
 
+/// ERR-8, TIME-10. What a node wrote before a failure stands, and so does what it named. But
+/// whoever follows a reference runs after the node that gives it, which the walk that failed
+/// did not come to. So these run now, for the result that a `capture` goes on with. No reader
+/// is woken. A run that fails has no such result, and its graph is left as it is.
+///
+/// One that ran already, or whose node named nothing, finds what it had. `d[key]` in a graph
+/// is no reference that a node gave, so a key that the walk did not come to selects nothing.
+#[cold]
+pub(crate) fn settle(plan: &Plan, frame: &mut FrameMut<'_>, cx: &mut Cx<'_>) {
+    let failed = cx.node;
+    for &seq in &plan.follows {
+        cx.node = seq;
+        // It cannot fail, and the failure of the walk is the one to report.
+        plan.records.call(seq, Job::Run(frame.again(), cx));
+    }
+    cx.node = failed;
+}
+
 /// Ends a graph: nothing in it is due any more, and the nodes that started,
 /// those with a `seq` below `started`, are stopped, the last first (CRUN-6).
 ///
