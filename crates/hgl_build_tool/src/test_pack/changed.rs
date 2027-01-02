@@ -327,8 +327,9 @@ impl Hunk {
 
     /// None for lines that are no whole tokens, as a part of a long literal.
     fn removed_tokens(&self) -> Vec<TokenTree> {
-        let tokens = self.removed.parse::<TokenStream>();
-        tokens.map_or_else(|_| Vec::new(), |tokens| tokens.into_iter().collect())
+        let text = std::str::from_utf8(&self.removed).ok();
+        let tokens = text.and_then(|text| text.parse::<TokenStream>().ok());
+        tokens.map_or_else(Vec::new, |tokens| tokens.into_iter().collect())
     }
 }
 
