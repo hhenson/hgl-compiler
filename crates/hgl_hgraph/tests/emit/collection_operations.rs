@@ -388,6 +388,102 @@ fn hits(book: dict<str, Shape>, probes: list<str>) -> list<bool> {
     has(&unit, "::hglrt::structure(", 0);
 }
 
+/// EXPR-2, COLL-2, TIME-9a.3, CTRL-13: `structural_has` evaluates `store`
+/// at its turn in written argument order rather than ahead of `key`.
+#[test]
+fn structural_has_preserves_named_argument_order() {
+    let key_first = emit_with(
+        &[(
+            "m.hgl",
+            "module m
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { extra: i64 }
+fn key_early(book: dict<str, Shape>, stop: bool) -> i64 {
+    when book {
+        let hit = has(
+            key: if stop { return 0 } else { \"k\" },
+            store: book,
+        )
+        return if hit { 1 } else { 2 }
+    }
+}
+fn store_first(books: list<dict<str, Shape>>, stop: bool) -> i64 {
+    when books {
+        let hit = has(
+            books[if stop { return 0 } else { 0 }],
+            \"k\",
+        )
+        return if hit { 1 } else { 2 }
+    }
+}
+",
+        )],
+        &|_| true,
+    );
+    assert!(key_first.reported.is_empty(), "{:?}", key_first.reported);
+    let unit = key_first
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with(".cpp"))
+        .expect("a module unit");
+    has(&unit.text, "::hglrt::structural_has(", 2);
+
+    // An early-returning `if` in `store` written after `key` with side effects
+    // must not hoist ahead of `key`, whether `books` is an input or a `for` view.
+    for source in [
+        "module m
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { extra: i64 }
+fn probe(books: list<dict<str, Shape>>) -> i64 {
+    state seen: i64 = 0
+    when books {
+        let hit = has(
+            key: {
+                seen = 1
+                \"k\"
+            },
+            store: books[if seen == 0 { return seen } else { 0 }],
+        )
+        return if hit { seen } else { seen }
+    }
+}
+",
+        "module m
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { extra: i64 }
+fn probe(groups: list<list<dict<str, Shape>>>) -> i64 {
+    state seen: i64 = 0
+    when groups {
+        for books in groups {
+            let hit = has(
+                key: {
+                    seen = 1
+                    \"k\"
+                },
+                store: books[if seen == 0 { return seen } else { 0 }],
+            )
+            if hit {
+                seen += 0
+            }
+        }
+        return seen
+    }
+}
+",
+    ] {
+        let emitted = emit_with(&[("m.hgl", source)], &|_| true);
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains("a block or an `if` that returns, as a value")),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// COLL-1 to COLL-3, COLL-6, SET-1, TIME-1 (#5348): a question about a set or
 /// a dictionary input asks the input, and no value is made of it.
 #[test]

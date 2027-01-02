@@ -73,6 +73,27 @@ fn held(ty: &Type) -> Type {
             value: inner(value),
         },
         Type::Tuple(positions) => Type::Tuple(positions.iter().map(held).collect()),
+        Type::Named {
+            widths,
+            name,
+            module,
+            declaration,
+            arguments,
+            kind,
+        } => Type::Named {
+            widths: widths.clone(),
+            name: name.clone(),
+            module: *module,
+            declaration: *declaration,
+            arguments: arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Type(ty) => Argument::Type(held(ty)),
+                    other => other.clone(),
+                })
+                .collect(),
+            kind: *kind,
+        },
         other => other.clone(),
     }
 }
@@ -217,7 +238,8 @@ impl Emitter<'_> {
                 self.missing_reason(at, &reasons::VALUE_CALL);
                 return None;
             };
-            let whole = held(ty).to_string();
+            // TYPE-25.6: reflected key parts follow declaration order.
+            let whole = held(ty).reflected_spelling(program);
             if let Some((path, ty)) = undescribed(program, ty, &whole) {
                 let subject = if path == whole {
                     format!("`{whole}`")
@@ -341,11 +363,15 @@ impl Emitter<'_> {
                 for (field, ty) in fields_of(program, ty).unwrap_or_default() {
                     let part = self.description_number(&ty);
                     parts.push(part);
+                    // TYPE-5: an optional field with no written default
+                    // defaults to null when omitted at construction.
+                    let has_default = field.has_default
+                        || matches!(self.descriptions[part].ty, Type::Nullable(_));
                     fields.push_str(&format!(
                         "    {{{}, {}, {}}},\n",
                         names::string(&field.name),
                         constant(part),
-                        field.has_default
+                        has_default
                     ));
                 }
                 if fields.is_empty() {
@@ -361,7 +387,7 @@ impl Emitter<'_> {
         let definition = format!(
             "{tables}constinit const ::{library}::description {own}{{.kind = \
              ::{library}::kind::{kind}, .text = {}{rest}}};\n",
-            names::string(&ty.to_string())
+            names::string(&ty.reflected_spelling(program))
         );
         (definition, parts)
     }

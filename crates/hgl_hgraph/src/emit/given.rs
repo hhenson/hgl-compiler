@@ -55,9 +55,10 @@ impl Emitter<'_> {
         if !self.keeps_given(&declared) {
             return None;
         }
+        let view = self.read_endpoint_view(scope, value)?;
         scope.read = true;
         scope.acted = true;
-        self.read_endpoint_view(scope, value)
+        Some(view)
     }
 
     /// TIME-7: a child with no delta passes nothing on, "and nothing fails".

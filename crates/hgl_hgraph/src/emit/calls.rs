@@ -257,11 +257,13 @@ impl Emitter<'_> {
                 )?;
                 // OPS-14: core's comparison of two values of an abstract
                 // struct is given what the program declares for their parts.
-                match generics {
-                    [GenericArgument::Type(parent)] => {
-                        self.parent_order(name, parent, call.tests, at)
-                    }
-                    _ => Some(name),
+                if Some(module) == program.core()
+                    && declared.name == "compare_"
+                    && let [GenericArgument::Type(parent)] = generics
+                {
+                    self.parent_order(name, parent, call.tests, at)
+                } else {
+                    Some(name)
                 }
             }
             // NATIVE-7: a native of the program's own is called in its
@@ -314,14 +316,19 @@ impl Emitter<'_> {
 
     /// COLL-2, TIME-9a.3: only core's dictionary membership operation
     /// can use a checked dictionary view in place of its first argument.
-    fn structural_book(&mut self, scope: &mut Scope, call: &Call) -> Option<String> {
-        let (module, index) = call.declaration?;
-        let book = &call.arguments.get(*call.order.first()?)?.value;
-        if !matches!(book.ty, Type::Dict { .. })
-            || Some(module) != self.program.core()
-            || names::provider(self.program, self.operations, module, index)?.0
-                != "has_dict_K__V__K"
-        {
+    fn is_structural_book_call(&self, call: &Call) -> bool {
+        let Some((module, index)) = call.declaration else {
+            return false;
+        };
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "has_dict_K__V__K")
+    }
+
+    /// COLL-2, TIME-9a.3, EXPR-2: checked dictionary view for the `store`
+    /// argument of core's `has`, evaluated at its turn in argument order.
+    fn structural_book(&mut self, scope: &mut Scope, book: &Code) -> Option<String> {
+        if !matches!(book.ty, Type::Dict { .. }) {
             return None;
         }
         if let Some(local) = book.local() {
@@ -417,15 +424,12 @@ impl Emitter<'_> {
         at: Location,
     ) -> String {
         let mut borrowed = self.borrowed_arguments(scope, call);
-        let called = if let Some(view) = self.structural_book(scope, call) {
-            borrowed.insert(0, view);
-            "::hglrt::structural_has"
-        } else if let Some((parameter, input, asked)) = self.input_question(scope, call) {
+        let mut called = called;
+        if let Some((parameter, input, asked)) = self.input_question(scope, call) {
             borrowed.insert(parameter, input);
-            asked
-        } else {
-            called
-        };
+            called = asked;
+        }
+        let structural_book = call.stop.is_none() && self.is_structural_book_call(call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -436,6 +440,15 @@ impl Emitter<'_> {
             if let Some(view) = borrowed.remove(&argument.parameter) {
                 scope.read = true;
                 scope.acted = true;
+                written.push(Held::new(view, "auto"));
+                continue;
+            }
+            if structural_book
+                && argument.parameter == 0
+                && matches!(argument.source, Source::Written)
+                && let Some(view) = self.structural_book(scope, &argument.value)
+            {
+                called = "::hglrt::structural_has";
                 written.push(Held::new(view, "auto"));
                 continue;
             }
